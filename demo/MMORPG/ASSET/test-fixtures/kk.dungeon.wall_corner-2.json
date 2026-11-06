@@ -1,0 +1,88 @@
+{
+ "schema": 1,
+ "id": "kk.dungeon.wall_corner",
+ "rev": 2,
+ "kind": "prop",
+ "pack": "dungeon",
+ "processed": false,
+ "frame": "glTF: metres, +Y up, right-handed",
+ "tags": [
+  "pack:dungeon",
+  "kind:prop",
+  "use:joint"
+ ],
+ "source": {
+  "collection": "The Complete KayKit Collection v8",
+  "file": "KayKit Dungeon Pack 1.1/Assets/gltf/wall_corner.gltf",
+  "duplicates": [],
+  "license": "CC0-1.0"
+ },
+ "render": {
+  "glb": "kk.dungeon.wall_corner-2.glb",
+  "bytes": 9000,
+  "triangles": 200,
+  "vertices": 300,
+  "draw_calls": 1,
+  "textures": [],
+  "embedded_textures": 0,
+  "lods": []
+ },
+ "bounds": {
+  "render": [
+   [
+    -2,
+    0,
+    -0.5
+   ],
+   [
+    0.5,
+    4,
+    2
+   ]
+  ]
+ },
+ "tile": {
+  "anchor": {
+   "at": "vertex",
+   "offset_m": [
+    0,
+    0,
+    0
+   ]
+  },
+  "covers": [
+   "-x",
+   "+z"
+  ],
+  "faces": "both",
+  "grid": {
+   "cell_m": 4,
+   "level_m": 4
+  },
+  "joint_overlap_m": 0.5,
+  "slot": "vertex",
+  "symmetry": "none",
+  "walk": {
+   "kind": "blocked"
+  }
+ },
+ "mount": {
+  "anchor": "wall_face",
+  "height_m": 2.0,
+  "depth_m": 0.62
+ },
+ "light": {
+  "pos": [
+   0,
+   0.58,
+   0.31
+  ],
+  "radius_m": 8,
+  "color": [
+   1,
+   0.62,
+   0.28
+  ],
+  "estimated": true
+ }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "dungn-viewer",
+  "version": "0.0.0",
+  "private": true,
+  "description": "DUNGN prototype viewer: renders dungeon bundles from the DUNGN dev host, edits parameters, measures (doc/design/DUNGN/README.md §6.2).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@babylonjs/core": "9.26.2"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vite": "8.3.0"
+  }
+}

@@ -1,0 +1,8 @@
+{
+ "_doc": "Curated world-scale factors (D15: KayKit 1:1, characters as shipped). A pack not listed is at factor 1. Baked at publish as a root node 'kk_world_scale'; descriptors carry it as source.scale; readers never rescale. Per-asset entries override their pack.",
+ "packs": {
+  "city": 5.3,
+  "hex": 8.9
+ },
+ "assets": {}
+}

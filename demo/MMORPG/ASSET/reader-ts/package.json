@@ -1,0 +1,29 @@
+{
+  "name": "@mmorpg/asset",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reader of the ASSET published set (ASSET_FORMAT.md): catalogue, queries by tag, URLs, Babylon helpers.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./babylon": "./src/babylon.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@babylonjs/core": "9.26.2",
+    "@babylonjs/loaders": "9.26.2"
+  },
+  "peerDependenciesMeta": {
+    "@babylonjs/core": { "optional": true },
+    "@babylonjs/loaders": { "optional": true }
+  },
+  "devDependencies": {
+    "@babylonjs/core": "9.26.2",
+    "@types/node": "22.20.3",
+    "typescript": "6.0.3",
+    "vitest": "5.0.1"
+  }
+}

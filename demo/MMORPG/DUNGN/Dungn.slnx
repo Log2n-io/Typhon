@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Mmorpg.Dungn/Mmorpg.Dungn.csproj" />
+    <Project Path="src/Mmorpg.Dungn.Cli/Mmorpg.Dungn.Cli.csproj" />
+    <Project Path="src/Mmorpg.Dungn.Host/Mmorpg.Dungn.Host.csproj" />
+    <Project Path="src/Mmorpg.Dungn.Tests/Mmorpg.Dungn.Tests.csproj" />
+  </Folder>
+</Solution>

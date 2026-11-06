@@ -1,0 +1,174 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using Mmorpg.Terra.Bundle;
+using Mmorpg.Terra.Params;
+using Mmorpg.Terra.Plan;
+using NUnit.Framework;
+
+namespace Mmorpg.Terra.Tests;
+
+/// <summary>
+/// The chunk invariants of README §2/§3: seams bit-identical (D7), bakes deterministic, a chunk baked alone equal to the same
+/// chunk from a full bake. T1 runs them on 2 km worlds; the 16 km runs are T2 (<c>Slow</c>).
+/// </summary>
+public class BakeInvariantTests
+{
+    private static readonly WorldParams Small = new() { SizeM = 1024, SpacingM = 4, CellsPerChunk = 64 }; // T1: Debug budget
+    private static readonly WorldParams Small2k = new() { SizeM = 2048, SpacingM = 4, CellsPerChunk = 64 };
+    private static readonly WorldParams Full = new() { SizeM = 16384, SpacingM = 4, CellsPerChunk = 64 };
+
+    [Test]
+    public void Seams_AreBitIdentical_Small() => AssertSeams(WorldGenerator.Plan(11, Small));
+
+    [Test]
+    [Category("Slow")]
+    public void Seams_AreBitIdentical_16km() => AssertSeams(WorldGenerator.Plan(11, Full));
+
+    [Test]
+    public void Bake_IsDeterministic_SerialVsParallel_AndAcrossPlans_Small() => AssertDeterministic(7, Small);
+
+    [Test]
+    [Category("Slow")]
+    public void Bake_IsDeterministic_SerialVsParallel_AndAcrossPlans_16km() => AssertDeterministic(7, Full);
+
+    [Test]
+    public void ChunkBakedAlone_EqualsChunkFromFullBake()
+    {
+        WorldPlan a = WorldGenerator.Plan(3, Small);
+        Dictionary<(int, int), byte[]> full = BakeAll(a, parallel: true);
+        WorldPlan fresh = WorldGenerator.Plan(3, Small); // a second plan, as a host serving one chunk would build
+        foreach ((int cx, int cz) in new[] { (0, 0), (3, 3), (1, 2), (3, 0) })
+        {
+            Assert.That(ChunkCodec.Encode(WorldGenerator.BakeChunk(fresh, cx, cz)), Is.EqualTo(full[(cx, cz)]), $"chunk ({cx}, {cz})");
+        }
+    }
+
+    [Test]
+    public void Frame_NorthEastPeak_IsAtPositiveXNegativeZ_AndTopRightOfTheMap()
+    {
+        // Flat land with one authored peak placed north-east (D16: East = +X, North = −Z). Asymmetric on purpose.
+        var p = Small2k with
+        {
+            Continent = new ContinentParams { Enabled = false, FlatHeightM = 10, Peaks = [new PeakSpec(600, -300, 200, 250)] },
+        };
+        WorldPlan plan = WorldGenerator.Plan(1, p);
+
+        // Map raster: row 0 = north, column 0 = west. The highest post must be in the top-right quadrant.
+        CoarseGrid h = plan.Continent.Height;
+        int best = 0;
+        for (int k = 1; k < h.Values.Length; k++)
+        {
+            if (h.Values[k] > h.Values[best])
+            {
+                best = k;
+            }
+        }
+
+        int row = best / h.Posts, col = best % h.Posts;
+        Assert.That(col, Is.GreaterThan(h.Posts / 2), "peak column should be east of centre");
+        Assert.That(row, Is.LessThan(h.Posts / 2), "peak row should be north of centre (row 0 = north)");
+
+        // Fine bake: the chunk holding (600, −300) is higher than its mirror (−600, 300).
+        int side = plan.Grid.ChunksPerSide;
+        int Chunk(double v) => (int)((v - plan.Grid.OriginM) / plan.Grid.ChunkSizeM);
+        float peak = WorldGenerator.BakeChunk(plan, Chunk(600), Chunk(-300)).Heights.Max();
+        float mirror = WorldGenerator.BakeChunk(plan, Chunk(-600), Chunk(300)).Heights.Max();
+        Assert.That(peak, Is.GreaterThan(150f));
+        Assert.That(mirror, Is.EqualTo(10f));
+        Assert.That(side, Is.EqualTo(8));
+    }
+
+    [Test]
+    public void Continent_MeetsTheLandFraction()
+    {
+        WorldPlan plan = WorldGenerator.Plan(5, Small2k with { Continent = new ContinentParams { LandFraction = 0.4 } });
+        double[] v = plan.Continent.Height.Values;
+        double land = v.Count(h => h > 0) / (double)v.Length;
+        Assert.That(land, Is.EqualTo(0.4).Within(0.03)); // threshold is exact on the coast field; the height ramp blurs it slightly
+    }
+
+    private static void AssertSeams(WorldPlan plan)
+    {
+        Dictionary<(int, int), byte[]> all = BakeAll(plan, parallel: true);
+        int side = plan.Grid.ChunksPerSide;
+        int n = plan.Grid.CellsPerChunk, pps = n + 1;
+        var decoded = all.ToDictionary(kv => kv.Key, kv => ChunkCodec.Decode(kv.Value).Heights);
+        long compared = 0, mismatches = 0;
+        for (int cz = 0; cz < side; cz++)
+        {
+            for (int cx = 0; cx < side; cx++)
+            {
+                float[] h = decoded[(cx, cz)];
+                if (cx + 1 < side)
+                {
+                    float[] e = decoded[(cx + 1, cz)];
+                    for (int j = 0; j < pps; j++, compared++)
+                    {
+                        if (BitConverter.SingleToInt32Bits(h[j * pps + n]) != BitConverter.SingleToInt32Bits(e[j * pps]))
+                        {
+                            mismatches++;
+                        }
+                    }
+                }
+
+                if (cz + 1 < side)
+                {
+                    float[] s = decoded[(cx, cz + 1)];
+                    for (int i = 0; i < pps; i++, compared++)
+                    {
+                        if (BitConverter.SingleToInt32Bits(h[n * pps + i]) != BitConverter.SingleToInt32Bits(s[i]))
+                        {
+                            mismatches++;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Non-vacuity: the border heights must actually vary, or matching them proves nothing.
+        var borderValues = new HashSet<float>();
+        foreach (float[] h in decoded.Values)
+        {
+            for (int t = 0; t < pps; t++)
+            {
+                borderValues.Add(h[t]);
+            }
+        }
+
+        Assert.That(borderValues.Count, Is.GreaterThan(100), "border heights should vary");
+        TestContext.Out.WriteLine($"seam posts compared: {compared}, mismatches: {mismatches}");
+        Assert.That(compared, Is.EqualTo(2L * side * (side - 1) * pps));
+        Assert.That(mismatches, Is.Zero);
+    }
+
+    private static void AssertDeterministic(ulong seed, WorldParams p)
+    {
+        Dictionary<(int, int), byte[]> a = BakeAll(WorldGenerator.Plan(seed, p), parallel: true);
+        Dictionary<(int, int), byte[]> b = BakeAll(WorldGenerator.Plan(seed, p), parallel: false);
+        Assert.That(a.Count, Is.EqualTo(b.Count));
+        foreach (((int, int) key, byte[] bytes) in a)
+        {
+            Assert.That(SHA256.HashData(bytes), Is.EqualTo(SHA256.HashData(b[key])), $"chunk {key}");
+        }
+    }
+
+    private static Dictionary<(int, int), byte[]> BakeAll(WorldPlan plan, bool parallel)
+    {
+        int side = plan.Grid.ChunksPerSide;
+        var result = new ConcurrentDictionary<(int, int), byte[]>();
+        void One(int k) => result[(k % side, k / side)] = ChunkCodec.Encode(WorldGenerator.BakeChunk(plan, k % side, k / side));
+        if (parallel)
+        {
+            Parallel.For(0, side * side, One);
+        }
+        else
+        {
+            for (int k = 0; k < side * side; k++)
+            {
+                One(k);
+            }
+        }
+
+        return new Dictionary<(int, int), byte[]>(result);
+    }
+}

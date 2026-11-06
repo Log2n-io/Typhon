@@ -1,0 +1,20 @@
+<Solution>
+  <!-- demo/MMORPG: every C# project of every module. Owned by mmo-main (0MAIN). Modules keep their own .slnx for
+       focused work; a project added there must also be added here (mmo-main does it on request). -->
+  <Folder Name="/ASSET/">
+    <Project Path="ASSET/Mmorpg.Asset/Mmorpg.Asset.csproj" />
+    <Project Path="ASSET/Mmorpg.Asset.Tests/Mmorpg.Asset.Tests.csproj" />
+  </Folder>
+  <Folder Name="/TERRA/">
+    <Project Path="TERRA/src/Mmorpg.Terra/Mmorpg.Terra.csproj" />
+    <Project Path="TERRA/src/Mmorpg.Terra.Cli/Mmorpg.Terra.Cli.csproj" />
+    <Project Path="TERRA/src/Mmorpg.Terra.Host/Mmorpg.Terra.Host.csproj" />
+    <Project Path="TERRA/src/Mmorpg.Terra.Tests/Mmorpg.Terra.Tests.csproj" />
+  </Folder>
+  <Folder Name="/DUNGN/">
+    <Project Path="DUNGN/src/Mmorpg.Dungn/Mmorpg.Dungn.csproj" />
+    <Project Path="DUNGN/src/Mmorpg.Dungn.Cli/Mmorpg.Dungn.Cli.csproj" />
+    <Project Path="DUNGN/src/Mmorpg.Dungn.Host/Mmorpg.Dungn.Host.csproj" />
+    <Project Path="DUNGN/src/Mmorpg.Dungn.Tests/Mmorpg.Dungn.Tests.csproj" />
+  </Folder>
+</Solution>

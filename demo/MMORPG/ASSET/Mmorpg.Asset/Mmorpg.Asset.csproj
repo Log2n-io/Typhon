@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Reader of the ASSET published set (ASSET_FORMAT.md): catalogue, descriptors, tag queries. L1, no Typhon reference
+       (0MAIN/README.md §4). Mirrors the TS reader (reader-ts) and is tested against the same JSON (test-fixtures/). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>default</LangVersion>
+    <RootNamespace>Mmorpg.Asset</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>

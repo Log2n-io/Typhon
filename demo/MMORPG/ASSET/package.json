@@ -1,0 +1,13 @@
+{
+  "name": "mmorpg-asset",
+  "private": true,
+  "description": "ASSET module JS workspace: the TS catalogue reader and the asset viewer (future asset browser, A1).",
+  "type": "module",
+  "workspaces": ["reader-ts", "viewer"],
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "test": "npm run test -w reader-ts",
+    "typecheck": "npm run typecheck -w reader-ts && npm run typecheck -w viewer",
+    "viewer": "npm run dev -w viewer"
+  }
+}

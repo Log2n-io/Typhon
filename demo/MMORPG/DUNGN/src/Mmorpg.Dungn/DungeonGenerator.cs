@@ -1,0 +1,276 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using Mmorpg.Dungn.Bundle;
+using Mmorpg.Dungn.Checks;
+using Mmorpg.Dungn.Core;
+using Mmorpg.Dungn.Dress;
+using Mmorpg.Dungn.Graph;
+using Mmorpg.Dungn.Grid;
+using Mmorpg.Dungn.Layout;
+using Mmorpg.Dungn.Params;
+using Mmorpg.Dungn.Raster;
+using Mmorpg.Dungn.Tiles;
+using Mmorpg.Dungn.Walk;
+
+namespace Mmorpg.Dungn;
+
+public sealed record StageTiming(string Stage, double Ms);
+
+/// <summary>Layout outcome, outside the bundle bytes (stats.json / host response).</summary>
+public sealed record LayoutStats(bool Success, int Attempts, int LoopsClosed, int LoopsDropped, int Rooms, int GraphNodes, int Cells, double Density)
+{
+    /// <summary>Occupied cells ÷ the cells of each level's bounding box, summed over levels: 1 = perfectly packed.</summary>
+    public static double DensityOf(DungeonLayout layout)
+    {
+        long occupied = 0;
+        long box = 0;
+        foreach (IGrouping<int, Room> level in layout.Rooms.GroupBy(r => r.Level))
+        {
+            var cells = level.SelectMany(r => r.Cells).ToList();
+            occupied += cells.Count;
+            box += (long)(cells.Max(c => c.I) - cells.Min(c => c.I) + 1) * (cells.Max(c => c.J) - cells.Min(c => c.J) + 1);
+        }
+
+        return box == 0 ? 0 : (double)occupied / box;
+    }
+}
+
+/// <summary>One generation: the bundle bytes plus what is not part of them (timings, checks).</summary>
+public sealed class GenerationResult
+{
+    public required DungeonManifest Manifest { get; init; }
+
+    public required byte[] ManifestBytes { get; init; }
+
+    public required byte[] TilesBin { get; init; }
+
+    public required byte[] WalkBin { get; init; }
+
+    public required IReadOnlyList<StageTiming> Stats { get; init; }
+
+    public required IReadOnlyList<CheckIssue> Issues { get; init; }
+
+    public required IReadOnlyList<PlacementGap> Gaps { get; init; }
+
+    public required int PieceCount { get; init; }
+
+    public required LayoutStats Layout { get; init; }
+
+    public int FreeCount { get; init; }
+
+    public int PillarCount { get; init; }
+
+    public int LightCount { get; init; }
+
+    public IReadOnlyList<MarkerInfo> Markers { get; init; } = [];
+
+    public double TotalMs => Stats.Sum(s => s.Ms);
+}
+
+/// <summary>
+/// The pipeline (README §3): pure function of (seed, params, generator version, catalogue version). M0 runs the fixed
+/// layout through rasterisation, tile placement, the coverage check and the walk grid.
+/// </summary>
+public static class DungeonGenerator
+{
+    public const string Version = "0.1.0";
+
+    public static GenerationResult Generate(ulong seed, DungeonParams p, ITileSource tiles)
+    {
+        ArgumentNullException.ThrowIfNull(p);
+        ArgumentNullException.ThrowIfNull(tiles);
+        p.Validate();
+        var stats = new List<StageTiming>();
+        var sw = Stopwatch.StartNew();
+
+        MissionGraph graph = p.Preset == "fixed3" ? FixedLayouts.ThreeRoomsGraph() : GraphGenerator.Generate(seed, GraphPreset.ByName(p.Preset));
+        Lap(stats, sw, "graph");
+
+        List<CheckIssue> issues = GraphChecks.Validate(graph);
+        Lap(stats, sw, "graph_checks");
+
+        LayoutResult laid = p.Preset == "fixed3"
+            ? new LayoutResult(FixedLayouts.ThreeRooms(), true, 1, 0, 0, "")
+            : LayoutGenerator.Generate(seed, graph, p.Compactness);
+        DungeonLayout layout = laid.Layout;
+        if (!laid.Success)
+        {
+            issues.Add(new CheckIssue("layout-failed", 0, 0, 0, laid.FailReason));
+        }
+
+        Lap(stats, sw, "layout");
+
+        LevelGrid[] grids = Rasterizer.Rasterize(layout);
+        Lap(stats, sw, "raster");
+
+        TilePlacement placement = new TilePlacer(tiles, p.Theme, seed).Place(grids, layout);
+        Lap(stats, sw, "tiles");
+
+        issues.AddRange(CoverageCheck.Run(grids, placement, layout.Stairs, layout.Pillars));
+        Lap(stats, sw, "checks");
+
+        double floorM = FloorWalkHeight(grids, placement);
+        WalkGrid walk = WalkGridBuilder.Build(grids, layout.Stairs, floorM, layout.Pillars);
+        Lap(stats, sw, "walk");
+
+        DressResult dressed = Dresser.Dress(seed, p.Theme, layout, grids, walk, tiles, placement.Assets, floorM);
+        issues.AddRange(DressingChecks.Run(layout, walk, dressed.Pieces, placement.Assets));
+        WalkGridBuilder.BlockProps(walk, dressed.Pieces, placement.Assets, layout);
+        Lap(stats, sw, "dress");
+
+        List<MarkerInfo> markers = MarkerPlacer.Place(seed, graph, layout, grids, walk, dressed.Reserved, dressed.Pieces, floorM);
+        Lap(stats, sw, "markers");
+
+        // After markers: the flood starts on the entrance marker and must reach every marker and every free cell.
+        issues.AddRange(WalkReachability.Run(graph, layout, grids, walk, markers));
+        Lap(stats, sw, "walk_checks");
+
+        string paramsJson = JsonSerializer.Serialize(p, DungeonManifest.Canonical);
+        string seedText = seed.ToString(CultureInfo.InvariantCulture);
+        string bundleId = Hex(Hash.OfString($"{Version}|{seedText}|{paramsJson}|{tiles.CatalogueVersion}"));
+        DungeonManifest manifest = BuildManifest(seedText, bundleId, p, paramsJson, tiles.CatalogueVersion, graph, layout, placement) with
+        {
+            Markers = markers,
+            Lights = [.. dressed.Lights.Select(l => new LightInfo([l.X, l.Y, l.Z], l.Radius, l.Colour, l.Level))],
+        };
+        byte[] manifestBytes = manifest.ToBytes();
+        byte[] tilesBin = TilesCodec.Encode(layout.Levels, placement.Assets.Entries.Count, placement.Pieces, dressed.Pieces);
+        byte[] walkBin = WalkCodec.Encode(walk);
+        Lap(stats, sw, "encode");
+
+        return new GenerationResult
+        {
+            Manifest = manifest,
+            ManifestBytes = manifestBytes,
+            TilesBin = tilesBin,
+            WalkBin = walkBin,
+            Stats = stats,
+            Issues = issues,
+            Gaps = placement.Gaps,
+            PieceCount = placement.Pieces.Count,
+            FreeCount = dressed.Pieces.Count,
+            PillarCount = layout.Pillars.Count,
+            LightCount = dressed.Lights.Count,
+            Markers = markers,
+            Layout = new LayoutStats(laid.Success, laid.Attempts, laid.LoopsClosed, laid.LoopsDropped, layout.Rooms.Count, graph.Nodes.Count, layout.Rooms.Sum(r => r.Cells.Count), LayoutStats.DensityOf(layout)),
+        };
+    }
+
+    private static DungeonManifest BuildManifest(
+        string seed,
+        string bundleId,
+        DungeonParams p,
+        string paramsJson,
+        int catalogueVersion,
+        MissionGraph graph,
+        DungeonLayout layout,
+        TilePlacement placement)
+    {
+        var graphInfo = new GraphInfo(
+            graph.Levels,
+            [.. graph.Nodes.Select(n => new GraphNodeInfo(n.Id, Snake(n.Role.ToString()), n.Level, n.Depth, n.Tier, n.KeyId, n.Parent))],
+            [.. graph.Edges.Select(e => new GraphEdgeInfo(e.A, e.B, Snake(e.Kind.ToString()), e.LockId, e.Stair))]);
+
+        var levels = new List<LevelInfo>(layout.Levels);
+        for (int k = 0; k < layout.Levels; k++)
+        {
+            levels.Add(new LevelInfo(k, layout.Width, layout.Depth));
+        }
+
+        var rooms = new List<RoomInfo>(layout.Rooms.Count);
+        foreach (Room r in layout.Rooms)
+        {
+            rooms.Add(new RoomInfo(r.Id, Snake(r.Role.ToString()), r.Level, Rows(r.Cells)) { Shape = r.Shape });
+        }
+
+        var doors = new List<DoorInfo>(layout.Doors.Count);
+        foreach (Door d in layout.Doors)
+        {
+            doors.Add(new DoorInfo(d.RoomA, d.RoomB, d.Level, d.I, d.J, Snake(d.Side.ToString()), Snake(d.Kind.ToString()), d.LockId));
+        }
+
+        var assets = new List<AssetInfo>(placement.Assets.Entries.Count);
+        for (int k = 0; k < placement.Assets.Entries.Count; k++)
+        {
+            AssetEntry e = placement.Assets.Entries[k];
+            TileGeometry g = e.Geometry;
+            assets.Add(new AssetInfo(
+                k,
+                e.Id,
+                e.Rev,
+                Snake(g.Anchor.ToString()),
+                Snake(g.Serves.ToString()),
+                g.Covers,
+                Box(g.Bounds),
+                [.. g.Boxes.Select(Box)]));
+        }
+
+        return new DungeonManifest
+        {
+            GeneratorVersion = Version,
+            BundleId = bundleId,
+            Seed = seed,
+            Params = p,
+            ParamsHash = Hex(Hash.OfString(paramsJson)),
+            CatalogueVersion = catalogueVersion,
+            Theme = p.Theme,
+            Frame = new FrameInfo(4.0, 4.0, [0.0, 0.0, 0.0]),
+            Graph = graphInfo,
+            Levels = levels,
+            Rooms = rooms,
+            Doors = doors,
+            Stairs = [.. layout.Stairs.Select(s => new StairInfo(s.Id, s.TopRoom, s.BottomRoom, s.LevelTop, s.I, s.J, Snake(s.Rise.ToString())))],
+            Assets = assets,
+        };
+    }
+
+    /// <summary>Run-length rows [j, i0, i1] in (j, i) order.</summary>
+    private static int[][] Rows(IReadOnlyList<(int I, int J)> cells)
+    {
+        var sorted = cells.OrderBy(c => c.J).ThenBy(c => c.I).ToList();
+        var rows = new List<int[]>();
+        for (int k = 0; k < sorted.Count;)
+        {
+            int j = sorted[k].J;
+            int i0 = sorted[k].I;
+            int i1 = i0;
+            k++;
+            while (k < sorted.Count && sorted[k].J == j && sorted[k].I == i1 + 1)
+            {
+                i1++;
+                k++;
+            }
+
+            rows.Add([j, i0, i1]);
+        }
+
+        return [.. rows];
+    }
+
+    /// <summary>Walk height of the floor piece on the first floor cell (one floor kind per dungeon until themes vary it).</summary>
+    private static double FloorWalkHeight(LevelGrid[] grids, TilePlacement placement)
+    {
+        foreach (PlacedPiece piece in placement.Pieces)
+        {
+            if (piece.Slot == PieceSlot.Cell && grids[piece.Level].CellKindAt(piece.I, piece.J) == CellKind.Floor)
+            {
+                return placement.Assets.Entries[piece.Asset].Geometry.WalkHeightM;
+            }
+        }
+
+        return 0;
+    }
+
+    private static double[][] Box(Aabb b) => [[b.MinX, b.MinY, b.MinZ], [b.MaxX, b.MaxY, b.MaxZ]];
+
+    private static string Hex(ulong v) => v.ToString("x16", CultureInfo.InvariantCulture);
+
+    private static string Snake(string pascal) => JsonNamingPolicy.SnakeCaseLower.ConvertName(pascal);
+
+    private static void Lap(List<StageTiming> stats, Stopwatch sw, string stage)
+    {
+        stats.Add(new StageTiming(stage, sw.Elapsed.TotalMilliseconds));
+        sw.Restart();
+    }
+}

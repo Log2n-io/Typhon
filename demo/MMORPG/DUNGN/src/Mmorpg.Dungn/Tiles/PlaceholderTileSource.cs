@@ -1,0 +1,187 @@
+using Mmorpg.Dungn.Grid;
+
+namespace Mmorpg.Dungn.Tiles;
+
+/// <summary>
+/// Boxes at the measured Dungeon Pack dimensions (README §2, §2.1): what the pipeline and every check run on before
+/// ASSET A3 publishes tile descriptors. Themes swap floor and wall ids; role is ignored.
+/// </summary>
+public sealed class PlaceholderTileSource : ITileSource
+{
+    private const double H = 4.0;    // wall height = level height
+    private const double T = 0.5;    // half wall thickness
+    private const double Post = 1.0; // doorway post width (opening 2 m)
+
+    private static readonly byte Ew = (byte)(Dirs.Bit(Dir.E) | Dirs.Bit(Dir.W));
+
+    private readonly Dictionary<(SlotKind, EdgeKind), TileChoice[]> _table;
+
+    public PlaceholderTileSource()
+    {
+        Aabb wall = new(-2, 0, -T, 2, H, T);
+        Aabb[] doorway = [new(-2, 0, -T, -Post, H, T), new(Post, 0, -T, 2, H, T), new(-Post, 3, -T, Post, H, T)];
+
+        TileChoice floor = Choice("ph.floor", TileAnchor.CellCentre, EdgeKind.None, 0, [new(-2, -0.1, -2, 2, 0.05, 2)], walk: 0.05);
+        TileChoice full = Choice("ph.wall", TileAnchor.EdgeMid, EdgeKind.Wall, Ew, [wall], rotations: 0b0101 | 0b1010);
+        TileChoice half = Choice("ph.wall_half", TileAnchor.EdgeMid, EdgeKind.Wall, Dirs.Bit(Dir.E), [new(0, 0, -T, 2, H, T)]);
+        TileChoice corner = Choice(
+            "ph.wall_corner",
+            TileAnchor.Vertex,
+            EdgeKind.Wall,
+            (byte)(Dirs.Bit(Dir.W) | Dirs.Bit(Dir.S)),
+            [new(-2, 0, -T, T, H, T), new(-T, 0, T, T, H, 2)]);
+        TileChoice tsplit = Choice(
+            "ph.wall_tsplit",
+            TileAnchor.Vertex,
+            EdgeKind.Wall,
+            (byte)(Ew | Dirs.Bit(Dir.S)),
+            [wall, new(-T, 0, T, T, H, 2)]);
+        TileChoice cross = Choice(
+            "ph.wall_crossing",
+            TileAnchor.Vertex,
+            EdgeKind.Wall,
+            0b1111,
+            [wall, new(-T, 0, T, T, H, 2), new(-T, 0, -2, T, H, -T)],
+            rotations: 0b0001);
+        TileChoice door = Choice("ph.wall_doorway", TileAnchor.EdgeMid, EdgeKind.Door, Ew, doorway);
+        TileChoice gate = Choice("ph.wall_gated", TileAnchor.EdgeMid, EdgeKind.Gate, Ew, [.. doorway, new(-Post, 0, -0.1, Post, 3, 0.1)]);
+        TileChoice arch = Choice("ph.wall_arched", TileAnchor.EdgeMid, EdgeKind.Arch, Ew, [new(-2, 0, -T, -1.5, H, T), new(1.5, 0, -T, 2, H, T), new(-1.5, 3.5, -T, 1.5, H, T)]);
+        TileChoice window = Choice("ph.wall_window", TileAnchor.EdgeMid, EdgeKind.Window, Ew, [new(-2, 0, -T, -1, H, T), new(1, 0, -T, 2, H, T), new(-1, 0, -T, 1, 1.5, T), new(-1, 3, -T, 1, H, T)]);
+        TileChoice secret = Choice("ph.wall_cracked", TileAnchor.EdgeMid, EdgeKind.Secret, Ew, [wall]);
+
+        // Stair ramp, 8 steps of 0.5 m rising 4 m towards −Z (N) at rotation 0 (stairs_modular: 4 m rise over 4 m).
+        var steps = new Aabb[8];
+        for (int k = 0; k < 8; k++)
+        {
+            steps[k] = new Aabb(-2, 0, 2 - 0.5 * (k + 1), 2, 0.5 * (k + 1), 2 - 0.5 * k);
+        }
+
+        TileChoice stairs = Choice("ph.stairs", TileAnchor.CellCentre, EdgeKind.None, 0, steps);
+        stairs = stairs with { Geometry = stairs.Geometry with { Ramp = true } };
+
+        _table = new Dictionary<(SlotKind, EdgeKind), TileChoice[]>
+        {
+            [(SlotKind.Cell, EdgeKind.None)] = [floor],
+            [(SlotKind.Edge, EdgeKind.Wall)] = [full, half],
+            [(SlotKind.Vertex, EdgeKind.Wall)] = [corner, tsplit, cross],
+            [(SlotKind.Edge, EdgeKind.Door)] = [door],
+            [(SlotKind.Edge, EdgeKind.Gate)] = [gate],
+            [(SlotKind.Edge, EdgeKind.Arch)] = [arch],
+            [(SlotKind.Edge, EdgeKind.Window)] = [window],
+            [(SlotKind.Edge, EdgeKind.Secret)] = [secret],
+            [(SlotKind.Stair, EdgeKind.None)] = [stairs],
+            [(SlotKind.Vertex, EdgeKind.None)] = [Choice("ph.pillar_structure", TileAnchor.Vertex, EdgeKind.None, 0, [new(-0.75, 0, -0.75, 0.75, H, 0.75)])],
+        };
+
+        // Themes swap pieces, never geometry classes: same slots, same covers, other ids (A3: theme:keep|mine|quarters).
+        _themed = new Dictionary<(SlotKind, EdgeKind, string), TileChoice[]>
+        {
+            [(SlotKind.Cell, EdgeKind.None, "mine")] = [floor with { AssetId = "ph.floor_dirt" }],
+            [(SlotKind.Cell, EdgeKind.None, "quarters")] = [floor with { AssetId = "ph.floor_wood" }],
+            [(SlotKind.Edge, EdgeKind.Wall, "mine")] = [full with { AssetId = "ph.wall_scaffold" }, half with { AssetId = "ph.wall_half_scaffold" }],
+        };
+
+        // Dressing at the measured pack sizes (catalogue 5 bounds, README §2). Origin: floor centre; wall mounts: at the
+        // wall face, +Z into the room. Mount heights and lights are placeholders until A3's `mount` / `light`.
+        _props = new Dictionary<string, TileChoice>(StringComparer.Ordinal)
+        {
+            ["barrel"] = Prop("ph.barrel_small", 1.0, 1.02, 1.0),
+            ["crate"] = Prop("ph.crate_large", 2.0, 0.8, 1.4),
+            ["keg"] = Prop("ph.keg", 1.8, 2.05, 2.0),
+            ["table"] = Prop("ph.table_medium", 2.0, 1.0, 2.0),
+            ["table_long"] = Prop("ph.table_long", 2.0, 1.0, 4.0),
+            ["chair"] = Prop("ph.chair", 0.75, 1.23, 0.75),
+            ["bed"] = Prop("ph.bed_a_single", 2.0, 1.0, 3.0),
+            ["trunk"] = Prop("ph.trunk_large", 1.5, 1.0, 1.3),
+            ["bookcase"] = Prop("ph.bookcase_single", 2.0, 3.0, 0.5),
+            ["chest"] = Prop("ph.chest", 1.7, 1.3, 1.45),
+            ["chest_large"] = Prop("ph.chest_large", 2.2, 1.3, 1.85),
+            ["coins"] = Prop("ph.coin_stack_medium", 1.0, 0.64, 1.0),
+            ["pillar"] = Prop("ph.pillar", 1.5, 4.0, 1.5),
+            ["candles"] = Prop("ph.candle_triple", 0.5, 0.87, 0.4, light: 3, lightY: 1.0),
+            ["rocks_gold"] = Prop("ph.rocks_gold", 2.84, 1.6, 2.74),
+            ["pickaxes"] = Prop("ph.bucket_pickaxes", 1.25, 1.39, 1.13),
+            ["torch"] = Mount("ph.torch_mounted", 0.55, 1.06, 0.62, height: 2.0, light: 8, lightY: 0.8, lightZ: 0.4),
+            ["banner"] = Mount("ph.banner", 1.5, 3.2, 0.31, height: 0.5),
+            ["shield"] = Mount("ph.sword_shield", 2.23, 1.67, 0.34, height: 1.6),
+        };
+    }
+
+    private readonly Dictionary<(SlotKind, EdgeKind, string), TileChoice[]> _themed;
+    private readonly Dictionary<string, TileChoice> _props;
+
+    public int CatalogueVersion => 0;
+
+    public IReadOnlyList<TileChoice> Query(in TileQuery q)
+    {
+        if (q.Slot is SlotKind.Free or SlotKind.WallMount)
+        {
+            return q.Class != null && _props.TryGetValue(q.Class, out TileChoice p) && (p.Geometry.MountHeightM > 0) == (q.Slot == SlotKind.WallMount) ? [p] : [];
+        }
+
+        if (_themed.TryGetValue((q.Slot, q.Edge, q.Theme), out TileChoice[] t))
+        {
+            return t;
+        }
+
+        return _table.TryGetValue((q.Slot, q.Edge), out TileChoice[] c) ? c : [];
+    }
+
+    private static TileChoice Prop(string id, double w, double h, double d, double light = 0, double lightY = 0)
+    {
+        var box = new Aabb(-w / 2, 0, -d / 2, w / 2, h, d / 2);
+        return new TileChoice(id, 1, 1.0, new TileGeometry
+        {
+            Anchor = TileAnchor.CellCentre,
+            Serves = EdgeKind.None,
+            Bounds = box,
+            Boxes = [box],
+            LightRadiusM = light,
+            LightY = lightY,
+        });
+    }
+
+    private static TileChoice Mount(string id, double w, double h, double d, double height, double light = 0, double lightY = 0, double lightZ = 0)
+    {
+        var box = new Aabb(-w / 2, 0, 0, w / 2, h, d);
+        return new TileChoice(id, 1, 1.0, new TileGeometry
+        {
+            Anchor = TileAnchor.EdgeMid,
+            Serves = EdgeKind.None,
+            Bounds = box,
+            Boxes = [box],
+            MountHeightM = height,
+            LightRadiusM = light,
+            LightY = lightY,
+            LightZ = lightZ,
+        });
+    }
+
+    private static TileChoice Choice(
+        string id,
+        TileAnchor anchor,
+        EdgeKind serves,
+        byte covers,
+        Aabb[] boxes,
+        byte rotations = 0b1111,
+        double walk = 0)
+    {
+        Aabb bounds = boxes[0];
+        for (int k = 1; k < boxes.Length; k++)
+        {
+            bounds = Aabb.Union(bounds, boxes[k]);
+        }
+
+        var g = new TileGeometry
+        {
+            Anchor = anchor,
+            Serves = serves,
+            Covers = covers,
+            RotationMask = rotations,
+            WalkHeightM = walk,
+            Bounds = bounds,
+            Boxes = boxes,
+        };
+        return new TileChoice(id, 1, 1.0, g);
+    }
+}

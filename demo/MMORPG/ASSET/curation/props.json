@@ -1,0 +1,382 @@
+{
+ "_doc": "Curated prop tags and scatter hints (doc/design/ASSET/03-prop-curation.md, agreed with mmo-terra via mmo-main 2026-11-06). Rules match asset ids by regex, in order; a later rule's fields override an earlier one's. 'scatter' is a class name from 'scatter_defaults'. Biome membership is by SHAPE only; colours are chosen by the consumer through variant:colorN. lod_defaults: meshoptimizer error bounds per class for the simplified levels of use:scatter props (04-lods.md); LOD0 is always the full mesh. exclude_packs (D19, Loic 2026-11-06): RPG/medieval assets only; these packs are never curated or tagged for use, they stay in the raw index. 'kit' groups pieces for TERRA's lair/ruin recipes. Hex buildings (D20): exterior town dressing, class:building + building:<type>, LODs from lod_defaults.building. A rule with \"drop\": true uncurates its matches (Forest Grass_N_Mesh: untextured helper geometry, no material).",
+ "scatter_defaults": {
+  "tree": {
+   "spacing_m": 2.5,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 30,
+   "align_normal": false,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.85,
+    1.2
+   ]
+  },
+  "bush": {
+   "spacing_m": 0.8,
+   "spacing_footprint_factor": 2.0,
+   "slope_max_deg": 35,
+   "align_normal": true,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.8,
+    1.3
+   ]
+  },
+  "rock": {
+   "spacing_m": 0.3,
+   "spacing_footprint_factor": 2.0,
+   "slope_max_deg": 45,
+   "align_normal": true,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.7,
+    1.4
+   ]
+  },
+  "grass": {
+   "spacing_m": 0.5,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 35,
+   "align_normal": true,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.8,
+    1.2
+   ]
+  }
+ },
+ "rules": [
+  {
+   "match": "^kk\\.forest\\.tree_1_",
+   "class": "tree",
+   "shape": "broadleaf_round",
+   "biome": [
+    "temperate",
+    "swamp"
+   ],
+   "use": "scatter",
+   "scatter": "tree"
+  },
+  {
+   "match": "^kk\\.forest\\.tree_2_",
+   "class": "tree",
+   "shape": "broadleaf_box",
+   "biome": [
+    "temperate",
+    "swamp"
+   ],
+   "use": "scatter",
+   "scatter": "tree"
+  },
+  {
+   "match": "^kk\\.forest\\.tree_3_",
+   "class": "tree",
+   "shape": "umbrella",
+   "biome": [
+    "arid"
+   ],
+   "use": "scatter",
+   "scatter": "tree"
+  },
+  {
+   "match": "^kk\\.forest\\.tree_4_",
+   "class": "tree",
+   "shape": "conifer_stacked",
+   "biome": [
+    "boreal",
+    "alpine",
+    "temperate"
+   ],
+   "use": "scatter",
+   "scatter": "tree"
+  },
+  {
+   "match": "^kk\\.forest\\.tree_5_",
+   "class": "tree",
+   "shape": "pine",
+   "biome": [
+    "boreal",
+    "alpine",
+    "temperate"
+   ],
+   "use": "scatter",
+   "scatter": "tree"
+  },
+  {
+   "match": "^kk\\.forest\\.tree_bare_",
+   "class": "tree",
+   "shape": "bare",
+   "biome": [
+    "arid",
+    "alpine",
+    "swamp"
+   ],
+   "use": "scatter",
+   "scatter": "tree",
+   "kit": [
+    "lair"
+   ]
+  },
+  {
+   "match": "^kk\\.forest\\.bush_",
+   "class": "bush",
+   "biome": [
+    "temperate",
+    "boreal",
+    "swamp",
+    "arid"
+   ],
+   "use": "scatter",
+   "scatter": "bush"
+  },
+  {
+   "match": "^kk\\.forest\\.grass_",
+   "class": "grass",
+   "biome": [
+    "temperate",
+    "boreal",
+    "swamp",
+    "arid"
+   ],
+   "use": "scatter",
+   "scatter": "grass"
+  },
+  {
+   "match": "^kk\\.forest\\.rock_",
+   "class": "rock",
+   "biome": [
+    "temperate",
+    "boreal",
+    "arid",
+    "alpine",
+    "swamp"
+   ],
+   "use": "scatter",
+   "scatter": "rock",
+   "kit": [
+    "ruin",
+    "lair"
+   ]
+  },
+  {
+   "match": "^kk\\.forest\\.hill_",
+   "class": "landform",
+   "use": "terrain"
+  },
+  {
+   "match": "^kk\\.hex\\.(trees_|tree_single)",
+   "class": "tree_cluster",
+   "use": "dressing"
+  },
+  {
+   "match": "^kk\\.hex\\.(hill|hills|mountain)",
+   "class": "landform",
+   "use": "terrain"
+  },
+  {
+   "match": "^kk\\.hex\\.rock_single",
+   "class": "rock",
+   "use": "dressing"
+  },
+  {
+   "match": "^kk\\.resource\\.(wood_|stone_|food_|textiles|gem|gold_|silver_|copper_|iron_|containers_crate|containers_pile|money_coins)",
+   "use": "dressing"
+  },
+  {
+   "match": "^kk\\.resource\\.wood_log",
+   "class": "log"
+  },
+  {
+   "match": "^kk\\.hex\\.building_",
+   "class": "building",
+   "use": "building"
+  },
+  {
+   "match": "^kk\\.hex\\.building_home_[ab](\\.|$)",
+   "building": "home"
+  },
+  {
+   "match": "^kk\\.hex\\.building_tavern(\\.|$)",
+   "building": "tavern"
+  },
+  {
+   "match": "^kk\\.hex\\.building_blacksmith(\\.|$)",
+   "building": "blacksmith"
+  },
+  {
+   "match": "^kk\\.hex\\.building_market(\\.|$)",
+   "building": "market"
+  },
+  {
+   "match": "^kk\\.hex\\.building_townhall(\\.|$)",
+   "building": "townhall"
+  },
+  {
+   "match": "^kk\\.hex\\.building_church(\\.|$)",
+   "building": "church"
+  },
+  {
+   "match": "^kk\\.hex\\.building_shrine(\\.|$)",
+   "building": "shrine"
+  },
+  {
+   "match": "^kk\\.hex\\.building_barracks(\\.|$)",
+   "building": "barracks"
+  },
+  {
+   "match": "^kk\\.hex\\.building_archeryrange(\\.|$)",
+   "building": "archery"
+  },
+  {
+   "match": "^kk\\.hex\\.building_stables(\\.|$)",
+   "building": "stables"
+  },
+  {
+   "match": "^kk\\.hex\\.building_workshop(\\.|$)",
+   "building": "workshop"
+  },
+  {
+   "match": "^kk\\.hex\\.building_(lumbermill|watermill|windmill)(\\.|$)",
+   "building": "mill"
+  },
+  {
+   "match": "^kk\\.hex\\.building_mine(\\.|$)",
+   "building": "mine"
+  },
+  {
+   "match": "^kk\\.hex\\.building_grain(\\.|$)",
+   "building": "farm"
+  },
+  {
+   "match": "^kk\\.hex\\.building_well(\\.|$)",
+   "building": "well"
+  },
+  {
+   "match": "^kk\\.hex\\.building_(tower_a|tower_b|tower_base|tower_cannon|tower_catapult|watchtower)(\\.|$)",
+   "building": "tower"
+  },
+  {
+   "match": "^kk\\.hex\\.building_castle(\\.|$)",
+   "building": "castle"
+  },
+  {
+   "match": "^kk\\.hex\\.building_(docks|shipyard)(\\.|$)",
+   "building": "docks"
+  },
+  {
+   "match": "^kk\\.hex\\.building_bridge_[ab](\\.|$)",
+   "building": "bridge"
+  },
+  {
+   "match": "^kk\\.hex\\.building_stage_[abc](\\.|$)",
+   "building": "stage"
+  },
+  {
+   "match": "^kk\\.hex\\.building_tent(\\.|$)",
+   "building": "tent"
+  },
+  {
+   "match": "^kk\\.hex\\.building_scaffolding(\\.|$)",
+   "building": "scaffolding"
+  },
+  {
+   "match": "^kk\\.hex\\.building_tent(\\.|$)",
+   "kit": [
+    "camp"
+   ]
+  },
+  {
+   "match": "^kk\\.hex\\.building_destroyed(\\.|$)",
+   "class": "ruin",
+   "use": "dressing",
+   "kit": [
+    "ruin"
+   ]
+  },
+  {
+   "match": "^kk\\.hex\\.building_dirt(\\.|$)",
+   "class": "landform",
+   "use": "terrain"
+  },
+  {
+   "match": "^kk\\.hex\\.wall_",
+   "class": "town_wall",
+   "use": "dressing"
+  },
+  {
+   "match": "^kk\\.hex\\.fence_",
+   "class": "fence",
+   "use": "dressing"
+  },
+  {
+   "match": "^kk\\.hex\\.(barrel|crate_.*|cart.*|haybale|sack|wheelbarrow|trough.*|bucket_.*|pallet|weaponrack|target|flag_.*|resource_lumber|resource_stone|cannonball_pallet|ladder|anchor|boatrack|hammer|shovel)(\\.|$)",
+   "class": "clutter",
+   "use": "dressing",
+   "kit": [
+    "street"
+   ]
+  },
+  {
+   "match": "^kk\\.hex\\.(tent|weaponrack|target|bucket_.*)(\\.|$)",
+   "kit": [
+    "street",
+    "camp"
+   ]
+  },
+  {
+   "match": "^kk\\.forest\\.grass_\\d(_singlesided)?_mesh$",
+   "drop": true
+  }
+ ],
+ "lod_defaults": {
+  "tree": [
+   0.02,
+   0.05
+  ],
+  "rock": [
+   0.05,
+   0.1
+  ],
+  "bush": [
+   0.05
+  ],
+  "building": [
+   0.02,
+   0.05
+  ]
+ },
+ "impostor_defaults": {
+  "tree": {
+   "view_px": 64,
+   "yaws": 8,
+   "elevations_deg": [
+    0,
+    40
+   ],
+   "top": true,
+   "error_factor_vs_last_lod": 2.0
+  }
+ },
+ "exclude_packs": [
+  "city",
+  "furniture",
+  "space"
+ ],
+ "grass_density": {
+  "field_max_tris": 44,
+  "_doc": "class:grass: grass_density:field when LOD0 has <= field_max_tris triangles, else clump"
+ }
+}

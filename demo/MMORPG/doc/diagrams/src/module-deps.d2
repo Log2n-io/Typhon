@@ -1,0 +1,145 @@
+# MMORPG module dependency graph. A -> B : A depends on B.
+# Solid = project reference. Dashed = through an interface or bundle contract (fakeable in tests).
+# KERNL and CODEX edges omitted (see legend).
+direction: down
+
+legend: Legend {
+  near: top-right
+  a: A
+  b: B
+  a -> b: project reference
+  c: C
+  d: D
+  c -> d: interface / bundle contract {style.stroke-dash: 4}
+  k: |md
+    **Omitted edges**
+    - KERNL ← every C# module
+    - CODEX ← every L1/L2 module except MOTOR, PATHS, MINDS; and BOTRS
+  |
+}
+
+l4: L4 presentation & clients {
+  style: {fill: "#f3e5f5"; stroke: "#6a1b9a"}
+  CLINT
+  BOTRS
+  ADMIN
+  AVATR
+  VISFX
+  UIKIT
+  RENDR
+}
+
+l3: L3 hosting {
+  style: {fill: "#e3f2fd"; stroke: "#1565c0"}
+  SHARD
+  GATES
+  ECS: "*.Ecs adapters\n(one per stateful L2 module)"
+}
+
+l2: L2 rules (pure, no Typhon) {
+  style: {fill: "#e8f5e9"; stroke: "#2e7d32"}
+  CHARS
+  COMBT
+  CRAFT
+  BUILD
+  QUEST
+  SPAWN
+  TRADE
+  SOCIL
+  SKILL
+  ITEMS
+  PATHS
+  MOTOR
+  MINDS
+}
+
+l1: L1 content generation (offline, deterministic) {
+  style: {fill: "#fff3e0"; stroke: "#e65100"}
+  TERRA
+  DUNGN
+  ASSET
+}
+
+l0: L0 foundation {
+  style: {fill: "#eceff1"; stroke: "#455a64"}
+  CODEX
+  NETWK
+  KERNL
+}
+
+typhon: "Typhon\n(Engine, Subscriptions, Client SDKs)" {
+  shape: cylinder
+  style: {fill: "#bbdefb"; stroke: "#1976d2"}
+}
+
+# L4
+l4.CLINT -> l0.NETWK
+l4.CLINT -> l4.RENDR
+l4.CLINT -> l4.AVATR
+l4.CLINT -> l4.VISFX
+l4.CLINT -> l4.UIKIT
+l4.CLINT -> l2.MOTOR: TS twin
+l4.AVATR -> l4.RENDR
+l4.VISFX -> l4.RENDR
+l4.RENDR -> l1.ASSET: TS reader
+l4.BOTRS -> l0.NETWK
+l4.BOTRS -> l2.MINDS
+l4.BOTRS -> l2.PATHS
+l4.BOTRS -> l2.MOTOR
+l4.ADMIN -> l0.NETWK
+l4.ADMIN -> l4.UIKIT
+
+# L3
+l3.SHARD -> l3.ECS
+l3.SHARD -> l3.GATES
+l3.SHARD -> l0.NETWK
+l3.SHARD -> l1.TERRA: world bundle {style.stroke-dash: 4}
+l3.SHARD -> l1.DUNGN: dungeon bundles {style.stroke-dash: 4}
+l3.SHARD -> typhon
+l3.ECS -> l2: each its own module
+l3.ECS -> l0.NETWK
+l3.ECS -> typhon
+l0.NETWK -> typhon
+
+# L2
+l2.CHARS -> l2.SKILL
+l2.CHARS -> l2.ITEMS
+l2.COMBT -> l2.SKILL {style.stroke-dash: 4}
+l2.COMBT -> l2.ITEMS {style.stroke-dash: 4}
+l2.CRAFT -> l2.ITEMS
+l2.CRAFT -> l2.SKILL {style.stroke-dash: 4}
+l2.BUILD -> l2.ITEMS
+l2.BUILD -> l1.TERRA {style.stroke-dash: 4}
+l2.QUEST -> l1.TERRA {style.stroke-dash: 4}
+l2.QUEST -> l1.DUNGN {style.stroke-dash: 4}
+l2.SPAWN -> l1.TERRA {style.stroke-dash: 4}
+l2.TRADE -> l2.ITEMS
+l2.PATHS -> l2.MOTOR
+l2.PATHS -> l1.TERRA {style.stroke-dash: 4}
+l2.PATHS -> l1.DUNGN {style.stroke-dash: 4}
+l2.MOTOR -> l1.TERRA: heightfield {style.stroke-dash: 4}
+l2.MOTOR -> l1.ASSET: colliders {style.stroke-dash: 4}
+
+# L1
+l1.TERRA -> l1.ASSET
+l1.DUNGN -> l1.ASSET
+
+# L0
+l0.CODEX -> l0.KERNL
+
+# Invisible edges that pin the layer order top to bottom
+l4 -> l3: {style.opacity: 0}
+l3 -> l2: {style.opacity: 0}
+l2 -> l1: {style.opacity: 0}
+l1 -> l0: {style.opacity: 0}
+l0 -> typhon: {style.opacity: 0}
+
+# Ops: no code references, deploys built artifacts
+ops: Ops {
+  style: {fill: "#fffde7"; stroke: "#f9a825"}
+  INFRA: "INFRA\n(Terraform, S3 + CloudFront,\ndeploy workflows)"
+}
+ops.INFRA -> l1.ASSET: syncs Release to CDN {style.stroke-dash: 4}
+ops.INFRA -> l3.SHARD: deploys {style.stroke-dash: 4}
+ops.INFRA -> l4.CLINT: deploys {style.stroke-dash: 4}
+ops.INFRA -> l4.BOTRS: deploys {style.stroke-dash: 4}

@@ -1,0 +1,91 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { AssetCatalogue, AssetFormatError, UnknownAssetError, rotateCovers } from '../src/catalogue';
+
+const BASE = 'http://assets.test/';
+
+// The fixtures shared with the C# reader's tests (test-fixtures/): one JSON, two readers.
+const FIXTURES = fileURLToPath(new URL('../../test-fixtures/', import.meta.url));
+const fixture = (name: string): Record<string, unknown> => JSON.parse(readFileSync(FIXTURES + name, 'utf8'));
+const CATALOGUE = fixture('catalogue-7.json');
+
+function fakeFetch(files: Record<string, unknown>) {
+  const calls: string[] = [];
+  const fn = async (url: string) => {
+    calls.push(url);
+    const name = url.slice(BASE.length);
+    const body = files[name];
+    return { ok: body !== undefined, status: body === undefined ? 404 : 200, json: async () => body };
+  };
+  return { fn, calls };
+}
+
+describe('AssetCatalogue', () => {
+  it('follows the pointer and skips unknown kinds (rule 3)', async () => {
+    const skipped: string[] = [];
+    const { fn } = fakeFetch({ 'catalogue.json': { schema: 1, version: 7, catalogue: 'catalogue-7.json' }, 'catalogue-7.json': CATALOGUE });
+    const cat = await AssetCatalogue.load('http://assets.test', { fetch: fn, onSkip: (id) => skipped.push(id) });
+    expect(cat.version).toBe(7);
+    expect(cat.size).toBe(5);
+    expect(skipped).toEqual(['kk.future.thing']);
+    expect(cat.has('kk.future.thing')).toBe(false);
+  });
+
+  it('loads a pinned version without reading the pointer', async () => {
+    const { fn, calls } = fakeFetch({ 'catalogue-7.json': CATALOGUE });
+    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    expect(cat.version).toBe(7);
+    expect(calls).toEqual([`${BASE}catalogue-7.json`]);
+  });
+
+  it('refuses an unknown schema (rule 1)', async () => {
+    const { fn } = fakeFetch({ 'catalogue.json': { schema: 2, version: 1, catalogue: 'catalogue-1.json' } });
+    await expect(AssetCatalogue.load(BASE, { fetch: fn })).rejects.toBeInstanceOf(AssetFormatError);
+    const { fn: fn2 } = fakeFetch({ 'catalogue-1.json': { ...CATALOGUE, schema: 3 } });
+    await expect(AssetCatalogue.load(BASE, { fetch: fn2, version: 1 })).rejects.toBeInstanceOf(AssetFormatError);
+  });
+
+  it('queries by kind, all tags, any tag and id prefix, sorted by id', async () => {
+    const { fn } = fakeFetch({ 'catalogue-7.json': CATALOGUE });
+    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    expect(cat.query({ kind: 'prop' }).map(([id]) => id)).toEqual(['kk.city.building_a', 'kk.dungeon.wall_corner', 'kk.forest.rock_1_a.color2', 'kk.forest.tree_1_a.color1']);
+    expect(cat.query({ tags: ['pack:forest', 'variant:color1'] }).map(([id]) => id)).toEqual(['kk.forest.tree_1_a.color1']);
+    expect(cat.query({ anyTags: ['rig:medium', 'variant:color2'] }).map(([id]) => id)).toEqual(['kk.adv.knight', 'kk.forest.rock_1_a.color2']);
+    expect(cat.query({ idPrefix: 'kk.adv.' }).map(([id]) => id)).toEqual(['kk.adv.knight']);
+    expect(cat.tagValues('variant')).toEqual(['color1', 'color2']);
+  });
+
+  it('resolves URLs from catalogue names only and throws on an unknown id', async () => {
+    const { fn } = fakeFetch({ 'catalogue-7.json': CATALOGUE });
+    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    expect(cat.glbUrl('kk.forest.tree_1_a.color1')).toBe(`${BASE}kk.forest.tree_1_a.color1-1.glb`);
+    expect(() => cat.get('kk.nope')).toThrow(UnknownAssetError);
+  });
+
+  it('fetches a descriptor once, checks its schema, and retries after a failure', async () => {
+    const files: Record<string, unknown> = { 'catalogue-7.json': CATALOGUE };
+    const { fn, calls } = fakeFetch(files);
+    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    await expect(cat.descriptor('kk.adv.knight')).rejects.toBeInstanceOf(AssetFormatError); // 404
+    files['kk.adv.knight-1.json'] = fixture('kk.adv.knight-1.json');
+    const d1 = await cat.descriptor('kk.adv.knight');
+    const d2 = await cat.descriptor('kk.adv.knight');
+    expect(d1).toBe(d2);
+    expect(d1.rig?.name).toBe('medium');
+    expect(calls.filter((c) => c.endsWith('kk.adv.knight-1.json'))).toHaveLength(2);
+    files['kk.adv.knight-1.json'] = { schema: 9 };
+    const fresh = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    await expect(fresh.descriptor('kk.adv.knight')).rejects.toBeInstanceOf(AssetFormatError);
+  });
+
+  it('rotates covers by quarter turns, +Z to +X per turn (§5.4 test vector)', () => {
+    expect([0, 1, 2, 3].map((q) => rotateCovers(['-x', '+z'], q))).toEqual([['-x', '+z'], ['+z', '+x'], ['+x', '-z'], ['-z', '-x']]);
+  });
+
+  it('reads the tile summary from the catalogue', async () => {
+    const { fn } = fakeFetch({ 'catalogue-7.json': CATALOGUE });
+    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    expect(cat.get('kk.dungeon.wall_corner').tile).toEqual({ slot: 'vertex', covers: ['-x', '+z'] });
+  });
+});

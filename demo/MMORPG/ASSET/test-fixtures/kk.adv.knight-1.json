@@ -1,0 +1,9 @@
+{
+ "schema": 1, "id": "kk.adv.knight", "rev": 1, "kind": "character", "pack": "adv", "processed": false,
+ "frame": "glTF: metres, +Y up, right-handed", "tags": ["pack:adv", "rig:medium", "kind:character"],
+ "source": {"collection": "The Complete KayKit Collection v8", "file": "KayKit Adventurers 2.0/Characters/gltf/Knight.glb", "duplicates": [], "license": "CC0-1.0"},
+ "render": {"glb": "kk.adv.knight-1.glb", "bytes": 341688, "triangles": 5800, "vertices": 6000, "draw_calls": 9, "textures": [], "embedded_textures": 1, "lods": []},
+ "bounds": {"render": [[-0.97, 0.0, -0.6], [0.97, 2.54, 0.7]]},
+ "rig": {"name": "medium", "joints": ["root", "hips"], "rest_differs": []},
+ "parts": ["Knight_Body", "Knight_Head"]
+}

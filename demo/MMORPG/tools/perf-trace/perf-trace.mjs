@@ -1,0 +1,340 @@
+#!/usr/bin/env node
+// perf-trace — D17 frame-cost measurement for any WebGL page. See README.md for flags, page contract and output.
+import { chromium } from 'playwright-core';
+import { writeFileSync } from 'node:fs';
+import { acquireLock, LOCK_PATH, preflight } from './machine.mjs';
+import { gpuReliability, linearFit, round3, roundAll, substitute, summary, topAllocations, topSelfTime } from './lib.mjs';
+
+const HELP = `usage: perf-trace --url <url> [--ready <expr>] [--probe <expr>] [--setup <expr> --series a,b,c]
+                  [--duration 10] [--warmup 3] [--vsync on|off] [--heap [bytes]] [--heap-top 20] [--cpu-profile [µs]]
+                  [--gpu-pass] [--state-pass] [--label <session>] [--idle-gpu 10] [--idle-cpu 15] [--headless] [--out report.json]`;
+
+function parseArgs(argv) {
+  const o = { duration: 10, warmup: 3, vsync: 'on', headless: false, ready: 'true', probe: null, setup: null, series: null, url: null, out: null, heap: 0, heapTop: 20, cpuProfile: 0, gpuPass: false, statePass: false, label: null, idleGpu: 10, idleCpu: 15 };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) {
+        throw new Error(`${a} needs a value`);
+      }
+      return argv[++i];
+    };
+    switch (a) {
+      case '--url': o.url = next(); break;
+      case '--ready': o.ready = next(); break;
+      case '--probe': o.probe = next(); break;
+      case '--setup': o.setup = next(); break;
+      case '--series': o.series = next().split(',').map((s) => s.trim()).filter(Boolean); break;
+      case '--duration': o.duration = Number(next()); break;
+      case '--warmup': o.warmup = Number(next()); break;
+      case '--vsync': o.vsync = next(); break;
+      case '--headless': o.headless = true; break;
+      case '--heap': {
+        const v = argv[i + 1];
+        o.heap = v !== undefined && /^\d+$/.test(v) ? Number(argv[++i]) : 32768;
+        break;
+      }
+      case '--heap-top': o.heapTop = Number(next()); break;
+      case '--cpu-profile': {
+        const v = argv[i + 1];
+        o.cpuProfile = v !== undefined && /^\d+$/.test(v) ? Number(argv[++i]) : 200;
+        break;
+      }
+      case '--out': o.out = next(); break;
+      case '--gpu-pass': o.gpuPass = true; break;
+      case '--state-pass': o.statePass = true; break;
+      case '--label': o.label = next(); break;
+      case '--idle-gpu': o.idleGpu = Number(next()); break;
+      case '--idle-cpu': o.idleCpu = Number(next()); break;
+      case '--help': case '-h': console.log(HELP); process.exit(0); break;
+      default: throw new Error(`unknown argument ${a}\n${HELP}`);
+    }
+  }
+  if (!o.url) {
+    throw new Error(`--url is required\n${HELP}`);
+  }
+  if (o.series && !o.setup) {
+    throw new Error('--series needs --setup (an expression using $v)');
+  }
+  if (o.vsync !== 'on' && o.vsync !== 'off') {
+    throw new Error('--vsync is on or off');
+  }
+  return o;
+}
+
+const opts = parseArgs(process.argv.slice(2));
+const label = opts.label ?? `pid ${process.pid}`;
+
+/** The URL a pass opens: `perfGpu=1` only in the GPU pass, so the page runs its GPU timer there and nowhere else. */
+/** The URL a pass opens: `perfGpu=1` only in the GPU pass, `perfState=1` only in the state pass (page-side probes). */
+function passUrl(perfGpu, perfState = false) {
+  const u = new URL(opts.url);
+  u.searchParams.set('perfGpu', perfGpu ? '1' : '0');
+  u.searchParams.set('perfState', perfState ? '1' : '0');
+  return u.toString();
+}
+
+let browser = null;
+let page = null;
+let cdp = null;
+let gl = null;
+
+async function openPass(vsync, perfGpu, perfState = false) {
+  browser = await chromium.launch({
+    headless: opts.headless,
+    args: [
+      '--use-angle=d3d11',
+      '--enable-gpu',
+      '--ignore-gpu-blocklist',
+      '--window-size=1300,820',
+      ...(vsync === 'off' ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []),
+    ],
+  });
+  page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  await page.goto(passUrl(perfGpu, perfState));
+  gl = await page.evaluate(() => {
+    const c = document.createElement('canvas').getContext('webgl2');
+    const e = c?.getExtension('WEBGL_debug_renderer_info');
+    return { renderer: e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?', timerQuery: !!c?.getExtension('EXT_disjoint_timer_query_webgl2') };
+  });
+  cdp = await page.context().newCDPSession(page);
+}
+
+async function measureStep(value) {
+  // Ready BEFORE setup too: a setup that calls into the page must not run while the page is still booting (TERRA).
+  await page.waitForFunction(opts.ready, null, { timeout: 180000, polling: 100 });
+  if (opts.setup) {
+    await page.evaluate((src) => Promise.resolve(new Function(`return (${src});`)()), substitute(opts.setup, value));
+  }
+  await page.waitForFunction(opts.ready, null, { timeout: 180000, polling: 100 });
+  await page.waitForTimeout(opts.warmup * 1000);
+
+  const events = [];
+  const onData = (e) => events.push(...e.value);
+  cdp.on('Tracing.dataCollected', onData);
+  const traceDone = new Promise((r) => cdp.once('Tracing.tracingComplete', r));
+  await cdp.send('Tracing.start', {
+    categories: 'devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.frame,v8,v8.gc,gpu',
+    transferMode: 'ReportEvents',
+  });
+  if (opts.heap > 0) {
+    await cdp.send('HeapProfiler.enable');
+    await cdp.send('HeapProfiler.startSampling', {
+      samplingInterval: opts.heap,
+      includeObjectsCollectedByMajorGC: true,
+      includeObjectsCollectedByMinorGC: true,
+    });
+  }
+  if (opts.cpuProfile > 0) {
+    await cdp.send('Profiler.enable');
+    await cdp.send('Profiler.setSamplingInterval', { interval: opts.cpuProfile });
+    await cdp.send('Profiler.start');
+  }
+  const rows = await page.evaluate(
+    ({ ms, probeSrc }) =>
+      new Promise((resolve) => {
+        const probe = probeSrc ? new Function(`return (${probeSrc});`) : null;
+        const rows = [];
+        const t0 = performance.now();
+        let last = t0;
+        function tick(now) {
+          const row = { t: now, interval: now - last };
+          if (probe) {
+            const v = probe();
+            if (v && typeof v === 'object') {
+              for (const [k, x] of Object.entries(v)) {
+                if (typeof x === 'number' && Number.isFinite(x)) {
+                  row[k] = x;
+                }
+              }
+            }
+          }
+          rows.push(row);
+          last = now;
+          if (now - t0 < ms) {
+            requestAnimationFrame(tick);
+          } else {
+            resolve(rows);
+          }
+        }
+        requestAnimationFrame(tick);
+      }),
+    { ms: opts.duration * 1000, probeSrc: opts.probe },
+  );
+  const cpuProfile = opts.cpuProfile > 0 ? (await cdp.send('Profiler.stop')).profile : null;
+  const heapProfile = opts.heap > 0 ? (await cdp.send('HeapProfiler.stopSampling')).profile : null;
+  await cdp.send('Tracing.end');
+  await traceDone;
+  cdp.off('Tracing.dataCollected', onData);
+  const step = analyse(value, rows, events);
+  if (cpuProfile) {
+    step.cpuProfile = { samplingIntervalUs: opts.cpuProfile, ...topSelfTime(cpuProfile, opts.heapTop) };
+  }
+  if (heapProfile) {
+    step.heap = { samplingIntervalBytes: opts.heap, ...topAllocations(heapProfile, opts.heapTop, opts.duration) };
+  }
+  return step;
+}
+
+function analyse(value, rows, events) {
+  const frames = rows.slice(1);
+  const threads = (re) =>
+    new Set(events.filter((e) => e.ph === 'M' && e.name === 'thread_name' && re.test(e.args?.name ?? '')).map((e) => `${e.pid}:${e.tid}`));
+  const mainTids = threads(/^CrRendererMain$/);
+  const gpuTids = threads(/^CrGpuMain$/);
+  // Trace ts are µs on the trace clock, rows are performance.now() ms: aligned on the first FireAnimationFrame task
+  // (approximate to one task, enough to attribute 20 ms frames).
+  const raf = events.filter((e) => e.ph === 'X' && e.name === 'FireAnimationFrame' && mainTids.has(`${e.pid}:${e.tid}`)).sort((a, b) => a.ts - b.ts);
+  const offset = raf.length && frames.length ? raf[0].ts / 1000 - frames[0].t : 0;
+  const gc = events.filter((e) => e.ph === 'X' && /^(MinorGC|MajorGC|V8\.GCScavenger|V8\.GCFinalizeMC)$/.test(e.name) && e.dur > 0);
+  const gpuTasks = events.filter((e) => e.ph === 'X' && e.name === 'RunTask' && gpuTids.has(`${e.pid}:${e.tid}`));
+  const overlap = (list, s, e) => list.filter((x) => x.ts / 1000 < e && (x.ts + x.dur) / 1000 > s);
+  const longest = (tids, s, e) =>
+    events
+      .filter((x) => x.ph === 'X' && x.dur > 1000 && tids.has(`${x.pid}:${x.tid}`) && x.ts / 1000 < e && (x.ts + x.dur) / 1000 > s)
+      .sort((a, b) => b.dur - a.dur)
+      .slice(0, 4)
+      .map((x) => `${x.name} ${(x.dur / 1000).toFixed(1)}`);
+  const window = (f) => [f.t - f.interval + offset, f.t + offset];
+  const gpuProcess = frames.map((f) => {
+    const [s, e] = window(f);
+    return overlap(gpuTasks, s, e).reduce((acc, x) => acc + Math.min(e, (x.ts + x.dur) / 1000) - Math.max(s, x.ts / 1000), 0);
+  });
+  const keys = [...new Set(frames.flatMap((f) => Object.keys(f)).filter((k) => k !== 't' && k !== 'interval'))];
+  const col = (k) => frames.map((f) => f[k]).filter((v) => v !== undefined);
+  const slow = frames
+    .filter((f) => f.interval > 20)
+    .map((f) => {
+      const [s, e] = window(f);
+      return {
+        atMs: round3(f.t),
+        interval: round3(f.interval),
+        ...Object.fromEntries(keys.map((k) => [k, round3(f[k])])),
+        gcMs: round3(overlap(gc, s, e).reduce((acc, x) => acc + x.dur, 0) / 1000),
+        main: longest(mainTids, s, e),
+        gpuProcess: longest(gpuTids, s, e),
+      };
+    });
+  const hasGpu = col('gpu').length > 0;
+  const period = summary(frames.map((f) => f.interval)).p50 ?? 16.67;
+  const gpuCheck = hasGpu ? gpuReliability(col('gpu'), period) : { reliable: false, reason: 'fallback source' };
+  return {
+    value,
+    frames: frames.length,
+    cpu: col('cpu').length ? roundAll(summary(col('cpu'))) : null,
+    gpu: hasGpu
+      ? {
+          source: 'probe.gpu (page-reported GPU execution time, e.g. EXT_disjoint_timer_query_webgl2)',
+          reliable: gpuCheck.reliable,
+          ...(gpuCheck.reliable ? {} : { UNRELIABLE: gpuCheck.reason }),
+          ...roundAll(summary(col('gpu'))),
+        }
+      : { source: 'trace: GPU-process main-thread busy time per frame (FALLBACK, not GPU execution time)', ...roundAll(summary(gpuProcess)) },
+    gpuProcessMsPerFrame: roundAll(summary(gpuProcess)),
+    interval: roundAll(summary(frames.map((f) => f.interval))),
+    missedVsync: frames.filter((f) => f.interval > 25).length,
+    framesOver20ms: slow.length,
+    extras: Object.fromEntries(keys.filter((k) => k !== 'cpu' && k !== 'gpu').map((k) => [k, roundAll(summary(col(k)))])),
+    gc: {
+      events: gc.length,
+      perSecond: round3(gc.length / opts.duration),
+      totalMs: round3(gc.reduce((s, x) => s + x.dur, 0) / 1000),
+      maxMs: round3(Math.max(0, ...gc.map((x) => x.dur)) / 1000),
+    },
+    slowFrames: slow.slice(0, 30),
+  };
+}
+
+const values = (opts.series ?? [null]).map((v) => (v === null ? null : Number.isFinite(Number(v)) ? Number(v) : v));
+const release = await acquireLock(label);
+const pre = await preflight(2000, opts.idleGpu, opts.idleCpu);
+for (const w of pre.warnings) {
+  console.error(`perf-trace: WARNING ${w}`);
+}
+
+// Pass 1 (gating): the requested vsync mode, page GPU timer OFF (perfGpu=0): page CPU, missed vsyncs, extras.
+const steps = [];
+await openPass(opts.vsync, false);
+for (const v of values) {
+  const step = await measureStep(v);
+  steps.push(step);
+  console.error(
+    `step ${v ?? '-'}: cpu p50 ${step.cpu?.p50 ?? 'n/a'} ms, gpu p50 ${step.gpu.p50} ms${step.gpu.reliable === false ? ' (UNRELIABLE)' : ''}, ` +
+      `missed vsync ${step.missedVsync}/${step.frames}${step.heap ? `, alloc ${(step.heap.bytesPerSecond / 1e6).toFixed(2)} MB/s` : ''}`,
+  );
+}
+await browser.close();
+
+// Pass 2 (--gpu-pass): vsync OFF, page GPU timer ON (perfGpu=1): GPU execution time only (D17: never read GPU time with
+// vsync on, never gate CPU with the timer running).
+if (opts.gpuPass) {
+  await openPass('off', true);
+  for (const [i, v] of values.entries()) {
+    const g = await measureStep(v);
+    steps[i].gpuPass = { vsync: 'off', ...g.gpu, cpuWithTimer: g.cpu };
+    console.error(`gpu pass ${v ?? '-'}: gpu p50 ${g.gpu.p50} ms${g.gpu.reliable === false ? ' (UNRELIABLE)' : ''}`);
+  }
+  await browser.close();
+}
+
+// Pass 3 (--state-pass): vsync on, page state probe ON (perfState=1): GL draw calls and state changes per frame (D21).
+// Counts do not depend on timing; the probe's CPU cost never reaches the gating pass.
+if (opts.statePass) {
+  await openPass(opts.vsync, false, true);
+  for (const [i, v] of values.entries()) {
+    const g = await measureStep(v);
+    steps[i].statePass = Object.fromEntries(Object.entries(g.extras).filter(([k]) => k.startsWith('gl')));
+    const d = steps[i].statePass.glDraws?.p50;
+    console.error(`state pass ${v ?? '-'}: draws p50 ${d ?? 'n/a'}, program switches p50 ${steps[i].statePass.glProgramSwitches?.p50 ?? 'n/a'}`);
+  }
+  await browser.close();
+}
+release();
+
+const fit = (pick) => {
+  const pts = steps.filter((s) => typeof s.value === 'number').map((s) => ({ x: s.value, y: pick(s) })).filter((p) => p.y !== null && p.y !== undefined);
+  const f = linearFit(pts);
+  return f ? { slope: round3(f.slope), intercept: round3(f.intercept), r2: round3(f.r2), points: f.points } : null;
+};
+const extraKeys = [...new Set(steps.flatMap((s) => Object.keys(s.extras)))];
+const report = {
+  tool: 'perf-trace 0.5.0 (D17, D21)',
+  label,
+  url: opts.url,
+  lock: LOCK_PATH,
+  preflight: pre,
+  headless: opts.headless,
+  vsync: opts.vsync,
+  gl,
+  duration: opts.duration,
+  warmup: opts.warmup,
+  setup: opts.setup,
+  probe: opts.probe,
+  steps,
+  fit:
+    steps.length > 1
+      ? {
+          note: 'linear least squares over the series: slope = marginal cost per unit of $v, intercept = fixed overhead',
+          cpuP50: fit((s) => s.cpu?.p50),
+          cpuP95: fit((s) => s.cpu?.p95),
+          gpuP50: steps.every((s) => s.gpu.reliable !== false) ? fit((s) => s.gpu.p50) : 'not fitted: a step has an UNRELIABLE gpu series',
+          ...(opts.gpuPass
+            ? {
+                gpuPassP50: steps.every((s) => s.gpuPass?.reliable !== false) ? fit((s) => s.gpuPass?.p50) : 'not fitted: a GPU-pass step is UNRELIABLE',
+                gpuPassP95: steps.every((s) => s.gpuPass?.reliable !== false) ? fit((s) => s.gpuPass?.p95) : 'not fitted: a GPU-pass step is UNRELIABLE',
+              }
+            : {}),
+          ...(opts.statePass
+            ? Object.fromEntries(
+                [...new Set(steps.flatMap((s) => Object.keys(s.statePass ?? {})))].map((k) => [`state.${k}P50`, fit((s) => s.statePass?.[k]?.p50)]),
+              )
+            : {}),
+          ...Object.fromEntries(extraKeys.map((k) => [`${k}P50`, fit((s) => s.extras[k]?.p50)])),
+        }
+      : null,
+};
+const text = JSON.stringify(report, null, 1);
+if (opts.out) {
+  writeFileSync(opts.out, text);
+}
+console.log(text);

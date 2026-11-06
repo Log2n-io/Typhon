@@ -1,0 +1,206 @@
+// TERRA editor entry (README §5.2). Renders bundles from the dev host; never generates (R3).
+
+import { Color3, Color4, DirectionalLight, Engine, HemisphericLight, MeshBuilder, Ray, Scene, StandardMaterial, Vector3 } from '@babylonjs/core';
+import { GpuTimer } from '../../../tools/perf-trace/browser/gpu-timer';
+import { fetchSchema, generate, type WorldManifest, type WorldParams } from './api';
+import { FlyCamera } from './cameras/fly-camera';
+import { fetchMapRaster, Map2D } from './editor/map2d';
+import { buildPanel, mergeParams } from './editor/panel';
+import { readUrlState, writeUrlState } from './editor/url-state';
+import { PerfPanel } from './perf/perf-panel';
+import { ChunkStreamer } from './stream/streamer';
+
+const SKY = new Color3(0.62, 0.74, 0.86);
+
+async function main(): Promise<void> {
+  const canvas = document.getElementById('view') as HTMLCanvasElement;
+  const status = document.getElementById('status')!;
+
+  // D6: 64-bit CPU matrices + floating origin. WebGL2 (Babylon's default when available).
+  // `?lwr=0` turns it off: a diagnostic switch for the D6 spike, never the default.
+  const lwr = new URLSearchParams(location.search).get('lwr') !== '0';
+  const engine = new Engine(canvas, true, { useLargeWorldRendering: lwr, preserveDrawingBuffer: true, stencil: false });
+  const scene = new Scene(engine);
+  scene.useRightHandedSystem = true; // D12: before anything is created or loaded
+  scene.clearColor = new Color4(SKY.r, SKY.g, SKY.b, 1);
+  scene.fogMode = Scene.FOGMODE_LINEAR;
+  scene.fogColor = SKY;
+  scene.skipPointerMovePicking = true;
+
+  const hemi = new HemisphericLight('sky', new Vector3(0, 1, 0), scene);
+  hemi.intensity = 0.55;
+  hemi.groundColor = new Color3(0.35, 0.33, 0.3);
+  const sun = new DirectionalLight('sun', new Vector3(-0.45, -1, -0.3), scene);
+  sun.intensity = 0.95;
+
+  const ground = new StandardMaterial('terrain', scene);
+  ground.diffuseColor = Color3.White();
+  ground.specularColor = Color3.Black();
+
+  const state = readUrlState();
+  const schema = await fetchSchema();
+  let params: WorldParams = mergeParams(schema.defaults, state.params);
+  let seed = state.seed;
+  let world: WorldManifest = await generate(seed, params);
+
+  // Lakes and rivers (per-chunk water posts). Unlit + emissive: no normals needed, cheap, reads as water at this stage.
+  const waterMat = new StandardMaterial('water', scene);
+  waterMat.disableLighting = true;
+  waterMat.emissiveColor = new Color3(0.24, 0.48, 0.7);
+  waterMat.alpha = 0.8;
+  waterMat.backFaceCulling = false;
+
+  const streamer = new ChunkStreamer(scene, ground, waterMat, world);
+
+  // Right-handed Babylon camera: yaw 0 faces −Z (north, D16); negative pitch looks down (measured, recorded in D12).
+  const cam0 = state.cam ?? { x: 0, y: 300, z: 0, pitch: -0.35, yaw: 0 };
+  const fly = new FlyCamera(scene, canvas, new Vector3(cam0.x, cam0.y, cam0.z), cam0.pitch, cam0.yaw, (x, z) => streamer.groundAt(x, z));
+  fly.seaLevelM = world.sea_level_m;
+
+  // Sea: one plane at sea level following the camera. Per-chunk lake/river water arrives with M2's water posts.
+  const sea = MeshBuilder.CreateGround('sea', { width: 1, height: 1 }, scene);
+  const seaMat = new StandardMaterial('sea', scene);
+  seaMat.diffuseColor = new Color3(0.2, 0.42, 0.62);
+  seaMat.specularColor = new Color3(0.15, 0.15, 0.15);
+  seaMat.alpha = 0.82;
+  sea.material = seaMat;
+  sea.isPickable = false;
+
+  const setViewDistance = (m: number) => {
+    streamer.viewDistanceM = m;
+    fly.camera.maxZ = m + 1000;
+    scene.fogStart = m * 0.6;
+    scene.fogEnd = m;
+    sea.scaling.set(m * 2.2, 1, m * 2.2);
+  };
+  setViewDistance(state.viewDistanceM ?? 1500);
+
+  const perf = new PerfPanel(document.getElementById('perf')!, engine, scene, streamer, () => fly.camera.position);
+
+  const map = new Map2D(document.body);
+  map.onTeleport = (x, z) => {
+    fly.camera.position.x = x;
+    fly.camera.position.z = z;
+    if (!fly.walking) fly.camera.position.y = Math.max(fly.camera.position.y, 150);
+  };
+  // Sequence guard (review): a slow response for an older world or layer must not overwrite a newer one.
+  let mapSeq = 0;
+  const loadMap = async () => {
+    const mySeq = ++mapSeq;
+    const forWorld = world, layer = map.layer;
+    try {
+      const raster = await fetchMapRaster(forWorld.bundle_id, layer, forWorld.build);
+      if (mySeq === mapSeq) await map.setRaster(raster, layer, forWorld);
+    } catch (e) {
+      if (mySeq === mapSeq) status.textContent = String(e);
+    }
+  };
+  map.onLayerChange = () => void loadMap();
+  await loadMap();
+
+  const showStatus = () => {
+    const t = world.stats.map((s) => `${s.stage} ${s.ms.toFixed(1)} ms`).join(', ');
+    const mode = fly.walking ? 'WALK' : 'FLY';
+    status.textContent = `${mode} · bundle ${world.bundle_id} · seed ${world.seed} · ${world.size_m / 1000} km · ${world.spacing_m} m facets · ${world.chunks_per_side}² chunks · ${t}`;
+  };
+  fly.onModeChange = showStatus;
+  showStatus();
+
+  const syncUrl = () =>
+    writeUrlState({
+      seed,
+      params,
+      cam: { x: fly.camera.position.x, y: fly.camera.position.y, z: fly.camera.position.z, pitch: fly.camera.rotation.x, yaw: fly.camera.rotation.y },
+      viewDistanceM: streamer.viewDistanceM,
+    }, schema.defaults);
+  setInterval(syncUrl, 1000);
+
+  // Regenerate is serialised by a sequence number: only the latest request may install its world (review).
+  let genSeq = 0;
+  const regenerate = async (s: string, p: WorldParams) => {
+    const mySeq = ++genSeq;
+    try {
+      const w = await generate(s, p);
+      if (mySeq !== genSeq) return;
+      world = w;
+      seed = s;
+      params = p;
+      fly.seaLevelM = world.sea_level_m;
+      streamer.setWorld(world);
+      await loadMap();
+      showStatus();
+      syncUrl();
+    } catch (e) {
+      if (mySeq === genSeq) status.textContent = String(e);
+    }
+  };
+  // The host lost the bundle (evicted or restarted): plan it again, same id, and carry on streaming.
+  streamer.onBundleLost = () => void generate(seed, params).catch((e: unknown) => (status.textContent = String(e)));
+
+  buildPanel(document.getElementById('panel')!, schema, seed, params, streamer.viewDistanceM, {
+    regenerate,
+    viewDistance: setViewDistance,
+  });
+
+  // GPU frame time (D17, perf-trace >= 0.4): OFF unless the URL says perfGpu=1. A timer query inflates page CPU, so the
+  // gating pass runs without it and perf-trace's --gpu-pass re-runs vsync-off with perfGpu=1 for GPU time only.
+  const gpuTimer = new GpuTimer((engine as unknown as { _gl: WebGL2RenderingContext })._gl);
+  if (new URLSearchParams(location.search).get('perfGpu') === '1') {
+    scene.onBeforeRenderObservable.add(() => gpuTimer.begin());
+    scene.onAfterRenderObservable.add(() => gpuTimer.end());
+  }
+
+  const probe = { cpu: 0, gpu: Number.NaN, drawCalls: 0, chunks: 0, gpuMiB: 0 };
+
+  // Debug/benchmark handle (DevTools and tools/perf-trace); not an API.
+  (window as unknown as { terra: unknown }).terra = {
+    engine, scene, camera: fly.camera, fly, streamer, perf, setViewDistance,
+    /** perf-trace --ready: streaming settled. */
+    get idle() {
+      const s = streamer.stats;
+      return s.loaded > 0 && s.queued === 0 && s.inFlight === 0;
+    },
+    /** perf-trace --probe: one row per frame (cpu = page CPU around update + render, gpu = GPU execution ms). Cheap: no sorting. */
+    frameStats() {
+      // One reused object (review: the D17 probe itself must not allocate per frame).
+      const s = streamer.stats;
+      probe.cpu = perf.lastCpuMs;
+      probe.gpu = gpuTimer.last;
+      probe.drawCalls = perf.drawCalls;
+      probe.chunks = s.loaded;
+      probe.gpuMiB = s.gpuBytes / 1048576;
+      return probe;
+    },
+    /** perf-trace --setup: a fixed benchmark viewpoint (seed 7 default world) at a view distance. */
+    bench(mode: 'ground' | 'air', viewDistanceM: number) {
+      setViewDistance(viewDistanceM);
+      fly.walking = mode === 'ground';
+      fly.camera.position.set(0, mode === 'ground' ? 50 : 300, 2500);
+      fly.camera.rotation.set(mode === 'ground' ? -0.05 : -0.3, 0, 0);
+    },
+  };
+
+  let mapTick = 0;
+  const fwdRay = new Ray(Vector3.Zero(), Vector3.Forward(), 1);
+  engine.runRenderLoop(() => {
+    // Timed window = the page's frame work only (D17). The 2D map and the perf panel's text run AFTER it (review: they
+    // put periodic spikes into p95/p99).
+    const t0 = performance.now();
+    const c = fly.camera.position;
+    streamer.update(c.x, c.y, c.z);
+    sea.position.set(c.x, world.sea_level_m, c.z);
+    scene.render();
+    perf.recordCpu(performance.now() - t0);
+    perf.tick();
+    if ((mapTick++ & 7) === 0) {
+      fly.camera.getForwardRayToRef(fwdRay, 1);
+      map.draw(c.x, c.z, fwdRay.direction.x, fwdRay.direction.z, streamer.viewDistanceM);
+    }
+  });
+  window.addEventListener('resize', () => engine.resize());
+}
+
+main().catch((e: unknown) => {
+  document.getElementById('status')!.textContent = `startup failed: ${String(e)}`;
+  console.error(e);
+});

@@ -1,0 +1,93 @@
+using Mmorpg.Dungn.Grid;
+using Mmorpg.Dungn.Layout;
+
+namespace Mmorpg.Dungn.Tiles;
+
+/// <summary>Axis-aligned box in metres, asset frame (glTF: +Y up, right-handed, front = +Z).</summary>
+public readonly record struct Aabb(double MinX, double MinY, double MinZ, double MaxX, double MaxY, double MaxZ)
+{
+    public static Aabb Union(Aabb a, Aabb b) => new(
+        Math.Min(a.MinX, b.MinX), Math.Min(a.MinY, b.MinY), Math.Min(a.MinZ, b.MinZ),
+        Math.Max(a.MaxX, b.MaxX), Math.Max(a.MaxY, b.MaxY), Math.Max(a.MaxZ, b.MaxZ));
+}
+
+/// <summary>Where a piece's origin sits relative to its slot (README §5.1 <c>tile.anchor</c>).</summary>
+public enum TileAnchor : byte
+{
+    CellCentre = 0,
+    EdgeMid = 1,
+    Vertex = 2,
+}
+
+/// <summary>What the generator asks for (README §5).</summary>
+public enum SlotKind : byte
+{
+    Cell = 0,
+    Edge = 1,
+    Vertex = 2,
+    MultiCell = 3,
+    WallMount = 4,
+    Free = 5,
+
+    /// <summary>One-level stair ramp in a cell; rises towards −Z (N) at rotation 0.</summary>
+    Stair = 6,
+}
+
+/// <summary>
+/// The tile metadata DUNGN needs (README §5.1), as DUNGN models it. A <c>CatalogueTileSource</c> (M3) fills it from
+/// ASSET A3 descriptors; <see cref="PlaceholderTileSource"/> from the measured pack dimensions.
+/// </summary>
+public sealed record TileGeometry
+{
+    public required TileAnchor Anchor { get; init; }
+
+    /// <summary>Edge state this piece realises: <see cref="EdgeKind.Wall"/> for wall-class pieces, an opening kind, or None (floors).</summary>
+    public required EdgeKind Serves { get; init; }
+
+    /// <summary>Half-edge arms at rotation 0, as <see cref="Dir"/> bits relative to the origin (<c>tile.covers</c>).</summary>
+    public byte Covers { get; init; }
+
+    /// <summary>Allowed quarter turns, bit q = rotation q allowed (<c>tile.rotations</c>).</summary>
+    public byte RotationMask { get; init; } = 0b1111;
+
+    /// <summary>False for one-sided pieces (inset, shelves, scaffold): front (+Z) must face the owning room (<c>tile.faces</c>).</summary>
+    public bool TwoSided { get; init; } = true;
+
+    /// <summary>A one-level ramp (stairs) rising towards −Z at rotation 0 (A3 measured convention, <c>walk.kind: ramp</c>).</summary>
+    public bool Ramp { get; init; }
+
+    /// <summary>Walk surface height above the slot's level base, metres (<c>tile.walk</c>).</summary>
+    public double WalkHeightM { get; init; }
+
+    public required Aabb Bounds { get; init; }
+
+    /// <summary>Wall-mounted pieces (ASSET <c>mount</c>): height of the origin above the floor; 0 = not mountable. Origin at the wall face, +Z into the room.</summary>
+    public double MountHeightM { get; init; }
+
+    /// <summary>Emitter (ASSET <c>light</c>): radius in m, 0 = no light; position relative to the origin.</summary>
+    public double LightRadiusM { get; init; }
+
+    public double LightX { get; init; }
+
+    public double LightY { get; init; }
+
+    public double LightZ { get; init; }
+
+    /// <summary>Placeholder visuals only (empty for catalogue assets): boxes the viewer draws.</summary>
+    public IReadOnlyList<Aabb> Boxes { get; init; } = [];
+}
+
+/// <summary><see cref="Class"/>: dressing class (ASSET <c>class:</c> tag) for <see cref="SlotKind.Free"/> / <see cref="SlotKind.WallMount"/> queries, else null.</summary>
+public readonly record struct TileQuery(SlotKind Slot, EdgeKind Edge, string Theme, RoomRole Role, string Class = null);
+
+public sealed record TileChoice(string AssetId, int Rev, double Weight, TileGeometry Geometry);
+
+/// <summary>DUNGN's tile-query interface (README §5): "edge pieces of theme keep whose connector is door, for a guard room".</summary>
+public interface ITileSource
+{
+    /// <summary>Catalogue version the choices come from (0 = placeholders); part of the bundle identity.</summary>
+    int CatalogueVersion { get; }
+
+    /// <summary>Candidates in a deterministic order; the placer filters them by covers and rotation.</summary>
+    IReadOnlyList<TileChoice> Query(in TileQuery q);
+}

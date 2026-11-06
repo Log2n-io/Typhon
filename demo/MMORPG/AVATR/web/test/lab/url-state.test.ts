@@ -1,0 +1,16 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_STATE, parseState, serializeState } from '../../src/lab/url-state';
+
+describe('url state', () => {
+  it('round-trips character, clip, speed, pause and camera', () => {
+    const s = { character: 'kk.mm6.orcbrute', clip: 'Walking_A', speed: 0.5, paused: true, count: 50, retarget: false, shadows: false, merge: true, direct: true, freeze: true, cam: [1.5, 1.1, 7.25, 0.1, 2.05, -3] as const };
+    expect(parseState(serializeState(s))).toEqual(s);
+  });
+  it('defaults on an empty or malformed query', () => {
+    expect(parseState('')).toEqual(DEFAULT_STATE);
+    expect(parseState('?speed=abc&cam=1,2').speed).toBe(1);
+    expect(parseState('?cam=1,2').cam).toBeNull();
+    expect(parseState('?n=0').count).toBe(1);
+    expect(parseState('?n=99999').count).toBe(4096);
+  });
+});

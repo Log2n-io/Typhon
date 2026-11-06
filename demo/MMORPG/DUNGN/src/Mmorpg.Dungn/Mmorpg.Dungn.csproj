@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- DUNGN dungeon generator: mission graph → grid layout → edge-kit tile placement → dungeon bundle
+       (doc/design/DUNGN/README.md). L1 module: no reference to Typhon, deterministic from
+       (seed, params, generator version, catalogue version). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <LangVersion>default</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Mmorpg.Dungn</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Mmorpg.Dungn.Tests" />
+  </ItemGroup>
+</Project>

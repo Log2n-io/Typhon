@@ -1,0 +1,657 @@
+{
+ "_doc": "Dungeon Pack curation (doc/design/ASSET/06-tiles.md, confirmed by mmo-dungn via mmo-main 2026-11-06). Rules match ids by regex, in order; a later rule's fields override an earlier one's; 'tags' lists are merged. 'tile' fields: slot, anchor_at, offset_m, opening, faces, symmetry, footprint (else from bounds, 4 m cells; 0.5 = a half cell: 2 m floors go 4 to a cell), walk (auto|top|blocked|none|stair), covers (else derived from geometry for edge/vertex slots), side_overlap_m (auto from bounds for stairs). 'mount' {anchor: wall_face|edge_mid, height_m}; 'light' {at: top|offset, offset_m, radius_m, color}. Covers, walk heights and stair rise are measured from the mesh by scripts/tiles.py; declared covers on the shared list must equal the measured ones.",
+ "grid": {
+  "cell_m": 4,
+  "level_m": 4
+ },
+ "shared_covers": [
+  "wall",
+  "wall_half",
+  "wall_half_endcap",
+  "wall_corner",
+  "wall_tsplit",
+  "wall_crossing",
+  "wall_doorway",
+  "wall_gated",
+  "wall_pillar",
+  "pillar",
+  "stairs_modular_center"
+ ],
+ "rules": [
+  {
+   "match": "^kk\\.dungeon\\.",
+   "tags": [
+    "theme:keep",
+    "theme:mine",
+    "theme:quarters"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.floor_",
+   "tile": {
+    "slot": "cell",
+    "anchor_at": "cell_center",
+    "symmetry": "quarter",
+    "walk": "auto"
+   },
+   "tags": [
+    "use:floor",
+    "use:structure",
+    "class:floor_stone"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.floor_wood",
+   "tags": [
+    "class:floor_wood"
+   ],
+   "drop_tags": [
+    "class:floor_stone"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.floor_dirt",
+   "tags": [
+    "class:floor_dirt"
+   ],
+   "drop_tags": [
+    "class:floor_stone",
+    "theme:keep",
+    "theme:quarters"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.floor_tile_.*grate",
+   "tags": [
+    "class:floor_grate"
+   ],
+   "drop_tags": [
+    "class:floor_stone"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.floor_tile_.*grate",
+   "tile": {
+    "walk": "top"
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.floor_tile_.*grate.*_open$",
+   "tile": {
+    "walk": "blocked"
+   },
+   "note": "open grate: a hole"
+  },
+  {
+   "match": "^kk\\.dungeon\\.floor_tile_big_spikes",
+   "tags": [
+    "class:floor_trap"
+   ],
+   "drop_tags": [
+    "class:floor_stone"
+   ],
+   "tile": {
+    "walk": "blocked"
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.floor_foundation",
+   "tags": [
+    "class:foundation"
+   ],
+   "drop_tags": [
+    "class:floor_stone",
+    "use:floor"
+   ],
+   "tile": {
+    "walk": "auto"
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.ceiling_tile$",
+   "tile": {
+    "slot": "cell",
+    "anchor_at": "cell_center",
+    "offset_m": [
+     0,
+     4,
+     0
+    ],
+    "symmetry": "quarter",
+    "walk": "none"
+   },
+   "tags": [
+    "use:ceiling",
+    "use:structure",
+    "class:ceiling"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall",
+   "tile": {
+    "slot": "edge",
+    "anchor_at": "edge_mid",
+    "symmetry": "half",
+    "faces": "both",
+    "walk": "blocked"
+   },
+   "tags": [
+    "use:wall",
+    "use:structure",
+    "class:wall_plain"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_(inset|shelves|window_closed|sloped)",
+   "tags": [
+    "class:wall_deco"
+   ],
+   "drop_tags": [
+    "class:wall_plain"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_(inset|shelves)",
+   "tile": {
+    "faces": "+z",
+    "symmetry": "none"
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_(broken|cracked)$",
+   "tags": [
+    "class:wall_broken"
+   ],
+   "drop_tags": [
+    "class:wall_plain"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_doorway(_scaffold)?$",
+   "tile": {
+    "opening": "door"
+   },
+   "tags": [
+    "class:door"
+   ],
+   "drop_tags": [
+    "class:wall_plain"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_gated$",
+   "tile": {
+    "opening": "gate"
+   },
+   "tags": [
+    "class:gate"
+   ],
+   "drop_tags": [
+    "class:wall_plain"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_(window_open|archedwindow_open|archedwindow_gated)",
+   "tile": {
+    "opening": "window"
+   },
+   "tags": [
+    "class:window"
+   ],
+   "drop_tags": [
+    "class:wall_plain",
+    "class:wall_deco"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_(arched|open_scaffold)$",
+   "tile": {
+    "opening": "arch"
+   },
+   "tags": [
+    "class:arch"
+   ],
+   "drop_tags": [
+    "class:wall_plain"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_.*scaffold",
+   "tile": {
+    "faces": "+z",
+    "symmetry": "none"
+   },
+   "tags": [
+    "theme:mine"
+   ],
+   "drop_tags": [
+    "theme:keep",
+    "theme:quarters"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_pillar$",
+   "tags": [
+    "class:wall_pillar"
+   ],
+   "drop_tags": [
+    "class:wall_plain"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_(corner|tsplit|crossing|endcap)",
+   "tile": {
+    "slot": "vertex",
+    "anchor_at": "vertex",
+    "symmetry": "none"
+   },
+   "tags": [
+    "use:joint"
+   ],
+   "drop_tags": [
+    "use:wall"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_crossing$",
+   "tile": {
+    "symmetry": "quarter"
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_endcap$",
+   "tile": {
+    "covers": []
+   },
+   "note": "1.07 m stub at a vertex, not a half-edge: a cap, covers nothing"
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_corner_small$",
+   "grid": {
+    "cell_m": 2,
+    "level_m": 4
+   },
+   "note": "1 m arms: a corner of the 2 m sub-grid"
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_half",
+   "tile": {
+    "symmetry": "none"
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_doorway_(sides|tsplit)$",
+   "tile": {
+    "slot": "multi",
+    "anchor_at": "edge_mid",
+    "opening": "door"
+   },
+   "tags": [
+    "class:door"
+   ],
+   "drop_tags": [
+    "class:wall_plain"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.stairs",
+   "tile": {
+    "slot": "multi",
+    "anchor_at": "cell_center",
+    "symmetry": "none",
+    "walk": "stair"
+   },
+   "tags": [
+    "use:stair",
+    "use:structure",
+    "class:stairs"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.stairs_(modular|long_modular)_(left|right)$",
+   "tags": [
+    "class:stairs_side"
+   ],
+   "drop_tags": [
+    "class:stairs"
+   ],
+   "tile": {
+    "walk": "blocked"
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.stairs_modular_(left|right)$",
+   "tile": {
+    "footprint": [
+     1,
+     1,
+     2
+    ],
+    "offset_m": [
+     0,
+     0,
+     -2.0
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.stairs_long_modular_(left|right)$",
+   "tile": {
+    "footprint": [
+     1,
+     2,
+     2
+    ],
+    "offset_m": [
+     0,
+     0,
+     -4.0
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.stairs_wood",
+   "tile": {
+    "slot": "free"
+   },
+   "tags": [
+    "class:stairs_wood"
+   ],
+   "drop_tags": [
+    "class:stairs"
+   ],
+   "note": "6 m deep: not on the 4 m grid"
+  },
+  {
+   "match": "^kk\\.dungeon\\.(pillar|pillar_decorated|post)$",
+   "tile": {
+    "slot": "vertex",
+    "anchor_at": "vertex",
+    "symmetry": "quarter",
+    "walk": "blocked"
+   },
+   "tags": [
+    "use:structure",
+    "class:pillar"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.barrier",
+   "tile": {
+    "slot": "edge",
+    "anchor_at": "edge_mid",
+    "symmetry": "half",
+    "walk": "blocked"
+   },
+   "tags": [
+    "use:structure",
+    "class:barrier"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.barrier_(half|colum_half)$",
+   "tile": {
+    "symmetry": "none"
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.barrier_corner$",
+   "tile": {
+    "slot": "vertex",
+    "anchor_at": "vertex",
+    "symmetry": "none"
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.scaffold_(pillar_wall|beam_wall)",
+   "tile": {
+    "slot": "wall_mount",
+    "anchor_at": "edge_mid",
+    "faces": "+z",
+    "symmetry": "none",
+    "walk": "none"
+   },
+   "mount": {
+    "anchor": "edge_mid",
+    "height_m": 0
+   },
+   "tags": [
+    "use:structure",
+    "class:scaffold",
+    "theme:mine"
+   ],
+   "drop_tags": [
+    "theme:keep",
+    "theme:quarters"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.scaffold_(pillar|beam)_corner$",
+   "tile": {
+    "slot": "wall_mount",
+    "anchor_at": "vertex",
+    "faces": "+z",
+    "symmetry": "none",
+    "walk": "none"
+   },
+   "mount": {
+    "anchor": "vertex",
+    "height_m": 0
+   },
+   "tags": [
+    "use:structure",
+    "class:scaffold",
+    "theme:mine"
+   ],
+   "drop_tags": [
+    "theme:keep",
+    "theme:quarters"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.scaffold_(frame|pillars_connected|beams_connected)",
+   "tile": {
+    "slot": "free",
+    "walk": "none"
+   },
+   "tags": [
+    "use:structure",
+    "class:scaffold",
+    "theme:mine"
+   ],
+   "drop_tags": [
+    "theme:keep",
+    "theme:quarters"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.banner_",
+   "mount": {
+    "anchor": "edge_mid",
+    "height_m": 0
+   },
+   "tags": [
+    "use:dressing_wall",
+    "class:banner",
+    "theme:keep"
+   ],
+   "drop_tags": [
+    "theme:mine",
+    "theme:quarters"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.torch_mounted$",
+   "mount": {
+    "anchor": "wall_face",
+    "height_m": 2.0
+   },
+   "light": {
+    "at": "top",
+    "radius_m": 8,
+    "color": [
+     1.0,
+     0.62,
+     0.28
+    ]
+   },
+   "tags": [
+    "use:dressing_wall",
+    "use:light",
+    "class:torch"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(shelf_large|shelf_small.*)$",
+   "mount": {
+    "anchor": "wall_face",
+    "height_m": 1.6
+   },
+   "tags": [
+    "use:dressing_wall",
+    "class:shelf"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.shelves(_decorated)?$",
+   "mount": {
+    "anchor": "edge_mid",
+    "height_m": 0
+   },
+   "tags": [
+    "use:dressing_wall",
+    "class:shelf"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.keyring_hanging$",
+   "mount": {
+    "anchor": "wall_face",
+    "height_m": 2.2
+   },
+   "tags": [
+    "use:dressing_wall",
+    "use:loot",
+    "class:key"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(torch|torch_lit)$",
+   "tags": [
+    "use:light",
+    "use:dressing_floor",
+    "class:torch"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.torch_lit$",
+   "light": {
+    "at": "top",
+    "radius_m": 8,
+    "color": [
+     1.0,
+     0.62,
+     0.28
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.candle",
+   "tags": [
+    "use:light",
+    "use:dressing_table",
+    "class:candle"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.candle(_thin)?_lit$",
+   "light": {
+    "at": "top",
+    "radius_m": 3,
+    "color": [
+     1.0,
+     0.7,
+     0.35
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.dungeon\\.scaffold_.*torch",
+   "light": {
+    "at": "top",
+    "radius_m": 8,
+    "color": [
+     1.0,
+     0.62,
+     0.28
+    ]
+   },
+   "tags": [
+    "use:light"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(bed|bench|chair|stool|table|bookcase|bartop|column)",
+   "tags": [
+    "use:dressing_floor",
+    "class:furniture",
+    "theme:quarters"
+   ],
+   "drop_tags": [
+    "theme:mine"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(plate|bottle|book_|coin$|key$|key_gold$|keyring$)",
+   "tags": [
+    "use:dressing_table",
+    "class:tableware"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(barrel|box_|crate|crates_|keg|trunk|bucket$)",
+   "tags": [
+    "use:clutter",
+    "class:storage"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(chest|coin_stack|sword_shield)",
+   "tags": [
+    "use:loot",
+    "class:loot"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(pickaxe|bucket_pickaxes|rocks)",
+   "tags": [
+    "use:clutter",
+    "class:mine",
+    "theme:mine"
+   ],
+   "drop_tags": [
+    "theme:keep",
+    "theme:quarters"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(rubble|bar_)",
+   "tags": [
+    "use:clutter",
+    "class:debris"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(wall_broken|wall_cracked|pillar|pillar_decorated|column|rubble_.*|barrier_column|floor_dirt_.*)$",
+   "tags": [
+    "kit:ruin"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(chest.*|coin.*|rubble_.*|rocks.*)$",
+   "tags": [
+    "kit:lair"
+   ]
+  }
+ ]
+}

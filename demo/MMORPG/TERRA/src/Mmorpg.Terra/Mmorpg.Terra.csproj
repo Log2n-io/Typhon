@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TERRA world generator: layered procedural continent → chunked world bundle (doc/design/TERRA/README.md).
+       L1 module: no reference to Typhon, deterministic from (seed, params, generator version, catalogue version). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <LangVersion>default</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Mmorpg.Terra</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Mmorpg.Terra.Tests" />
+  </ItemGroup>
+</Project>

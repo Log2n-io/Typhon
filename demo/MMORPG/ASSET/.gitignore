@@ -1,0 +1,13 @@
+# Produced by the pipeline or fetched; never committed. The repository holds scripts, the contract (ASSET_FORMAT.md),
+# revisions.json and the lock; the bytes live in GitHub Releases (D10).
+/build/
+/dist/
+/blender/
+/tools/
+__pycache__/
+node_modules/
+/viewer/public/trial/
+/viewer/public/vendor/
+bin/
+obj/
+/decoders/

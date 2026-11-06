@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Mmorpg.Terra/Mmorpg.Terra.csproj" />
+    <Project Path="src/Mmorpg.Terra.Cli/Mmorpg.Terra.Cli.csproj" />
+    <Project Path="src/Mmorpg.Terra.Host/Mmorpg.Terra.Host.csproj" />
+    <Project Path="src/Mmorpg.Terra.Tests/Mmorpg.Terra.Tests.csproj" />
+  </Folder>
+</Solution>

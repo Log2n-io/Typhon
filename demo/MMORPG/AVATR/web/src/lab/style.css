@@ -1,0 +1,10 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1d22; font: 12px/1.35 system-ui, sans-serif; color: #e8e8e8; }
+#view { width: 100%; height: 100%; display: block; outline: none; }
+#panel { position: absolute; top: 8px; left: 8px; display: flex; flex-direction: column; gap: 6px; padding: 8px;
+  background: rgba(20, 22, 28, 0.82); border-radius: 6px; min-width: 240px; }
+#panel label { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+#panel select, #panel input { max-width: 180px; }
+#perf { position: absolute; top: 8px; right: 8px; margin: 0; padding: 8px; background: rgba(20, 22, 28, 0.82);
+  border-radius: 6px; font: 11px/1.4 ui-monospace, Consolas, monospace; white-space: pre; pointer-events: none; }
+#status { position: absolute; bottom: 8px; left: 8px; padding: 4px 8px; background: rgba(20, 22, 28, 0.82); border-radius: 4px; }
+#status.error { color: #ff8a80; }

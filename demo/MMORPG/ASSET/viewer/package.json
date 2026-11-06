@@ -1,0 +1,20 @@
+{
+  "name": "mmorpg-asset-viewer",
+  "private": true,
+  "description": "Loads any published asset by id through @mmorpg/asset (A0 acceptance page; grows into the asset browser, A1).",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@babylonjs/core": "9.26.2",
+    "@babylonjs/loaders": "9.26.2",
+    "@mmorpg/asset": "0.1.0"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vite": "8.3.0"
+  }
+}

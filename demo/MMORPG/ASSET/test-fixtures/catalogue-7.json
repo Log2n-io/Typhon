@@ -1,0 +1,165 @@
+{
+ "schema": 1,
+ "version": 7,
+ "format_revision": 2,
+ "assets": {
+  "kk.forest.tree_1_a.color1": {
+   "rev": 1,
+   "kind": "prop",
+   "tags": [
+    "pack:forest",
+    "variant:color1",
+    "kind:prop"
+   ],
+   "descriptor": "kk.forest.tree_1_a.color1-1.json",
+   "glb": "kk.forest.tree_1_a.color1-1.glb",
+   "textures": [
+    "kk.forest.forest_texture-1.png"
+   ],
+   "triangles": 530,
+   "bytes": 18856,
+   "bounds": [
+    [
+     -1.6,
+     0.0,
+     -1.6
+    ],
+    [
+     1.6,
+     4.2,
+     1.6
+    ]
+   ],
+   "future_field": {
+    "ignored": true
+   }
+  },
+  "kk.forest.rock_1_a.color2": {
+   "rev": 1,
+   "kind": "prop",
+   "tags": [
+    "pack:forest",
+    "variant:color2",
+    "kind:prop"
+   ],
+   "descriptor": "kk.forest.rock_1_a.color2-1.json",
+   "glb": "kk.forest.rock_1_a.color2-1.glb",
+   "textures": [],
+   "triangles": 48,
+   "bytes": 4192,
+   "bounds": null
+  },
+  "kk.adv.knight": {
+   "rev": 1,
+   "kind": "character",
+   "tags": [
+    "pack:adv",
+    "rig:medium",
+    "kind:character"
+   ],
+   "descriptor": "kk.adv.knight-1.json",
+   "glb": "kk.adv.knight-1.glb",
+   "textures": [],
+   "triangles": 5800,
+   "bytes": 341688,
+   "bounds": [
+    [
+     -0.97,
+     0.0,
+     -0.6
+    ],
+    [
+     0.97,
+     2.54,
+     0.7
+    ]
+   ]
+  },
+  "kk.city.building_a": {
+   "rev": 4,
+   "kind": "prop",
+   "tags": [
+    "pack:city",
+    "kind:prop"
+   ],
+   "descriptor": "kk.city.building_a-4.json",
+   "glb": "kk.city.building_a-4.glb",
+   "textures": [],
+   "triangles": 900,
+   "bytes": 30000,
+   "bounds": [
+    [
+     -5.3,
+     0.0,
+     -5.3
+    ],
+    [
+     5.3,
+     8.74,
+     5.3
+    ]
+   ],
+   "scale": 5.3
+  },
+  "kk.future.thing": {
+   "rev": 1,
+   "kind": "hovercraft",
+   "tags": [
+    "pack:future"
+   ],
+   "descriptor": "x-1.json",
+   "glb": "x-1.glb",
+   "textures": [],
+   "triangles": 10,
+   "bytes": 100,
+   "bounds": null
+  },
+  "kk.dungeon.wall_corner": {
+   "rev": 2,
+   "kind": "prop",
+   "tags": [
+    "pack:dungeon",
+    "kind:prop",
+    "use:joint",
+    "theme:keep",
+    "family:wall_corner",
+    "state:plain"
+   ],
+   "descriptor": "kk.dungeon.wall_corner-2.json",
+   "glb": "kk.dungeon.wall_corner-2.glb",
+   "textures": [],
+   "triangles": 200,
+   "bytes": 9000,
+   "bounds": [
+    [
+     -2,
+     0,
+     -0.5
+    ],
+    [
+     0.5,
+     4,
+     2
+    ]
+   ],
+   "footprint_m": 2.12,
+   "tile": {
+    "slot": "vertex",
+    "covers": [
+     "-x",
+     "+z"
+    ]
+   }
+  }
+ },
+ "textures": {
+  "kk.forest.forest_texture": {
+   "rev": 1,
+   "file": "kk.forest.forest_texture-1.png",
+   "bytes": 5,
+   "width": 256,
+   "height": 256
+  }
+ },
+ "sha256": {}
+}
