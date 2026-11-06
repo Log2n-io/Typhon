@@ -41,6 +41,9 @@ public static class ParamSchema
             new ParamField("continent", "continent.sea_depth_m", "Sea depth", "number", 1, 500, 1, c.SeaDepthM),
             new ParamField("continent", "continent.detail_amplitude_m", "Facet detail amp.", "number", 0, 20, 0.25, c.DetailAmplitudeM),
             new ParamField("continent", "continent.detail_wavelength_m", "Facet detail wl.", "number", 4, 400, 1, c.DetailWavelengthM),
+            new ParamField("continent", "continent.falloff_strength", "Round-ness", "number", 0, 3, 0.05, c.FalloffStrength),
+            new ParamField("continent", "continent.shape_amplitude", "Shape amp.", "number", 0, 2, 0.05, c.ShapeAmplitude),
+            new ParamField("continent", "continent.shape_wavelength_m", "Shape wavelength", "number", 2000, 60000, 500, c.ShapeWavelengthM),
             new ParamField("climate", "climate.enabled", "Enabled", "bool", 0, 1, 1, 1),
             new ParamField("climate", "climate.north_temp_c", "North temp (°C)", "number", -40, 40, 0.5, d.Climate.NorthTempC),
             new ParamField("climate", "climate.south_temp_c", "South temp (°C)", "number", -40, 45, 0.5, d.Climate.SouthTempC),
@@ -59,6 +62,17 @@ public static class ParamSchema
             new ParamField("water", "water.river_min_area_km2", "River from (km²)", "number", 0.1, 100, 0.1, d.Water.RiverMinAreaKm2),
             new ParamField("water", "water.river_width_per_sqrt_km2_m", "River width k", "number", 0, 20, 0.1, d.Water.RiverWidthPerSqrtKm2M),
             new ParamField("water", "water.bank_width_m", "Bank width", "number", 0, 50, 0.5, d.Water.BankWidthM),
+            new ParamField("poi", "poi.enabled", "Enabled", "bool", 0, 1, 1, 1),
+            new ParamField("poi", "poi.town.count_per16_km", "Towns /16 km", "int", 0, 64, 1, d.Poi.Town.CountPer16Km),
+            new ParamField("poi", "poi.town.min_spacing_m", "Town spacing", "number", 200, 10000, 50, d.Poi.Town.MinSpacingM),
+            new ParamField("poi", "poi.fortress.count_per16_km", "Fortresses /16 km", "int", 0, 32, 1, d.Poi.Fortress.CountPer16Km),
+            new ParamField("poi", "poi.lair.count_per16_km", "Lairs /16 km", "int", 0, 128, 1, d.Poi.Lair.CountPer16Km),
+            new ParamField("poi", "poi.ruin.count_per16_km", "Ruins /16 km", "int", 0, 128, 1, d.Poi.Ruin.CountPer16Km),
+            new ParamField("road", "road.enabled", "Enabled", "bool", 0, 1, 1, 1),
+            new ParamField("road", "road.max_grade", "Max grade", "number", 0.02, 0.4, 0.01, d.Road.MaxGrade),
+            new ParamField("road", "road.grade_penalty", "Grade penalty", "number", 0, 50, 0.5, d.Road.GradePenalty),
+            new ParamField("road", "road.extra_edge_fraction", "Loops", "number", 0, 1, 0.05, d.Road.ExtraEdgeFraction),
+            new ParamField("road", "road.width_m", "Width", "number", 2, 20, 0.5, d.Road.WidthM),
         ];
     }
 }

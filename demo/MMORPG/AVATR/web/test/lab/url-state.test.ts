@@ -3,7 +3,7 @@ import { DEFAULT_STATE, parseState, serializeState } from '../../src/lab/url-sta
 
 describe('url state', () => {
   it('round-trips character, clip, speed, pause and camera', () => {
-    const s = { character: 'kk.mm6.orcbrute', clip: 'Walking_A', speed: 0.5, paused: true, count: 50, retarget: false, shadows: false, merge: true, direct: true, freeze: true, cam: [1.5, 1.1, 7.25, 0.1, 2.05, -3] as const };
+    const s = { character: 'kk.mm6.orcbrute', clip: 'Walking_A', speed: 0.5, paused: true, count: 50, retarget: false, shadows: false, merge: true, direct: true, freeze: true, px: 150, inst: true, custom: true, models: 10, weapons: true, scenario: 'hit-spam', cam: [1.5, 1.1, 7.25, 0.1, 2.05, -3] as const };
     expect(parseState(serializeState(s))).toEqual(s);
   });
   it('defaults on an empty or malformed query', () => {

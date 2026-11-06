@@ -24,7 +24,7 @@ public sealed class ContinentResult
 internal static class ContinentStage
 {
     private const ulong StreamWarpX = 0x10, StreamWarpZ = 0x11, StreamCoast = 0x12, StreamHills = 0x13, StreamRidge = 0x14,
-        StreamRanges = 0x15;
+        StreamRanges = 0x15, StreamShape = 0x16;
 
     public static ContinentResult Run(ulong seed, WorldParams p, WorldGrid world)
     {
@@ -53,7 +53,12 @@ internal static class ContinentStage
                 double wz = z + c.CoastWarpM * Noise.Fbm(Hash64.Of(seed, StreamWarpZ), x / wl, z / wl, 3);
                 double n = Noise.Fbm(Hash64.Of(seed, StreamCoast), wx / wl, wz / wl, 5);
                 double r = Math.Sqrt(x * x + z * z) / half;
-                coast[j * posts + i] = n - 1.6 * Shape.SmoothStep(c.FalloffStart, 1.0, r);
+                double shape = c.ShapeAmplitude * Noise.Fbm(Hash64.Of(seed, StreamShape), x / c.ShapeWavelengthM, z / c.ShapeWavelengthM, 2);
+                // Two jobs, two terms: the radial falloff shapes the continent (weak = ragged), the square border guarantees
+                // ocean at the world edge whatever the shape (a ragged coast must never run off the map).
+                double edge = Math.Max(Math.Abs(x), Math.Abs(z)) / half;
+                coast[j * posts + i] = n + shape - c.FalloffStrength * Shape.SmoothStep(c.FalloffStart, 1.0, r)
+                    - 3 * Shape.SmoothStep(c.EdgeOceanStart, 1.0, edge);
             }
         });
 

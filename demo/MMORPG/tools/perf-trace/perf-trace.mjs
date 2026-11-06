@@ -2,15 +2,15 @@
 // perf-trace — D17 frame-cost measurement for any WebGL page. See README.md for flags, page contract and output.
 import { chromium } from 'playwright-core';
 import { writeFileSync } from 'node:fs';
-import { acquireLock, LOCK_PATH, preflight } from './machine.mjs';
+import { acquireLock, LOCK_PATH, preflight, waitForBrowsersGone } from './machine.mjs';
 import { gpuReliability, linearFit, round3, roundAll, substitute, summary, topAllocations, topSelfTime } from './lib.mjs';
 
 const HELP = `usage: perf-trace --url <url> [--ready <expr>] [--probe <expr>] [--setup <expr> --series a,b,c]
                   [--duration 10] [--warmup 3] [--vsync on|off] [--heap [bytes]] [--heap-top 20] [--cpu-profile [µs]]
-                  [--gpu-pass] [--state-pass] [--label <session>] [--idle-gpu 10] [--idle-cpu 15] [--headless] [--out report.json]`;
+                  [--gpu-pass] [--state-pass] [--size 1920x1080] [--canvas sel] [--visible-key k] [--visible-expect n] [--record expr] [--label <session>] [--idle-gpu 10] [--idle-cpu 15] [--headless] [--out report.json]`;
 
 function parseArgs(argv) {
-  const o = { duration: 10, warmup: 3, vsync: 'on', headless: false, ready: 'true', probe: null, setup: null, series: null, url: null, out: null, heap: 0, heapTop: 20, cpuProfile: 0, gpuPass: false, statePass: false, label: null, idleGpu: 10, idleCpu: 15 };
+  const o = { duration: 10, warmup: 3, vsync: 'on', headless: false, ready: 'true', probe: null, setup: null, series: null, url: null, out: null, heap: 0, heapTop: 20, cpuProfile: 0, gpuPass: false, statePass: false, size: [1920, 1080], canvas: 'canvas', visibleKey: null, visibleExpect: null, record: null, label: null, idleGpu: 10, idleCpu: 15 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -43,6 +43,18 @@ function parseArgs(argv) {
       case '--out': o.out = next(); break;
       case '--gpu-pass': o.gpuPass = true; break;
       case '--state-pass': o.statePass = true; break;
+      case '--size': {
+        const m = /^(\d+)x(\d+)$/.exec(next());
+        if (!m) {
+          throw new Error('--size is WxH, e.g. 1920x1080');
+        }
+        o.size = [Number(m[1]), Number(m[2])];
+        break;
+      }
+      case '--canvas': o.canvas = next(); break;
+      case '--visible-key': o.visibleKey = next(); break;
+      case '--visible-expect': o.visibleExpect = Number(next()); break;
+      case '--record': o.record = next(); break;
       case '--label': o.label = next(); break;
       case '--idle-gpu': o.idleGpu = Number(next()); break;
       case '--idle-cpu': o.idleCpu = Number(next()); break;
@@ -78,6 +90,7 @@ let browser = null;
 let page = null;
 let cdp = null;
 let gl = null;
+let render = null;
 
 async function openPass(vsync, perfGpu, perfState = false) {
   browser = await chromium.launch({
@@ -86,12 +99,25 @@ async function openPass(vsync, perfGpu, perfState = false) {
       '--use-angle=d3d11',
       '--enable-gpu',
       '--ignore-gpu-blocklist',
-      '--window-size=1300,820',
+      `--window-size=${opts.size[0] + 40},${opts.size[1] + 160}`,
+      '--force-device-scale-factor=1',
       ...(vsync === 'off' ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []),
     ],
   });
-  page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  page = await browser.newPage({ viewport: { width: opts.size[0], height: opts.size[1] }, deviceScaleFactor: 1 });
   await page.goto(passUrl(perfGpu, perfState));
+  // LOD / impostor switches are in pixels (ASSET): a run is comparable only at a fixed drawing-buffer size. Verified, not assumed.
+  await page.waitForSelector(opts.canvas, { timeout: 60000 });
+  render = await page.evaluate((sel) => {
+    const c = document.querySelector(sel);
+    return { canvasWidth: c?.width ?? 0, canvasHeight: c?.height ?? 0, dpr: window.devicePixelRatio, innerWidth: window.innerWidth, innerHeight: window.innerHeight };
+  }, opts.canvas);
+  if (render.canvasWidth !== opts.size[0] || render.canvasHeight !== opts.size[1] || render.dpr !== 1) {
+    throw new Error(
+      `render size mismatch: canvas ${render.canvasWidth}x${render.canvasHeight} at DPR ${render.dpr}, expected ${opts.size[0]}x${opts.size[1]} at DPR 1 ` +
+        `(the page must size '${opts.canvas}' to the viewport with no device-ratio scaling)`,
+    );
+  }
   gl = await page.evaluate(() => {
     const c = document.createElement('canvas').getContext('webgl2');
     const e = c?.getExtension('WEBGL_debug_renderer_info');
@@ -167,6 +193,18 @@ async function measureStep(value) {
   await traceDone;
   cdp.off('Tracing.dataCollected', onData);
   const step = analyse(value, rows, events);
+  if (opts.visibleKey) {
+    const seen = rows.slice(1).map((r) => r[opts.visibleKey]).filter((x) => typeof x === 'number');
+    const min = seen.length ? Math.min(...seen) : null;
+    const expected = opts.visibleExpect ?? (typeof value === 'number' ? value : null);
+    step.visible = { key: opts.visibleKey, min, expected, ok: min !== null && (expected === null || min >= expected) };
+    if (!step.visible.ok) {
+      console.error(`perf-trace: STEP ${value} FAILED: ${opts.visibleKey} min ${min} < ${expected} (not every subject was inside the frustum)`);
+    }
+  }
+  if (opts.record) {
+    step.record = await page.evaluate((src) => new Function(`return (${src});`)(), opts.record);
+  }
   if (cpuProfile) {
     step.cpuProfile = { samplingIntervalUs: opts.cpuProfile, ...topSelfTime(cpuProfile, opts.heapTop) };
   }
@@ -247,7 +285,9 @@ function analyse(value, rows, events) {
 
 const values = (opts.series ?? [null]).map((v) => (v === null ? null : Number.isFinite(Number(v)) ? Number(v) : v));
 const release = await acquireLock(label);
-const pre = await preflight(2000, opts.idleGpu, opts.idleCpu);
+// A browser still exiting (ours or a previous run's) must not be sampled as "another session" (mmo-main, 2026-11-06).
+const before = await waitForBrowsersGone(15000);
+const pre = { browsersWait: before, ...(await preflight(2000, opts.idleGpu, opts.idleCpu)) };
 for (const w of pre.warnings) {
   console.error(`perf-trace: WARNING ${w}`);
 }
@@ -264,6 +304,7 @@ for (const v of values) {
   );
 }
 await browser.close();
+await waitForBrowsersGone(15000);
 
 // Pass 2 (--gpu-pass): vsync OFF, page GPU timer ON (perfGpu=1): GPU execution time only (D17: never read GPU time with
 // vsync on, never gate CPU with the timer running).
@@ -275,6 +316,7 @@ if (opts.gpuPass) {
     console.error(`gpu pass ${v ?? '-'}: gpu p50 ${g.gpu.p50} ms${g.gpu.reliable === false ? ' (UNRELIABLE)' : ''}`);
   }
   await browser.close();
+  await waitForBrowsersGone(15000);
 }
 
 // Pass 3 (--state-pass): vsync on, page state probe ON (perfState=1): GL draw calls and state changes per frame (D21).
@@ -288,6 +330,7 @@ if (opts.statePass) {
     console.error(`state pass ${v ?? '-'}: draws p50 ${d ?? 'n/a'}, program switches p50 ${steps[i].statePass.glProgramSwitches?.p50 ?? 'n/a'}`);
   }
   await browser.close();
+  await waitForBrowsersGone(15000);
 }
 release();
 
@@ -298,7 +341,8 @@ const fit = (pick) => {
 };
 const extraKeys = [...new Set(steps.flatMap((s) => Object.keys(s.extras)))];
 const report = {
-  tool: 'perf-trace 0.5.0 (D17, D21)',
+  tool: 'perf-trace 0.6.2 (D17, D21)',
+  size: { requested: opts.size, ...render },
   label,
   url: opts.url,
   lock: LOCK_PATH,
@@ -338,3 +382,8 @@ if (opts.out) {
   writeFileSync(opts.out, text);
 }
 console.log(text);
+const failed = steps.filter((s) => s.visible && !s.visible.ok).map((s) => s.value);
+if (failed.length) {
+  console.error(`perf-trace: ${failed.length} step(s) FAILED the --visible-key check: ${failed.join(', ')}`);
+  process.exit(1);
+}

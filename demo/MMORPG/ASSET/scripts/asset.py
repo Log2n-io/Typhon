@@ -293,7 +293,7 @@ def build_lods(glb, errors, extent, gltfpack):
     cached = os.path.join(LOD_CACHE, key)
     if os.path.exists(cached + ".glb"):
         with open(cached + ".glb", "rb") as f, open(cached + ".json", encoding="utf-8") as g:
-            return f.read(), json.load(g)
+            return f.read(), with_vertices(f.name, json.load(g))
     if not gltfpack:
         raise IndexError_("curated LODs to build: pass --gltfpack or set GLTFPACK")
     import subprocess
@@ -337,7 +337,16 @@ def build_lods(glb, errors, extent, gltfpack):
         f.write(out)
     with open(cached + ".json", "w", encoding="utf-8") as g:
         json.dump(lods, g)
-    return out, lods
+    return out, with_vertices(cached + ".glb", lods)
+
+
+def with_vertices(glb_path, lods):
+    """render.lods entries with `vertices` (D23: vertex throughput binds first on weaker GPUs), read from the GLB."""
+    with open(glb_path, "rb") as f:
+        doc, _ = gltfio.read_glb(f.read())
+    index_of = {n.get("name"): i for i, n in enumerate(doc["nodes"])}
+    return [{"node": lv["node"], "triangles": lv["triangles"], "vertices": gltfio.node_vertices(doc, index_of[lv["node"]]),
+             **{k: v for k, v in lv.items() if k not in ("node", "triangles")}} for lv in lods]
 
 
 IMP_PIPELINE = 1  # bump when the impostor build changes what it produces
@@ -405,7 +414,7 @@ def publish_impostor(e, built, spec, lods, revs, pub, imp_textures):
                                 "width": frame["cols"] * frame["view_px"], "height": frame["rows"] * frame["view_px"]}
         names[kind] = name
     last = lods[-1]["error_m"] if lods else 0.0
-    level = {"node": None, "kind": "impostor", "triangles": 2,
+    level = {"node": None, "kind": "impostor", "triangles": 2, "vertices": 4,
              "error_m": round(max(last * spec["error_factor_vs_last_lod"], 2 * frame["radius"] / frame["view_px"]), 3)}
     block = {"albedo": names["albedo"], "normal": names["normal"], "grid": [frame["cols"], frame["rows"]],
              "view_px": frame["view_px"], "yaws": spec["yaws"], "elevations_deg": spec["elevations_deg"],
@@ -655,6 +664,65 @@ def classify(doc, clips):
     return "prop"
 
 
+def bind_named_textures(doc, images, source, rel):
+    """KayKit ships some GLBs without their texture (Mystery Monthly 4 Orc Raider: material `orc_texture_A`, the PNG in
+    the drop's textures/ folder). An untextured material named exactly like a PNG under the same top-level folder gets
+    that PNG as its base colour; the nearest one (longest shared path) wins. Returns the bound PNG paths (relative)."""
+    pngs = _pack_pngs(source, rel.replace("\\", "/").split("/")[0])
+    bound = []
+    for m in doc.get("materials", []):
+        pbr = m.setdefault("pbrMetallicRoughness", {})
+        cands = pngs.get((m.get("name") or "").lower())
+        if "baseColorTexture" in pbr or not cands:
+            continue
+        here = os.path.dirname(rel).replace("\\", "/")
+        best = max(cands, key=lambda c: len(os.path.commonprefix([here, os.path.dirname(c)])))
+        with open(os.path.join(source, best), "rb") as f:
+            data = f.read()
+        doc.setdefault("images", []).append({"uri": os.path.basename(best)})
+        images[len(doc["images"]) - 1] = (os.path.basename(best), data)
+        doc.setdefault("textures", []).append({"source": len(doc["images"]) - 1})
+        pbr["baseColorTexture"] = {"index": len(doc["textures"]) - 1}
+        bound.append(best)
+    return bound
+
+
+_PNG_INDEX = {}
+
+
+def _pack_pngs(source, top):
+    """{lower-case stem: [relative paths]} of every PNG under one top-level folder of the collection (cached)."""
+    key = (source, top)
+    if key not in _PNG_INDEX:
+        found = {}
+        for root, _, files in os.walk(os.path.join(source, top)):
+            for f in files:
+                if f.lower().endswith(".png"):
+                    rel = os.path.relpath(os.path.join(root, f), source).replace("\\", "/")
+                    found.setdefault(os.path.splitext(f)[0].lower(), []).append(rel)
+        _PNG_INDEX[key] = found
+    return _PNG_INDEX[key]
+
+
+def check_textures_resolve(asset_id, kind, doc, images):
+    """Every material that samples a texture resolves it (an embedded image or a loaded URI), and a character material
+    that samples none carries an explicit colour (baseColorFactor or emissive): else it renders flat white (AVATR,
+    orcraider). Returns the problems."""
+    bad = []
+    imgs = doc.get("images", [])
+    for m in doc.get("materials", []):
+        pbr = m.get("pbrMetallicRoughness", {})
+        t = pbr.get("baseColorTexture")
+        if t is not None:
+            tex = doc.get("textures", [])[t["index"]] if t["index"] < len(doc.get("textures", [])) else {}
+            src = tex.get("source")
+            if src is None or src >= len(imgs) or not ("bufferView" in imgs[src] or src in images):
+                bad.append(f"{asset_id}: material {m.get('name')!r} samples an unresolved texture")
+        elif kind == "character" and "baseColorFactor" not in pbr and "emissiveFactor" not in m:
+            bad.append(f"{asset_id}: character material {m.get('name')!r} has no texture and no colour (renders white)")
+    return bad
+
+
 def check_batchable(curated):
     """D21: a curated asset is one draw per (asset, LOD level) under thin instancing, so its GLB has exactly one
     material, and every curated GLB of a pack names the same texture set (one atlas per pack). curated: [(id, pack,
@@ -684,8 +752,11 @@ def index(source, gltfpack=None):
     scales = load_scales()
     props = load_props()
     tile_rules = load_tiles()
+    unresolved = []
     for e in entries:
         doc, binary, images = gltfio.load(os.path.join(source, e["source"]))
+        e["bound_textures"] = bind_named_textures(doc, images, source, e["source"])
+        unresolved += check_textures_resolve(e["id"], classify(doc, gltfio.clips(doc, binary)), doc, images)
         e["scale"] = scales["assets"].get(e["id"], scales["packs"].get(e["pack"], 1.0))
         if e["scale"] != 1.0:
             if e["source"].lower().endswith(".glb"):
@@ -715,6 +786,8 @@ def index(source, gltfpack=None):
                 rig_sets.setdefault(rig, e["rest"])
         loaded.append((e, doc, binary))
 
+    if unresolved:
+        raise IndexError_(f"{len(unresolved)} unresolved texture(s): " + " | ".join(unresolved[:10]))
     for tex_id in textures:
         revs["textures"].setdefault(tex_id, 1)
     tex_files = {}
@@ -730,7 +803,7 @@ def index(source, gltfpack=None):
     for e, doc, binary in loaded:
         rev = revs["assets"].setdefault(e["id"], 1)
         glb_name, desc_name = f"{e['id']}-{rev}.glb", f"{e['id']}-{rev}.json"
-        if e["source"].lower().endswith(".glb"):
+        if e["source"].lower().endswith(".glb") and not e["bound_textures"]:
             with open(os.path.join(source, e["source"]), "rb") as f:
                 glb = f.read()
         else:
@@ -787,7 +860,8 @@ def index(source, gltfpack=None):
             "frame": FRAME,
             "tags": tags,
             "source": {"collection": COLLECTION, "file": e["source"], "duplicates": e.get("duplicates", []),
-                       "license": "CC0-1.0", **({"scale": e["scale"]} if e["scale"] != 1.0 else {})},
+                       "license": "CC0-1.0", **({"scale": e["scale"]} if e["scale"] != 1.0 else {}),
+                       **({"bound_textures": e["bound_textures"]} if e["bound_textures"] else {})},
             "render": {
                 "glb": glb_name,
                 "bytes": len(glb),

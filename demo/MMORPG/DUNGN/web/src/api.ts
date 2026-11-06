@@ -4,6 +4,7 @@ export interface DungeonParams {
   preset: string;
   theme: string;
   compactness: number;
+  tiles: 'placeholder' | 'kit';
 }
 
 export interface ParamField {
@@ -50,6 +51,7 @@ export interface AssetInfo {
   covers: number;
   bounds: number[][];
   boxes: number[][][];
+  anchor_offset: number[];
 }
 
 export interface RoomInfo {

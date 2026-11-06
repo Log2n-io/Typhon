@@ -1,0 +1,137 @@
+using Mmorpg.Asset;
+using Mmorpg.Dungn.Checks;
+using Mmorpg.Dungn.Grid;
+using Mmorpg.Dungn.Layout;
+using Mmorpg.Dungn.Params;
+using Mmorpg.Dungn.Tiles;
+using NUnit.Framework;
+
+namespace Mmorpg.Dungn.Tests;
+
+/// <summary>
+/// M3 tests against the real Dungeon Pack (ASSET's published folder, read through ASSET's C# reader). T2: they need
+/// `ASSET/build/assets` (asset index / fetch); without it they are Inconclusive, never green by accident.
+/// </summary>
+[Category("Slow")]
+public class KitTests
+{
+    private static readonly string Published = Path.GetFullPath(Path.Combine(
+        TestContext.CurrentContext.TestDirectory, "..", "..", "..", "..", "..", "..", "ASSET", "build", "assets"));
+
+    private static CatalogueTileSource _kit;
+
+    private static CatalogueTileSource Kit()
+    {
+        if (!File.Exists(Path.Combine(Published, "catalogue.json")))
+        {
+            Assert.Inconclusive($"no published ASSET folder at {Published}");
+        }
+
+        return _kit ??= CatalogueTileSource.LoadAsync(new DirectoryAssetSource(Published)).GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// One truth for covers (A3 addition 7): the placeholder geometry DUNGN tested M0–M4 on declares the same half-edges
+    /// as the catalogue's geometry-derived covers, piece by piece.
+    /// </summary>
+    [TestCase("ph.wall", "kk.dungeon.wall")]
+    [TestCase("ph.wall_half", "kk.dungeon.wall_half")]
+    [TestCase("ph.wall_corner", "kk.dungeon.wall_corner")]
+    [TestCase("ph.wall_tsplit", "kk.dungeon.wall_tsplit")]
+    [TestCase("ph.wall_crossing", "kk.dungeon.wall_crossing")]
+    [TestCase("ph.wall_doorway", "kk.dungeon.wall_doorway")]
+    [TestCase("ph.wall_gated", "kk.dungeon.wall_gated")]
+    [TestCase("ph.pillar_structure", "kk.dungeon.pillar")]
+    public void PlaceholderCovers_EqualTheCatalogues(string placeholder, string kitId)
+    {
+        CatalogueTileSource kit = Kit();
+        var ph = new PlaceholderTileSource();
+        TileChoice p = AllChoices(ph).Single(c => c.AssetId == placeholder);
+        TileChoice k = AllChoices(kit).First(c => c.AssetId == kitId);
+        Assert.That(k.Geometry.Covers, Is.EqualTo(p.Geometry.Covers), $"{kitId} covers {k.Geometry.Covers:b4} vs {placeholder} {p.Geometry.Covers:b4}");
+        Assert.That(k.Geometry.Anchor, Is.EqualTo(p.Geometry.Anchor));
+    }
+
+    /// <summary>Every slot the generator can ask for has at least one kit piece, in every theme (no unbuildable template).</summary>
+    [Test]
+    public void EverySlot_HasAKitPiece_InEveryTheme()
+    {
+        CatalogueTileSource kit = Kit();
+        foreach (string theme in DungeonParams.Themes)
+        {
+            foreach ((SlotKind slot, EdgeKind edge) in new[]
+            {
+                (SlotKind.Cell, EdgeKind.None), (SlotKind.Edge, EdgeKind.Wall), (SlotKind.Edge, EdgeKind.Door), (SlotKind.Edge, EdgeKind.Gate),
+                (SlotKind.Edge, EdgeKind.Secret), (SlotKind.Edge, EdgeKind.Window), (SlotKind.Edge, EdgeKind.Arch), (SlotKind.Vertex, EdgeKind.Wall),
+                (SlotKind.Vertex, EdgeKind.None), (SlotKind.Stair, EdgeKind.None),
+            })
+            {
+                Assert.That(kit.Query(new TileQuery(slot, edge, theme, RoomRole.Guard)), Is.Not.Empty, $"{theme} {slot} {edge}");
+            }
+
+            // Half walls on both sides of a joint, and every joint shape.
+            IReadOnlyList<TileChoice> walls = kit.Query(new TileQuery(SlotKind.Edge, EdgeKind.Wall, theme, RoomRole.Guard));
+            Assert.That(walls.Any(c => Dirs.Count(c.Geometry.Covers) == 1), Is.True, $"{theme}: a half wall");
+            IReadOnlyList<TileChoice> joints = kit.Query(new TileQuery(SlotKind.Vertex, EdgeKind.Wall, theme, RoomRole.Guard));
+            foreach (int arms in new[] { 2, 3, 4 })
+            {
+                Assert.That(joints.Any(c => Dirs.Count(c.Geometry.Covers) == arms), Is.True, $"{theme}: a {arms}-arm joint");
+            }
+        }
+    }
+
+    [TestCase("small", "keep")]
+    [TestCase("medium", "mine")]
+    [TestCase("large", "quarters")]
+    public void TwentySeeds_OnTheKit_PassEveryCheck(string preset, string theme)
+    {
+        CatalogueTileSource kit = Kit();
+        for (ulong seed = 1; seed <= 20; seed++)
+        {
+            GenerationResult r = DungeonGenerator.Generate(seed, new DungeonParams { Preset = preset, Theme = theme, Tiles = "kit" }, kit);
+            Assert.That(r.Gaps, Is.Empty, $"{preset}/{theme} seed {seed}: {string.Join("; ", r.Gaps.Select(g => g.Reason))}");
+            Assert.That(r.Issues, Is.Empty, $"{preset}/{theme} seed {seed}: {string.Join("; ", r.Issues.Select(i => $"{i.Code} {i.Detail}"))}");
+        }
+    }
+
+    /// <summary>The AABB check bites: a stair whose anchor offset is dropped sits 2 m off and overlaps the next floor.</summary>
+    [Test]
+    public void AabbCheck_FlagsAStairWithoutItsAnchorOffset()
+    {
+        CatalogueTileSource kit = Kit();
+        GenerationResult ok = DungeonGenerator.Generate(3, new DungeonParams { Preset = "large", Tiles = "kit" }, kit);
+        Assert.That(ok.Issues.Where(i => i.Code == "aabb-overlap"), Is.Empty);
+
+        var layout = LayoutGenerator.Generate(3, Graph.GraphGenerator.Generate(3, Graph.GraphPreset.Large)).Layout;
+        LevelGrid[] grids = Raster.Rasterizer.Rasterize(layout);
+        TilePlacement p = new TilePlacer(kit, "keep", 3).Place(grids, layout);
+        Assert.That(AabbCheck.Run(p), Is.Empty, "baseline");
+
+        // Same pieces, but every stair moved 2 m back towards its rise (anchor offset applied twice).
+        var assets = new AssetTable();
+        foreach (AssetEntry e in p.Assets.Entries)
+        {
+            assets.Add(e.Geometry.Ramp ? e with { Geometry = e.Geometry with { AnchorZ = e.Geometry.AnchorZ * 2 } } : e);
+        }
+
+        var shifted = new TilePlacement { Assets = assets, Pieces = p.Pieces, Gaps = [] };
+        Assert.That(AabbCheck.Run(shifted).Select(i => i.Code), Has.Member("aabb-overlap"));
+    }
+
+    private static IEnumerable<TileChoice> AllChoices(ITileSource src)
+    {
+        foreach (string theme in DungeonParams.Themes)
+        {
+            foreach (SlotKind slot in new[] { SlotKind.Cell, SlotKind.Edge, SlotKind.Vertex, SlotKind.Stair })
+            {
+                foreach (EdgeKind edge in Enum.GetValues<EdgeKind>())
+                {
+                    foreach (TileChoice c in src.Query(new TileQuery(slot, edge, theme, RoomRole.Guard)))
+                    {
+                        yield return c;
+                    }
+                }
+            }
+        }
+    }
+}

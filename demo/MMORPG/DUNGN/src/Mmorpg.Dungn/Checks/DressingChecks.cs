@@ -23,6 +23,7 @@ public static class DressingChecks
 {
     private const double WalkM = 0.5;
     private const double CellM = 4.0;
+    private const double Tol = 0.001 / WalkM;
 
     public static List<CheckIssue> Run(DungeonLayout layout, WalkGrid undressed, IReadOnlyList<FreePiece> pieces, AssetTable assets)
     {
@@ -48,10 +49,11 @@ public static class DressingChecks
             WalkLevel w = undressed.Levels[level];
             AssetEntry a = assets.Entries[p.Asset];
             (double x0, double z0, double x1, double z1) = WorldBox(p, a.Geometry);
-            int cx0 = (int)Math.Floor(x0 / WalkM + 1e-6);
-            int cz0 = (int)Math.Floor(z0 / WalkM + 1e-6);
-            int cx1 = (int)Math.Ceiling(x1 / WalkM - 1e-6);
-            int cz1 = (int)Math.Ceiling(z1 / WalkM - 1e-6);
+            // 1 mm tolerance: positions are float32 in the bundle (~4 µm error at 100 m); an exact-fit prop must not spill.
+            int cx0 = (int)Math.Floor(x0 / WalkM + Tol);
+            int cz0 = (int)Math.Floor(z0 / WalkM + Tol);
+            int cx1 = (int)Math.Ceiling(x1 / WalkM - Tol);
+            int cz1 = (int)Math.Ceiling(z1 / WalkM - Tol);
             bool inWall = false;
             bool inDoor = false;
             for (int z = cz0; z < cz1; z++)

@@ -104,27 +104,161 @@ function gpuUtil() {
   }
 }
 
-/** Samples CPU and GPU utilisation for ~`ms`. `idle` is false above the thresholds (GPU % / CPU %). */
+/**
+ * Per-process GPU utilisation on Windows from the `\GPU Engine(*)\Utilization Percentage` counters (instance names carry
+ * `pid_<n>` and `engtype_<kind>`), averaged over `samples` 1 s samples. Per process: the max over its engine types (an
+ * engine is a separate queue; summing 3D + Copy would double-count a frame). Null when the counters are unavailable.
+ */
+function gpuPerProcess(samples) {
+  if (process.platform !== 'win32') {
+    return null;
+  }
+  const ps = `
+$ErrorActionPreference = 'Stop'
+$s = Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -SampleInterval 1 -MaxSamples ${samples}
+$acc = @{}
+foreach ($c in $s.CounterSamples) {
+  if ($c.InstanceName -match 'pid_(\\d+)_.*engtype_(\\w+)') {
+    $k = "$($Matches[1])|$($Matches[2])"
+    if (-not $acc.ContainsKey($k)) { $acc[$k] = 0.0 }
+    $acc[$k] += $c.CookedValue
+  }
+}
+$out = @{}
+foreach ($k in $acc.Keys) {
+  $p, $e = $k.Split('|')
+  $v = $acc[$k] / ${samples}
+  if (-not $out.ContainsKey($p) -or $out[$p] -lt $v) { $out[$p] = $v }
+}
+$res = foreach ($p in $out.Keys) {
+  $name = (Get-Process -Id ([int]$p) -ErrorAction SilentlyContinue).ProcessName
+  [pscustomobject]@{ pid = [int]$p; name = $name; pct = [math]::Round($out[$p], 2) }
+}
+@($res) | ConvertTo-Json -Compress
+`;
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 20000 });
+    const rows = JSON.parse(out.trim() || '[]');
+    return (Array.isArray(rows) ? rows : [rows]).filter((r) => r && Number.isFinite(r.pct));
+  } catch {
+    return null;
+  }
+}
+
+/** PIDs of this process and its descendants (Windows: Win32_Process parent links), to exclude from attribution. */
+function ownPids() {
+  const own = new Set([process.pid]);
+  if (process.platform !== 'win32') {
+    return own;
+  }
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress'],
+      { encoding: 'utf8', timeout: 20000 },
+    );
+    const procs = JSON.parse(out);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const p of procs) {
+        if (own.has(p.ParentProcessId) && !own.has(p.ProcessId)) {
+          own.add(p.ProcessId);
+          grew = true;
+        }
+      }
+    }
+  } catch {
+    // attribution then simply includes our children, which the pre-flight has none of when it runs before any pass
+  }
+  return own;
+}
+
+/**
+ * Samples CPU (OS counters) and GPU for ~2 s. GPU is attributed per process where the OS allows it (Windows engine
+ * counters); the tool's own process tree is excluded, the top 5 external consumers are recorded, and `idle` is decided
+ * on the EXTERNAL sum (mmo-main 2026-11-06: a raw nvidia-smi total had counted the measuring Chrome of the previous
+ * pass as "another session"). nvidia-smi stays as the reported total.
+ */
 export async function preflight(ms = 2000, gpuMax = 10, cpuMax = 15) {
   const a = cpuTimes();
-  const gpu = [];
-  const steps = 4;
-  for (let i = 0; i < steps; i++) {
-    const g = gpuUtil();
-    if (g !== null) {
-      gpu.push(g);
-    }
-    await new Promise((r) => setTimeout(r, ms / steps));
-  }
+  const total = gpuUtil();
+  const perProcess = gpuPerProcess(Math.max(2, Math.round(ms / 1000)));
   const b = cpuTimes();
   const cpuPct = b.total > a.total ? +(100 * (1 - (b.idle - a.idle) / (b.total - a.total))).toFixed(1) : null;
-  const gpuPct = gpu.length ? +(gpu.reduce((s, v) => s + v, 0) / gpu.length).toFixed(1) : null;
+  return { sampledMs: ms, ...attributeLoad(perProcess, ownPids(), total, cpuPct, gpuMax, cpuMax) };
+}
+
+/** Pure decision of the pre-flight (unit-tested): external consumers, their sum, the top 5, and idle or not. */
+export function attributeLoad(perProcess, own, total, cpuPct, gpuMax, cpuMax) {
+  const external = perProcess ? perProcess.filter((r) => !own.has(r.pid)).sort((x, y) => y.pct - x.pct) : null;
+  const externalPct = external ? +external.reduce((s, r) => s + r.pct, 0).toFixed(1) : total;
   const warnings = [];
-  if (gpuPct !== null && gpuPct > gpuMax) {
-    warnings.push(`GPU busy ${gpuPct} % (> ${gpuMax} %) before the run: another session or an open viewer tab is rendering`);
+  if (externalPct !== null && externalPct > gpuMax) {
+    const who = external ? external.slice(0, 3).map((r) => `${r.name ?? '?'}#${r.pid} ${r.pct} %`).join(', ') : 'unattributed (nvidia-smi total)';
+    warnings.push(`GPU busy ${externalPct} % (> ${gpuMax} %) before the run, from: ${who}`);
   }
   if (cpuPct !== null && cpuPct > cpuMax) {
     warnings.push(`CPU busy ${cpuPct} % (> ${cpuMax} %) before the run`);
   }
-  return { sampledMs: ms, gpuPct, cpuPct, gpuSource: gpu.length ? 'nvidia-smi' : 'unavailable', idle: warnings.length === 0, warnings };
+  return {
+    gpuPct: externalPct,
+    gpuTotalNvidiaSmi: total,
+    gpuSource: external ? 'GPU Engine counters per process (own process tree excluded)' : total !== null ? 'nvidia-smi total (no per-process counters)' : 'unavailable',
+    gpuTopExternal: external ? external.slice(0, 5) : null,
+    cpuPct,
+    idle: warnings.length === 0,
+    warnings,
+  };
+}
+
+function processTable() {
+  if (process.platform !== 'win32') {
+    return [];
+  }
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress'],
+      { encoding: 'utf8', timeout: 20000, maxBuffer: 64 * 1024 * 1024 },
+    );
+    return JSON.parse(out);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Waits (≤ `timeoutMs`) until no browser launched by playwright-core is still running from a run that has ended:
+ * our own children after a pass closed its browser, or orphans of an earlier invocation (profile dir
+ * `playwright_chromiumdev_profile-*` whose launcher is gone). Returns what was still alive at the end, for the record.
+ */
+export async function waitForBrowsersGone(timeoutMs = 10000) {
+  const t0 = Date.now();
+  for (;;) {
+    const table = processTable();
+    const alive = new Set(table.map((p) => p.ProcessId));
+    const own = new Set([process.pid]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const p of table) {
+        if (own.has(p.ParentProcessId) && !own.has(p.ProcessId)) {
+          own.add(p.ProcessId);
+          grew = true;
+        }
+      }
+    }
+    const lingering = table.filter(
+      (p) =>
+        /chrome/i.test(p.Name ?? '') &&
+        /playwright_chromiumdev_profile/.test(p.CommandLine ?? '') &&
+        !/--type=/.test(p.CommandLine ?? '') &&
+        (own.has(p.ProcessId) || !alive.has(p.ParentProcessId)),
+    );
+    if (lingering.length === 0 || Date.now() - t0 > timeoutMs) {
+      return { waitedMs: Date.now() - t0, lingering: lingering.map((p) => p.ProcessId) };
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
 }

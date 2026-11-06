@@ -107,6 +107,38 @@ Cost: 208 trees × 2 atlases × ~15 KB (KTX2) ≈ 6 MB published; per drawn tree
 
     The pass itself is cheap: 50 k trees cost 1.4 ms as meshes, 0.6 ms with impostors (2.2×, same ratio as the
     triangles). The earlier 4.07 ms GPU p50 was mostly queue and pacing, not the pass. Re-run on a quiet machine.
+  - **In view (Loïc's rule: N counts only if the objects are in the camera view)**: vertical FOV 45.8°, camera 20 m up
+    pitched 5.7° down, so the ground nearer than ~37 m is below the frame (~0.1 % of trees, uniform by area); the
+    horizontal FOV covers the 60° sector when the aspect is ≥ 1.37 (73° at 1.75). Every instance is submitted
+    (`alwaysSelectAsActiveMesh`). `probe()` now reports `visibleInstances` (bounding sphere in the frustum), the FOVs
+    and, with `perfState=1`, the GL counts (`glInstances` = submitted). Check at 10 k, aspect 1.75: 10 000 visible,
+    10 000 submitted, 86 instanced draws, 2 program switches.
+  - **The window size changes the workload**: the LOD and impostor switch distances are in pixels, so the mesh /
+    impostor split depends on the render height (10 k trees: 3 493 mesh in the perf-trace window, 7 362 in a taller
+    Playwright window). The quiet re-run records the render size and keeps it fixed across series.
+- **Perf window #1 (D22), 1920×1080 at DPR 1, perf-trace 0.6.0** (`--size --visible-key --state-pass --gpu-pass`;
+  raw `ASSET/build/perf-forest-{mesh-q,mesh-q2,mesh-q3,imp-q}.json`). Every step: visible = submitted = N.
+  **Result: the idle runs**, mesh series `mesh-q3` (preflight GPU 8.3 %) and impostor series `imp-q` (9.3 %).
+  Note: two earlier mesh runs read not idle (GPU 26 %, 36.8 %), most likely perf-trace sampling its own browser (no
+  external load found per process; tool fix pending); their GPU-pass p50s agree with `mesh-q3` within 1.5 %.
+
+| N trees | Mode | Mesh / impostor instances | Triangles | Draws | Program switches / texture binds | GPU pass p50 / p95 ms |
+|---:|---|---|---:|---:|---|---|
+| 1 000 | mesh LODs | 1 000 / 0 | 0.32 M | 62 | 0 / 0 | 0.07 / 0.14 |
+| 1 000 | + impostors | 614 / 386 | 0.23 M | 81 | 2 / 36 | 0.07 / 0.19 |
+| 10 000 | mesh LODs | 10 000 / 0 | 3.2 M | 71 | 0 / 0 | 0.35 / 0.50 (p95 flagged unreliable) |
+| 10 000 | + impostors | 6 272 / 3 728 | 2.4 M | 90 | 2 / 36 | 0.30 / 0.59 |
+| 50 000 | mesh LODs | 50 000 / 0 | 16.1 M | 72 | 0 / 0 | 1.52 / 1.56 |
+| 50 000 | + impostors | 31 527 / 18 473 | 12.0 M | 91 | 2 / 36 | **1.12** / 1.35 |
+
+  - At 1080p the 1 px switch keeps **63 % of the trees as meshes** (within ~790 m, uniform by area), so the impostors save 1.35× GPU
+    at 50 k (2.2× in the smaller window above). The switch threshold is the lever (RENDR's call); page CPU p50 stays
+    ≤ 0.7 ms and the state cost is flat in N (draws, 2 program switches, 36 texture binds).
+  - **Strong GPU, fill-bound (D23, Loïc): impostors and LODs stay.** An RTX 4070 Ti at 1080p is limited by fill rate,
+    so cutting 4 M triangles buys only 1.35×; on weaker GPUs vertex throughput binds much earlier and the same cut
+    weighs more. The switch thresholds must also be tuned for a **low-end target class**, not only this machine.
+    Series report **vertices** beside triangles from now on (`probe().vertices`, `render.lods[].vertices` since format
+    9); these runs predate it (no new runs until mmo-main says so).
 - **Consumption (D21)**: thin instances **per (asset, LOD level)**, levels picked per instance by distance, as the
   series does: 72–96 draw calls at 50 k trees for 24 assets, independent of N. One material per curated GLB and one
   shared texture per pack (validated at publish) keep it at one draw per (asset, level).

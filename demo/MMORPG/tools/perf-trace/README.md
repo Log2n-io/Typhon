@@ -52,6 +52,11 @@ node perf-trace.mjs --url "http://127.0.0.1:5311/" --ready "window.terra?.idle" 
 | `--cpu-profile [µs]` | off | Sampling CPU profiler (CDP `Profiler`, interval default 200 µs) during each measured window. Adds `cpuProfile: {samples, busyShare, top: [{function, url, line, samples, selfMs, share}]}` (self time, idle excluded). The profiler itself costs CPU: do not mix its steps with gated ones |
 | `--gpu-pass` | off | After the gating pass, re-run the same series in a **second browser with vsync off and `perfGpu=1`** in the URL; each step gets `gpuPass: {reliable, p50…, cpuWithTimer}` and `fit.gpuPassP50/P95`. This is the only GPU time D17 accepts |
 | `--state-pass` | off | After the other passes, re-run the series (requested vsync mode, `perfState=1` in the URL) with the page's [`browser/state-probe.ts`](browser/state-probe.ts) on; each step gets `statePass: {glDraws, glDrawsInstanced, glDrawsNonInstanced, glInstances, glProgramSwitches, glTextureBinds, glBufferBinds, glVaoBinds, glUboBinds, glUboUpdates, glFramebufferBinds, glUniformUploads}` (p50…) and `fit` gets `state.<key>P50` (slope per unit of `$v` = per character, per chunk…). D21: draw calls flat or sub-linear in N |
+| `--size WxH` | 1920x1080 | Viewport at DPR 1 (`--force-device-scale-factor=1`); the run **fails** unless the `--canvas` element's drawing buffer is exactly W×H at DPR 1. Recorded as `size` in the JSON. **Results are comparable only at equal size**: LOD / impostor / tier switches are in pixels (ASSET: 3 493 vs 7 362 mesh trees at 10 k for two window heights) |
+| `--canvas <selector>` | `canvas` | The canvas whose drawing buffer `--size` verifies |
+| `--visible-key <k>` | none | Probe key counting the subjects actually drawn (inside the frustum). Each step records `visible: {min, expected, ok}`; a step whose minimum over its frames is below the step value **fails**, and the process exits 1 after writing the JSON. D-rule (Loïc): every scaling series keeps all N in view; culling is measured as its own labelled series |
+| `--visible-expect <n>` | step value | Fixed expected count for `--visible-key` when `$v` is not the subject count (e.g. a variety ladder at N = 100 over `models = $v`) |
+| `--record <expr>` | none | JS expression evaluated after each step's window; its JSON value is stored as `step.record` (e.g. the camera) |
 | `--label <name>` | `pid N` | Session name written into the lock and the report |
 | `--idle-gpu <%>` / `--idle-cpu <%>` | 10 / 15 | Pre-flight thresholds: above them the run warns and records `preflight.idle: false` |
 | `--headless` | off | Smoke runs only: D17 forbids headless numbers as evidence |
@@ -101,9 +106,13 @@ call per GL call, so it runs **only** when the URL has `perfState=1` (the `--sta
   `started`), for the whole invocation (both passes). A second run prints `waiting for the machine lock held by '<label>'`
   and polls every 5 s. A lock whose PID is dead or older than 2 h is stale and removed. Released on exit, Ctrl+C or
   Ctrl+Break. `PERF_TRACE_LOCK` overrides the path (tests only).
-- **Pre-flight:** before the first pass, ~2 s of CPU (OS counters) and GPU (`nvidia-smi`, when present) utilisation.
-  Above `--idle-gpu` / `--idle-cpu` the run prints a WARNING and the report carries `preflight: {gpuPct, cpuPct,
-  gpuSource, idle: false, warnings}`. It does not abort: a contaminated run stays visible in its own data.
+- **Pre-flight:** first waits (≤ 15 s) for any playwright browser still exiting (ours after a pass, or an orphan of a
+  previous run), then samples ~2 s of CPU (OS counters) and GPU **per process** (Windows `\GPU Engine(*)\Utilization
+  Percentage`, max over a process's engine types, averaged over the samples). The tool's own process tree is excluded;
+  `gpuPct` and the idle decision use the **external** sum; `gpuTopExternal` names the top 5 consumers (name, pid, %);
+  `gpuTotalNvidiaSmi` keeps the raw total. Above `--idle-gpu` / `--idle-cpu` the run prints a WARNING naming the
+  culprits and records `idle: false`. It does not abort: a contaminated run stays visible in its own data. Every pass
+  also waits for its browser to exit after closing it.
 
 ## Output
 
@@ -136,6 +145,12 @@ heap aggregation).
 
 ## Changelog
 
+- **0.6.2** (2026-11-06): `--visible-expect`.
+- **0.6.1** (2026-11-06): pre-flight GPU attributed per process (own tree excluded, top 5 recorded, idle on the
+  external sum); waits for exiting browsers before the pre-flight and after each pass. Fixes "not idle" verdicts caused
+  by the measuring Chrome itself.
+- **0.6.0** (2026-11-06): `--size` (default 1920x1080, DPR 1, verified on the canvas buffer, recorded), `--canvas`,
+  `--visible-key` (all-N-in-view check, failing steps exit 1), `--record`.
 - **0.5.0** (2026-11-06): `--state-pass` + `browser/state-probe.ts` (D21: draws and GL state changes per frame, fitted).
 - **0.4.0** (2026-11-06): machine lock (`--label`), pre-flight idle check (`--idle-gpu`, `--idle-cpu`), `--gpu-pass`
   (vsync-off second browser, `perfGpu` URL contract); GPU guidance corrected (vsync-on GPU timing unusable in any

@@ -31,7 +31,17 @@ public static class WorldGenerator
         CoarseGrid biomes = BiomeStage.Map(p, water, climate);
         timings.Add(("biomes", Stopwatch.GetElapsedTime(t0).TotalMilliseconds));
 
-        return new WorldPlan(seed, p, grid, WorldPlan.ComputeBundleId(seed, p), continent, climate, water, biomes, timings);
+        t0 = Stopwatch.GetTimestamp();
+        List<Poi> pois = PoiStage.PlaceTownsLairsRuins(seed, p, water, climate, biomes);
+        timings.Add(("pois", Stopwatch.GetElapsedTime(t0).TotalMilliseconds));
+
+        t0 = Stopwatch.GetTimestamp();
+        RoadResult roads = RoadStage.Run(seed, p, grid, water, pois);
+        PoiStage.PlaceFortresses(seed, p, water, pois, roads.Roads.Length > 0 ? roads.Index : null);
+        roads = RoadStage.AddSpurs(p, grid, water, pois, roads);
+        timings.Add(("roads", Stopwatch.GetElapsedTime(t0).TotalMilliseconds));
+
+        return new WorldPlan(seed, p, grid, WorldPlan.ComputeBundleId(seed, p), continent, climate, water, biomes, pois, roads, timings);
     }
 
     /// <summary>The bundle id a plan of these inputs gets, without running the plan.</summary>

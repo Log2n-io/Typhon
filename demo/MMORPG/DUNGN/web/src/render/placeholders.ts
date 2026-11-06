@@ -5,6 +5,7 @@
 import { Color3, Matrix, Mesh, MeshBuilder, Quaternion, type Scene, StandardMaterial, Vector3 } from '@babylonjs/core';
 import type { Manifest } from '../api';
 import { type GridPiece, slotAnchor, type TilesBin } from '../bundle/codec';
+import type { KitLibrary } from './kit';
 
 const FAMILY_COLOURS: Record<string, Color3> = {
   floor: new Color3(0.42, 0.4, 0.37),
@@ -54,7 +55,16 @@ export class PlaceholderRenderer {
     this.scene = scene;
   }
 
-  setBundle(m: Manifest, pieces: GridPiece[], free: TilesBin['free'] = []): void {
+  private generation = 0;
+
+  /**
+   * Builds the bundle's meshes: placeholder assets from their boxes, kit assets from KitLibrary templates (cloned, so
+   * geometry and the shared material are reused). A newer call supersedes an older one still loading GLBs.
+   */
+  async setBundle(m: Manifest, pieces: GridPiece[], free: TilesBin['free'] = [], kit: KitLibrary | null = null): Promise<void> {
+    const gen = ++this.generation;
+    if (kit && m.catalogue_version > 0) await kit.use(m.catalogue_version);
+    if (gen !== this.generation) return;
     this.dispose();
     // Grid pieces at their slot anchor; free pieces (dressing, wall mounts) at their stored position. Both: yaw = rot·90°.
     type Placed = { pos: [number, number, number]; rot: number };
@@ -65,7 +75,14 @@ export class PlaceholderRenderer {
       if (!list) byKey.set(key, (list = []));
       list.push(p);
     };
-    for (const p of pieces) push(p.asset, p.level, { pos: slotAnchor(p, m.frame.cell_m, m.frame.level_m, m.frame.origin), rot: p.rot });
+    for (const p of pieces) {
+      // Slot anchor + the asset's anchor offset rotated with the piece (stairs: origin 2 m towards their top).
+      const [ax, ay, az] = slotAnchor(p, m.frame.cell_m, m.frame.level_m, m.frame.origin);
+      const off = m.assets[p.asset]?.anchor_offset ?? [0, 0, 0];
+      const c = [1, 0, -1, 0][p.rot & 3]!;
+      const s = [0, 1, 0, -1][p.rot & 3]!;
+      push(p.asset, p.level, { pos: [ax + off[0]! * c + off[2]! * s, ay + off[1]!, az - off[0]! * s + off[2]! * c], rot: p.rot });
+    }
     const o = m.frame.origin;
     for (const f of free) {
       // The room's level, never guessed from height (a torch 2 m up would round to the level above).
@@ -79,8 +96,20 @@ export class PlaceholderRenderer {
     for (const [key, list] of byKey) {
       const [assetIdx, level] = key.split('/').map(Number) as [number, number];
       const asset = m.assets[assetIdx];
-      if (!asset || asset.boxes.length === 0) continue; // real assets arrive at M3 (GLB through the ASSET reader)
-      const mesh = this.buildMesh(asset, `${asset.id}@L${level}`);
+      if (!asset) continue;
+      let mesh: Mesh;
+      if (asset.boxes.length > 0) {
+        mesh = this.buildMesh(asset, `${asset.id}@L${level}`);
+      } else {
+        const template = kit ? await kit.template(asset.id) : null;
+        if (gen !== this.generation) return; // superseded while loading
+        if (!template) continue;
+        mesh = template.clone(`${asset.id}@L${level}`, null, true, false) as Mesh;
+        // Own geometry per clone: thin-instance matrices live on the geometry, so clones sharing it would all draw with
+        // the last level's instance buffer (pieces of one level drawn at another level's positions).
+        mesh.makeGeometryUnique();
+        mesh.setEnabled(true);
+      }
       const matrices = new Float32Array(list.length * 16);
       const tmp = new Matrix();
       list.forEach((p, k) => {
@@ -89,6 +118,8 @@ export class PlaceholderRenderer {
         tmp.copyToArray(matrices, k * 16);
       });
       mesh.thinInstanceSetBuffer('matrix', matrices, 16, true);
+      // Bounds must enclose every instance, or the mesh is frustum-culled whenever its template origin is off-screen.
+      mesh.thinInstanceRefreshBoundingInfo(false);
       this.meshes.push({ mesh, level });
 
       const tris = (mesh.getTotalIndices() / 3) * list.length;

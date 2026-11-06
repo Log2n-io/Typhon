@@ -43,4 +43,15 @@ public sealed record ContinentParams
     public double FlatHeightM { get; init; } = 10;
 
     public PeakSpec[] Peaks { get; init; } = [];
+
+    /// <summary>Weight of the radial falloff. Lower = the coast noise dominates (bays, peninsulas); higher = a round island.</summary>
+    public double FalloffStrength { get; init; } = 0.75;
+
+    /// <summary>Amplitude of a low-frequency term added to the coast field: whole land masses, gulfs and capes.</summary>
+    public double ShapeAmplitude { get; init; } = 0.75;
+
+    public double ShapeWavelengthM { get; init; } = 10000;
+
+    /// <summary>Fraction of the half size (square, Chebyshev) from which land is forced under the sea: the world edge is ocean.</summary>
+    public double EdgeOceanStart { get; init; } = 0.86;
 }

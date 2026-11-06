@@ -14,6 +14,7 @@ import { SceneInstrumentation } from '@babylonjs/core/Instrumentation/sceneInstr
 import { DirectionalLight } from '@babylonjs/core/Lights/directionalLight';
 import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color';
+import { Frustum } from '@babylonjs/core/Maths/math.frustum';
 import { Matrix, Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import type { Mesh } from '@babylonjs/core/Meshes/mesh';
 import '@babylonjs/core/Meshes/thinInstanceMesh';
@@ -64,6 +65,10 @@ interface TreeKind {
 const kinds: TreeKind[] = [];
 let meshInstances = 0;
 let impostorInstances = 0;
+// Loic's perf rule: N counts only if the objects are in view. Instances are always submitted (alwaysSelectAsActiveMesh),
+// so `visibleInstances` (bounding sphere inside the camera frustum, static camera) is reported beside the spawned N.
+let visibleInstances = 0;
+let vertices = 0; // D23: submitted vertices per frame (sum over instances of their level's vertex count)
 
 function rng(seed: number) {
   let s = seed >>> 0;
@@ -104,6 +109,9 @@ async function setCount(n: number) {
   const buckets = new Map<Mesh, number[]>();
   meshInstances = 0;
   impostorInstances = 0;
+  visibleInstances = 0;
+  vertices = 0;
+  const planes = Frustum.GetPlanes(camera.getViewMatrix(true).multiply(camera.getProjectionMatrix(true)));
   const m = new Matrix();
   for (let i = 0; i < n; i++) {
     const kind = kinds[i % kinds.length]!;
@@ -113,12 +121,16 @@ async function setCount(n: number) {
     const dist = Vector3.Distance(pos, camera.position);
     Matrix.ComposeToRef(new Vector3(1, 1, 1).scaleInPlace(0.85 + r() * 0.35),
       Quaternion.RotationAxis(Vector3.Up(), r() * Math.PI * 2), pos, m);
+    const bs = kind.levels[0]!.meshes[0]!.getBoundingInfo().boundingSphere;
+    const centre = pos.add(bs.center.scale(1.2));
+    if (planes.every((pl) => pl.dotCoordinate(centre) >= -bs.radius * 1.2)) visibleInstances++;
     const targets = kind.impostor && dist >= kind.impostor.switchM
       ? [kind.impostor.mesh]
       : kind.levels[lodIndex(kind.levels, dist)]!.meshes;
     if (targets[0] === kind.impostor?.mesh) impostorInstances++;
     else meshInstances++;
     for (const t of targets) {
+      vertices += t.getTotalVertices();
       let arr = buckets.get(t);
       if (!arr) buckets.set(t, (arr = []));
       for (let k = 0; k < 16; k++) arr.push(m.m[k]!);
@@ -157,6 +169,11 @@ const forest = {
     triangles: Math.round(scene.getActiveIndices() / 3),
     meshInstances,
     impostorInstances,
+    visibleInstances,
+    vertices,
+    fovVDeg: (camera.fov * 180) / Math.PI,
+    fovHDeg: (2 * Math.atan(Math.tan(camera.fov / 2) * engine.getAspectRatio(camera)) * 180) / Math.PI,
+    sectorDeg: 60,
     ...(stateProbe ? stateProbe.last : {}),
   }),
 };

@@ -41,6 +41,20 @@ Trees spread evenly to a view distance R = 1 000 m: the share inside radius d is
 | Mesh LODs E 0.01 / 0.02 / 0.05 / 0.1 (switch 54 / 107 / 268 / 535 m) | ~142 | 7.1 M |
 | **Mesh LODs to 268 m (E 0.02, 0.05) + impostor beyond** | **~29** | **1.4 M** |
 
+**Published levels, triangles / vertices** (median per class, catalogue 15, format 9; D23: vertices are reported
+because vertex throughput binds first on weaker GPUs):
+
+| Class (curated) | lod0 | lod1 | lod2 | impostor |
+|---|---|---|---|---|
+| tree (208) | 635 / 570 | 352 / 310 | 192 / 208 | 2 / 4 |
+| rock (536) | 168 / 178 | 134 / 130 | 76 / 107 | |
+| bush (176) | 182 / 114 | 92 / 66 | | |
+| building (115) | 2 418 / 3 543 | 1 762 / 2 861 | 1 301 / 2 098 | |
+
+Hard-edged meshes (Hex buildings, rocks) keep more vertices than triangles: flat shading and palette UV seams split
+vertices, and strict simplification (no `-sp`) keeps the seams, so their vertex count drops slower (buildings −41 % vs
+triangles −46 % at lod2).
+
 Most trees are far (93 % of them beyond 268 m), so the far representation decides the budget. Mesh LODs alone stop at
 ~100 triangles before silhouettes break.
 

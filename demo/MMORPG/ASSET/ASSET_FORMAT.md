@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 8** (2026-11-06). Every change to what is published gets a revision and an entry in the
+**Format revision 10** (2026-11-06). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -72,7 +72,7 @@ catalogue directly, so a new publish never changes what a connected client sees.
 ```json
 { "schema": 1,
   "version": 3,
-  "format_revision": 8,
+  "format_revision": 10,
   "assets": {
     "<id>": { "rev": 1, "kind": "prop", "tags": ["pack:forest", "variant:color2", "kind:prop"],
               "descriptor": "<id>-1.json", "glb": "<id>-1.glb", "textures": ["kk.forest.forest_texture-1.png"],
@@ -124,7 +124,7 @@ catalogue directly, so a new publish never changes what a connected client sees.
 | `render.triangles`, `render.vertices`, `render.draw_calls` | int | LOD0, over every mesh instance of the scene; `draw_calls` = primitives |
 | `render.textures` | string[] | Shared texture files the GLB references |
 | `render.embedded_textures` | int | Images inside the GLB (characters and animsets as shipped) |
-| `render.lods` | object[] | `{node, triangles, error_m}`, LOD0 first. **Empty ⇔ the asset is not curated yet**: LODs (and meshopt, KTX2) are built only for assets a consumer pulled into the curation manifest, incrementally; the raw entries stay `processed: false` with no LODs (Loïc, 2026-11-06) |
+| `render.lods` | object[] | `{node, triangles, vertices, error_m}` (`vertices` since 9: POSITION count submitted per level), LOD0 first. **Empty ⇔ the asset is not curated yet**: LODs (and meshopt, KTX2) are built only for assets a consumer pulled into the curation manifest, incrementally; the raw entries stay `processed: false` with no LODs (Loïc, 2026-11-06) |
 | `bounds.render` | AABB | LOD0 mesh bounds in the asset frame. Skinned meshes: bind pose |
 | `forward` | string | Optional. The local axis the asset faces when it is not `+Z` (§2). Absent in revision 1 |
 
@@ -277,6 +277,23 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
+
+### Revision 10: 2026-11-06 (additive + fix)
+- `source.bound_textures` (descriptor): PNGs the import bound to an untextured material named exactly like them
+  (KayKit shipped `OrcRaider.glb` without its texture; its material `orc_texture_A` matches the drop's
+  `textures/orc_texture_A.png`). `kk.mm4.orcraider` at a new revision now references the published texture (it
+  rendered flat white).
+- The publish fails when a material samples a texture that does not resolve, or a character material samples none
+  and has no explicit colour.
+- **Reader note (RENDR):** a material with `metallicFactor` 1 renders near-black without an environment texture
+  (IBL / reflection probe). Among the characters only `paladin_metallic` (Paladin, Paladin with helmet) is metallic;
+  Black Knight and the robots are `metallicFactor` 0, so a dark render there has another cause. Merged crowd LODs carry
+  metallic as a `COLOR_0` flag (08-characters.md §1.1), so the environment texture is needed there too.
+
+### Revision 9: 2026-11-06 (additive)
+- `render.lods[].vertices` on every level, impostor included (4) (D23: on weaker GPUs vertex throughput binds before
+  fill rate; thresholds are tuned per target class with vertices and triangles). 1 035 assets at a new revision
+  (descriptors only; GLBs unchanged).
 
 ### Revision 8: 2026-11-06 (additive)
 - **Hex buildings as exterior town dressing (D20)**: 115 `class:building` + `use:building` + `building:<type>`

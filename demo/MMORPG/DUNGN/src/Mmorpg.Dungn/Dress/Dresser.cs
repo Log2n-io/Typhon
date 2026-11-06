@@ -339,13 +339,15 @@ public static class Dresser
                         continue;
                     }
 
-                    // At the wall face: the edge line moved 0.5 m (half wall) into the room; front (+Z) into the room.
+                    // Origin at the wall face (the edge line moved 0.5 m into the room) or on the wall's centre line,
+                    // as the piece's mount anchor says; front (+Z) into the room.
                     Dir front = Dirs.Opposite(side);
                     int rot = ((int)front - (int)Dir.S) & 3;
                     (int fx, int fz) = Dirs.Step(front);
                     (int sx, int sz) = Dirs.Step(side);
-                    double cx = (i + 0.5) * 4 + sx * 2 + fx * 0.5;
-                    double cz = (j + 0.5) * 4 + sz * 2 + fz * 0.5;
+                    double inset = c.Geometry.MountAtWallFace ? 0.5 : 0.0;
+                    double cx = (i + 0.5) * 4 + sx * 2 + fx * inset;
+                    double cz = (j + 0.5) * 4 + sz * 2 + fz * inset;
                     double cy = _y + c.Geometry.MountHeightM;
                     pieces.Add(new FreePiece(assets.Intern(c), (byte)FreeFlags.Mount, (byte)rot, (float)cx, (float)cy, (float)cz, checked((ushort)_room.Id)));
                     if (c.Geometry.LightRadiusM > 0)

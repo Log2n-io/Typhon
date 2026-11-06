@@ -38,7 +38,9 @@ internal static class ChunkBaker
                 c.Heights[k] = s.Ground;
                 water[k] = s.Water;
                 inWater[k] = s.InWater;
-                anyWater |= s.InWater;
+                // The section exists whenever any post stores a water value other than its ground (lake shores included), so a
+                // shore post on a chunk edge holds the same value in both neighbours (D7 seams cover water too).
+                anyWater |= s.InWater || BitConverter.SingleToInt32Bits(s.Water) != BitConverter.SingleToInt32Bits(s.Ground);
             }
         }
 
@@ -93,8 +95,40 @@ internal static class ChunkBaker
             h += cp.DetailAmplitudeM * land * Noise.Fbm(plan.Keys.Detail, x / wl, z / wl, 3);
         }
 
+        // Layer 5: POI pads, flattened to their pad height with a blend ring. Candidates come in ascending id order.
+        bool inPad = false;
+        double blend = plan.Params.Poi.PadBlend;
+        foreach (int id in plan.PadIndex.Candidates(x, z))
+        {
+            Poi q = plan.Pois[id];
+            double dx = x - q.X, dz = z - q.Z;
+            double d = Math.Sqrt(dx * dx + dz * dz);
+            double outer = q.RadiusM * (1 + blend);
+            if (d < outer)
+            {
+                h = Shape.Lerp(q.PadHeightM, h, Shape.SmoothStep(q.RadiusM, outer, d));
+                inPad |= d < q.RadiusM;
+            }
+        }
+
+        // Layer 6: road bed — cut/fill to the road profile across its width, shoulders blended. Pads win; on a bridge the
+        // river keeps its channel (the bridge itself is M4 dressing).
+        RoadParams rp = plan.Params.Road;
+        if (!inPad && rp.Enabled && plan.Roads.Roads.Length > 0
+            && plan.Roads.Index.Nearest(x, z, out int line, out int seg, out double t, out double rd))
+        {
+            Road road = plan.Roads.Roads[line];
+            double half = rp.WidthM / 2;
+            if (rd < half + rp.ShoulderM && !(road.Bridge[seg] || road.Bridge[seg + 1]))
+            {
+                double hr = road.H[seg] + (road.H[seg + 1] - road.H[seg]) * t;
+                h = rd < half ? hr : Shape.Lerp(hr, h, Shape.SmoothStep(half, half + rp.ShoulderM, rd));
+            }
+        }
+
         WaterParams wp = plan.Params.Water;
         double waterLevel = double.NegativeInfinity;
+        double nearLake = double.NegativeInfinity;
         if (wp.Enabled)
         {
             // Lakes: bilinear lake mask over the coarse cells; level = the highest lake level among the four corners.
@@ -114,6 +148,7 @@ internal static class ChunkBaker
                 }
             }
 
+            nearLake = level;
             if (mask > 0.5)
             {
                 waterLevel = level;
@@ -132,7 +167,10 @@ internal static class ChunkBaker
 
         float ground = (float)h; // the one rounding (D4)
         bool inWater = waterLevel > h;
-        float water = inWater ? (float)waterLevel : ground;
+        // Dry posts store their ground, EXCEPT beside a lake, where they store the lake level: the renderer then draws one
+        // flat lake surface that runs under the shore and the terrain's depth test cuts the shoreline along the facets
+        // (M2 visual note 1). Collision is unaffected: the wet bit, not the water value, says where water is.
+        float water = inWater ? (float)waterLevel : !double.IsNegativeInfinity(nearLake) ? (float)nearLake : ground;
         return new PostSample(ground, water, inWater);
     }
 
@@ -148,6 +186,17 @@ internal static class ChunkBaker
         if (wet)
         {
             return meanHeight < 0 ? Surfaces.Seabed : IsLake(plan, x, z) ? Surfaces.LakeBed : Surfaces.RiverBed;
+        }
+
+        // Roads keep the biome surface underneath: the editor draws them as ribbons from world.json (a 5 m road on 4 m
+        // cells would read as a diamond chain). Surfaces.Road stays reserved for a later collision material.
+        foreach (int id in plan.PadIndex.Candidates(x, z))
+        {
+            Poi q = plan.Pois[id];
+            if (q.Type == PoiType.Town && (x - q.X) * (x - q.X) + (z - q.Z) * (z - q.Z) < q.RadiusM * q.RadiusM)
+            {
+                return Surfaces.TownGround;
+            }
         }
 
         if (!bp.Enabled)

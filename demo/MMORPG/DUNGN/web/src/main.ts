@@ -6,9 +6,12 @@ import { decodeTiles, decodeWalk, type GridPiece, type TilesBin } from './bundle
 import { buildPanel } from './editor/panel';
 import { readUrlState, type ViewName, writeUrlState } from './editor/url-state';
 import { PerfPanel } from './perf/perf-panel';
+import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
+import { KitLibrary } from './render/kit';
 import { LightPool } from './render/lights';
 import { PlaceholderRenderer } from './render/placeholders';
 import { GraphView } from './views/graph2d';
+import { Walker } from './views/walk';
 import { MapView } from './views/map2d';
 
 async function main(): Promise<void> {
@@ -17,7 +20,9 @@ async function main(): Promise<void> {
   const status = document.getElementById('status')!;
 
   // D6: 64-bit CPU matrices + floating origin. WebGL2 (Babylon's default when available).
-  const engine = new Engine(canvas, true, { useLargeWorldRendering: true, preserveDrawingBuffer: true, stencil: false });
+  // ?lwr=0 disables large-world rendering: an A/B switch for the D6 question (thin instances under floating origin).
+  const lwr = new URLSearchParams(location.search).get('lwr') !== '0';
+  const engine = new Engine(canvas, true, { useLargeWorldRendering: lwr, preserveDrawingBuffer: true, stencil: false });
   const scene = new Scene(engine);
   scene.useRightHandedSystem = true; // D12: before anything is created or loaded
   scene.clearColor = new Color4(0.08, 0.09, 0.1, 1);
@@ -49,7 +54,14 @@ async function main(): Promise<void> {
     cam.target.set(state.cam.tx, state.cam.ty, state.cam.tz);
   }
 
+  registerBuiltInLoaders(); // glTF for the kit's GLBs
   const renderer = new PlaceholderRenderer(scene);
+  const kit = new KitLibrary(scene);
+  const walker = new Walker(scene, canvas);
+  let walkPlaced = false;
+  let walkScript = false;
+  let walkT = 0;
+  const is3d = (v: ViewName) => v === 'orbit' || v === 'fp' || v === 'tp';
   const map = new MapView(mapCanvas);
   map.level = level;
   const graph = new GraphView(mapCanvas);
@@ -96,12 +108,27 @@ async function main(): Promise<void> {
   };
 
   const showView = () => {
-    mapCanvas.classList.toggle('hidden', view === 'orbit');
-    canvas.classList.toggle('hidden', view !== 'orbit');
+    mapCanvas.classList.toggle('hidden', is3d(view));
+    canvas.classList.toggle('hidden', !is3d(view));
     panel.setView(view);
     draw2d();
-    if (view === 'orbit') engine.resize();
+    if (view === 'fp' || view === 'tp') {
+      if (!walkPlaced && current) placeWalker();
+      walker.enter(view);
+    } else if (view === 'orbit') {
+      scene.activeCamera = cam;
+    }
+    if (is3d(view)) engine.resize();
     syncUrl();
+  };
+
+  // The walker starts on the entrance marker (where a player spawns).
+  const placeWalker = () => {
+    if (!current) return;
+    const m = current.r.manifest;
+    const e = m.markers.find((x) => x.type === 'entrance');
+    if (e) walker.place(m.frame.origin[0]! + e.position[0]!, m.frame.origin[2]! + e.position[2]!, e.level);
+    walkPlaced = true;
   };
 
   let loadSeq = 0;
@@ -109,16 +136,20 @@ async function main(): Promise<void> {
     const mine = ++loadSeq; // a slower, older request must not overwrite a newer one
     const t0 = performance.now();
     const r = await generate(s, p);
+    if (mine !== loadSeq) return;
     const [tilesBuf, walkBuf] = await Promise.all([fetchBin(r.bundle_id, 'tiles.bin'), fetchBin(r.bundle_id, 'walk.bin')]);
     if (mine !== loadSeq) return;
     const tiles = decodeTiles(tilesBuf);
     const walk = decodeWalk(walkBuf);
+    walker.setBundle(walk, r.manifest.frame.level_m, r.manifest.frame.origin);
+    walkPlaced = false;
     level = Math.max(0, Math.min(level, r.manifest.levels.length - 1)); // a level the new bundle does not have
     map.level = level;
     seed = s;
     params = p;
     current = { r, pieces: tiles.grid, free: tiles.free };
-    renderer.setBundle(r.manifest, tiles.grid, tiles.free);
+    await renderer.setBundle(r.manifest, tiles.grid, tiles.free, p.tiles === 'kit' ? kit : null);
+    if (mine !== loadSeq) return;
     renderer.setLevelCut(level);
     lights.setBundle(r.manifest);
     lights.minLevel = level;
@@ -167,16 +198,29 @@ async function main(): Promise<void> {
   let lastCpu = 0;
   (window as unknown as { __dungn: unknown }).__dungn = {
     get ready() {
-      return current !== null && view === 'orbit';
+      return current !== null && is3d(view);
     },
     probe: () => ({ cpu: lastCpu, lights: lights.count, emitters: lights.emitterCount, instances: renderer.stats.instances, triangles: renderer.stats.triangles }),
     setLights: (n: number) => lights.setCount(n),
+    /** Scripted first-person walk for the perf series: forward with a slow weave, sliding along walls. */
+    walk: (mode: 'fp' | 'tp' = 'fp') => {
+      view = mode;
+      walkScript = true;
+      walkT = 0;
+      showView();
+    },
+    scene, // debugging and perf probes
   };
 
   engine.runRenderLoop(() => {
-    if (view === 'orbit') {
+    if (is3d(view)) {
       const t0 = performance.now();
-      lights.update(cam.target); // page work too: inside the bracket
+      if (view !== 'orbit') {
+        const dt = engine.getDeltaTime() / 1000;
+        walkT += dt;
+        walker.update(Math.min(dt, 0.1), walkScript ? { forward: 1, turn: Math.sin(walkT * 0.7) * 0.9 } : null);
+      }
+      lights.update(view === 'orbit' ? cam.target : new Vector3(walker.x, walker.floorY(), walker.z)); // page work: inside the bracket
       scene.render();
       lastCpu = performance.now() - t0;
       perf.recordCpu(lastCpu); // D17: page CPU per frame, not the frame interval

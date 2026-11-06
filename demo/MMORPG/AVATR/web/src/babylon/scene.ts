@@ -10,6 +10,7 @@ import {
   Engine,
   HemisphericLight,
   MeshBuilder,
+  ReflectionProbe,
   Scene,
   ShadowGenerator,
   StandardMaterial,
@@ -61,6 +62,23 @@ export function createLabScene(canvas: HTMLCanvasElement): LabScene {
   gm.specularColor = Color3.Black();
   ground.material = gm;
   ground.receiveShadows = true;
+
+  // Environment for PBR: KayKit's metallic materials (Paladin, Black Knight…) render black without one. No external
+  // HDR file (assets only through ASSET): a reflection probe renders the lab's own sky + ground once into a cube map.
+  const sky = MeshBuilder.CreateSphere('sky', { diameter: 400, segments: 16, sideOrientation: 1 /* BACKSIDE */ }, scene);
+  const skyMat = new StandardMaterial('sky', scene);
+  skyMat.emissiveColor = new Color3(0.62, 0.72, 0.85);
+  skyMat.disableLighting = true;
+  skyMat.backFaceCulling = false;
+  sky.material = skyMat;
+  sky.isPickable = false;
+  sky.infiniteDistance = true;
+  const probe = new ReflectionProbe('env', 128, scene);
+  probe.position = new Vector3(0, 2, 0);
+  probe.renderList?.push(sky, ground);
+  probe.refreshRate = 0; // RENDER_ONCE
+  scene.environmentTexture = probe.cubeTexture;
+  scene.environmentIntensity = 0.6;
 
   window.addEventListener('resize', () => engine.resize());
   return { engine, scene, camera, shadows };

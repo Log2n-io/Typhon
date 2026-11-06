@@ -110,9 +110,10 @@ export function decodeWalk(buf: ArrayBuffer): WalkBin {
     o += 4 + sparse * 6;
     levels.push({ level, i0, j0, width, depth, flags, heightMm });
   }
-  // Links follow (id u16, kind u8, a i8, b i8, count u16, count × 5 B); skip them but insist the file ends after them.
+  // Links follow: id u16, kind u8, level a i8, level b i8, cell count u16 (7 B), then count × (level i8, x u16, z u16).
+  // Skip them, but insist the file ends right after them.
   const linkCount = v.getUint16(8, true);
-  for (let k = 0; k < linkCount; k++) o += 6 + v.getUint16(o + 4, true) * 5;
+  for (let k = 0; k < linkCount; k++) o += 7 + v.getUint16(o + 5, true) * 5;
   if (o !== buf.byteLength) throw new Error('walk.bin: size mismatch');
   return { resolution, levels };
 }

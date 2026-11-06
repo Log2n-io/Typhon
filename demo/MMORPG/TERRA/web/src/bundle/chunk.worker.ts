@@ -70,7 +70,7 @@ self.onmessage = async (e: MessageEvent<ChunkRequest | { clear: true }>) => {
     const t1 = performance.now();
     const chunk = entry.chunk;
     const a = buildTerrainArrays(chunk, palette, lod);
-    const water = lod <= 2 ? buildWaterPositions(chunk, lod) : null;
+    const water = lod <= 3 ? buildWaterPositions(chunk, lod) : null; // lakes stay visible to ~3 km
     // Collision data is copied, not transferred: the cached chunk keeps its own arrays.
     const heights = lod <= 1 ? chunk.heights.slice() : null;
     const diagonal = lod <= 1 ? chunk.diagonal.slice() : null;

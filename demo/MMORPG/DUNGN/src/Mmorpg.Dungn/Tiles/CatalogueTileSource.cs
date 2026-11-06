@@ -1,0 +1,305 @@
+using Mmorpg.Asset;
+using Mmorpg.Dungn.Grid;
+using Mmorpg.Dungn.Layout;
+using AssetAabb = Mmorpg.Asset.Aabb;
+
+namespace Mmorpg.Dungn.Tiles;
+
+/// <summary>
+/// The Dungeon Pack through ASSET's C# reader (README §5; ASSET_FORMAT §5.4 tile block, A3). Answers the same queries as
+/// <see cref="PlaceholderTileSource"/>, so the swap is mechanical:
+/// <list type="bullet">
+/// <item><b>Cells</b>: one-cell floors (footprint [1,1,1], walk flat) by theme — keep = <c>class:floor_stone</c>, mine =
+/// <c>floor_dirt</c>, quarters = <c>floor_wood</c>; <c>state:plain</c> weighted over broken / decorated.</item>
+/// <item><b>Edges</b>: wall-class = edge pieces with no <c>opening</c> and class <c>wall_plain</c> / <c>wall_deco</c> /
+/// <c>wall_pillar</c> (deco and pillar lighter); openings by <c>opening</c> (door / gate / window / arch); secret = a
+/// full <c>class:wall_broken</c> piece in <c>state:plain</c> (the cracked wall). One-sided pieces (<c>faces: +z</c>)
+/// keep their front into the room.</item>
+/// <item><b>Vertices</b>: joints = <c>class:wall_plain</c> vertex pieces with ≥ 2 full-length (2 m) arms; pillars =
+/// <c>class:pillar</c> vertex pieces with no covers.</item>
+/// <item><b>Stairs</b>: <c>multi</c> pieces with a ramp walk, footprint [1,1,2] and at most a cell wide (rails that reach
+/// into the side walls are excluded: <c>side_overlap_m</c> &gt; 0).</item>
+/// <item><b>Dressing</b>: DUNGN's recipe classes → kit ids (a data table here until recipes move to CODEX), with
+/// <c>mount</c> and <c>light</c> from the descriptors.</item>
+/// </list>
+/// Everything is filtered by <c>theme:</c>; candidates come in ordinal id order (the catalogue's), so choices are deterministic.
+/// </summary>
+public sealed class CatalogueTileSource : ITileSource
+{
+    private readonly Dictionary<(SlotKind, EdgeKind, string), List<TileChoice>> _table = [];
+    private readonly Dictionary<(string Class, string Theme), List<TileChoice>> _props = [];
+
+    /// <summary>Recipe class → kit asset ids (variants are alternatives, picked by the dresser's stream).</summary>
+    public static readonly IReadOnlyDictionary<string, string[]> PropIds = new Dictionary<string, string[]>(StringComparer.Ordinal)
+    {
+        ["barrel"] = ["kk.dungeon.barrel_small", "kk.dungeon.barrel_large"],
+        ["crate"] = ["kk.dungeon.crate_large", "kk.dungeon.crate_small", "kk.dungeon.crates_stacked"],
+        ["keg"] = ["kk.dungeon.keg"],
+        ["table"] = ["kk.dungeon.table_medium", "kk.dungeon.table_medium_tablecloth", "kk.dungeon.table_round_medium"],
+        ["table_long"] = ["kk.dungeon.table_long", "kk.dungeon.table_long_tablecloth"],
+        ["chair"] = ["kk.dungeon.chair", "kk.dungeon.stool"],
+        ["bed"] = ["kk.dungeon.bed_a_single", "kk.dungeon.bed_b_single", "kk.dungeon.bed_frame"],
+        ["trunk"] = ["kk.dungeon.trunk_large_a", "kk.dungeon.trunk_large_b", "kk.dungeon.trunk_medium_a"],
+        ["bookcase"] = ["kk.dungeon.bookcase_single", "kk.dungeon.bookcase_single_decorateda"],
+        ["chest"] = ["kk.dungeon.chest"],
+        ["chest_large"] = ["kk.dungeon.chest_large", "kk.dungeon.chest_large_gold"],
+        ["coins"] = ["kk.dungeon.coin_stack_medium", "kk.dungeon.coin_stack_small"],
+        ["pillar"] = ["kk.dungeon.column"],
+        ["candles"] = ["kk.dungeon.candle_triple", "kk.dungeon.candle_lit"],
+        ["rocks_gold"] = ["kk.dungeon.rocks_gold", "kk.dungeon.rocks"],
+        ["pickaxes"] = ["kk.dungeon.bucket_pickaxes"],
+        ["torch"] = ["kk.dungeon.torch_mounted"],
+        ["banner"] = ["kk.dungeon.banner_patterna_red", "kk.dungeon.banner_patternb_blue", "kk.dungeon.banner_brown"],
+        ["shield"] = ["kk.dungeon.sword_shield"],
+    };
+
+    private static readonly string[] Canonical =
+    [
+        "wall", "wall_half", "wall_half_endcap", "wall_corner", "wall_tsplit", "wall_crossing", "wall_doorway", "wall_gated",
+        "wall_arched", "wall_window_open", "wall_cracked", "floor_tile_large", "floor_dirt_large", "floor_wood_large", "pillar",
+        "stairs_narrow", "wall_scaffold", "wall_doorway_scaffold", "wall_corner_scaffold",
+    ];
+
+    private CatalogueTileSource(int version)
+    {
+        CatalogueVersion = version;
+    }
+
+    public int CatalogueVersion { get; }
+
+    /// <summary>Asset ids a recipe class or slot asks for that the catalogue does not have: kit gaps (report §missing pieces).</summary>
+    public List<string> Missing { get; } = [];
+
+    public static async Task<CatalogueTileSource> LoadAsync(IAssetSource source, int version = 0, CancellationToken ct = default)
+    {
+        AssetCatalogue cat = await AssetCatalogue.LoadAsync(source, version).ConfigureAwait(false);
+        var src = new CatalogueTileSource(cat.Version);
+        List<CatalogueAsset> dungeon = cat.Query(new AssetQuery { Tags = ["pack:dungeon"] });
+        var descriptors = new Dictionary<string, AssetDescriptor>(StringComparer.Ordinal);
+        foreach (CatalogueAsset a in dungeon)
+        {
+            descriptors[a.Id] = await cat.DescriptorAsync(a.Id, ct).ConfigureAwait(false);
+        }
+
+        foreach (CatalogueAsset a in dungeon)
+        {
+            src.AddGridPiece(a, descriptors[a.Id]);
+        }
+
+        foreach ((string cls, string[] ids) in PropIds)
+        {
+            foreach (string id in ids)
+            {
+                if (!descriptors.TryGetValue(id, out AssetDescriptor d))
+                {
+                    src.Missing.Add($"{cls}: {id}");
+                    continue;
+                }
+
+                CatalogueAsset a = cat.Get(id);
+                TileChoice c = Prop(a, d);
+                foreach (string theme in DungeonThemes(a))
+                {
+                    src.Props(cls, theme).Add(c);
+                }
+            }
+        }
+
+        return src;
+    }
+
+    /// <summary>What each slot query can return, per theme: the kit as DUNGN sees it (the <c>dungn kit</c> report).</summary>
+    public IEnumerable<(string Key, IReadOnlyList<TileChoice> Choices)> Describe()
+    {
+        foreach (var kv in _table.OrderBy(kv => kv.Key.Item3, StringComparer.Ordinal).ThenBy(kv => kv.Key.Item1).ThenBy(kv => kv.Key.Item2))
+        {
+            yield return ($"{kv.Key.Item3,-9} {kv.Key.Item1,-7} {kv.Key.Item2}", kv.Value);
+        }
+
+        foreach (var kv in _props.OrderBy(kv => kv.Key.Theme, StringComparer.Ordinal).ThenBy(kv => kv.Key.Class, StringComparer.Ordinal))
+        {
+            yield return ($"{kv.Key.Theme,-9} prop    {kv.Key.Class}", kv.Value);
+        }
+    }
+
+    public IReadOnlyList<TileChoice> Query(in TileQuery q)
+    {
+        if (q.Slot is SlotKind.Free or SlotKind.WallMount)
+        {
+            if (q.Class == null || !_props.TryGetValue((q.Class, q.Theme), out List<TileChoice> list))
+            {
+                return [];
+            }
+
+            bool mount = q.Slot == SlotKind.WallMount;
+            return list.Where(c => c.Geometry.Mount == mount).ToList();
+        }
+
+        return _table.TryGetValue((q.Slot, q.Edge, q.Theme), out List<TileChoice> c2) ? c2 : [];
+    }
+
+    private void AddGridPiece(CatalogueAsset a, AssetDescriptor d)
+    {
+        TileInfo t = d.Tile;
+        if (t == null || a.Bounds is not AssetAabb b)
+        {
+            return;
+        }
+
+        string cls = Tag(a, "class:");
+        string state = Tag(a, "state:") ?? "plain";
+        string name = a.Id[(a.Id.LastIndexOf('.') + 1)..];
+        if (name.EndsWith("_sloped", StringComparison.Ordinal))
+        {
+            return; // sloped-top walls do not match the flat-topped kit around them (DUNGN choice, report)
+        }
+
+        // Canonical pieces carry the look; variants (rocks, gated corners, inset shelves…) season it.
+        double weight = Array.IndexOf(Canonical, name) >= 0 ? 1.0 : state == "plain" ? 0.3 : 0.1;
+        byte covers = Covers(t.Covers);
+        var geo = new TileGeometry
+        {
+            Anchor = t.AnchorAt switch { "edge_mid" => TileAnchor.EdgeMid, "vertex" => TileAnchor.Vertex, _ => TileAnchor.CellCentre },
+            Serves = EdgeKind.None,
+            Covers = covers,
+            TwoSided = t.Faces != "+z",
+            Ramp = t.Walk?.Kind == "ramp",
+            WalkHeightM = t.Walk?.Kind == "flat" ? t.Walk.HeightM : 0,
+            AnchorX = t.AnchorOffsetM.Count > 0 ? t.AnchorOffsetM[0] : 0,
+            AnchorY = t.AnchorOffsetM.Count > 1 ? t.AnchorOffsetM[1] : 0,
+            AnchorZ = t.AnchorOffsetM.Count > 2 ? t.AnchorOffsetM[2] : 0,
+            Bounds = new Aabb(b.MinX, b.MinY, b.MinZ, b.MaxX, b.MaxY, b.MaxZ),
+        };
+
+        foreach (string theme in DungeonThemes(a))
+        {
+            switch (t.Slot)
+            {
+                case "cell" when Footprint(t, 1, 1, 1) && t.Walk?.Kind == "flat" && FloorClassOf(theme) == cls:
+                    // Floor variants (rocks, dark wood) cover a whole 4 m cell: rarer than wall variants, or rooms look strewn.
+                    Add(SlotKind.Cell, EdgeKind.None, theme, a, geo, weight >= 1 ? 1.0 : 0.08);
+                    break;
+
+                case "edge" when t.Opening != null:
+                    EdgeKind open = t.Opening switch { "door" => EdgeKind.Door, "gate" => EdgeKind.Gate, "window" => EdgeKind.Window, _ => EdgeKind.Arch };
+                    Add(SlotKind.Edge, open, theme, a, geo with { Serves = open }, weight);
+                    break;
+
+                case "edge" when cls == "wall_broken" && state == "plain" && Dirs.Count(covers) == 2:
+                    Add(SlotKind.Edge, EdgeKind.Secret, theme, a, geo with { Serves = EdgeKind.Secret }, 1.0);
+                    break;
+
+                case "edge" when cls is "wall_plain" or "wall_deco" or "wall_pillar" && covers != 0:
+                    Add(SlotKind.Edge, EdgeKind.Wall, theme, a, geo with { Serves = EdgeKind.Wall }, weight);
+                    break;
+
+                case "vertex" when cls == "wall_plain" && Dirs.Count(covers) >= 2 && FullArms(b):
+                    Add(SlotKind.Vertex, EdgeKind.Wall, theme, a, geo with { Serves = EdgeKind.Wall }, weight);
+                    break;
+
+                case "vertex" when cls == "pillar" && covers == 0 && Math.Min(b.MaxX - b.MinX, b.MaxZ - b.MinZ) >= 1.0:
+                    Add(SlotKind.Vertex, EdgeKind.None, theme, a, geo, weight);
+                    break;
+
+                case "multi" when geo.Ramp && Footprint(t, 1, 1, 2) && t.SideOverlapM <= 0 && b.MaxX - b.MinX is >= 3.9 and <= 4.01:
+                    Add(SlotKind.Stair, EdgeKind.None, theme, a, geo, weight);
+                    break;
+            }
+        }
+    }
+
+    private void Add(SlotKind slot, EdgeKind edge, string theme, CatalogueAsset a, TileGeometry geo, double weight)
+    {
+        if (!_table.TryGetValue((slot, edge, theme), out List<TileChoice> list))
+        {
+            _table[(slot, edge, theme)] = list = [];
+        }
+
+        list.Add(new TileChoice(a.Id, a.Rev, weight, geo));
+    }
+
+    private List<TileChoice> Props(string cls, string theme)
+    {
+        if (!_props.TryGetValue((cls, theme), out List<TileChoice> list))
+        {
+            _props[(cls, theme)] = list = [];
+        }
+
+        return list;
+    }
+
+    private static TileChoice Prop(CatalogueAsset a, AssetDescriptor d)
+    {
+        AssetAabb b = a.Bounds ?? default;
+        var geo = new TileGeometry
+        {
+            Anchor = d.Mount != null && d.Mount.Anchor != "wall_face" ? TileAnchor.EdgeMid : TileAnchor.CellCentre,
+            Serves = EdgeKind.None,
+            Bounds = new Aabb(b.MinX, b.MinY, b.MinZ, b.MaxX, b.MaxY, b.MaxZ),
+            Mount = d.Mount != null,
+            MountAtWallFace = d.Mount == null || d.Mount.Anchor == "wall_face",
+            MountHeightM = d.Mount?.HeightM ?? 0,
+            LightRadiusM = d.Light?.RadiusM ?? 0,
+            LightX = d.Light?.X ?? 0,
+            LightY = d.Light?.Y ?? 0,
+            LightZ = d.Light?.Z ?? 0,
+        };
+        return new TileChoice(a.Id, a.Rev, 1.0, geo);
+    }
+
+    private static string FloorClassOf(string theme) => theme switch
+    {
+        "mine" => "floor_dirt",
+        "quarters" => "floor_wood",
+        _ => "floor_stone",
+    };
+
+    /// <summary>A joint's arms are full half-edges (2 m) when its bounds reach ≥ 1.9 m from the origin on each covered axis.</summary>
+    private static bool FullArms(AssetAabb b) => Math.Max(-b.MinX, b.MaxX) >= 1.9 && Math.Max(-b.MinZ, b.MaxZ) >= 1.9;
+
+    private static bool Footprint(TileInfo t, double w, double d, double levels) =>
+        t.Footprint.Count == 3 && Math.Abs(t.Footprint[0] - w) < 1e-6 && Math.Abs(t.Footprint[1] - d) < 1e-6 && Math.Abs(t.Footprint[2] - levels) < 1e-6;
+
+    private static IEnumerable<string> DungeonThemes(CatalogueAsset a)
+    {
+        foreach (string theme in Params.DungeonParams.Themes)
+        {
+            if (a.HasTag("theme:" + theme))
+            {
+                yield return theme;
+            }
+        }
+    }
+
+    private static string Tag(CatalogueAsset a, string ns)
+    {
+        foreach (string t in a.Tags)
+        {
+            if (t.StartsWith(ns, StringComparison.Ordinal))
+            {
+                return t[ns.Length..];
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>A3 half-edge names → <see cref="Dir"/> bits: −x = W, +x = E, −z = N, +z = S.</summary>
+    public static byte Covers(IReadOnlyList<string> covers)
+    {
+        byte m = 0;
+        foreach (string c in covers)
+        {
+            m |= c switch
+            {
+                "-x" => Dirs.Bit(Dir.W),
+                "+x" => Dirs.Bit(Dir.E),
+                "-z" => Dirs.Bit(Dir.N),
+                "+z" => Dirs.Bit(Dir.S),
+                _ => throw new FormatException($"unknown half-edge '{c}'"),
+            };
+        }
+
+        return m;
+    }
+}

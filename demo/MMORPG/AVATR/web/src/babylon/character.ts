@@ -168,3 +168,56 @@ export function writePose(pose: Pose, nodes: readonly TransformNode[]): void {
     n.scaling.set(s[i3] ?? 1, s[i3 + 1] ?? 1, s[i3 + 2] ?? 1);
   }
 }
+
+/** A prop attached to a character joint (weapon in a handslot). */
+export interface Attachment {
+  readonly id: string;
+  readonly joint: string;
+  readonly root: TransformNode;
+  dispose(): void;
+}
+
+/**
+ * Attaches a prop to a joint node with an IDENTITY grip: KayKit authors weapons around the handslot, which is what the
+ * M1 gallery verifies (ASSET A4 `weapon.grip` will carry per-weapon corrections). Skinned path only (the joint nodes
+ * must be written: not with direct skinning).
+ */
+export async function attachProp(
+  scene: Scene,
+  lib: AssetLibrary,
+  inst: CharacterInstance,
+  propId: string,
+  joint: string,
+  shadows?: ShadowGenerator | null,
+): Promise<Attachment | null> {
+  const j = inst.joints.index.get(joint);
+  const node = j === undefined ? undefined : inst.nodes[j];
+  if (!node) {
+    return null; // e.g. Mannequin_Medium has no handslots
+  }
+  const container = await lib.container(scene, propId);
+  const entries = container.instantiateModelsToScene((n) => `${n}@${inst.id}`, false, { doNotInstantiate: true });
+  const root = entries.rootNodes[0];
+  if (!(root instanceof TransformNode)) {
+    return null;
+  }
+  root.parent = node;
+  root.position.setAll(0);
+  root.rotationQuaternion = Quaternion.Identity();
+  root.scaling.setAll(1);
+  const meshes = root.getChildMeshes(false);
+  for (const m of meshes) {
+    shadows?.addShadowCaster(m, false);
+  }
+  return {
+    id: propId,
+    joint,
+    root,
+    dispose() {
+      for (const m of meshes) {
+        shadows?.removeShadowCaster(m, false);
+      }
+      root.dispose(false, false);
+    },
+  };
+}

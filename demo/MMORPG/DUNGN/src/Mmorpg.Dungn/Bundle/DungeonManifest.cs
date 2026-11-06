@@ -110,7 +110,11 @@ public sealed record DoorInfo(int RoomA, int RoomB, int Level, int I, int J, str
 public sealed record MarkerInfo(string Type, int Level, double[] Position, int YawQuarterTurns, int Tier, int KeyId, int Room, double[] Extent);
 
 /// <summary>Asset table entry; <see cref="Boxes"/> only for placeholder assets (<c>ph.*</c>).</summary>
-public sealed record AssetInfo(int Index, string Id, int Rev, string Anchor, string Serves, int Covers, double[][] Bounds, double[][][] Boxes);
+public sealed record AssetInfo(int Index, string Id, int Rev, string Anchor, string Serves, int Covers, double[][] Bounds, double[][][] Boxes)
+{
+    /// <summary>Origin offset from the slot anchor at rotation 0 (A3 <c>anchor.offset_m</c>), metres: renderers add it rotated.</summary>
+    public double[] AnchorOffset { get; init; } = [0, 0, 0];
+}
 
 /// <summary>Emitter; <see cref="Level"/> is explicit (a torch 2 m above the floor is not on the level its height rounds to).</summary>
 public sealed record LightInfo(double[] Position, double Radius, int Colour, int Level);

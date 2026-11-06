@@ -61,7 +61,20 @@ public sealed record TileGeometry
 
     public required Aabb Bounds { get; init; }
 
-    /// <summary>Wall-mounted pieces (ASSET <c>mount</c>): height of the origin above the floor; 0 = not mountable. Origin at the wall face, +Z into the room.</summary>
+    /// <summary>Origin offset from the slot anchor at rotation 0, metres (A3 <c>anchor.offset_m</c>; stairs: [0, 0, −2]).</summary>
+    public double AnchorX { get; init; }
+
+    public double AnchorY { get; init; }
+
+    public double AnchorZ { get; init; }
+
+    /// <summary>A wall-mounted piece (ASSET <c>mount</c>).</summary>
+    public bool Mount { get; init; }
+
+    /// <summary>Mount anchor: true = origin at the wall face (torches), false = on the wall's centre line (banners, <c>edge_mid</c>). +Z into the room.</summary>
+    public bool MountAtWallFace { get; init; } = true;
+
+    /// <summary>Height of the mounted origin above the floor (A3 <c>mount.height_m</c>; 0 is valid: banners hang from their own origin).</summary>
     public double MountHeightM { get; init; }
 
     /// <summary>Emitter (ASSET <c>light</c>): radius in m, 0 = no light; position relative to the origin.</summary>

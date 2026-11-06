@@ -38,3 +38,12 @@ applyLods(container, await catalogue.descriptor(id));             // per-mesh LO
 ```
 
 Decoders (meshopt, KTX2) come from `asset serve` (`/_decoders/babylon-<version>/`), never from a CDN.
+
+## Pitfalls
+
+- **`mesh.clone()` shares geometry** (Babylon): thin-instance buffers set on two clones of one mesh collide (the last
+  `thinInstanceSetBuffer` wins for both). Call `clone.makeGeometryUnique()` before giving a clone its own thin
+  instances (found by DUNGN).
+- **`bindClipsByName`** drops the channels whose target the character lacks (an animset's own mannequin mesh, a joint
+  missing on that character); Babylon would otherwise dereference a null target on `start()`.
+- The reader is `erasableSyntaxOnly` clean (no parameter properties, enums or namespaces): a consumer may keep that flag.

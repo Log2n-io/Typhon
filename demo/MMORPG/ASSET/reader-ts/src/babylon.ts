@@ -202,6 +202,12 @@ export function bindClipsByName(
   for (const group of animset.animationGroups) {
     if (clipNames && !clipNames.includes(group.name)) continue;
     const clone = group.clone(group.name, (target: { name: string }) => byName.get(target.name) ?? null);
+    // Channels whose target the character lacks (an animset's own mannequin mesh, a joint missing on this character)
+    // clone with a null target, which Babylon dereferences on start: drop them.
+    const targeted = clone.targetedAnimations;
+    for (let i = targeted.length - 1; i >= 0; i--) {
+      if (!targeted[i]!.target) targeted.splice(i, 1);
+    }
     out.push(clone);
   }
   return out;

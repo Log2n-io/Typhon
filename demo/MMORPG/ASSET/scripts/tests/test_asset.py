@@ -158,6 +158,36 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(gltfio.footprint(gltfio.with_root_scale(doc, 3.0, "s"), binary), 6.0)
 
 
+class TextureBindingTests(unittest.TestCase):
+    def test_untextured_material_named_like_a_shipped_png_gets_it(self):
+        with tempfile.TemporaryDirectory() as src:
+            os.makedirs(os.path.join(src, "Pack", "drop", "character"))
+            os.makedirs(os.path.join(src, "Pack", "drop", "textures"))
+            os.makedirs(os.path.join(src, "Pack", "other", "textures"))
+            for d in ("drop", "other"):
+                with open(os.path.join(src, "Pack", d, "textures", "orc_texture_A.png"), "wb") as f:
+                    f.write(d.encode())
+            doc = {"materials": [{"name": "orc_texture_A", "pbrMetallicRoughness": {"metallicFactor": 0}}]}
+            images = {}
+            asset._PNG_INDEX.clear()
+            bound = asset.bind_named_textures(doc, images, src, "Pack/drop/character/Orc.glb")
+            self.assertEqual(bound, ["Pack/drop/textures/orc_texture_A.png"])  # the nearest of the two
+            self.assertEqual(images[0], ("orc_texture_A.png", b"drop"))
+            self.assertEqual(doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"], {"index": 0})
+            self.assertEqual(asset.check_textures_resolve("x", "character", doc, images), [])
+
+    def test_unresolved_texture_and_white_character_material_are_reported(self):
+        doc = {"images": [{"uri": "missing.png"}], "textures": [{"source": 0}],
+               "materials": [{"name": "a", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}},
+                             {"name": "white", "pbrMetallicRoughness": {}},
+                             {"name": "glow", "emissiveFactor": [1, 1, 1]}]}
+        bad = asset.check_textures_resolve("x", "character", doc, {})
+        self.assertEqual(len(bad), 2)
+        self.assertIn("unresolved", bad[0])
+        self.assertIn("renders white", bad[1])
+        self.assertEqual(len(asset.check_textures_resolve("x", "prop", doc, {})), 1)  # only characters need a colour
+
+
 class TileTests(unittest.TestCase):
     SHARED = {"wall": ["-x", "+x"], "wall_half": ["+x"], "wall_half_endcap": ["-x"], "wall_corner": ["-x", "+z"],
               "wall_tsplit": ["-x", "+x", "+z"], "wall_crossing": ["-x", "+x", "-z", "+z"], "wall_doorway": ["-x", "+x"],

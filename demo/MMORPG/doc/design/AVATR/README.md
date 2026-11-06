@@ -354,12 +354,40 @@ triangle cost as the gap LODs must close.
 
 ### 6.4 Rendering paths
 
-| Tier | Path | Draws |
-|---|---|---|
-| near / mid / far | **A: skinned** — one skeleton per character, parts merged into one mesh, bone texture | 1 per character (+ attachments) |
-| farthest | **B: baked bone-matrix atlas** (SWG `crowd-rig` approach) — clips sampled by the **same pose core** into an RGBA32F texture, thin instances with per-instance clip A/B + fade + region colours + scale, skinning in a material plugin | 1 per (merged mesh × texture-array batch × LOD) |
+**Instancing first (D21, approved 2026-11-06).** Draw calls and GL state changes are first-class costs; draws must stay
+flat or sub-linear in N. Since the pose core produces the skin matrices itself (direct skinning, fix 1), every tier but
+the hero is instanced the same way; the tiers differ only in **who fills the bone rows**:
 
-Path B specifics, from SWG lessons:
+| Tier | Who writes the character's bone rows | Draws |
+|---|---|---|
+| hero | (own skeleton, D21's justified exception: part swaps, IK, debug) | 1 per material |
+| near | CPU pose core: full mixing + look-at/point-at (+ IK if adopted), every frame | 1 per (merged mesh × LOD × texture-array batch), any N |
+| mid | CPU pose core: mixing without IK | same draw as near |
+| far | CPU pose core: single clip, every k-th frame | same draw as near |
+| farthest | none: the shader reads the **baked** atlas (SWG `crowd-rig`), 2-clip crossfade | 1 per (merged mesh × LOD × batch) |
+
+- **Dynamic bone texture**: one RGBA32F texture, one row of 23 matrices (4 texels each) per live character; rows packed
+  by tier/LOD so a frame's dirty region is one contiguous `texSubImage2D`; double-buffered if the upload stalls.
+- **Thin instances** per merged mesh: per-instance row index, region colours, uniform scale, placement. The material
+  plugin is the same for the dynamic and baked paths (frame source = row vs atlas clip/time).
+- **Own culling**: Babylon culls a thin-instance mesh as one box, so per-instance frustum + distance culling runs on the
+  CPU and compacts the instance buffer; its cost is measured as its own labelled series.
+- **Shadows**: the depth pass uses the same skinning (`ShadowDepthWrapper`) and a shadow LOD (no casting beyond `d`,
+  measured).
+- **Mixing on every CPU tier**: the M2 scenarios run on instanced near characters, not only the hero.
+- **Picking** goes through entities, never meshes (SWG lesson; noted for CLINT).
+- **Variety and customisation add no draws** (Loïc):
+  - colours and scale are per-instance data: N all-different customised characters = the same draws as N identical ones;
+  - textures go through the texture array: texture binds per frame stay flat as distinct models grow (state probe);
+  - **part swaps** must not turn every combination into its own merged mesh (draws ∝ combinations, up to N). Two designs
+    measured against each other on randomised part combinations: (a) **parts as separately instanced meshes** on the
+    shared bone rows (all Medium characters share IBMs and rig, so any part binds to any character's rows): draws ∝
+    distinct parts × LOD, independent of combinations; (b) **all parts in one shared vertex/index buffer, one
+    `WEBGL_multi_draw` instanced call per pass**, each sub-draw's instance range found through `gl_DrawID` in a small
+    offset table: one draw call whatever the variety. Merged-per-combination is the baseline it must beat.
+
+Path B (baked) specifics, from SWG lessons:
+
 - bake by evaluating our own samplers (Babylon's `VertexAnimationBaker` bakes the bind pose on glTF rigs);
 - fold the mesh world matrix into the baked matrices: Babylon applies a thin instance's matrix **before** the mesh's
   world matrix;
@@ -472,18 +500,28 @@ his GPU.
 |---|---|---|
 "Pop rule" below = the max joint angular velocity during any entry, exit or fade ≤ 1.5× the max of the clips involved.
 
-**Every perf AC is a scaling series** (Loïc), measured with `tools/perf-trace` (D17): 1, 10, 50, 100 characters, extended to
-500, 1 000, 2 048 and to the 4 ms limit where the path allows (crowd). Each point: page CPU per frame, GPU time, missed
-vsyncs, draw calls, triangles. Reported per path/tier as **slope (marginal cost per character) and intercept (fixed
-overhead)**, never one absolute number. Series always **mix models** (the lab cycles through the catalogue), never N
-clones of one character.
+**Every perf AC is a scaling series** (Loïc), measured with `tools/perf-trace` (D17, D21): 1, 10, 50, 100 characters,
+extended to 500, 1 000, 2 048 and to the 4 ms limit where the path allows (crowd). Each point: page CPU per frame
+(gating pass, vsync on), GPU time (`--gpu-pass`, vsync off), missed vsyncs, draw calls and GL state changes
+(`--state-pass`), triangles. Reported per path/tier as **slope (marginal cost per character) and intercept (fixed
+overhead)**, never one absolute number. Bench rules:
+- series always **mix models** (the lab cycles through the catalogue), never N clones of one character;
+- **all N inside the frustum**: perf-trace `--visible-key visible` fails a step otherwise; culling is measured as its own
+  labelled series;
+- **fixed projected size per tier series**: orthographic bench camera sized so a reference character stands `px` pixels
+  tall (`?px=150` for the near band), grid spacing fitted to N, camera recorded per step (`--record
+  "window.__avatr.bench()"`);
+- **fixed render size**: 1920×1080 at DPR 1 (`--size`, verified on the canvas buffer);
+- machine idle per the pre-flight, or the run is not evidence.
+- plus **one perspective scenario** per tier milestone (M3): a crowd street at the gameplay camera, characters spanning
+  the near/mid/far bands, so the tier mix is also measured as players see it.
 
 | # | Deliverable | Acceptance criteria (measurable) |
 |---|---|---|
 | **M0** Skeleton ✅ | App on 5331, scene setup (RH + large world), perf panel, URL state, catalogue load, one character playing one clip by name through the pose core | `npm run build` + `vitest` clean; perf panel shows every §7 field; a shared URL restores character, clip and camera; `useRightHandedSystem` asserted before the first load |
 | **M1** Assembly, clip validation, customisation (hero) | Rotation-only retarget, gallery, parts by slot (lab table), weapons in handslots, region-colour remap + uniform scale on the hero path, variant options compared | **All 64 characters load**, draw calls/triangles/textures tabulated. **Clip check (automated, T2):** every character × every clip of its rig at 30 Hz ⇒ 0 NaN/Inf, 0 joints with \|det\| < 1e-4 or bone length off rest > 1 %, skinned-vertex AABB within 2× bind AABB; pose clips reported, not failed. **Head pop:** head–chest distance == character rest ± 1 mm during every clip on all 10 Large characters (before/after). **Facing** +Z (asymmetric check). §4.5 precondition measured. **Perf baseline series** (D17): near path 1/10/50/100 mixed characters, single clip each, slope + intercept. **Customisation:** 4 regions recoloured on 3 hand-masked characters, gradient kept (screenshots), scale 0.85–1.15 with feet on the ground (≤ 1 cm); remap vs texture variants: GPU memory and shader ms compared |
 | **M2** Mixing | Locomotion blend space + sync + orientation warp; request table, layers, masks, additives, hit impulse, interrupt/stacking rules; **look-at + point-at**; clip analysis table (stopgap file); Medium→Large retarget trial | Locomotion: foot slide ≤ 2 cm per planted contact at 6 speeds × 8 directions. **Scripted scenarios, recorded:** (1) walk/run + hit from 4 directions, (2) run + upper attack + hit during the attack, (3) attack interrupted by a heavy hit, (4) hit spam 10/s for 3 s, (5) cast while strafing + look-at, (6) death interrupting everything, (7) point-at while walking. **Per scenario:** locomotion contacts unchanged ± 1 frame; pop rule on every entry/exit; additives return within 1° of base; no accumulation in (4) (summed delta ≤ cap, back to base ≤ 1° after); CPU µs per character with N concurrent requests (N = 1…6), every scenario run with **1, 10 and 50 characters mixing simultaneously**. **Gate:** near-path series 1/10/50/100 (slope + intercept); hero + 50 near ≤ 1 ms CPU, whole path, and the N where it breaks. Look-at/point-at: no flip over a 360° orbit, aim error ≤ 2 cm. Retarget grade per borrowed Large clip |
-| **M3** LOD + crowd | Animation tiers (near/mid/far/VAT, parameters), mesh LOD (when ASSET LODs land), VAT path with region colours + scale, texture array (compressed) vs vertex-colour bake, crowd weapons, VAT mixing decision | **Series** per path (A skinned, B VAT, tiered): 1/10/50/100/500/1 000/2 048 and on to the 4 ms limit, slope + intercept. **SWG baseline:** 2 048 crowd + 1 hero at 60 fps, character frame time ≤ 4 ms (CPU and GPU separately), draws ≤ 60 + shadows; N pushed to 4 ms reported (stretch 5 000 @ 1.48 ms). **Curves:** ms vs N (CPU, GPU), shadows on/off. **Per tier:** cost per character and visual threshold distance (§6.2). **Variety:** ≥ 500 distinct customised characters (colours + scale, any mix of Medium characters) in one crowd batch with **no extra draw calls** vs uniform ones. Mixing on VAT: (a)/(b)/(c) measured, visual cost stated. Memory: atlas, texture array, buffers. No jitter at 10 km |
+| **M3** LOD + crowd | Animation tiers (near/mid/far/VAT, parameters), mesh LOD (when ASSET LODs land), VAT path with region colours + scale, texture array (compressed) vs vertex-colour bake, crowd weapons, VAT mixing decision | **Series** per path (A skinned, B VAT, tiered): 1/10/50/100/500/1 000/2 048 and on to the 4 ms limit, slope + intercept. **SWG baseline:** 2 048 crowd + 1 hero at 60 fps, character frame time ≤ 4 ms (CPU and GPU separately), draws ≤ 60 + shadows; N pushed to 4 ms reported (stretch 5 000 @ 1.48 ms). **Curves:** ms vs N (CPU, GPU), shadows on/off. **Per tier:** cost per character and visual threshold distance (§6.2). **Variety:** ≥ 500 distinct customised characters (colours + scale, any mix of Medium characters) in one crowd batch with **no extra draw calls** vs uniform ones. Mixing on VAT: (a)/(b)/(c) measured, visual cost stated. Memory: atlas, texture array, buffers. No jitter at 10 km. **Variety ladder at N = 100** (same model ×100, 10×10, 50×2, 100 distinct per rig) on the direct and instanced paths: draws, state changes, CPU, GPU-pass; instanced draws ∝ distinct (mesh × LOD), never characters. **Part swaps**: N characters with randomised part combinations under designs (a) and (b), draws and CPU reported. One perspective street scenario |
 | **M4** Bench + optional IK | Test terrain, throwaway mover, play scene; **foot IK spike** (dev cost estimate + runtime cost + recording) → Loïc decides; 2H hand IK if cheap | Play scene drives all of M2's vocabulary from the keyboard; spike report delivered; if Loïc adopts foot IK: foot error ≤ 2 cm, pelvis jitter ≤ 1 cm/frame, pop rule |
 | **M5** Report | `report.md` + `img/` | All of [prototypes.md §4](../0MAIN/prototypes.md) acceptance + the priorities above: gallery, clip check, mixing recordings with artefact notes, LOD cost/threshold curves, crowd vs SWG, fidelity verdict, gaps (missing clips per rig, rig limits, retargeting needs if packs are mixed), A4 finalised, request vocabulary as AVATR's contract |
 

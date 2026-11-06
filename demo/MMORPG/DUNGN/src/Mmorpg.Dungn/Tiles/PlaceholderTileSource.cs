@@ -116,7 +116,7 @@ public sealed class PlaceholderTileSource : ITileSource
     {
         if (q.Slot is SlotKind.Free or SlotKind.WallMount)
         {
-            return q.Class != null && _props.TryGetValue(q.Class, out TileChoice p) && (p.Geometry.MountHeightM > 0) == (q.Slot == SlotKind.WallMount) ? [p] : [];
+            return q.Class != null && _props.TryGetValue(q.Class, out TileChoice p) && p.Geometry.Mount == (q.Slot == SlotKind.WallMount) ? [p] : [];
         }
 
         if (_themed.TryGetValue((q.Slot, q.Edge, q.Theme), out TileChoice[] t))
@@ -150,6 +150,7 @@ public sealed class PlaceholderTileSource : ITileSource
             Serves = EdgeKind.None,
             Bounds = box,
             Boxes = [box],
+            Mount = true,
             MountHeightM = height,
             LightRadiusM = light,
             LightY = lightY,

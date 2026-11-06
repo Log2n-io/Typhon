@@ -18,6 +18,19 @@ export interface LabState {
   direct: boolean;
   /** Freeze what does not animate: world matrices, bounding sync, materials (near-path cost fix 2; needs direct). */
   freeze: boolean;
+  /** Bench framing (Loïc): > 0 = orthographic camera sized so a character stands `px` pixels tall, grid fitted so all N
+   * are inside the frustum. 0 = free orbit camera. */
+  px: number;
+  /** Instanced near/mid path (D21): templates + shared dynamic bone texture, one thin-instanced draw per mesh. */
+  inst: boolean;
+  /** Per-character customisation (seeded): uniform scale 0.85–1.15 and a colour tint (instanced path: instance data). */
+  custom: boolean;
+  /** Variety ladder: number of distinct models cycled over the N characters (0 = all the catalogue offers). */
+  models: number;
+  /** Weapons/shields in the handslots (skinned path; identity grip, verified by the M1 gallery). */
+  weapons: boolean;
+  /** M2 mixing scenario played by every character (empty = single clip per character, the M1 path). */
+  scenario: string;
   /** ArcRotate camera: alpha, beta, radius, target x, y, z. */
   cam: readonly [number, number, number, number, number, number] | null;
 }
@@ -33,6 +46,12 @@ export const DEFAULT_STATE: LabState = {
   merge: false,
   direct: false,
   freeze: false,
+  px: 0,
+  inst: false,
+  custom: false,
+  models: 0,
+  weapons: false,
+  scenario: '',
   cam: null,
 };
 
@@ -65,6 +84,12 @@ export function parseState(search: string): LabState {
     merge: q.get('merge') === '1',
     direct: q.get('direct') === '1',
     freeze: q.get('freeze') === '1',
+    px: Math.max(0, num(q.get('px'), 0)),
+    inst: q.get('inst') === '1',
+    custom: q.get('custom') === '1',
+    models: Math.max(0, Math.floor(num(q.get('models'), 0))),
+    weapons: q.get('weapons') === '1',
+    scenario: q.get('scenario') ?? '',
     cam,
   };
 }
@@ -96,6 +121,24 @@ export function serializeState(s: LabState): string {
   }
   if (s.freeze) {
     q.set('freeze', '1');
+  }
+  if (s.px > 0) {
+    q.set('px', String(s.px));
+  }
+  if (s.inst) {
+    q.set('inst', '1');
+  }
+  if (s.custom) {
+    q.set('custom', '1');
+  }
+  if (s.models > 0) {
+    q.set('models', String(s.models));
+  }
+  if (s.weapons) {
+    q.set('weapons', '1');
+  }
+  if (s.scenario) {
+    q.set('scenario', s.scenario);
   }
   if (s.cam) {
     q.set('cam', s.cam.map((v) => +v.toFixed(3)).join(','));

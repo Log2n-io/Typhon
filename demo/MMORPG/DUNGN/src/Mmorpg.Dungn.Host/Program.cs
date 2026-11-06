@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Mmorpg.Asset;
 using Mmorpg.Dungn;
 using Mmorpg.Dungn.Bundle;
 using Mmorpg.Dungn.Params;
@@ -21,12 +22,15 @@ var app = builder.Build();
 
 // DUNGN/generated/: perf runs, batch reports; git-ignored. Located from the project folder, not the working directory.
 string generatedRoot = Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath, "..", "..", "generated"));
-ITileSource tiles = new PlaceholderTileSource();
+ITileSource placeholders = new PlaceholderTileSource();
+// The kit: ASSET's catalogue on asset serve (5300), loaded on first use and kept (a new catalogue = restart the host).
+string catalogueUrl = builder.Configuration["Catalogue"] ?? "http://127.0.0.1:5300";
+var kit = new Lazy<Task<CatalogueTileSource>>(() => CatalogueTileSource.LoadAsync(new HttpAssetSource(new HttpClient(), new Uri(catalogueUrl))));
 var cache = new BundleCache(64);
 
 app.MapGet("/api/params/schema", () => Results.Json(new { defaults = new DungeonParams(), fields = ParamSchema.All() }, DungeonManifest.Json));
 
-app.MapPost("/api/generate", (GenerateRequest req) =>
+app.MapPost("/api/generate", async (GenerateRequest req) =>
 {
     if (!ulong.TryParse(req.Seed, NumberStyles.None, CultureInfo.InvariantCulture, out ulong seed))
     {
@@ -39,7 +43,12 @@ app.MapPost("/api/generate", (GenerateRequest req) =>
     {
         try
         {
+            ITileSource tiles = p.Tiles == "kit" ? await kit.Value : placeholders;
             r = DungeonGenerator.Generate(seed, p, tiles);
+        }
+        catch (Exception ex) when (ex is AssetFormatException or HttpRequestException)
+        {
+            return Results.Problem($"catalogue at {catalogueUrl}: {ex.Message}", statusCode: 503);
         }
         catch (ArgumentException ex)
         {

@@ -78,7 +78,7 @@ export function buildPanel(
   views.textContent = 'view';
   el.append(views);
   const viewButtons = new Map<ViewName, HTMLButtonElement>();
-  for (const v of ['graph', 'map', 'orbit'] as ViewName[]) {
+  for (const v of ['graph', 'map', 'orbit', 'fp', 'tp'] as ViewName[]) {
     const b = button(v, () => h.view(v));
     viewButtons.set(v, b);
     el.append(b);

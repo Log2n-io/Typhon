@@ -28,6 +28,8 @@ export interface WorldManifest {
   rivers: { points: number[]; width: number[]; surface: number[]; end: string }[];
   lakes: { id: number; level: number; cells: number; max_depth: number }[];
   map_layers: string[];
+  pois: { id: number; type: 'town' | 'fortress' | 'lair' | 'ruin'; x: number; z: number; radius: number; pad_height: number }[];
+  roads: { points: number[]; height: number[]; bridge: boolean[]; from: number; to: number; spur: boolean }[];
 }
 
 export interface ParamField {

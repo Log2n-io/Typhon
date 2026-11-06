@@ -2,9 +2,9 @@
 
 import type { DungeonParams } from '../api';
 
-export type ViewName = 'graph' | 'map' | 'orbit';
+export type ViewName = 'graph' | 'map' | 'orbit' | 'fp' | 'tp';
 
-const VIEWS: ViewName[] = ['graph', 'map', 'orbit'];
+const VIEWS: ViewName[] = ['graph', 'map', 'orbit', 'fp', 'tp'];
 
 export interface OrbitCam {
   alpha: number;

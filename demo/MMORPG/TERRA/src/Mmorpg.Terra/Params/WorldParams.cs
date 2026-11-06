@@ -31,6 +31,10 @@ public sealed record WorldParams
 
     public WaterParams Water { get; init; } = new();
 
+    public PoiParams Poi { get; init; } = new();
+
+    public RoadParams Road { get; init; } = new();
+
     /// <summary>Throws when the parameters cannot describe an exact grid.</summary>
     public void Validate()
     {
@@ -70,6 +74,8 @@ public sealed record WorldParams
         Positive(Continent.HillsWavelengthM, "continent.hills_wavelength_m");
         Positive(Continent.DetailWavelengthM, "continent.detail_wavelength_m");
         Positive(Continent.SeaDepthM, "continent.sea_depth_m");
+        Positive(Continent.ShapeWavelengthM, "continent.shape_wavelength_m");
+        NonNegative(Continent.FalloffStrength, "continent.falloff_strength");
         NonNegative(Continent.Ranges, "continent.ranges");
         foreach (PeakSpec pk in Continent.Peaks ?? [])
         {
@@ -84,6 +90,20 @@ public sealed record WorldParams
         Positive(Water.RiverMinAreaKm2, "water.river_min_area_km2");
         Positive(Water.RiverMaxWidthM, "water.river_max_width_m");
         NonNegative(Water.BankWidthM, "water.bank_width_m");
+        ArgumentNullException.ThrowIfNull(Poi);
+        ArgumentNullException.ThrowIfNull(Road);
+        foreach ((string n, PoiTypeParams t) in new[] { ("town", Poi.Town), ("fortress", Poi.Fortress), ("lair", Poi.Lair), ("ruin", Poi.Ruin) })
+        {
+            ArgumentNullException.ThrowIfNull(t, $"poi.{n}");
+            NonNegative(t.CountPer16Km, $"poi.{n}.count_per16_km");
+            Positive(t.RadiusM, $"poi.{n}.radius_m");
+            NonNegative(t.MinSpacingM, $"poi.{n}.min_spacing_m");
+        }
+
+        Positive(Road.GridM, "road.grid_m");
+        Positive(Road.MaxGrade, "road.max_grade");
+        Positive(Road.ReuseFactor, "road.reuse_factor");
+        Positive(Road.WidthM, "road.width_m");
 
         if (SizeM / SpacingM < CellsPerChunk)
         {

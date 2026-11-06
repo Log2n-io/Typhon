@@ -24,3 +24,28 @@ test('lock: a dead holder is stale and taken over', async () => {
   assert.equal(JSON.parse(readFileSync(LOCK_PATH, 'utf8')).label, 'me');
   release();
 });
+
+const { attributeLoad } = await import('../machine.mjs');
+
+test('preflight attribution excludes our own tree and decides idle on the external sum', () => {
+  const rows = [
+    { pid: 100, name: 'chrome', pct: 39 }, // the measuring browser: ours
+    { pid: 7, name: 'msedge', pct: 0.8 },
+    { pid: 4, name: 'System', pct: 1.7 },
+  ];
+  const r = attributeLoad(rows, new Set([50, 100]), 41, 3, 10, 15);
+  assert.equal(r.gpuPct, 2.5);
+  assert.equal(r.idle, true);
+  assert.deepEqual(r.gpuTopExternal.map((x) => x.pid), [4, 7]);
+  assert.equal(r.gpuTotalNvidiaSmi, 41);
+});
+
+test('preflight names the external culprit when not idle; falls back to the total without counters', () => {
+  const r = attributeLoad([{ pid: 9, name: 'Blender', pct: 30 }], new Set([1]), 31, 2, 10, 15);
+  assert.equal(r.idle, false);
+  assert.match(r.warnings[0], /Blender#9 30 %/);
+  const f = attributeLoad(null, new Set([1]), 26, 2, 10, 15);
+  assert.equal(f.gpuPct, 26);
+  assert.match(f.gpuSource, /nvidia-smi total/);
+  assert.equal(f.idle, false);
+});

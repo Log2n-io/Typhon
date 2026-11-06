@@ -14,7 +14,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@babylonjs/core": "9.26.2"
+    "@babylonjs/core": "9.26.2",
+    "@babylonjs/loaders": "9.26.2",
+    "@mmorpg/asset": "file:../../ASSET/reader-ts"
   },
   "devDependencies": {
     "typescript": "6.0.3",

@@ -108,6 +108,7 @@ public static class DungeonGenerator
         Lap(stats, sw, "tiles");
 
         issues.AddRange(CoverageCheck.Run(grids, placement, layout.Stairs, layout.Pillars));
+        issues.AddRange(AabbCheck.Run(placement));
         Lap(stats, sw, "checks");
 
         double floorM = FloorWalkHeight(grids, placement);
@@ -203,7 +204,10 @@ public static class DungeonGenerator
                 Snake(g.Serves.ToString()),
                 g.Covers,
                 Box(g.Bounds),
-                [.. g.Boxes.Select(Box)]));
+                [.. g.Boxes.Select(Box)])
+            {
+                AnchorOffset = [g.AnchorX, g.AnchorY, g.AnchorZ],
+            });
         }
 
         return new DungeonManifest

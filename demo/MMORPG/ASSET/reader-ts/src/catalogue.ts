@@ -108,7 +108,7 @@ export interface Descriptor {
     readonly textures: readonly string[];
     readonly embedded_textures: number;
     /** LOD0 first; a curated tree's last entry is its impostor: `{node: null, kind: 'impostor'}` (§5.1, §5.3). */
-    readonly lods: readonly { readonly node: string | null; readonly kind?: 'impostor'; readonly triangles: number; readonly error_m: number }[];
+    readonly lods: readonly { readonly node: string | null; readonly kind?: 'impostor'; readonly triangles: number; readonly vertices?: number; readonly error_m: number }[];
   };
   readonly bounds: { readonly render: Aabb | null };
   /** Revision 5, curated trees (§5.3). */
@@ -146,8 +146,10 @@ export class AssetFormatError extends Error {
 
 export class UnknownAssetError extends Error {
   override readonly name = 'UnknownAssetError';
-  constructor(readonly id: string) {
+  readonly id: string;
+  constructor(id: string) {
     super(`unknown asset id '${id}'`);
+    this.id = id;
   }
 }
 
@@ -195,16 +197,33 @@ const KIND_SET: ReadonlySet<string> = new Set(KINDS);
 export class AssetCatalogue {
   private readonly descriptors = new Map<string, Promise<Descriptor>>();
 
+  /** Base URL of the published folder, ending with '/'. */
+  readonly baseUrl: string;
+  readonly version: number;
+  readonly formatRevision: number;
+  private readonly assets: ReadonlyMap<string, CatalogueAsset>;
+  readonly textures: ReadonlyMap<string, CatalogueTexture>;
+  readonly sha256: Readonly<Record<string, string>>;
+  private readonly fetchFn: Fetch;
+
+  // Explicit fields, no parameter properties: the reader stays `erasableSyntaxOnly` clean (DUNGN, consumers with the flag).
   private constructor(
-    /** Base URL of the published folder, ending with '/'. */
-    readonly baseUrl: string,
-    readonly version: number,
-    readonly formatRevision: number,
-    private readonly assets: ReadonlyMap<string, CatalogueAsset>,
-    readonly textures: ReadonlyMap<string, CatalogueTexture>,
-    readonly sha256: Readonly<Record<string, string>>,
-    private readonly fetchFn: Fetch,
-  ) {}
+    baseUrl: string,
+    version: number,
+    formatRevision: number,
+    assets: ReadonlyMap<string, CatalogueAsset>,
+    textures: ReadonlyMap<string, CatalogueTexture>,
+    sha256: Readonly<Record<string, string>>,
+    fetchFn: Fetch,
+  ) {
+    this.baseUrl = baseUrl;
+    this.version = version;
+    this.formatRevision = formatRevision;
+    this.assets = assets;
+    this.textures = textures;
+    this.sha256 = sha256;
+    this.fetchFn = fetchFn;
+  }
 
   /** Loads the catalogue from `baseUrl` (e.g. `http://127.0.0.1:5300/`). */
   static async load(baseUrl: string, options: LoadOptions = {}): Promise<AssetCatalogue> {

@@ -201,6 +201,19 @@ def node_triangles(doc, node_index):
     return total
 
 
+def node_vertices(doc, node_index):
+    """Vertices submitted by a node and its descendants: the POSITION count of every primitive (read from the JSON, so
+    it works on meshopt-compressed files too)."""
+    total, stack = 0, [node_index]
+    while stack:
+        n = doc["nodes"][stack.pop()]
+        if "mesh" in n:
+            total += sum(doc["accessors"][p["attributes"]["POSITION"]]["count"]
+                         for p in doc["meshes"][n["mesh"]]["primitives"])
+        stack.extend(n.get("children", []))
+    return total
+
+
 def with_root_scale(doc, factor, name):
     """A copy of `doc` whose default scene hangs under one new root node scaled uniformly by `factor`. Geometry and
     every other node keep their bytes; the scale is baked into the published GLB, so readers never rescale."""

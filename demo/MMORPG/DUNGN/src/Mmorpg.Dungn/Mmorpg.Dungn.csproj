@@ -12,4 +12,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Mmorpg.Dungn.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- ASSET's reader: the only way DUNGN reads the catalogue (prototypes.md §1, module map: DUNGN → ASSET). -->
+    <ProjectReference Include="..\..\..\ASSET\Mmorpg.Asset\Mmorpg.Asset.csproj" />
+  </ItemGroup>
 </Project>

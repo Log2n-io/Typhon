@@ -92,3 +92,76 @@ public sealed record WaterParams
     /// <summary>A lake's bed is kept at least this far under its level at the fine tier.</summary>
     public double LakeShoreDepthM { get; init; } = 0.4;
 }
+
+/// <summary>One POI type's placement rules (README §3.1, layer 5).</summary>
+public sealed record PoiTypeParams
+{
+    /// <summary>How many per 16 × 16 km; scaled with the world's area.</summary>
+    public int CountPer16Km { get; init; }
+
+    public double MinSpacingM { get; init; }
+
+    /// <summary>Pad radius: flattened at the fine tier; buildings/kits stand on it (M4).</summary>
+    public double RadiusM { get; init; }
+}
+
+/// <summary>Layer 5 — points of interest (README §3.1).</summary>
+public sealed record PoiParams
+{
+    public bool Enabled { get; init; } = true;
+
+    public PoiTypeParams Town { get; init; } = new() { CountPer16Km = 8, MinSpacingM = 2200, RadiusM = 140 };
+
+    public PoiTypeParams Fortress { get; init; } = new() { CountPer16Km = 4, MinSpacingM = 2600, RadiusM = 70 };
+
+    public PoiTypeParams Lair { get; init; } = new() { CountPer16Km = 14, MinSpacingM = 900, RadiusM = 40 };
+
+    public PoiTypeParams Ruin { get; init; } = new() { CountPer16Km = 10, MinSpacingM = 800, RadiusM = 32 };
+
+    /// <summary>Minimum distance between any two POIs of different types (pad edge to pad edge is this minus both radii).</summary>
+    public double CrossTypeSpacingM { get; init; } = 450;
+
+    /// <summary>Lairs keep at least this far from towns.</summary>
+    public double LairFromTownM { get; init; } = 1500;
+
+    /// <summary>Fortresses stand within this distance of a road (they guard it).</summary>
+    public double FortressFromRoadM { get; init; } = 700;
+
+    /// <summary>Steepest coarse slope (rise/run) a town pad may sit on.</summary>
+    public double TownMaxSlope { get; init; } = 0.08;
+
+    /// <summary>Width of the blend ring around a pad, as a fraction of its radius.</summary>
+    public double PadBlend { get; init; } = 0.6;
+}
+
+/// <summary>Layer 6 — roads (README §3.1).</summary>
+public sealed record RoadParams
+{
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>A* grid cell. 16 m keeps the plan fast; Chaikin smoothing removes the grid look.</summary>
+    public double GridM { get; init; } = 16;
+
+    /// <summary>Steepest grade (rise/run) a road may take; steeper cells are impassable.</summary>
+    public double MaxGrade { get; init; } = 0.12;
+
+    /// <summary>Cost multiplier at max grade: cost = length × (1 + penalty × (grade / max)²).</summary>
+    public double GradePenalty { get; init; } = 6;
+
+    /// <summary>Extra cost (metres) for each river cell crossed: bridges are allowed, not free.</summary>
+    public double BridgeCostM { get; init; } = 400;
+
+    /// <summary>Cost multiplier on cells already carrying a road, so roads merge into trunks.</summary>
+    public double ReuseFactor { get; init; } = 0.5;
+
+    /// <summary>Fraction of the non-MST Gabriel edges also built (loops).</summary>
+    public double ExtraEdgeFraction { get; init; } = 0.3;
+
+    /// <summary>Search window margin around a link's bounding box.</summary>
+    public double WindowMarginM { get; init; } = 1500;
+
+    /// <summary>Road width (D15: sized against the KayKit figure and the 4 m grid).</summary>
+    public double WidthM { get; init; } = 5;
+
+    public double ShoulderM { get; init; } = 6;
+}

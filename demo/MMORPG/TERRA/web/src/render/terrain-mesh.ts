@@ -78,12 +78,17 @@ export function buildTerrainArrays(c: ChunkData, palette: number[][], lod: numbe
       const shadeA = 0.94 + 0.06 * ha, shadeB = 0.94 + 0.06 * hb;
       const dA = (hash01(c.cz, c.cx, cell * 2 + 7) - 0.5) * 0.12, dB = (hash01(c.cz, c.cx, cell * 2 + 8) - 0.5) * 0.12;
       const flip = lod === 0 ? getBit(c.diagonal, cell) : chooseFlip(h00, h10, h01, h11);
+      // Biome borders per TRIANGLE (M2 visual note 2): at LOD 0 each triangle may take the surface of the neighbour cell
+      // across one of its two grid edges, so a border zigzags along facets instead of stepping along cells.
+      const sA = lod === 0 ? borderSurface(c, I, J, flip ? WEST_SOUTH : WEST_NORTH, ha) : c.surface[cell]!;
+      const sB = lod === 0 ? borderSurface(c, I, J, flip ? NORTH_EAST : EAST_SOUTH, hb) : c.surface[cell]!;
+      const rgbA = palette[sA] ?? rgb, rgbB = palette[sB] ?? rgb;
       if (!flip) {
-        put(x0, h00, z0, x0, h01, z1, x1, h11, z1, rgb, shadeA, dA);
-        put(x0, h00, z0, x1, h11, z1, x1, h10, z0, rgb, shadeB, dB);
+        put(x0, h00, z0, x0, h01, z1, x1, h11, z1, rgbA, shadeA, dA);
+        put(x0, h00, z0, x1, h11, z1, x1, h10, z0, rgbB, shadeB, dB);
       } else {
-        put(x0, h00, z0, x0, h01, z1, x1, h10, z0, rgb, shadeA, dA);
-        put(x1, h10, z0, x0, h01, z1, x1, h11, z1, rgb, shadeB, dB);
+        put(x0, h00, z0, x0, h01, z1, x1, h10, z0, rgbA, shadeA, dA);
+        put(x1, h10, z0, x0, h01, z1, x1, h11, z1, rgbB, shadeB, dB);
       }
     }
   }
@@ -123,6 +128,29 @@ export function buildTerrainArrays(c: ChunkData, palette: number[][], lod: numbe
 
 const ROCK = [0.55, 0.52, 0.48];
 
+// The two grid edges of each triangle, as cell offsets (di, dj): "north" = j+1 here is the z1 side of the cell.
+const WEST_NORTH: [number, number, number, number] = [-1, 0, 0, 1]; // flip=false, triangle (00, 01, 11)
+const EAST_SOUTH: [number, number, number, number] = [1, 0, 0, -1]; // flip=false, triangle (00, 11, 10)
+const WEST_SOUTH: [number, number, number, number] = [-1, 0, 0, -1]; // flip=true,  triangle (00, 01, 10)
+const NORTH_EAST: [number, number, number, number] = [0, 1, 1, 0]; //  flip=true,  triangle (10, 01, 11)
+
+/** Biome surfaces that blend at their borders (not water beds, roads, town ground or seabed). */
+function blends(s: number): boolean {
+  return s >= 2 && s <= 12;
+}
+
+/** The surface a border triangle shows: its cell's, or (half the time, by hash) a differing neighbour's across one edge. */
+function borderSurface(c: ChunkData, i: number, j: number, edges: [number, number, number, number], h: number): number {
+  const n = c.cells;
+  const own = c.surface[j * n + i]!;
+  if (!blends(own) || h < 0.5) return own;
+  const pick = h < 0.25 ? 0 : 2;
+  const ni = i + edges[pick]!, nj = j + edges[pick + 1]!;
+  if (ni < 0 || nj < 0 || ni >= n || nj >= n) return own;
+  const other = c.surface[nj * n + ni]!;
+  return blends(other) ? other : own;
+}
+
 function smooth(e0: number, e1: number, v: number): number {
   const t = Math.min(1, Math.max(0, (v - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
@@ -136,26 +164,45 @@ export function buildWaterPositions(c: ChunkData, lod: number): Float32Array | n
   if (!c.water || !c.wet) return null;
   const n = c.cells, pps = n + 1, stride = Math.min(1 << lod, n), m = n / stride, s = c.spacing;
   const w = c.water;
+  const h = c.heights;
+  // Per block: drawn if any fine cell is wet or on a lake shore (a post stores a water value other than its ground). Its
+  // level = the highest such water value inside the block. A corner that is dry ground at this stride takes that level,
+  // so the flat surface runs under the shore and the terrain's depth test cuts the shoreline along the facets — at every
+  // LOD (M3 note: far LODs used the corner's ground height, which slanted the water up the bank in grid steps).
   const blocks: number[] = [];
+  const levels: number[] = [];
   for (let J = 0; J < m; J++) {
     for (let I = 0; I < m; I++) {
-      let wet = false;
+      let level = -Infinity;
+      for (let j = J * stride; j <= (J + 1) * stride; j++) {
+        for (let i = I * stride; i <= (I + 1) * stride; i++) {
+          const k = j * pps + i;
+          if (w[k] !== h[k]) level = Math.max(level, w[k]!);
+        }
+      }
+      let wet = level > -Infinity;
       for (let j = J * stride; j < (J + 1) * stride && !wet; j++) {
         for (let i = I * stride; i < (I + 1) * stride && !wet; i++) wet = getBit(c.wet, j * n + i);
       }
-      if (wet) blocks.push(I, J);
+      if (wet) {
+        blocks.push(I, J);
+        levels.push(level);
+      }
     }
   }
   if (blocks.length === 0) return null;
   const out = new Float32Array((blocks.length / 2) * 18);
   let p = 0;
+  let level = 0;
   const v = (i: number, j: number) => {
+    const k = j * pps + i;
     out[p++] = i * s;
-    out[p++] = w[j * pps + i]!;
+    out[p++] = w[k] !== h[k] || level === -Infinity ? w[k]! : level;
     out[p++] = j * s;
   };
   for (let b = 0; b < blocks.length; b += 2) {
     const i0 = blocks[b]! * stride, j0 = blocks[b + 1]! * stride, i1 = i0 + stride, j1 = j0 + stride;
+    level = levels[b / 2]!;
     // Listed counter-clockwise from +Y, emitted reversed (see header): (00, 11, 01) and (00, 10, 11).
     v(i0, j0); v(i1, j1); v(i0, j1);
     v(i0, j0); v(i1, j0); v(i1, j1);

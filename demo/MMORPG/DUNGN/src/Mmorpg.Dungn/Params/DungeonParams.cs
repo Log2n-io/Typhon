@@ -10,6 +10,8 @@ public sealed record DungeonParams
 
     public static readonly string[] Themes = ["keep", "mine", "quarters"];
 
+    public static readonly string[] TileSources = ["placeholder", "kit"];
+
     /// <summary>
     /// Size preset: <c>fixed3</c> = the M0 hand-made 3-room layout; <c>small</c> / <c>medium</c> / <c>large</c> = generated
     /// mission graphs (<see cref="Graph.GraphPreset"/>).
@@ -25,6 +27,9 @@ public sealed record DungeonParams
     /// </summary>
     public double Compactness { get; init; }
 
+    /// <summary>Pieces: <c>placeholder</c> boxes, or the Dungeon Pack <c>kit</c> through the ASSET catalogue (its version joins the bundle identity).</summary>
+    public string Tiles { get; init; } = "placeholder";
+
     public void Validate()
     {
         if (Array.IndexOf(Presets, Preset) < 0)
@@ -35,6 +40,11 @@ public sealed record DungeonParams
         if (Array.IndexOf(Themes, Theme) < 0)
         {
             throw new ArgumentException($"theme '{Theme}' unknown; one of {string.Join(", ", Themes)}");
+        }
+
+        if (Array.IndexOf(TileSources, Tiles) < 0)
+        {
+            throw new ArgumentException($"tiles '{Tiles}' unknown; one of {string.Join(", ", TileSources)}");
         }
 
         if (!(Compactness >= 0 && Compactness <= 1))
@@ -53,5 +63,6 @@ public static class ParamSchema
         new("preset", "enum", "graph", "fixed3", DungeonParams.Presets, "Size preset: fixed3 (hand-made layout) or a generated graph size"),
         new("compactness", "number", "layout", 0.0, [], "0 = loose (M2), 1 = tight: shorter corridors, least bounding-box growth", 0, 1, 0.25),
         new("theme", "enum", "tiles", "keep", DungeonParams.Themes, "Theme tag for tile and dressing queries"),
+        new("tiles", "enum", "tiles", "placeholder", DungeonParams.TileSources, "placeholder boxes, or the Dungeon Pack kit (ASSET catalogue)"),
     ];
 }

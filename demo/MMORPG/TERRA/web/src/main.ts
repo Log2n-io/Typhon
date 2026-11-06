@@ -2,15 +2,25 @@
 
 import { Color3, Color4, DirectionalLight, Engine, HemisphericLight, MeshBuilder, Ray, Scene, StandardMaterial, Vector3 } from '@babylonjs/core';
 import { GpuTimer } from '../../../tools/perf-trace/browser/gpu-timer';
+import { StateProbe } from '../../../tools/perf-trace/browser/state-probe';
 import { fetchSchema, generate, type WorldManifest, type WorldParams } from './api';
 import { FlyCamera } from './cameras/fly-camera';
 import { fetchMapRaster, Map2D } from './editor/map2d';
 import { buildPanel, mergeParams } from './editor/panel';
 import { readUrlState, writeUrlState } from './editor/url-state';
 import { PerfPanel } from './perf/perf-panel';
+import { PoiMarkers } from './render/poi-markers';
+import { RoadRibbons } from './render/roads';
 import { ChunkStreamer } from './stream/streamer';
 
 const SKY = new Color3(0.62, 0.74, 0.86);
+
+/** Road width from the params actually used (road.width_m), for the ribbons. */
+function roadWidth(p: WorldParams): number {
+  const r = p['road'];
+  const w = r && typeof r === 'object' && !Array.isArray(r) ? (r as { [k: string]: unknown })['width_m'] : undefined;
+  return typeof w === 'number' ? w : 5;
+}
 
 async function main(): Promise<void> {
   const canvas = document.getElementById('view') as HTMLCanvasElement;
@@ -51,6 +61,10 @@ async function main(): Promise<void> {
   waterMat.backFaceCulling = false;
 
   const streamer = new ChunkStreamer(scene, ground, waterMat, world);
+  const markers = new PoiMarkers(scene);
+  markers.setWorld(world);
+  const roads = new RoadRibbons(scene);
+  roads.setWorld(world, roadWidth(params));
 
   // Right-handed Babylon camera: yaw 0 faces −Z (north, D16); negative pitch looks down (measured, recorded in D12).
   const cam0 = state.cam ?? { x: 0, y: 300, z: 0, pitch: -0.35, yaw: 0 };
@@ -127,6 +141,8 @@ async function main(): Promise<void> {
       params = p;
       fly.seaLevelM = world.sea_level_m;
       streamer.setWorld(world);
+      markers.setWorld(world);
+      roads.setWorld(world, roadWidth(params));
       await loadMap();
       showStatus();
       syncUrl();
@@ -150,7 +166,16 @@ async function main(): Promise<void> {
     scene.onAfterRenderObservable.add(() => gpuTimer.end());
   }
 
-  const probe = { cpu: 0, gpu: Number.NaN, drawCalls: 0, chunks: 0, gpuMiB: 0 };
+  // GL state-change counts (D21, perf-trace --state-pass): only when the URL says perfState=1 (it costs a call per GL call).
+  const stateProbe = new URLSearchParams(location.search).get('perfState') === '1'
+    ? new StateProbe((engine as unknown as { _gl: WebGL2RenderingContext })._gl)
+    : null;
+  if (stateProbe) {
+    scene.onBeforeRenderObservable.add(() => stateProbe.beginFrame());
+    scene.onAfterRenderObservable.add(() => stateProbe.endFrame());
+  }
+
+  const probe: Record<string, number> = { cpu: 0, gpu: Number.NaN, drawCalls: 0, chunks: 0, gpuMiB: 0 };
 
   // Debug/benchmark handle (DevTools and tools/perf-trace); not an API.
   (window as unknown as { terra: unknown }).terra = {
@@ -169,6 +194,7 @@ async function main(): Promise<void> {
       probe.drawCalls = perf.drawCalls;
       probe.chunks = s.loaded;
       probe.gpuMiB = s.gpuBytes / 1048576;
+      if (stateProbe) Object.assign(probe, stateProbe.last);
       return probe;
     },
     /** perf-trace --setup: a fixed benchmark viewpoint (seed 7 default world) at a view distance. */

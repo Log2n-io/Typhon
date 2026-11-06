@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using Mmorpg.Asset;
 using Mmorpg.Dungn;
 using Mmorpg.Dungn.Bundle;
 using Mmorpg.Dungn.Graph;
@@ -15,7 +16,10 @@ static int Run(string[] args)
     const string Usage =
         "dungn generate    --seed <u64> [--preset fixed3|small|medium|large] [--theme keep|mine|quarters] [--compactness 0..1] [--out <dir>]\n" +
         "dungn batch       [--seeds 100] [--preset all|small|medium|large] [--theme keep|mine|quarters] [--compactness 0..1] [--out <file.json>]\n" +
-        "dungn graph-batch [--seeds 1000] [--preset all|small|medium|large]";
+        "dungn graph-batch [--seeds 1000] [--preset all|small|medium|large]\n" +
+        "dungn kit         [--catalogue <dir|url>] [--catalogue-version N]\n" +
+        "  generate / batch also take: [--tiles placeholder|kit] [--catalogue <dir|url>] [--catalogue-version N]\n" +
+        "  (catalogue default: http://127.0.0.1:5300; 0 = latest)";
     if (args.Length == 0 || args[0] is "-h" or "--help")
     {
         Console.WriteLine(Usage);
@@ -24,9 +28,10 @@ static int Run(string[] args)
 
     string[] known = args[0] switch
     {
-        "generate" => ["--seed", "--preset", "--theme", "--compactness", "--out"],
-        "batch" => ["--seeds", "--preset", "--theme", "--compactness", "--out"],
+        "generate" => ["--seed", "--preset", "--theme", "--compactness", "--out", "--tiles", "--catalogue", "--catalogue-version"],
+        "batch" => ["--seeds", "--preset", "--theme", "--compactness", "--out", "--tiles", "--catalogue", "--catalogue-version"],
         "graph-batch" => ["--seeds", "--preset"],
+        "kit" => ["--catalogue", "--catalogue-version"],
         _ => null,
     };
     if (known == null)
@@ -60,8 +65,9 @@ static int Run(string[] args)
                     Preset = opts.GetValueOrDefault("--preset", "fixed3"),
                     Theme = opts.GetValueOrDefault("--theme", "keep"),
                     Compactness = double.Parse(opts.GetValueOrDefault("--compactness", "0"), CultureInfo.InvariantCulture),
+                    Tiles = opts.GetValueOrDefault("--tiles", "placeholder"),
                 };
-                GenerationResult r = DungeonGenerator.Generate(seed, p, new PlaceholderTileSource());
+                GenerationResult r = DungeonGenerator.Generate(seed, p, MakeTiles(p.Tiles, opts));
                 string dir = opts.GetValueOrDefault("--out", Path.Combine("generated", r.Manifest.BundleId));
                 BundleIo.WriteFolder(dir, r);
                 Console.WriteLine(
@@ -75,12 +81,30 @@ static int Run(string[] args)
                 return r.Issues.Count == 0 && r.Gaps.Count == 0 ? 0 : 2;
 
             case "batch":
+                string tilesName = opts.GetValueOrDefault("--tiles", "placeholder");
                 return Batch(
                     Positive(opts.GetValueOrDefault("--seeds", "100")),
                     opts.GetValueOrDefault("--preset", "all"),
                     opts.GetValueOrDefault("--out", null),
                     double.Parse(opts.GetValueOrDefault("--compactness", "0"), CultureInfo.InvariantCulture),
-                    opts.GetValueOrDefault("--theme", "keep"));
+                    opts.GetValueOrDefault("--theme", "keep"),
+                    tilesName,
+                    MakeTiles(tilesName, opts));
+
+            case "kit":
+                var kit = (CatalogueTileSource)MakeTiles("kit", opts);
+                Console.WriteLine($"catalogue {kit.CatalogueVersion}: what DUNGN can place, per theme and slot");
+                foreach ((string key, IReadOnlyList<TileChoice> choices) in kit.Describe())
+                {
+                    Console.WriteLine($"  {key,-34} {string.Join(" ", choices.Select(c => c.AssetId[(c.AssetId.LastIndexOf('.') + 1)..]))}");
+                }
+
+                foreach (string m in kit.Missing)
+                {
+                    Console.WriteLine($"  MISSING {m}");
+                }
+
+                return kit.Missing.Count == 0 ? 0 : 2;
 
             default:
                 return GraphBatch(Positive(opts.GetValueOrDefault("--seeds", "1000")), opts.GetValueOrDefault("--preset", "all"));
@@ -92,6 +116,26 @@ static int Run(string[] args)
         return 1;
     }
 
+    static ITileSource MakeTiles(string name, Dictionary<string, string> opts)
+    {
+        if (name == "placeholder")
+        {
+            return new PlaceholderTileSource();
+        }
+
+        if (name != "kit")
+        {
+            throw new ArgumentException($"tiles '{name}' unknown; placeholder or kit");
+        }
+
+        string where = opts.GetValueOrDefault("--catalogue", "http://127.0.0.1:5300");
+        int version = int.Parse(opts.GetValueOrDefault("--catalogue-version", "0"), NumberStyles.None, CultureInfo.InvariantCulture);
+        IAssetSource source = where.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? new HttpAssetSource(new HttpClient(), new Uri(where))
+            : new DirectoryAssetSource(where);
+        return CatalogueTileSource.LoadAsync(source, version).GetAwaiter().GetResult();
+    }
+
     static int Positive(string v)
     {
         int n = int.Parse(v, NumberStyles.None, CultureInfo.InvariantCulture);
@@ -101,10 +145,9 @@ static int Run(string[] args)
 
 // Full-pipeline acceptance run (M2+): N seeds × preset(s) → every check, layout outcome, generation time; then the D17
 // scaling fit of generation time against room count over all runs (fixed overhead = intercept, marginal = slope).
-static int Batch(int seeds, string preset, string outPath, double compactness, string theme)
+static int Batch(int seeds, string preset, string outPath, double compactness, string theme, string tilesName, ITileSource tiles)
 {
     string[] presets = preset == "all" ? ["small", "medium", "large"] : [preset];
-    var tiles = new PlaceholderTileSource();
     var points = new List<(double Rooms, double Ms)>();
     var byAttempts = new List<(int Attempts, int Rooms, double Ms)>();
     var rows = new List<object>();
@@ -113,7 +156,7 @@ static int Batch(int seeds, string preset, string outPath, double compactness, s
     // Warm-up so the first timed run is not JIT (a one-shot is cold JIT, not the generator).
     for (int w = 0; w < 20; w++)
     {
-        DungeonGenerator.Generate((ulong)(1_000_000 + w), new DungeonParams { Preset = "large" }, tiles);
+        DungeonGenerator.Generate((ulong)(1_000_000 + w), new DungeonParams { Preset = "large", Tiles = tilesName }, tiles);
     }
 
     foreach (string name in presets)
@@ -136,7 +179,7 @@ static int Batch(int seeds, string preset, string outPath, double compactness, s
             GenerationResult r;
             try
             {
-                r = DungeonGenerator.Generate((ulong)s, new DungeonParams { Preset = name, Compactness = compactness, Theme = theme }, tiles);
+                r = DungeonGenerator.Generate((ulong)s, new DungeonParams { Preset = name, Compactness = compactness, Theme = theme, Tiles = tilesName }, tiles);
             }
             catch (InvalidOperationException e)
             {

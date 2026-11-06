@@ -4,6 +4,50 @@
 
 ---
 
+## M3: POIs + roads, M2 visual notes (2026-11-06)
+
+| AC (16 km worlds; T2 = 10 seeds, T1 = 1) | Evidence |
+|---|---|
+| All spacing constraints hold | `Pois_RespectEverySpacingRule_AndStandOnLand`: 320 POIs over 10 seeds (8 towns, 4 fortresses, 14 lairs, 10 ruins each). Same-type and cross-type spacing hold, lairs are ≥ 1.5 km from towns, every POI is on land |
+| The town road graph is connected | `TownRoadGraph_IsConnected…`: 85 roads, **0 failed links**, one component per seed |
+| No road segment exceeds `MaxGrade` | `Roads_NeverExceedMaxGrade…`: **88 257 segments** ≤ 0.12 (the final profile passes through a grade limiter) |
+| No road under water except bridges | The same test: no non-bridge road point on a sea or lake cell; 14 bridge points |
+| Road beds continuous across chunk borders | `RoadBeds_AreSeamIdentical…`: heights bit-identical on every edge (T2: whole world), with **108 road posts on chunk edges** (non-vacuity) |
+| Town pads flat | `TownPads_AreFlat`: pad posts at exactly the pad height, except where a river crosses the town (its channel and banks win, which is legitimate) |
+| Screenshots | [img/m3-town-site.png](img/m3-town-site.png) (town pad, roads entering, flat lake shoreline), [img/m3-lair-site.png](img/m3-lair-site.png) |
+
+**Found and fixed on the way:**
+- **8 km worlds hold only ~2 towns** (counts scale with area), so the M3 checks run on 16 km.
+- **First version: 1–2 failed links per seed.** The diagnostic showed two causes:
+  - some towns sat on plateaus ringed by slopes steeper than 0.12, where no legal road exists at all. Towns are now placed only in the largest road-legal region;
+  - other links needed detours wider than the 1.5 km window. The window now grows with the link length, with a whole-world retry.
+- **Smoothing and pad pinning pushed one profile to 0.127.** A forward/backward grade limiter now makes `MaxGrade` exact.
+- **Cell-based road surface drew as a chain of diamonds** (a 5 m road on 4 m cells). Roads are now **one ribbon mesh** from the polylines (1 draw call, D21), and the cells keep their biome.
+
+**M2 visual notes, folded in:**
+1. **Lake shoreline:** dry posts beside a lake store the lake level, so one flat surface runs under the shore and the terrain's depth test cuts the shoreline along the facets (m3-town-site.png). The wet bit, not the water value, still defines water for collision.
+2. **Biome borders per triangle:** at LOD 0 each triangle may take the neighbour cell's biome across one of its edges, so borders zigzag along facets.
+3. **Snow:** intended, as answered: climate-driven. Caps need a colder north or higher ranges; the parameters are in the panel.
+4. **Round continent:** split into two terms. The radial falloff now only shapes the continent, and a square **ocean border** guarantees sea at the world edge. Defaults were picked by numbers, scoring the coastline as perimeter² / (4π·area), where a disc = 1.0, plus land within 3 cells of the edge:
+
+| Setting | Ragged (seeds 1/2/7) | Land at the edge |
+|---|---|---|
+| old default (falloff 1.1, shape 0.45 @ 14 km) | 1.0 / 1.1 / 0.9 | 0 |
+| **new default** (falloff 0.75, shape 0.75 @ 10 km, ocean border from 0.86) | **1.7 / 1.9 / 1.7** | **0** |
+| raggeder (falloff 0.5, shape 0.9 @ 8 km) | 3.5 / 3.7 / 2.7 | 0 |
+| before the ocean border: falloff 0.7, shape 0.8 | 2.1–2.3 | 232–261 cells (land ran off the map) |
+
+Maps:
+- [img/m3-shape-a-round.png](img/m3-shape-a-round.png) (old round);
+- [img/m3-shape-b-default.png](img/m3-shape-b-default.png) (new default: peninsula, gulfs);
+- [img/m3-shape-c-ragged.png](img/m3-shape-c-ragged.png) (raggeder).
+
+**Plan cost (16 km, seed 7):** continent 75 ms, climate 29 ms, water 173 ms, biomes 2 ms, POIs 75 ms, roads 294 ms (the whole-world retries dominate when they happen). Tests: **56/56** (T1 + T2) in 8 s, Release.
+
+**Perf:** no gate series this milestone. mmo-main postponed perf window #2 (GPU back to Loïc, perf-trace preflight being fixed). Same-condition note only: the editor at 2.5 km shows 103 draw calls, i.e. terrain chunks + 1 road ribbon + 4 POI marker meshes (thin instances, flat in POI count). Draws and state changes vs view distance will be measured with `--state-pass` in the next window.
+
+---
+
 ## M2: climate, biomes, water (2026-11-06)
 
 | AC (10 seeds, 8 km worlds) | Evidence |

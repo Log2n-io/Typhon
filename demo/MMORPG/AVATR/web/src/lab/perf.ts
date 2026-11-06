@@ -141,7 +141,11 @@ export function gpuMemoryEstimate(scene: Scene): { textures: number; buffers: nu
   let buffers = 0;
   for (const g of scene.geometries) {
     for (const kind of g.getVerticesDataKinds()) {
-      buffers += (g.getVerticesData(kind, false, false)?.length ?? 0) * 4;
+      // Raw size from the buffer itself: decoding (getVerticesData) throws on instanced buffers like the thin-instance
+      // matrices, and an exception here aborted the frame (seen on the instanced path).
+      const vb = g.getVertexBuffer(kind);
+      const data = vb?.getData();
+      buffers += data ? (Array.isArray(data) ? data.length * 4 : data.byteLength) : 0;
     }
     buffers += (g.getIndices(false, false)?.length ?? 0) * 4;
   }

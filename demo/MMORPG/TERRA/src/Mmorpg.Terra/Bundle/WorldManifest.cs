@@ -11,6 +11,12 @@ public sealed record SurfaceInfo(int Id, string Name, string Color);
 /// <summary>A river polyline in world.json: flat <c>[x, z, …]</c> points (double), per-point width and water surface.</summary>
 public sealed record RiverInfo(double[] Points, double[] Width, double[] Surface, string End);
 
+/// <summary>A POI in world.json (layer 5).</summary>
+public sealed record PoiInfo(int Id, string Type, double X, double Z, double Radius, double PadHeight);
+
+/// <summary>A road in world.json (layer 6): flat [x, z, …] points, bed height and bridge flag per point.</summary>
+public sealed record RoadInfo(double[] Points, double[] Height, bool[] Bridge, int From, int To, bool Spur);
+
 /// <summary>A lake in world.json.</summary>
 public sealed record LakeInfo(int Id, double Level, int Cells, double MaxDepth);
 
@@ -62,6 +68,10 @@ public sealed record WorldManifest
 
     public LakeInfo[] Lakes { get; init; } = [];
 
+    public PoiInfo[] Pois { get; init; } = [];
+
+    public RoadInfo[] Roads { get; init; } = [];
+
     public string[] MapLayers { get; init; } = [];
 
     /// <summary>Only in a fully baked bundle (BundleWriter); absent from the dev host's lazy manifest.</summary>
@@ -110,6 +120,8 @@ public sealed record WorldManifest
         Stats = [.. plan.Timings.Select(t => new StageTiming(t.Stage, t.Ms))],
         Rivers = [.. plan.Water.Rivers.Select(r => new RiverInfo(Interleave(r.X, r.Z), r.Width, r.S, r.End.ToString().ToLowerInvariant()))],
         Lakes = [.. plan.Water.Lakes.Select(l => new LakeInfo(l.Id, l.LevelM, l.Cells, l.MaxDepthM))],
+        Pois = [.. plan.Pois.Select(q => new PoiInfo(q.Id, q.Type.ToString().ToLowerInvariant(), q.X, q.Z, q.RadiusM, q.PadHeightM))],
+        Roads = [.. plan.Roads.Roads.Select(r => new RoadInfo(Interleave(r.X, r.Z), r.H, r.Bridge, r.From, r.To, r.Spur))],
         MapLayers = [.. Bundle.MapLayers.Names],
     };
 }

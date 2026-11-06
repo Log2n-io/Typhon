@@ -25,6 +25,13 @@ export async function fetchMapRaster(bundleId: string, layer: string, build: str
 
 type Rgb = [number, number, number];
 
+export const POI_COLORS: Record<'town' | 'fortress' | 'lair' | 'ruin', string> = {
+  town: '#ffd84a',
+  fortress: '#e0403a',
+  lair: '#a040d0',
+  ruin: '#c8c8c8',
+};
+
 export class Map2D {
   layer = 'elevation';
   showRivers = true;
@@ -104,6 +111,28 @@ export class Map2D {
           else c.lineTo(x, y);
         }
         c.stroke();
+      }
+    }
+
+    if (this.world) {
+      c.strokeStyle = 'rgba(120,80,40,0.95)';
+      c.lineWidth = 1.4;
+      for (const r of this.world.roads) {
+        c.beginPath();
+        for (let k = 0; k < r.points.length; k += 2) {
+          const x = toPx(r.points[k]!), y = toPx(r.points[k + 1]!);
+          if (k === 0) c.moveTo(x, y);
+          else c.lineTo(x, y);
+        }
+        c.stroke();
+      }
+      for (const q of this.world.pois) {
+        c.fillStyle = POI_COLORS[q.type];
+        const x = toPx(q.x), y = toPx(q.z), s = q.type === 'town' ? 5 : 3.5;
+        c.fillRect(x - s / 2, y - s / 2, s, s);
+        c.strokeStyle = '#000';
+        c.lineWidth = 0.8;
+        c.strokeRect(x - s / 2, y - s / 2, s, s);
       }
     }
 

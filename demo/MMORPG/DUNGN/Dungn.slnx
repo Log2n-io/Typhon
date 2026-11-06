@@ -5,4 +5,7 @@
     <Project Path="src/Mmorpg.Dungn.Host/Mmorpg.Dungn.Host.csproj" />
     <Project Path="src/Mmorpg.Dungn.Tests/Mmorpg.Dungn.Tests.csproj" />
   </Folder>
+  <Folder Name="/ASSET/">
+    <Project Path="../ASSET/Mmorpg.Asset/Mmorpg.Asset.csproj" />
+  </Folder>
 </Solution>
