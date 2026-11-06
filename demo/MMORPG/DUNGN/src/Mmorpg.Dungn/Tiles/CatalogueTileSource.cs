@@ -1,5 +1,6 @@
 using Mmorpg.Asset;
 using Mmorpg.Dungn.Grid;
+using Mmorpg.Dungn.Params;
 using Mmorpg.Dungn.Layout;
 using AssetAabb = Mmorpg.Asset.Aabb;
 
@@ -28,6 +29,7 @@ public sealed class CatalogueTileSource : ITileSource
 {
     private readonly Dictionary<(SlotKind, EdgeKind, string), List<TileChoice>> _table = [];
     private readonly Dictionary<(string Class, string Theme), List<TileChoice>> _props = [];
+    private readonly Dictionary<(string Class, string Theme, bool Mount), TileChoice[]> _propsBySlot = [];
 
     /// <summary>Recipe class → kit asset ids (variants are alternatives, picked by the dresser's stream).</summary>
     public static readonly IReadOnlyDictionary<string, string[]> PropIds = new Dictionary<string, string[]>(StringComparer.Ordinal)
@@ -75,10 +77,12 @@ public sealed class CatalogueTileSource : ITileSource
         AssetCatalogue cat = await AssetCatalogue.LoadAsync(source, version).ConfigureAwait(false);
         var src = new CatalogueTileSource(cat.Version);
         List<CatalogueAsset> dungeon = cat.Query(new AssetQuery { Tags = ["pack:dungeon"] });
+        // Descriptors fetched concurrently (one round trip each over HTTP), then stored in catalogue order.
+        AssetDescriptor[] fetched = await Task.WhenAll(dungeon.Select(a => cat.DescriptorAsync(a.Id, ct))).ConfigureAwait(false);
         var descriptors = new Dictionary<string, AssetDescriptor>(StringComparer.Ordinal);
-        foreach (CatalogueAsset a in dungeon)
+        for (int k = 0; k < dungeon.Count; k++)
         {
-            descriptors[a.Id] = await cat.DescriptorAsync(a.Id, ct).ConfigureAwait(false);
+            descriptors[dungeon[k].Id] = fetched[k];
         }
 
         foreach (CatalogueAsset a in dungeon)
@@ -97,6 +101,12 @@ public sealed class CatalogueTileSource : ITileSource
                 }
 
                 CatalogueAsset a = cat.Get(id);
+                if (a.Bounds == null)
+                {
+                    src.Missing.Add($"{cls}: {id} (no bounds: the dressing and AABB checks could not see it)");
+                    continue;
+                }
+
                 TileChoice c = Prop(a, d);
                 foreach (string theme in DungeonThemes(a))
                 {
@@ -105,7 +115,54 @@ public sealed class CatalogueTileSource : ITileSource
             }
         }
 
+        // Free / wall-mount lists split once (the dresser queries them per slot).
+        foreach (((string cls, string theme), List<TileChoice> list) in src._props)
+        {
+            src._propsBySlot[(cls, theme, false)] = [.. list.Where(c => !c.Geometry.Mount)];
+            src._propsBySlot[(cls, theme, true)] = [.. list.Where(c => c.Geometry.Mount)];
+        }
+
+        src.CheckSlots();
         return src;
+    }
+
+    /// <summary>
+    /// Every slot the generator can ask for must have a piece in every theme (half walls and 2-, 3-, 4-arm joints
+    /// included); an empty one is a kit gap, listed in <see cref="Missing"/> so <c>dungn kit</c> fails on it.
+    /// </summary>
+    private void CheckSlots()
+    {
+        (SlotKind, EdgeKind)[] required =
+        [
+            (SlotKind.Cell, EdgeKind.None), (SlotKind.Edge, EdgeKind.Wall), (SlotKind.Edge, EdgeKind.Door), (SlotKind.Edge, EdgeKind.Gate),
+            (SlotKind.Edge, EdgeKind.Secret), (SlotKind.Edge, EdgeKind.Window), (SlotKind.Edge, EdgeKind.Arch), (SlotKind.Vertex, EdgeKind.Wall),
+            (SlotKind.Vertex, EdgeKind.None), (SlotKind.Stair, EdgeKind.None),
+        ];
+        foreach (string theme in DungeonParams.Themes)
+        {
+            foreach ((SlotKind slot, EdgeKind edge) in required)
+            {
+                if (!_table.TryGetValue((slot, edge, theme), out List<TileChoice> list) || list.Count == 0)
+                {
+                    Missing.Add($"{theme}: no {slot} {edge} piece");
+                }
+            }
+
+            List<TileChoice> walls = _table.GetValueOrDefault((SlotKind.Edge, EdgeKind.Wall, theme)) ?? [];
+            if (!walls.Any(c => Dirs.Count(c.Geometry.Covers) == 1))
+            {
+                Missing.Add($"{theme}: no half wall");
+            }
+
+            List<TileChoice> joints = _table.GetValueOrDefault((SlotKind.Vertex, EdgeKind.Wall, theme)) ?? [];
+            foreach (int arms in new[] { 2, 3, 4 })
+            {
+                if (!joints.Any(c => Dirs.Count(c.Geometry.Covers) == arms))
+                {
+                    Missing.Add($"{theme}: no {arms}-arm joint");
+                }
+            }
+        }
     }
 
     /// <summary>What each slot query can return, per theme: the kit as DUNGN sees it (the <c>dungn kit</c> report).</summary>
@@ -126,13 +183,7 @@ public sealed class CatalogueTileSource : ITileSource
     {
         if (q.Slot is SlotKind.Free or SlotKind.WallMount)
         {
-            if (q.Class == null || !_props.TryGetValue((q.Class, q.Theme), out List<TileChoice> list))
-            {
-                return [];
-            }
-
-            bool mount = q.Slot == SlotKind.WallMount;
-            return list.Where(c => c.Geometry.Mount == mount).ToList();
+            return q.Class != null && _propsBySlot.TryGetValue((q.Class, q.Theme, q.Slot == SlotKind.WallMount), out TileChoice[] list) ? list : [];
         }
 
         return _table.TryGetValue((q.Slot, q.Edge, q.Theme), out List<TileChoice> c2) ? c2 : [];
@@ -230,7 +281,7 @@ public sealed class CatalogueTileSource : ITileSource
 
     private static TileChoice Prop(CatalogueAsset a, AssetDescriptor d)
     {
-        AssetAabb b = a.Bounds ?? default;
+        AssetAabb b = a.Bounds.Value; // LoadAsync lists a prop without bounds as missing, never builds it
         var geo = new TileGeometry
         {
             Anchor = d.Mount != null && d.Mount.Anchor != "wall_face" ? TileAnchor.EdgeMid : TileAnchor.CellCentre,

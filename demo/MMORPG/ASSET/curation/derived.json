@@ -1,0 +1,535 @@
+{
+ "_doc": "Derived assets (TERRA wish list, mmo-main plan (a), 2026-11-06): existing KayKit models rescaled and/or with a UV remap of the vertices inside a source cell (recolour onto another swatch of the same atlas). No modelling. Each rule matches source ids; the derived id is the source id with 'kk.' -> 'mm.' and '_<suffix>' appended to the model name (before a colour variant). `curate` overrides the source's curation fields; `tags` are added. Published like any curated prop (LODs, impostors, colliders), source.derived_from records the provenance. Flax petals: flower a samples the light-blue block of the 26-30 band (columns 24-27), flower b a blue block in the 18-22 band (columns 8-11, shifted down to the 26-30 band, whose blocks are red 4-7, orange-yellow 8-11, pink 20-23, purple 28-31). Check sheet 2026-11-06: saplings 0.35 -> 0.18 (tree_*_c are 7-8 m, so 0.35 gave knight-height trees); fallen logs 2.5 -> 1.6 (a 1.4 m diameter at 2.5) with sink 0.15 (the source's origin is the log's centre, so it sat half-buried). Batch 2 (revision 33): flax white (petals onto the white-grey swatch, column 1 row 0); driftwood = wood_log_b with bark (column 6) and cut face (column 7) remapped onto the grey-taupe swatch (column 1 row 2) of the Resource atlas; `merge` rules build one asset from several placed models (pebble patches from the rounded forest rock_5_a/b only: rock_2_a read as cut pegs on the check sheet; layouts seeded, min 0.18 m apart). Revision 34: Hex bridges cross their tile at 30 deg, which axis-aligned collider boxes cannot follow: `road` = the bridge turned by `yaw` -30 so its span runs along z (exact stepped-deck colliders); `foot` = bridge A turned and at half scale (no kit has a footbridge).",
+ "rules": [
+  {
+   "match": "^kk\\.forest\\.tree_[1-7]_a\\.color\\d$",
+   "suffix": "ancient",
+   "scale": 2.6,
+   "tags": [
+    "size:ancient"
+   ],
+   "curate": {
+    "scatter": "tree_ancient"
+   }
+  },
+  {
+   "match": "^kk\\.forest\\.tree_(1|3|6)_c\\.color\\d$",
+   "suffix": "sapling",
+   "scale": 0.18,
+   "tags": [
+    "size:sapling"
+   ],
+   "curate": {
+    "class": "sapling",
+    "scatter": "sapling"
+   }
+  },
+  {
+   "match": "^kk\\.resource\\.wood_log_[ab]$",
+   "suffix": "fallen",
+   "scale": 1.6,
+   "curate": {
+    "class": "log",
+    "use": "scatter",
+    "scatter": "log",
+    "biome": [
+     "temperate",
+     "boreal",
+     "swamp"
+    ]
+   },
+   "sink": 0.15
+  },
+  {
+   "match": "^kk\\.forest\\.grass_[12]_d_singlesided\\.color\\d$",
+   "suffix": "patch",
+   "scale": 2.2,
+   "curate": {
+    "class": "ground_cover",
+    "scatter": "ground_cover"
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_a$",
+   "suffix": "red",
+   "uv_remap": {
+    "rect": [
+     0.75,
+     0.8125,
+     0.875,
+     0.96875
+    ],
+    "offset": [
+     -0.625,
+     0
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_b$",
+   "suffix": "red",
+   "uv_remap": {
+    "rect": [
+     0.25,
+     0.5625,
+     0.375,
+     0.71875
+    ],
+    "offset": [
+     -0.125,
+     0.25
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_a$",
+   "suffix": "yellow",
+   "uv_remap": {
+    "rect": [
+     0.75,
+     0.8125,
+     0.875,
+     0.96875
+    ],
+    "offset": [
+     -0.5,
+     0
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_b$",
+   "suffix": "yellow",
+   "uv_remap": {
+    "rect": [
+     0.25,
+     0.5625,
+     0.375,
+     0.71875
+    ],
+    "offset": [
+     0.0,
+     0.25
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_a$",
+   "suffix": "pink",
+   "uv_remap": {
+    "rect": [
+     0.75,
+     0.8125,
+     0.875,
+     0.96875
+    ],
+    "offset": [
+     -0.125,
+     0
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_b$",
+   "suffix": "pink",
+   "uv_remap": {
+    "rect": [
+     0.25,
+     0.5625,
+     0.375,
+     0.71875
+    ],
+    "offset": [
+     0.375,
+     0.25
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_a$",
+   "suffix": "purple",
+   "uv_remap": {
+    "rect": [
+     0.75,
+     0.8125,
+     0.875,
+     0.96875
+    ],
+    "offset": [
+     0.125,
+     0
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_b$",
+   "suffix": "purple",
+   "uv_remap": {
+    "rect": [
+     0.25,
+     0.5625,
+     0.375,
+     0.71875
+    ],
+    "offset": [
+     0.625,
+     0.25
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_a$",
+   "suffix": "white",
+   "uv_remap": {
+    "rect": [
+     0.75,
+     0.8125,
+     0.875,
+     0.96875
+    ],
+    "offset": [
+     -0.625,
+     -0.75
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_b$",
+   "suffix": "white",
+   "uv_remap": {
+    "rect": [
+     0.25,
+     0.5625,
+     0.375,
+     0.71875
+    ],
+    "offset": [
+     -0.125,
+     -0.5
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.resource\\.wood_log_b$",
+   "suffix": "driftwood",
+   "scale": 1.4,
+   "sink": 0.2,
+   "uv_remap": [
+    {
+     "rect": [
+      0.75,
+      0.0,
+      0.875,
+      0.25
+     ],
+     "offset": [
+      -0.625,
+      0.5
+     ]
+    },
+    {
+     "rect": [
+      0.875,
+      0.0,
+      1.0,
+      0.25
+     ],
+     "offset": [
+      -0.75,
+      0.5
+     ]
+    }
+   ],
+   "curate": {
+    "class": "log",
+    "use": "scatter",
+    "scatter": "log",
+    "biome": [
+     "shore"
+    ]
+   }
+  },
+  {
+   "merge": "pebbles_a",
+   "pack": "forest",
+   "parts": [
+    {
+     "model": "rock_5_a",
+     "pos": [
+      0.306,
+      0.0,
+      0.344
+     ],
+     "yaw": 30,
+     "scale": 0.75
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      -0.335,
+      0.0,
+      0.01
+     ],
+     "yaw": 300,
+     "scale": 0.83
+    },
+    {
+     "model": "rock_5_b",
+     "pos": [
+      0.087,
+      0.0,
+      0.338
+     ],
+     "yaw": 180,
+     "scale": 0.86
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      0.002,
+      0.0,
+      -0.023
+     ],
+     "yaw": 210,
+     "scale": 0.76
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      0.123,
+      0.0,
+      -0.364
+     ],
+     "yaw": 45,
+     "scale": 1.14
+    },
+    {
+     "model": "rock_5_b",
+     "pos": [
+      -0.468,
+      0.0,
+      -0.125
+     ],
+     "yaw": 180,
+     "scale": 1.01
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      0.418,
+      0.0,
+      -0.082
+     ],
+     "yaw": 240,
+     "scale": 0.73
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      -0.135,
+      0.0,
+      -0.168
+     ],
+     "yaw": 345,
+     "scale": 1.12
+    },
+    {
+     "model": "rock_5_b",
+     "pos": [
+      -0.075,
+      0.0,
+      -0.415
+     ],
+     "yaw": 195,
+     "scale": 0.9
+    }
+   ],
+   "sink": 0.2,
+   "curate": {
+    "class": "pebbles",
+    "use": "scatter",
+    "scatter": "pebbles",
+    "biome": [
+     "shore",
+     "temperate",
+     "boreal",
+     "alpine",
+     "arid"
+    ]
+   }
+  },
+  {
+   "merge": "pebbles_b",
+   "pack": "forest",
+   "parts": [
+    {
+     "model": "rock_5_a",
+     "pos": [
+      0.749,
+      0.0,
+      -0.212
+     ],
+     "yaw": 15,
+     "scale": 0.65
+    },
+    {
+     "model": "rock_5_b",
+     "pos": [
+      -0.211,
+      0.0,
+      0.252
+     ],
+     "yaw": 315,
+     "scale": 1.11
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      -0.004,
+      0.0,
+      0.369
+     ],
+     "yaw": 15,
+     "scale": 0.95
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      0.286,
+      0.0,
+      0.44
+     ],
+     "yaw": 180,
+     "scale": 1.08
+    },
+    {
+     "model": "rock_5_b",
+     "pos": [
+      0.365,
+      0.0,
+      -0.439
+     ],
+     "yaw": 165,
+     "scale": 0.93
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      -0.39,
+      0.0,
+      0.141
+     ],
+     "yaw": 15,
+     "scale": 1.12
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      -0.507,
+      0.0,
+      0.582
+     ],
+     "yaw": 180,
+     "scale": 0.85
+    },
+    {
+     "model": "rock_5_b",
+     "pos": [
+      0.242,
+      0.0,
+      -0.216
+     ],
+     "yaw": 75,
+     "scale": 0.74
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      0.451,
+      0.0,
+      0.068
+     ],
+     "yaw": 60,
+     "scale": 0.91
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      -0.365,
+      0.0,
+      0.443
+     ],
+     "yaw": 255,
+     "scale": 0.71
+    },
+    {
+     "model": "rock_5_b",
+     "pos": [
+      0.56,
+      0.0,
+      -0.443
+     ],
+     "yaw": 345,
+     "scale": 0.92
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      -0.401,
+      0.0,
+      -0.267
+     ],
+     "yaw": 210,
+     "scale": 0.7
+    },
+    {
+     "model": "rock_5_a",
+     "pos": [
+      0.017,
+      0.0,
+      -0.676
+     ],
+     "yaw": 210,
+     "scale": 0.99
+    },
+    {
+     "model": "rock_5_b",
+     "pos": [
+      -0.574,
+      0.0,
+      0.007
+     ],
+     "yaw": 165,
+     "scale": 1.0
+    }
+   ],
+   "sink": 0.2,
+   "curate": {
+    "class": "pebbles",
+    "use": "scatter",
+    "scatter": "pebbles",
+    "biome": [
+     "shore",
+     "temperate",
+     "boreal",
+     "alpine",
+     "arid"
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.hex\\.building_bridge_[ab]\\.neutral$",
+   "suffix": "road",
+   "yaw": -30
+  },
+  {
+   "match": "^kk\\.hex\\.building_bridge_a\\.neutral$",
+   "suffix": "foot",
+   "yaw": -30,
+   "scale": 0.5,
+   "tags": [
+    "size:small"
+   ]
+  }
+ ]
+}

@@ -44,6 +44,8 @@ node perf-trace.mjs --url "http://127.0.0.1:5311/" --ready "window.terra?.idle" 
 | `--probe <expr>` | none | JS expression evaluated **once per rAF** during the measured window; must return an object of numbers. Reserved keys: `cpu` (page CPU ms this frame), `gpu` (GPU execution ms of the frame). Every other numeric key (draw calls, triangles, counts…) is summarised as an extra |
 | `--setup <expr>` | none | JS expression run before each step; every `$v` is replaced by the step value (numbers stay numbers, other values are JSON-quoted). A returned promise is awaited |
 | `--series a,b,c` | one step | Values for `$v`; one browser session, one JSON |
+| `--fresh-check <param>` | off | With `--gpu-pass`: reload each step fresh at `url&<param>=<value>` and warn when the setup path's GPU differs by more than 2× |
+| `--fast` | off | Preset for D22 windows: `--duration 4 --warmup 2` (later flags override) |
 | `--duration <s>` | 10 | Measured window per step |
 | `--warmup <s>` | 3 | Wait after `ready` before measuring (shader compiles, first GCs) |
 | `--vsync on\|off` | on | `off` adds `--disable-gpu-vsync --disable-frame-rate-limit` |
@@ -60,6 +62,7 @@ node perf-trace.mjs --url "http://127.0.0.1:5311/" --ready "window.terra?.idle" 
 | `--label <name>` | `pid N` | Session name written into the lock and the report |
 | `--idle-gpu <%>` / `--idle-cpu <%>` | 10 / 15 | Pre-flight thresholds: above them the run warns and records `preflight.idle: false` |
 | `--angle <backend\|default>` | per platform | ANGLE backend: win32 `d3d11`, darwin `metal`, others `default` (no flag). Recorded as `angle` with `platform` |
+| `--refresh-hz <n>` | 60 | Display refresh rate: the vsync period used by the GPU reliability rule (never the frame interval, which equals the frame cost with vsync off) |
 | `--allow-software` | off | Without it, a run whose WebGL renderer is software (SwiftShader, llvmpipe, "Software") **fails** right after load: a wrong backend silently falls back to software (macOS with `d3d11`) |
 | `--headless` | off | Smoke runs only: D17 forbids headless numbers as evidence |
 | `--out <file>` | none | Also write the JSON there (always printed on stdout; per-step one-liners on stderr) |
@@ -147,6 +150,12 @@ heap aggregation).
 
 ## Changelog
 
+- **0.6.9** (2026-11-07): `--fresh-check <param>` (with `--gpu-pass`): each step is reloaded fresh at `url&<param>=<value>` without the setup expression, and its GPU p50 is compared with the setup path's; a gap above 2× warns and lands in `step.freshCheck` (AVATR window #4: a setup path diverged 5× from a fresh load).
+- **0.6.8** (2026-11-06): the report's `tool` field reads the version from package.json (it said 0.6.5 since 0.6.6).
+- **0.6.7** (2026-11-06): the GPU and state passes no longer record the CDP trace (nor heap / CPU profiles); only the gating pass reads it. A traced vsync-off step cost 45–60 s (DUNGN); untraced it costs about warm-up + duration.
+- **0.6.6** (2026-11-06): `--fast` = `--duration 4 --warmup 2` (D22 windows are capped at 10 min). Browsers are already launched once per pass; they cannot be shared across passes because vsync and the timers are launch flags.
+- **0.6.5** (2026-11-06): darwin CPU pre-flight via `top -l 2`; `gpuPass.vsyncEffective` (and UNRELIABLE when the vsync-off flags were ignored, e.g. macOS) with the flags recorded.
+- **0.6.4** (2026-11-06): GPU reliability rule uses the display period (`--refresh-hz`), not the frame interval: vsync-off GPU-bound steps were flagged UNRELIABLE by mistake.
 - **0.6.3** (2026-11-06): ANGLE backend per platform (`--angle`), software-renderer guard (`--allow-software`), `platform` / `angle` recorded.
 - **0.6.2** (2026-11-06): `--visible-expect`.
 - **0.6.1** (2026-11-06): pre-flight GPU attributed per process (own tree excluded, top 5 recorded, idle on the

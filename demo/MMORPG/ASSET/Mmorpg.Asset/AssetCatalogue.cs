@@ -102,6 +102,12 @@ public sealed class AssetCatalogue
                     ? new TileSummary(Str(ts, "slot", p.Name), StrArray(ts, "covers"),
                         ts.TryGetProperty("opening", out var op) && op.ValueKind == JsonValueKind.String ? op.GetString() : null)
                     : null,
+                VariantOf = e.TryGetProperty("variant_of", out var vo) && vo.ValueKind == JsonValueKind.String ? vo.GetString() : null,
+                Blocking = e.TryGetProperty("blocking", out var blk) ? blk.ValueKind == JsonValueKind.True : null,
+                VariantUvOffset = NumArray(e, "variant_uv_offset"),
+                Weapon = e.TryGetProperty("weapon", out var ws) && ws.ValueKind == JsonValueKind.Object
+                    ? new WeaponSummary(Str(ws, "hand", p.Name), Str(ws, "family", p.Name))
+                    : null,
             };
         }
 
@@ -253,6 +259,14 @@ public sealed class AssetCatalogue
                 ? new MountInfo(Str(mo, "anchor", entry.Descriptor), Num(mo, "height_m"), Num(mo, "depth_m"))
                 : null,
             Light = r.TryGetProperty("light", out var li) && li.ValueKind == JsonValueKind.Object ? ReadLight(li) : null,
+            Weapon = r.TryGetProperty("weapon", out var we) && we.ValueKind == JsonValueKind.Object ? ReadWeapon(we, entry.Descriptor) : null,
+            Regions = r.TryGetProperty("regions", out var rg) && rg.ValueKind == JsonValueKind.Object ? ReadRegions(rg, entry.Descriptor) : null,
+            PartSlots = ReadPartSlots(r, entry.Descriptor),
+            Clips = ReadClips(r, entry.Descriptor),
+            Colliders = ReadShapes(r, "colliders", entry.Descriptor),
+            Pick = ReadShapes(r, "pick", entry.Descriptor),
+            Blocking = r.TryGetProperty("blocking", out var bl) ? bl.ValueKind == JsonValueKind.True : null,
+            Sockets = ReadSockets(r, entry.Descriptor),
             Raw = r.Clone(),
         };
     }
@@ -429,6 +443,137 @@ public sealed class AssetCatalogue
         return new LightInfo(p.Length > 0 ? p[0] : 0, p.Length > 1 ? p[1] : 0, p.Length > 2 ? p[2] : 0, Num(l, "radius_m"),
             c.Length > 0 ? c[0] : 1, c.Length > 1 ? c[1] : 1, c.Length > 2 ? c[2] : 1,
             l.TryGetProperty("estimated", out var es) && es.ValueKind == JsonValueKind.True);
+    }
+
+    private static List<ColliderInfo> ReadShapes(JsonElement r, string field, string what)
+    {
+        var list = new List<ColliderInfo>();
+        if (r.TryGetProperty(field, out var cs) && cs.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var c in cs.EnumerateArray())
+            {
+                list.Add(new ColliderInfo(c.TryGetProperty("role", out var ro) && ro.ValueKind == JsonValueKind.String ? ro.GetString() : null,
+                    Str(c, "shape", what), NumArray(c, "center"), NumArray(c, "size"), Num(c, "radius"), Num(c, "height"))
+                {
+                    From = NumArray(c, "from"),
+                    To = NumArray(c, "to"),
+                    Width = Num(c, "width"),
+                });
+            }
+        }
+
+        return list;
+    }
+
+    private static List<ClipInfo> ReadClips(JsonElement r, string what)
+    {
+        var list = new List<ClipInfo>();
+        if (!r.TryGetProperty("clips", out var cs) || cs.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+
+        foreach (var c in cs.EnumerateArray())
+        {
+            var contacts = new Dictionary<string, IReadOnlyList<IReadOnlyList<double>>>(StringComparer.Ordinal);
+            if (c.TryGetProperty("contacts", out var ct) && ct.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var foot in ct.EnumerateObject())
+                {
+                    if (foot.Value.ValueKind == JsonValueKind.Array)
+                    {
+                        contacts[foot.Name] = [.. foot.Value.EnumerateArray().Select(iv => (IReadOnlyList<double>)[.. iv.EnumerateArray().Select(x => x.GetDouble())])];
+                    }
+                }
+            }
+
+            list.Add(new ClipInfo
+            {
+                Name = Str(c, "name", what),
+                DurationS = Num(c, "duration_s"),
+                Loop = c.TryGetProperty("loop", out var lp) ? lp.ValueKind == JsonValueKind.True : null,
+                Locomotion = c.TryGetProperty("locomotion", out var lo) && lo.ValueKind == JsonValueKind.True,
+                NaturalSpeedMps = c.TryGetProperty("natural_speed_mps", out var sp) && sp.ValueKind == JsonValueKind.Number ? sp.GetDouble() : 0,
+                Direction = NumArray(c, "direction"),
+                SpeedSource = c.TryGetProperty("speed_source", out var ss) && ss.ValueKind == JsonValueKind.String ? ss.GetString() : null,
+                Contacts = contacts,
+            });
+        }
+
+        return list;
+    }
+
+    private static List<PartSlotEntry> ReadPartSlots(JsonElement r, string what)
+    {
+        var list = new List<PartSlotEntry>();
+        if (r.TryGetProperty("part_slots", out var ps) && ps.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var p in ps.EnumerateArray())
+            {
+                list.Add(new PartSlotEntry(Str(p, "node", what), Str(p, "slot", what), StrArray(p, "replaces"), StrArray(p, "requires")));
+            }
+        }
+
+        return list;
+    }
+
+    private static Dictionary<string, SocketInfo> ReadSockets(JsonElement r, string what)
+    {
+        var map = new Dictionary<string, SocketInfo>(StringComparer.Ordinal);
+        if (r.TryGetProperty("sockets", out var ss) && ss.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var s in ss.EnumerateObject())
+            {
+                map[s.Name] = new SocketInfo(Str(s.Value, "joint", what), NumArray(s.Value, "pos"), NumArray(s.Value, "rot"),
+                    s.Value.TryGetProperty("socket_verified", out var v) && v.ValueKind == JsonValueKind.True);
+            }
+        }
+
+        return map;
+    }
+
+    private static RegionsInfo ReadRegions(JsonElement r, string what)
+    {
+        var cells = new List<RegionCell>();
+        if (r.TryGetProperty("cells", out var cs) && cs.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var c in cs.EnumerateArray())
+            {
+                cells.Add(new RegionCell(NumArray(c, "rect"), Str(c, "region", what),
+                    c.TryGetProperty("painted", out var pa) && pa.ValueKind == JsonValueKind.String ? pa.GetString() : null,
+                    c.TryGetProperty("base_lum", out var bl) && bl.ValueKind == JsonValueKind.Number ? bl.GetDouble() : 0,
+                    NumArray(c, "top"), NumArray(c, "bottom")));
+            }
+        }
+
+        int[] grid = null;
+        if (r.TryGetProperty("grid_px", out var g) && g.ValueKind == JsonValueKind.Array)
+        {
+            grid = [.. g.EnumerateArray().Select(x => x.GetInt32())];
+        }
+
+        return new RegionsInfo(Str(r, "atlas", what), grid, cells);
+    }
+
+    private static WeaponInfo ReadWeapon(JsonElement w, string what)
+    {
+        var grip = w.TryGetProperty("grip", out var g) && g.ValueKind == JsonValueKind.Object ? g : default;
+        var hasGrip = grip.ValueKind == JsonValueKind.Object;
+        return new WeaponInfo
+        {
+            Hand = Str(w, "hand", what),
+            Family = Str(w, "family", what),
+            GripPos = hasGrip ? NumArray(grip, "pos") : [0, 0, 0],
+            GripRot = hasGrip ? NumArray(grip, "rot") : [0, 0, 0, 1],
+            GripVerified = w.TryGetProperty("grip_verified", out var v) && v.ValueKind == JsonValueKind.True,
+            ForRig = w.TryGetProperty("for_rig", out var fr) && fr.ValueKind == JsonValueKind.String ? fr.GetString() : "medium",
+            HandScale = w.TryGetProperty("hand_scale", out var hs) && hs.ValueKind == JsonValueKind.Number ? hs.GetDouble() : 1.0,
+            Sheath = w.TryGetProperty("sheath", out var sh) && sh.ValueKind == JsonValueKind.String ? sh.GetString() : null,
+            SheathRot = NumArray(w, "sheath_rot"),
+            HandScaleByRig = w.TryGetProperty("hand_scale_by_rig", out var hr) && hr.ValueKind == JsonValueKind.Object
+                ? hr.EnumerateObject().ToDictionary(x => x.Name, x => x.Value.GetDouble())
+                : new Dictionary<string, double>(),
+        };
     }
 
     private static bool AllTags(CatalogueAsset a, IReadOnlyList<string> tags)

@@ -17,6 +17,10 @@ import { Mesh } from '@babylonjs/core/Meshes/mesh';
 import type { Node } from '@babylonjs/core/node';
 import { KhronosTextureContainer2 } from '@babylonjs/core/Misc/khronosTextureContainer2';
 import type { Scene } from '@babylonjs/core/scene';
+import type { Geometry } from '@babylonjs/core/Meshes/geometry';
+import type { VertexBuffer } from '@babylonjs/core/Buffers/buffer';
+import type { GLTFLoader } from '@babylonjs/loaders/glTF/2.0/glTFLoader';
+import { registerGLTFExtension } from '@babylonjs/loaders/glTF/2.0/glTFLoaderExtensionRegistry';
 import type { AssetCatalogue, Descriptor } from './catalogue';
 
 /** glTF animations do not start on load: the caller decides what plays. */
@@ -27,6 +31,54 @@ export class LeftHandedSceneError extends Error {
 }
 
 let decodersRoot: string | null = null;
+
+/** Vertex buffer kind of the `_FLAGS` attribute (ASSET_FORMAT reader notes): vec4 floats in [0, 1], R emissive,
+ * G metallic, B texture layer, A opacity. Read with `mesh.getVerticesData(FLAGS_KIND)`. */
+export const FLAGS_KIND = 'flags';
+const FLAGS_ATTRIBUTE = '_FLAGS';
+let flagsRegistered = false;
+
+interface LoaderInternals {
+  _gltf: { accessors: ({ index: number } & object)[] };
+  _loadVertexDataAsync(context: string, primitive: Primitive, mesh: Mesh): Promise<Geometry>;
+  _loadVertexAccessorAsync(context: string, accessor: object, kind: string): Promise<VertexBuffer>;
+}
+interface Primitive { attributes: Record<string, number | undefined> }
+
+/**
+ * Babylon's glTF loader reads a fixed attribute list and drops `_`-prefixed ones. This loader extension loads
+ * `_FLAGS` into the `flags` vertex buffer: it re-enters the default path with `_FLAGS` removed (so it does not recurse
+ * into itself), then adds the buffer. It relies on two private loader methods (`_loadVertexDataAsync`,
+ * `_loadVertexAccessorAsync`): `registerFlagsExtension` throws if a Babylon upgrade removes them, and the reader test
+ * pins them.
+ */
+export function registerFlagsExtension(): void {
+  if (flagsRegistered) return;
+  flagsRegistered = true;
+  registerGLTFExtension('mmorpg_flags', false, (loader: GLTFLoader) => {
+    const l = loader as unknown as LoaderInternals;
+    if (typeof l._loadVertexDataAsync !== 'function' || typeof l._loadVertexAccessorAsync !== 'function') {
+      throw new Error('mmorpg_flags: Babylon GLTFLoader internals changed (_loadVertexDataAsync / _loadVertexAccessorAsync)');
+    }
+    return {
+      name: 'mmorpg_flags',
+      enabled: true,
+      dispose() {},
+      _loadVertexDataAsync(context: string, primitive: Primitive, mesh: Mesh): Promise<Geometry> | null {
+        const index = primitive.attributes[FLAGS_ATTRIBUTE];
+        if (index === undefined) return null;
+        const rest: Record<string, number | undefined> = { ...primitive.attributes };
+        delete rest[FLAGS_ATTRIBUTE];
+        return l._loadVertexDataAsync(context, { ...primitive, attributes: rest }, mesh).then(async (geometry) => {
+          const accessor = l._gltf.accessors[index]!;
+          const vb = await l._loadVertexAccessorAsync(`/accessors/${index}`, accessor, FLAGS_KIND);
+          geometry.setVerticesBuffer(vb, (accessor as { count?: number }).count);
+          return geometry;
+        });
+      },
+    } as unknown as ReturnType<Parameters<typeof registerGLTFExtension>[2]>;
+  });
+}
 
 /**
  * Points Babylon's run-time decoders at a self-hosted copy (pinned to this Babylon version). Absolute URL: the KTX2
@@ -93,7 +145,39 @@ export async function loadAssetContainer(scene: Scene, catalogue: AssetCatalogue
   if (decodersRoot === null) {
     configureDecoders(catalogueDecodersUrl(catalogue));
   }
-  return LoadAssetContainerAsync(catalogue.glbUrl(id), scene, LOAD_OPTIONS);
+  registerFlagsExtension();
+  const container = await LoadAssetContainerAsync(catalogue.glbUrl(id), scene, LOAD_OPTIONS);
+  hideSkinnedStandIns(container);
+  return container;
+}
+
+const LOD_GROUP = /^lod\d+$/;
+
+/**
+ * Babylon moves a skinned mesh out of its glTF place (under the skeleton root's parent) and leaves an empty
+ * TransformNode of the same name where the glTF node was. So a character's `lod1` group holds only stand-ins, and
+ * `KHR_node_visibility` hides the stand-ins, not the meshes: every level would draw at once. This carries each LOD
+ * group's hidden state onto the meshes its stand-ins name, so a container draws LOD0 only, as for props.
+ * `loadAssetContainer` applies it; exported for readers that load GLBs themselves.
+ */
+export function hideSkinnedStandIns(container: AssetContainer): void {
+  const all: Node[] = [...container.transformNodes, ...container.meshes];
+  for (const group of all) {
+    // KHR_node_visibility (Babylon 9.26.2) sets TransformNode.isVisible = false, relying on inheritVisibility below it
+    const hidden = (group as { isVisible?: boolean }).isVisible === false || !group.isEnabled(false);
+    if (!LOD_GROUP.test(group.name) || !hidden) continue;
+    for (const m of levelMeshes(all, group)) m.isVisible = false;
+  }
+}
+
+/** The meshes of a LOD group: under it (props), or skinned meshes named by its stand-ins (characters). A multi-primitive
+ * node becomes a TransformNode with `<name>_primitive<i>` mesh children, matched through their parent's name. */
+function levelMeshes(all: readonly Node[], group: Node): Mesh[] {
+  const under = meshesUnder(group);
+  const names = new Set(group.getDescendants(false).map((n) => n.name));
+  const named = all.filter((n): n is Mesh => n instanceof Mesh && n.getTotalVertices() > 0 && !under.includes(n) &&
+    (names.has(n.name) || (n.parent !== null && names.has(n.parent.name) && !LOD_GROUP.test(n.parent.name))));
+  return [...under, ...named];
 }
 
 /**
@@ -142,7 +226,7 @@ export function lodLevels(root: NodeRoot, descriptor: Descriptor, pixelsFactor =
   const distances = lodSwitchDistances(lods, pixelsFactor, thresholdPx);
   return lods.map((l, k) => {
     const node = all.find((n) => n.name === l.node);
-    return { node: l.node ?? '', meshes: node ? meshesUnder(node) : [], errorM: l.error_m, switchM: distances[k]! };
+    return { node: l.node ?? '', meshes: node ? levelMeshes(all, node) : [], errorM: l.error_m, switchM: distances[k]! };
   });
 }
 
@@ -214,3 +298,7 @@ export function bindClipsByName(
 }
 
 export { createImpostor, type Impostor } from './impostor';
+
+export { FlagsMaterialPlugin, applyFlagsShading } from './flags-material';
+export { loadCharacterArrays, loadImpostorArray, characterLayer, textureTransformOf, srgbFormat } from './arrays';
+export type { CharacterArray, ArrayKey, ImpostorArray } from './arrays';

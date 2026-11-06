@@ -3,22 +3,32 @@
  * each playing a clip through the pose core with the rotation-only retarget; perf panel; URL state; measurement hooks for
  * tools/perf-trace (`window.__avatr`: `ready`, `probe()`, `setCount(n)`).
  */
-import { Camera, EngineInstrumentation, TransformNode, Vector3 } from '@babylonjs/core';
+import { Camera, DirectionalLight, EngineInstrumentation, TransformNode, Vector3 } from '@babylonjs/core';
 import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
 import { bindClip, clipTime, sampleClip, type BoundClip } from './core/clip';
 import { Pose } from './core/pose';
-import { retargetClip, type RestMap } from './core/retarget';
-import { Mixer, ROLE_CLIPS, type ClipRef } from './core/mixer';
-import { SCENARIOS, eventsBetween, speedAt } from './core/scenarios';
+import { rigRatio, retargetClip, type RestMap } from './core/retarget';
+import { Mixer, REACT_MASK, ROLE_CLIPS, type ClipRef } from './core/mixer';
+import { SCENARIOS, eventsBetween, lateralAt, loopTime, speedAt, type Scenario, type ScenarioEvent } from './core/scenarios';
+import { Aim } from './core/aim';
 import type { Clip } from './core/clip';
 import { worldMatrices } from './core/skeleton';
 import { DirectSkin } from './babylon/direct-skin';
-import { BoneRows, InstanceBatches, buildTemplate, type ModelTemplate } from './babylon/instanced';
+import { BoneRows, InstanceBatches, buildTemplate, resetSharedMaterials, setCharacterArrays, vatState, type ModelTemplate } from './babylon/instanced';
+import { loadCharacterArrays } from '@mmorpg/asset/babylon';
+import { MultiDraw } from './babylon/multidraw';
+import { VatAtlas, type VatRole } from './babylon/vat';
+import { VatPlayer, type VatClip, type VatSample } from './core/vat-player';
 import { createLabScene } from './babylon/scene';
 import { AssetLibrary, type RigName } from './babylon/library';
-import { attachProp, loadCharacter, writePose, type Attachment, type CharacterInstance } from './babylon/character';
+import { attachProp, attachPropAt, heldScale, loadCharacter, writePose, type Attachment, type CharacterInstance } from './babylon/character';
 import { PerfPanel, type PerfSource } from './lab/perf';
 import { validateClips, type ValidateOptions } from './lab/validate-clips';
+import { measureFootSlide, measureScenario } from './lab/mix-metrics';
+import { analyseClip } from './core/clip-analysis';
+import { qmul } from './core/qmath';
+import { orthographicLodDistance, pixelsPerMetreAtOneMetre, selectLod } from './core/lod';
+import { parseTiers, selectTier, tierHasProcedural, updatesThisFrame, type TierConfig } from './core/tiers';
 import { GpuTimer } from '../../../tools/perf-trace/browser/gpu-timer';
 import { StateProbe } from '../../../tools/perf-trace/browser/state-probe';
 import { parseState, serializeState, type LabState } from './lab/url-state';
@@ -83,6 +93,18 @@ const status = document.getElementById('status') as HTMLElement;
 
 const state: LabState = parseState(location.search);
 const lab = createLabScene(canvas);
+// `?key=1` (image-diff tools): the camera skips sky and ground and clears to pure magenta, so a character's footprint is
+// exact. The reflection probe still renders them (its own render list), so lighting is unchanged.
+if (new URLSearchParams(location.search).get('key') === '1') {
+  for (const name of ['sky', 'ground']) {
+    const m = lab.scene.getMeshByName(name);
+    if (m) {
+      m.layerMask = 0x10000000;
+    }
+  }
+  lab.camera.layerMask = 0x0fffffff;
+  lab.scene.clearColor.set(1, 0, 1, 1);
+}
 const perf: PerfSource = { poseMicros: { actors: 0 }, counts: { actors: 0 }, renderMs: 0 };
 const perfPanel = new PerfPanel(lab.engine, lab.scene, document.getElementById('perf') as HTMLElement, perf);
 // ONE timer at a time: WebGL allows one active TIME_ELAPSED query, so Babylon's instrumentation and ours cannot run
@@ -119,8 +141,20 @@ interface Actor {
   readonly model: ActorModel;
   /** Skinned path: the Babylon instance. Instanced path: null. */
   readonly inst: CharacterInstance | null;
-  /** Instanced path: the template and this actor's bone row + placement. */
-  readonly tpl: ModelTemplate | null;
+  /** Instanced path: the template drawn this frame (its current LOD) and this actor's bone row + placement. */
+  tpl: ModelTemplate | null;
+  /** Per-instance LOD (`?lodt=`): one template per level, the level's switch distance (m), the current level. */
+  tpls: readonly ModelTemplate[] | null;
+  switches: readonly number[];
+  lodCur: number;
+  /** Animation tier (`?tiers=`): current tier, dt accumulated while skipped, update stagger. */
+  tier: number;
+  tierAcc: number;
+  /** VAT tier (`?vat=`): baked playback state; `vatKey` = the atlas key its clips were baked under. */
+  vat: VatPlayer | null;
+  vatOn: boolean;
+  vatKey: string;
+  readonly vatArr: Float32Array;
   readonly row: number;
   readonly x: number;
   readonly z: number;
@@ -133,6 +167,10 @@ interface Actor {
   attachments: Attachment[];
   /** M2: the character's mixer when a scenario plays (else the single clip below). */
   mixer: Mixer | null;
+  /** Procedural post stage (look-at, point-at) when a scenario plays. */
+  aim: Aim | null;
+  /** Recording twin: receives the scenario's locomotion and aim, never its events. */
+  twin: boolean;
   /** Scenario clock offset, seconds (per character, deterministic). */
   readonly offset: number;
   bound: BoundClip | null;
@@ -150,6 +188,45 @@ const templates = new Map<string, Promise<ModelTemplate>>();
 let boneRows: BoneRows | null = null;
 const batches = new InstanceBatches();
 let instVisible = 0;
+// Instanced path defaults (mmo-main, window #7): KTX2 character arrays + multi-draw (merged class meshes, one WEBGL_multi_draw
+// call each; babylon/multidraw.ts), per-template draws as the fallback when the extension is missing. `?arrays=0` /
+// `?multidraw=0` force the older paths for comparisons.
+const USE_ARRAYS = new URLSearchParams(location.search).get('arrays') !== '0';
+/** `?street=L` (M3 perspective street): the crowd spread along a street L metres deep, seen from a gameplay camera. */
+const STREET = Math.max(0, Number(new URLSearchParams(location.search).get('street') ?? 0) || 0);
+const STREET_CAM_Z = -6;
+/** tan of half the horizontal FOV at 16:9 for Babylon's default vertical fov 0.8 rad. */
+const STREET_TAN_HALF_H = Math.tan(0.4) * (16 / 9);
+const USE_MULTIDRAW = USE_ARRAYS && new URLSearchParams(location.search).get('multidraw') !== '0';
+let multi: MultiDraw | null = null;
+let arrayInfo = '';
+let arrayBytes = 0;
+/** `?loddebug=1`: instances tinted by their mesh LOD (lod0 white, lod1 yellow, lod2 red), recordings and checks. */
+const LOD_DEBUG = new URLSearchParams(location.search).get('loddebug') === '1';
+const LOD_TINTS = [new Float32Array([1, 1, 1]), new Float32Array([1, 0.85, 0.2]), new Float32Array([1, 0.3, 0.25])];
+/** Instances drawn per LOD level this frame (per-instance LOD). */
+const lodCounts = [0, 0, 0];
+/**
+ * `?tiers=` (M3 animation tiers, core/tiers.ts): empty value = defaults (15 / 40 / 80 m, k = 1 / 1 / 3 / 6), or
+ * `bounds:k`, e.g. `?tiers=15,40,80:1,1,3,6`. Absent = every character updates every frame.
+ */
+const TIERS: TierConfig | null = new URLSearchParams(location.search).has('tiers') ? parseTiers(new URLSearchParams(location.search).get('tiers') || null) : null;
+const tierCounts = [0, 0, 0, 0];
+/**
+ * `?vat=` (M3 VAT tier, babylon/vat.ts; needs multi-draw): `mid` = mid and beyond, `far` = far + farthest tiers, `farthest` = farthest only,
+ * `all` = every instanced character (parity checks). The CPU path keeps the near/mid tiers.
+ */
+const VAT_MODE = new URLSearchParams(location.search).get('vat') ?? '';
+const VAT_FROM_TIER = VAT_MODE === 'mid' ? 1 : VAT_MODE === 'far' ? 2 : VAT_MODE === 'farthest' ? 3 : VAT_MODE === 'all' ? 0 : 99;
+let vatAtlas: VatAtlas | null = null;
+let vatCount = 0;
+const VAT_ROLES = ['idle', 'walk', 'run', 'hit', 'death'] as const;
+/** `?vathit=1`: VAT mixing option (b), hits as an additive slot over the base clip (masked like the CPU 'react' layer). */
+const VAT_HIT = new URLSearchParams(location.search).get('vathit') === '1';
+/** `?shadowd=<m>` (shadow LOD, multi-draw path): characters beyond this LOD distance are drawn but cast no shadow. */
+const SHADOW_DIST = Math.max(0, Number(new URLSearchParams(location.search).get('shadowd') ?? 0) || 0);
+let tierUpdates = 0;
+let frameNo = 0;
 let uploadMs = 0;
 let lib: AssetLibrary | null = null;
 let ready = false;
@@ -174,7 +251,13 @@ const hooks = {
       triangles: lab.scene.getActiveIndices() / 3,
       characters: actors.length,
       visible: visibleActors(),
+      vertices: drawnVertices(),
       heroPx: projectedHeightPx(),
+      ...(USE_ARRAYS ? { arrayBytes } : {}),
+      ...(multi ? { multiCalls: multi.lastCalls, multiSubDraws: multi.lastSubDraws, shadowInstances: multi.lastShadowInstances } : {}),
+      ...(state.lodT > 0 ? { lod0: lodCounts[0] ?? 0, lod1: lodCounts[1] ?? 0, lod2: lodCounts[2] ?? 0 } : {}),
+      ...(vatAtlas ? { vatCharacters: vatCount, vatRows: vatAtlas.rowsUsed, vatBytes: vatAtlas.bytes, vatBakeMs: vatAtlas.bakeMs } : {}),
+      ...(TIERS ? { tierNear: tierCounts[0] ?? 0, tierMid: tierCounts[1] ?? 0, tierFar: tierCounts[2] ?? 0, tierFarthest: tierCounts[3] ?? 0, poseUpdates: tierUpdates } : {}),
       ...(bench ? { benchPx: state.px, benchSpacingM: bench.spacing, benchFits: bench.fits ? 1 : 0, benchViewHeightM: bench.viewHeightM } : {}),
       ...(stateProbe ? stateProbe.last : {}),
     };
@@ -194,6 +277,7 @@ const hooks = {
     inst?: boolean;
     custom?: boolean;
     models?: number;
+    lod?: number;
   }): Promise<void> {
     if (o.animate !== undefined) {
       animate = o.animate;
@@ -205,7 +289,8 @@ const hooks = {
       (o.freeze !== undefined && o.freeze !== state.freeze) ||
       (o.inst !== undefined && o.inst !== state.inst) ||
       (o.custom !== undefined && o.custom !== state.custom) ||
-      (o.models !== undefined && o.models !== state.models);
+      (o.models !== undefined && o.models !== state.models) ||
+      (o.lod !== undefined && o.lod !== state.lod);
     state.shadows = o.shadows ?? state.shadows;
     state.merge = o.merge ?? state.merge;
     state.direct = o.direct ?? state.direct;
@@ -213,8 +298,118 @@ const hooks = {
     state.inst = o.inst ?? state.inst;
     state.custom = o.custom ?? state.custom;
     state.models = o.models ?? state.models;
+    state.lod = o.lod ?? state.lod;
     pushUrl();
     return needRebuild ? rebuild() : Promise.resolve();
+  },
+  /** M2 metrics: plays a scenario offline on `count` distinct models (README §10); see lab/mix-metrics.ts. */
+  async mixMetrics(name: string, count: number, k = 1): Promise<ReturnType<typeof measureScenario>> {
+    if (!lib) {
+      throw new Error('catalogue not loaded');
+    }
+    const l = lib;
+    await preloadRoles(l);
+    const ids = l.characters.slice(0, Math.max(1, count));
+    const models: ActorModel[] = [];
+    for (let i = 0; i < count; i++) {
+      const id = ids[i % ids.length] ?? state.character;
+      const inst = await loadCharacter(lab.scene, l, id, { shadows: null, merge: false });
+      models.push({ id: inst.id, rig: inst.rig, joints: inst.joints, topology: inst.topology, rest: inst.rest, restMap: inst.restMap, height: inst.height });
+      inst.dispose();
+    }
+    return measureScenario(name, models, (m) => makeMixer(m as ActorModel), k);
+  },
+  /** M2 foot-slide AC: `count` distinct models × speeds (fraction of run speed) × directions; see lab/mix-metrics.ts. */
+  /**
+   * Clip analysis table (README §4.7, ASSET curation input `clips.json`): every clip of every rig, analysed on that rig's
+   * mannequin (retargeted to it), so speeds are in mannequin metres (height reported).
+   */
+  async clipTable(): Promise<Record<string, unknown>> {
+    if (!lib) {
+      throw new Error('catalogue not loaded');
+    }
+    const l = lib;
+    const out: Record<string, unknown> = {};
+    for (const [rig, mannequin] of [['medium', 'kk.anim.mannequin_medium'], ['large', 'kk.anim.mannequin_large']] as const) {
+      const inst = await loadCharacter(lab.scene, l, mannequin, { shadows: null, merge: false });
+      const animsets: Record<string, Record<string, unknown>> = {};
+      for (const [name, ref] of l.clips.get(rig) ?? []) {
+        const { clip, rest } = await l.clip(lab.scene, rig, name);
+        const bound = bindClip(retargetClip(clip, rest, inst.restMap), inst.joints);
+        const a = analyseClip(bound, clip.duration, inst.topology, inst.rest);
+        const r3 = (x: number): number => Math.round(x * 1000) / 1000;
+        (animsets[ref.animset] ??= {})[name] = {
+          duration_s: r3(clip.duration),
+          loop: a.loop,
+          natural_speed_mps: r3(a.naturalSpeed),
+          gait: a.gait,
+          direction: a.naturalSpeed > 0 ? a.direction.map(r3) : null,
+          contacts: a.naturalSpeed > 0 ? { l: a.contacts.l.map((c) => c.map(r3)), r: a.contacts.r.map((c) => c.map(r3)) } : null,
+        };
+      }
+      out[rig] = { measured_on: mannequin, height_m: Math.round(inst.height * 1000) / 1000, animsets };
+      inst.dispose();
+    }
+    return out;
+  },
+  async footSlide(count: number, speeds: number[], dirs: number[], rig?: RigName): Promise<ReturnType<typeof measureFootSlide>> {
+    if (!lib) {
+      throw new Error('catalogue not loaded');
+    }
+    const l = lib;
+    await preloadRoles(l);
+    const models: ActorModel[] = [];
+    for (const id of l.characters) {
+      if (models.length >= Math.max(1, count)) {
+        break;
+      }
+      const inst = await loadCharacter(lab.scene, l, id, { shadows: null, merge: false });
+      if (rig && inst.rig !== rig) {
+        inst.dispose();
+        continue;
+      }
+      models.push({ id: inst.id, rig: inst.rig, joints: inst.joints, topology: inst.topology, rest: inst.rest, restMap: inst.restMap, height: inst.height });
+      inst.dispose();
+    }
+    return measureFootSlide(models, (m) => makeMixer(m as ActorModel), speeds, dirs);
+  },
+  /** Debug: scene state summary (grow-path vs fresh-load checks). */
+  sceneState(): Record<string, number> {
+    const meshes = lab.scene.meshes;
+    let visible = 0;
+    let thin = 0;
+    for (const m of meshes) {
+      if (m.isVisible && m.isEnabled()) {
+        visible++;
+      }
+      thin += (m as unknown as { thinInstanceCount?: number }).thinInstanceCount ?? 0;
+    }
+    return {
+      meshes: meshes.length,
+      visibleMeshes: visible,
+      thinInstances: thin,
+      materials: lab.scene.materials.length,
+      textures: lab.scene.textures.length,
+      shadowCasters: lab.shadows.getShadowMap()?.renderList?.length ?? 0,
+      multiMeshes: multi?.meshes.length ?? 0,
+    };
+  },
+  /** Debug: texture names (leak hunting). */
+  textureNames(): string[] {
+    return lab.scene.textures.map((t) => t.name);
+  },
+  /** Debug: names of the meshes whose name starts with `prefix`. */
+  meshNames(prefix: string): string[] {
+    return lab.scene.meshes.filter((x) => x.name.startsWith(prefix)).map((x) => x.name);
+  },
+  /** Debug: the compiled defines of the first mesh whose name starts with `prefix` (shader-path checks). */
+  effectDefines(prefix: string): string {
+    const m = lab.scene.meshes.find((x) => x.name.startsWith(prefix));
+    return m?.subMeshes?.[0]?.effect?.defines ?? 'no effect';
+  },
+  /** Recording aid: orbit camera distance (m), perspective only. */
+  setCameraRadius(r: number): void {
+    lab.camera.radius = r;
   },
   /** Selects actor 0's character and clip (gallery driver). */
   setCharacter(id: string, clip?: string): Promise<void> {
@@ -248,6 +443,7 @@ const hooks = {
       render: [lab.engine.getRenderWidth(), lab.engine.getRenderHeight()],
       characters: actors.length,
       models: new Set(actors.map((x) => x.model.id)).size,
+      lod: state.lod,
       instanced: state.inst,
     };
   },
@@ -295,38 +491,20 @@ lab.scene.onAfterAnimationsObservable.add(() => {
     batches.beginFrame(lab.camera.getTransformationMatrix());
   }
   instVisible = 0;
+  lodCounts.fill(0);
+  tierCounts.fill(0);
+  tierUpdates = 0;
+  vatCount = 0;
+  frameNo++;
+  const lodView = state.lodT > 0 || TIERS || SHADOW_DIST > 0 ? lodViewNow() : null;
   const scen = SCENARIOS[state.scenario];
-  for (const a of actors) {
-    const t0 = a.time;
-    a.time += dt;
-    if (a.mixer && scen) {
-      a.mixer.setLocomotion(speedAt(scen, a.time, a.offset));
-      for (const e of eventsBetween(scen, t0, a.time, a.offset)) {
-        a.mixer.event(e.name, e.params);
-      }
-      a.pose.copyFrom(a.mixer.update(dt));
-    } else {
-      a.pose.copyFrom(a.model.rest);
-      if (a.bound) {
-        sampleClip(a.bound, clipTime(a.time, a.bound.clip.duration, a.loop), a.pose);
-      }
-    }
-    if (a.tpl && boneRows) {
-      // Instanced: cull first (a culled character costs no FK, no row write), then FK into its bone row.
-      if (batches.add(a.tpl, a.x, 0, a.z, a.scale, a.model.height * 0.75 * a.scale, a.row, a.tint, a.colours ?? undefined)) {
-        instVisible++;
-        worldMatrices(a.model.topology, a.pose, a.world);
-        boneRows.write(a.row, a.world, a.tpl.boneJoint, a.tpl.ibm);
-      }
-    } else if (a.skin) {
-      worldMatrices(a.model.topology, a.pose, a.world);
-      a.skin.update(a.world);
-    } else if (a.inst) {
-      writePose(a.pose, a.inst.nodes);
-    }
+  for (let ai = 0; ai < actors.length; ai++) {
+    stepActor(actors[ai] as Actor, dt, scen, lodView);
   }
   if (state.inst && boneRows) {
-    batches.endFrame(new Set(actors.map((x) => x.tpl).filter((t): t is ModelTemplate => t !== null)));
+    vatAtlas?.upload();
+    batches.endFrame(allTemplates());
+    multi?.update(batches);
     uploadMs = boneRows.upload();
   }
   (perf.poseMicros as Record<string, number>)['actors'] = (performance.now() - t0) * 1000;
@@ -353,6 +531,21 @@ function freezeStatic(inst: CharacterInstance): void {
   }
 }
 
+/** Vertices skinned per frame (D23: vertex throughput binds weak GPUs): active meshes × their (thin) instances. */
+function drawnVertices(): number {
+  let v = 0;
+  const list = lab.scene.getActiveMeshes();
+  for (let i = 0; i < list.length; i++) {
+    const m = list.data[i] as unknown as { getTotalVertices(): number; thinInstanceCount?: number; name: string };
+    if (m.name === 'ground' || m.name === 'sky') {
+      continue;
+    }
+    const n = m.thinInstanceCount ?? 0;
+    v += m.getTotalVertices() * (n > 0 ? n : 1);
+  }
+  return v;
+}
+
 /** Characters with at least one mesh in Babylon's active list this frame (frustum-culled ones are not). */
 function visibleActors(): number {
   const active = new Set<unknown>();
@@ -370,6 +563,275 @@ function visibleActors(): number {
     }
   }
   return n;
+}
+
+/** Neutral region colours (r < 0 = keep the atlas colour), shared. */
+const NO_COLOURS = new Float32Array(12).fill(-1);
+const vatSample: VatSample = { rowA0: 0, rowA1: 0, tA: 0, rowB0: -1, rowB1: -1, tB: 0, wB: 0, rowH0: -1, rowH1: -1, tH: 0, wH: 0 };
+
+/**
+ * One character's frame (pose tiers, VAT, LOD, culling, instance packing). A separate function: the frame loop's
+ * closure was too large to stay optimised and its arithmetic allocated heap numbers (26 MB/s at 2 048 characters).
+ */
+function stepActor(a: Actor, dt: number, scen: Scenario | undefined, lodView: ((a: Actor) => number) | null): void {
+  const t0 = a.time;
+  a.time += dt;
+  // Animation tier: a character skipped this frame keeps its pose and bone row (no mixer, no FK, no row write) and
+  // catches up with the accumulated dt on its next update.
+  let update = true;
+  let adt = dt;
+  // Off-screen instanced characters do not animate: their dt accumulates and the next visible frame catches up (the
+  // mixer integrates the accumulated dt; events still reach it). Saves the whole pose cost of the culled crowd.
+  const offscreen = TIERS !== null && a.tpl !== null && !batches.inFrustum(a.x, 0, a.z, a.model.height * 0.75 * a.scale);
+  if (TIERS && lodView) {
+    a.tier = selectTier(TIERS, lodView(a), a.tier);
+    tierCounts[a.tier] = (tierCounts[a.tier] ?? 0) + 1;
+    update = !offscreen && updatesThisFrame(TIERS, a.tier, frameNo, a.row >= 0 ? a.row : 0);
+    a.tierAcc += dt;
+    if (update) {
+      adt = Math.min(a.tierAcc, 1); // a long off-screen spell catches up at most 1 s (phases and springs settle anyway)
+      a.tierAcc = 0;
+    }
+  }
+  // VAT tier: promotion / demotion, then baked playback instead of the mixer (no FK, no row write)
+  const wantVat = vatAtlas !== null && a.tpl !== null && (VAT_MODE === 'all' || (TIERS !== null && a.tier >= VAT_FROM_TIER));
+  const speed = scen ? speedAt(scen, a.time, a.offset) : 0;
+  if (wantVat && !a.vatOn) {
+    a.vatOn = promoteToVat(a, speed);
+  } else if (!wantVat && a.vatOn) {
+    a.vatOn = false;
+    a.mixer?.syncPhase(a.vat?.phase ?? 0); // the CPU cycle resumes where the baked one was
+  }
+  if (a.vatOn && a.vat && offscreen) {
+    // culled VAT character: clock catch-up only (events still change its state)
+    if (scen && !a.twin) {
+      const ev1 = eventsBetween(scen, t0, a.time, a.offset); // indexed: for-of allocated an iterator per character per frame
+      for (let i1 = 0; i1 < ev1.length; i1++) {
+        const e = ev1[i1] as ScenarioEvent;
+        a.vat.event(e.name);
+      }
+    }
+    a.vat.update(dt, speed, vatSample);
+    vatCount++;
+    update = false;
+  } else if (a.vatOn && a.vat) {
+    vatCount++;
+    if (scen && !a.twin) {
+      const ev2 = eventsBetween(scen, t0, a.time, a.offset); // indexed: for-of allocated an iterator per character per frame
+      for (let i2 = 0; i2 < ev2.length; i2++) {
+        const e = ev2[i2] as ScenarioEvent;
+        a.vat.event(e.name);
+      }
+    }
+    if (scen) {
+      a.vat.update(dt, speed, vatSample);
+    } else {
+      sampleSingleClip(a, vatSample);
+    }
+    const v = a.vatArr; // element writes: no per-frame array literal (2 048 characters × 60 fps of garbage)
+    v[0] = vatSample.rowA0;
+    v[1] = vatSample.rowA1;
+    v[2] = vatSample.tA;
+    v[3] = vatSample.wB;
+    v[4] = vatSample.rowB0;
+    v[5] = vatSample.rowB1;
+    v[6] = vatSample.tB;
+    v[7] = 1;
+    v[8] = vatSample.rowH0;
+    v[9] = vatSample.rowH1;
+    v[10] = vatSample.tH;
+    v[11] = vatSample.wH;
+    update = false;
+  }
+  if (update) {
+    tierUpdates++;
+  }
+  if (a.vatOn) {
+    // nothing on the CPU: the shader samples the atlas
+  } else if (!update) {
+    // events still reach the mixer (it applies them on its next update)
+    if (a.mixer && scen && !a.twin) {
+      const ev3 = eventsBetween(scen, t0, a.time, a.offset); // indexed: for-of allocated an iterator per character per frame
+      for (let i3 = 0; i3 < ev3.length; i3++) {
+        const e = ev3[i3] as ScenarioEvent;
+        a.mixer.event(e.name, e.params);
+      }
+    }
+  } else if (a.mixer && scen) {
+    a.mixer.setLocomotion(speedAt(scen, a.time, a.offset), lateralAt(scen, a.time, a.offset));
+    if (!a.twin) {
+      const ev4 = eventsBetween(scen, t0, a.time, a.offset); // indexed: for-of allocated an iterator per character per frame
+      for (let i4 = 0; i4 < ev4.length; i4++) {
+        const e = ev4[i4] as ScenarioEvent;
+        a.mixer.event(e.name, e.params);
+      }
+    }
+    const p = a.mixer.update(adt);
+    if (a.aim && (!TIERS || tierHasProcedural(a.tier))) {
+      const lt = loopTime(scen, a.time, a.offset);
+      const look = scen.lookAt?.(lt) ?? null;
+      a.aim.lookAt(p, look ? [look[0], look[1], look[2]] : null, adt);
+      const pa = scen.pointAt?.(lt);
+      if (pa) {
+        a.aim.pointAt(p, [pa.target[0], pa.target[1], pa.target[2]], pa.side);
+      }
+    }
+    a.pose.copyFrom(p);
+  } else {
+    a.pose.copyFrom(a.model.rest);
+    if (a.bound) {
+      sampleClip(a.bound, clipTime(a.time, a.bound.clip.duration, a.loop), a.pose);
+    }
+  }
+  let relink = false;
+  if (a.tpls && lodView) {
+    const lv = selectLod(a.switches, lodView(a), a.lodCur);
+    // a level change re-writes the row even on a skipped frame: each level's skin has its own bone order
+    relink = lv !== a.lodCur;
+    a.lodCur = lv;
+    a.tpl = a.tpls[a.lodCur] ?? a.tpl;
+  }
+  if (a.tpl && boneRows) {
+    // Instanced: cull first (a culled character costs no FK, no row write), then FK into its bone row.
+    const tint = LOD_DEBUG && a.tpls ? (LOD_TINTS[a.lodCur] ?? a.tint) : a.tint;
+    if (a.vatOn && relink) {
+      a.vatOn = promoteToVat(a, scen ? speedAt(scen, a.time, a.offset) : 0, a.vat?.phase ?? 0); // new level: its own bake
+    }
+    if (!a.vatOn) {
+      a.vatArr[7] = 0;
+    }
+    // monomorphic call: always a colours array, the VAT array (flag 7) and a visibility flag
+    const visible = TIERS ? !offscreen : batches.inFrustum(a.x, 0, a.z, a.model.height * 0.75 * a.scale);
+    if (batches.add(a.tpl, a.x, 0, a.z, a.scale, a.model.height * 0.75 * a.scale, a.row, tint, a.colours ?? NO_COLOURS, a.vatArr, visible, SHADOW_DIST === 0 || !lodView || lodView(a) <= SHADOW_DIST)) {
+      instVisible++;
+      lodCounts[a.lodCur] = (lodCounts[a.lodCur] ?? 0) + 1;
+      if ((update || relink) && !a.vatOn) {
+        worldMatrices(a.model.topology, a.pose, a.world);
+        boneRows.write(a.row, a.world, a.tpl.boneJoint, a.tpl.ibm);
+      }
+    }
+  } else if (a.skin) {
+    worldMatrices(a.model.topology, a.pose, a.world);
+    a.skin.update(a.world);
+  } else if (a.inst) {
+    writePose(a.pose, a.inst.nodes);
+  }
+}
+/** Atlas key of a template's skin: levels with the same bone order and IBMs share their bake. */
+function vatKeyOf(t: ModelTemplate): string {
+  let h = 0;
+  for (let i = 0; i < t.boneJoint.length; i++) {
+    h = Math.imul(h ^ (t.boneJoint[i] ?? 0), 0x9e3779b1);
+  }
+  for (let i = 0; i < t.ibm.length; i += 13) {
+    h = Math.imul(h ^ Math.round((t.ibm[i] ?? 0) * 1e4), 0x85ebca6b);
+  }
+  return `${t.id}#${String(h >>> 0)}`;
+}
+
+/** Bakes (once) and starts the VAT playback of an actor at locomotion `phase` (default: its mixer's). */
+function promoteToVat(a: Actor, speed: number, phase?: number): boolean {
+  const t = a.tpl;
+  if (!vatAtlas || !t) {
+    return false;
+  }
+  const resolve = roleResolver(a.model);
+  const roles: Record<string, VatRole | null> = {};
+  for (const r of VAT_ROLES) {
+    const ref = resolve(r);
+    roles[r] = ref ? { bound: ref.bound, duration: ref.duration, loop: r !== 'hit' && r !== 'death' } : null;
+  }
+  if (a.bound) {
+    roles['clip'] = { bound: a.bound, duration: a.bound.clip.duration, loop: a.loop }; // single-clip mode (parity checks)
+  }
+  const hit = resolve('hit');
+  if (VAT_HIT && hit) {
+    roles['hitAdd'] = { bound: hit.bound, duration: hit.duration, loop: false, additiveMask: reactMaskPerBone(t) };
+  }
+  const key = vatKeyOf(t) + (a.bound ? `|${a.clip}` : '') + (VAT_HIT ? '|hitAdd' : '');
+  const clips = vatAtlas.ensure(key, t, roles);
+  if (!clips) {
+    return false; // atlas full: the character stays on the CPU path
+  }
+  const walk = resolve('walk');
+  const run = resolve('run');
+  const k = a.model.height / 2.3;
+  a.vat = new VatPlayer(clips, walk?.naturalSpeed || 1.5 * k, run?.naturalSpeed || 4.0 * k, VAT_HIT);
+  a.vat.start(speed, phase ?? a.mixer?.phase ?? 0);
+  a.vatKey = key;
+  return true;
+}
+
+/** The CPU mixer's 'react' mask (torso, head, half shoulders, never the hands) per bone slot of a template. */
+function reactMaskPerBone(t: ModelTemplate): Float32Array {
+  const w = new Float32Array(t.boneJoint.length);
+  for (let s = 0; s < t.boneJoint.length; s++) {
+    const j = t.boneJoint[s] ?? -1;
+    w[s] = j >= 0 ? (REACT_MASK[t.joints.names[j] ?? ''] ?? 0) : 0;
+  }
+  return w;
+}
+
+/** Single-clip mode on the VAT tier: the baked `clip` at the actor's clock (parity with the CPU path at the same time). */
+function sampleSingleClip(a: Actor, out: VatSample): void {
+  const c = vatAtlas ? vatClipOf(a.vatKey, 'clip') : null;
+  out.wB = 0;
+  out.rowB0 = out.rowB1 = -1;
+  out.tB = 0;
+  if (!c) {
+    out.rowA0 = out.rowA1 = 0;
+    out.tA = 0;
+    return;
+  }
+  const n = c.frames;
+  let x = c.duration > 0 ? (clipTime(a.time, c.duration, c.loop) / c.duration) * (c.loop ? n : n - 1) : 0;
+  x = c.loop ? ((x % n) + n) % n : Math.min(Math.max(0, x), n - 1);
+  const i = Math.floor(x);
+  out.rowA0 = c.base + i;
+  out.rowA1 = c.base + (c.loop ? (i + 1) % n : Math.min(i + 1, n - 1));
+  out.tA = x - i;
+}
+
+function vatClipOf(key: string, role: string): VatClip | null {
+  return vatAtlas?.clipsOf(key)?.[role] ?? null;
+}
+
+/** Every template the current actors may draw this frame (all levels with per-instance LOD). */
+function allTemplates(): Set<ModelTemplate> {
+  const s = new Set<ModelTemplate>();
+  for (const a of actors) {
+    for (const t of a.tpls ?? (a.tpl ? [a.tpl] : [])) {
+      s.add(t);
+    }
+  }
+  return s;
+}
+
+/** Pixels-per-metre-at-1-m of the current view (the factor the switch distances are built with). */
+function lodFactor(): number {
+  return pixelsPerMetreAtOneMetre(lab.camera.fov, lab.engine.getRenderHeight());
+}
+
+/** Level switch distances (m) for a model at the lab's threshold t: `error_m × f / t` (ASSET `render.lods`). */
+async function lodSwitches(l: AssetLibrary, id: string): Promise<number[]> {
+  const lods = ((await l.descriptor(id)).render.lods ?? []).filter((x) => x.kind !== 'impostor');
+  const f = lodFactor();
+  return lods.length ? lods.map((x) => (x.error_m * f) / state.lodT) : [0];
+}
+
+/**
+ * The LOD distance of an actor this frame: the camera distance in perspective, the equivalent distance of the pixel
+ * density in orthographic (so the bench's `px` bands select levels like a perspective camera would).
+ */
+function lodViewNow(): (a: Actor) => number {
+  const cam = lab.camera;
+  if (cam.mode === Camera.ORTHOGRAPHIC_CAMERA) {
+    const span = (cam.orthoTop ?? 1) - (cam.orthoBottom ?? -1);
+    const d = orthographicLodDistance(lodFactor(), lab.engine.getRenderHeight() / span);
+    return () => d;
+  }
+  const p = cam.globalPosition;
+  return (a) => Math.hypot(a.x - p.x, a.model.height * 0.5 - p.y, a.z - p.z);
 }
 
 /** Projected height (px) of a character standing at the camera target: the series' screen-size band (LOD). */
@@ -441,6 +903,40 @@ function weaponKit(id: string, rig: RigName): readonly (readonly [string, string
     : [['handslot.r', 'kk.weapons.sword_a'], ['handslot.l', 'kk.weapons.shield_a']]);
 }
 
+/** Socket check kit: one weapon per sheath socket, each on the character's published socket (scaled like in hand). */
+const SHEATH_KIT: readonly string[] = ['kk.proto.gun_rifle', 'kk.mm6.hoarder_sword', 'kk.mm4.ninja_katana'];
+async function sheathKit(l: AssetLibrary, inst: CharacterInstance, shadows: typeof lab.shadows | null): Promise<Attachment[]> {
+  const sockets = (await l.descriptor(inst.id)).sockets;
+  const out: Attachment[] = [];
+  const used = new Set<string>();
+  for (const prop of SHEATH_KIT) {
+    const w = (await l.descriptor(prop)).weapon;
+    // the katana goes to the left hip when the sword has taken the right one (both are main-hand 1h: hip.r)
+    let name: string = w?.sheath ?? '';
+    if (used.has(name) && name === 'hip.r') {
+      name = 'hip.l';
+    }
+    const s = sockets?.[name];
+    if (!s || used.has(name)) {
+      continue;
+    }
+    used.add(name);
+    // on a hip, the weapon's own sheath rotation (ASSET revision 29: tip above the ground) composes after the socket's
+    const rot = name.startsWith('hip') && w?.sheath_rot ? qmul([...s.rot], [...w.sheath_rot]) : s.rot;
+    const att = await attachPropAt(lab.scene, l, inst, prop, s.joint, s.pos, rot, heldScale(w, inst.rig), shadows);
+    if (att) {
+      out.push(att);
+    }
+  }
+  return out;
+}
+
+/** Grip check (`?weapon=`): the one prop, in the hand its published `weapon` block names (off → left, else right). */
+async function gripKit(l: AssetLibrary, prop: string): Promise<readonly (readonly [string, string])[]> {
+  const w = (await l.descriptor(prop)).weapon;
+  return [[w?.hand === 'off' ? 'handslot.l' : 'handslot.r', prop]];
+}
+
 /** Seeded per-character customisation (scale 0.85–1.15, a tint) when `custom` is on; neutral otherwise. */
 function customisation(i: number): { scale: number; tint: Float32Array; colours: Float32Array | null } {
   if (!state.custom) {
@@ -481,21 +977,32 @@ function phase(i: number): number {
  * Role clips for the mixer, per rig: the first ROLE_CLIPS name the rig has; Rig_Large falls back to the Medium clip
  * through the translation-delta retarget (cross-rig, README §4.5) and records it, so the M2 grade can list them.
  */
-const roleClips = new Map<RigName, Map<string, { clip: Clip; rest: RestMap; crossRig: boolean }>>();
+const roleClips = new Map<RigName, Map<string, { clip: Clip; rest: RestMap; crossRig: boolean; speed: number; mannequin: RestMap | null }>>();
+/** Rest maps of the rigs' mannequins: ASSET publishes clip speeds at mannequin size (scaled to a character by the hips ratio). */
+const mannequinRest = new Map<RigName, RestMap>();
+const MANNEQUIN: Readonly<Record<RigName, string>> = { medium: 'kk.anim.mannequin_medium', large: 'kk.anim.mannequin_large' };
 
 async function preloadRoles(l: AssetLibrary): Promise<void> {
   for (const rig of ['medium', 'large'] as const) {
     if (roleClips.has(rig)) {
       continue;
     }
-    const map = new Map<string, { clip: Clip; rest: RestMap; crossRig: boolean }>();
+    for (const r of ['medium', 'large'] as const) {
+      if (!mannequinRest.has(r) && l.catalogue.has(MANNEQUIN[r])) {
+        const m = await loadCharacter(lab.scene, l, MANNEQUIN[r], { shadows: null, merge: false });
+        mannequinRest.set(r, m.restMap);
+        m.dispose();
+      }
+    }
+    const map = new Map<string, { clip: Clip; rest: RestMap; crossRig: boolean; speed: number; mannequin: RestMap | null }>();
     for (const [role, names] of Object.entries(ROLE_CLIPS)) {
       let found = false;
       for (const r of rig === 'large' ? (['large', 'medium'] as const) : (['medium'] as const)) {
         const name = names.find((n) => l.clips.get(r)?.has(n));
         if (name) {
           const { clip, rest } = await l.clip(lab.scene, r, name);
-          map.set(role, { clip, rest, crossRig: r !== rig });
+          const speed = l.clips.get(r)?.get(name)?.naturalSpeed ?? 0;
+          map.set(role, { clip, rest, crossRig: r !== rig, speed, mannequin: mannequinRest.get(r) ?? null });
           found = true;
           break;
         }
@@ -510,7 +1017,9 @@ async function preloadRoles(l: AssetLibrary): Promise<void> {
 
 /** A mixer for one character: role clips retargeted to its rest (cached per model). */
 const resolverCache = new Map<string, Map<string, ClipRef | null>>();
-function makeMixer(model: ActorModel): Mixer {
+const LOCO_ROLES: ReadonlySet<string> = new Set(['walk', 'run', 'walk_back', 'strafe_l', 'strafe_r']);
+
+function roleResolver(model: ActorModel): (role: string) => ClipRef | null {
   let cache = resolverCache.get(model.id);
   if (!cache) {
     cache = new Map();
@@ -522,13 +1031,27 @@ function makeMixer(model: ActorModel): Mixer {
       return c.get(role) ?? null;
     }
     const src = roleClips.get(model.rig)?.get(role);
-    const ref = src ? { bound: bindClip(retargetClip(src.clip, src.rest, model.restMap), model.joints), duration: src.clip.duration } : null;
+    let ref: ClipRef | null = null;
+    if (src) {
+      const bound = bindClip(retargetClip(src.clip, src.rest, model.restMap), model.joints);
+      // Cycle roles carry ASSET's published speed (revision 26, AVATR's clip analysis), measured on the source rig's
+      // mannequin: scaled to this character by the hips ratio, like the clip's translations (README §4.5).
+      const naturalSpeed = LOCO_ROLES.has(role) && src.speed > 0 && src.mannequin ? src.speed * rigRatio(src.mannequin, model.restMap) : 0;
+      ref = { bound, duration: src.clip.duration, naturalSpeed };
+    }
     c.set(role, ref);
     return ref;
   };
-  // Stopgap natural speeds until the clip analyser (README §4.7): Medium walk 1.5 / run 4.0 m/s, scaled with height.
+  return resolve;
+}
+
+function makeMixer(model: ActorModel): Mixer {
+  const resolve = roleResolver(model);
+  // Fallbacks only, for a rig whose cycle clip has no measurable gait: the measured natural speeds win.
   const k = model.height / 2.3;
-  return new Mixer(model.joints, model.rest, resolve, { walkSpeed: 1.5 * k, runSpeed: 4.0 * k });
+  const m = new Mixer(model.joints, model.rest, resolve, { walkSpeed: 1.5 * k, runSpeed: 4.0 * k });
+  m.topology = model.topology; // orientation warp
+  return m;
 }
 
 async function bindActor(a: Actor, name: string): Promise<boolean> {
@@ -561,22 +1084,31 @@ async function rebuild(): Promise<void> {
   actors = [];
   if (state.inst) {
     boneRows?.texture.dispose();
-    boneRows = new BoneRows(lab.scene, Math.max(1, state.count));
+    boneRows = new BoneRows(lab.scene, Math.max(1, state.count * (state.twin ? 2 : 1)));
+    boneRows.regionDebug = state.regions.includes('debug');
+    if (state.regions.includes('proposal') && lib && !lib.regionProposals) {
+      // scripts/region-proposals.py → public/region-proposals.json (labelling only; ASSET's published regions win)
+      const r = await fetch('/region-proposals.json');
+      lib.regionProposals = r.ok ? ((await r.json()) as { characters: NonNullable<AssetLibrary['regionProposals']> }).characters : null;
+    }
     // Templates hold a plugin bound to the old texture: rebuild them with the new one.
     for (const p of templates.values()) {
       void p.then((t) => t.meshes.forEach((m) => m.dispose(false, true)));
     }
     templates.clear();
+    resetSharedMaterials(); // they hold the old BoneRows (see resetSharedMaterials)
   }
   const n = state.count;
   // Variety ladder: `models` distinct ids (the selected one first), cycled over the N characters.
   const pool = [state.character, ...l.characters.filter((c) => c !== state.character)];
   const distinct = state.models > 0 ? pool.slice(0, state.models) : pool;
-  const ids = Array.from({ length: n }, (_, i) => distinct[i % distinct.length] ?? state.character);
-  const side = Math.ceil(Math.sqrt(n));
+  const base = Array.from({ length: n }, (_, i) => distinct[i % distinct.length] ?? state.character);
+  // Twins (recordings): each character's event-free twin stands right beside it, same model and clock.
+  const ids = state.twin ? base.flatMap((id) => [id, id]) : base;
+  const side = Math.ceil(Math.sqrt(ids.length));
   // A single character is framed on its own height (gallery: Rig_Large characters are 3.8–4.7 m, the band reference 2.3).
   const soloH = n === 1 ? (() => { const b = l.catalogue.get(state.character).bounds; return b ? b[1][1] - b[0][1] : BENCH_REF_HEIGHT_M; })() : BENCH_REF_HEIGHT_M;
-  bench = state.px > 0 ? benchFrame(n, (state.px * BENCH_REF_HEIGHT_M) / Math.max(BENCH_REF_HEIGHT_M, soloH)) : null;
+  bench = state.px > 0 ? benchFrame(ids.length, (state.px * BENCH_REF_HEIGHT_M) / Math.max(BENCH_REF_HEIGHT_M, soloH)) : null;
   const spacing = bench?.spacing ?? SPACING_M;
   setStatus(`loading ${String(n)} characters…`);
   const rowsTex = boneRows;
@@ -585,32 +1117,60 @@ async function rebuild(): Promise<void> {
   }
   const built = await Promise.all(
     ids.map(async (id, i) => {
-      const gx = ((i % side) - (side - 1) / 2) * spacing;
-      const gz = (Math.floor(i / side) - (side - 1) / 2) * spacing;
+      let gx = ((i % side) - (side - 1) / 2) * spacing;
+      let gz = (Math.floor(i / side) - (side - 1) / 2) * spacing;
+      if (STREET > 0) {
+        // perspective street (M3): character 0 (the hero) 4 m ahead of the camera, the crowd spread evenly in depth up to
+        // STREET metres, laterally within 80 % of the view's half-width at that depth (every character in view)
+        // uniform density per AREA over the visible part of a 24 m wide street (rejection sampling, deterministic)
+        if (i === 0) {
+          gz = 4;
+          gx = 0;
+        } else {
+          for (let tr = 0; tr < 64; tr++) {
+            gz = 4 + (STREET - 4) * phase(i * 131 + tr * 7 + 17);
+            gx = (phase(i * 97 + tr * 11 + 29) * 2 - 1) * 12;
+            if (Math.abs(gx) <= (gz - STREET_CAM_Z) * STREET_TAN_HALF_H * 0.8) {
+              break;
+            }
+          }
+        }
+      }
       let a: Actor;
       if (state.inst && rowsTex) {
-        let p = templates.get(id);
-        if (!p) {
-          p = buildTemplate(lab.scene, l, id, rowsTex, state.shadows ? lab.shadows : null);
-          templates.set(id, p);
-        }
-        const tpl = await p;
+        const levels = state.lodT > 0 ? [0, 1, 2] : [state.lod];
+        const tpls = await Promise.all(
+          levels.map((lv) => {
+            const key = `${id}@${String(lv)}${USE_ARRAYS ? '|arrays' : ''}`;
+            let p = templates.get(key);
+            if (!p) {
+              p = buildTemplate(lab.scene, l, id, rowsTex, state.shadows ? lab.shadows : null, lv);
+              templates.set(key, p);
+            }
+            return p;
+          }),
+        );
+        const tpl = tpls[0] as ModelTemplate;
+        const switches = state.lodT > 0 ? await lodSwitches(l, id) : [0];
         const nj = tpl.joints.names.length;
-        const custom = customisation(i);
-        a = { model: tpl, inst: null, tpl, row: i, x: gx, z: gz, scale: custom.scale, tint: custom.tint, colours: custom.colours, attachments: [], mixer: null, offset: phase(i + 101) * 4, pose: new Pose(nj), bound: null, clip: '', loop: true, time: 0, world: new Float32Array(nj * 16), skin: null };
+        const custom = customisation(state.twin ? i >> 1 : i);
+        a = { model: tpl, inst: null, tpl, tpls: state.lodT > 0 ? tpls : null, switches, lodCur: 0, tier: 0, tierAcc: 0, vat: null, vatOn: false, vatKey: '', vatArr: new Float32Array(12), row: i, x: gx, z: gz, scale: custom.scale, tint: custom.tint, colours: custom.colours, attachments: [], mixer: null, aim: null, twin: state.twin && i % 2 === 1, offset: phase((state.twin ? i >> 1 : i) + 101) * 4, pose: new Pose(nj), bound: null, clip: '', loop: true, time: 0, world: new Float32Array(nj * 16), skin: null };
       } else {
-        const inst = await loadCharacter(lab.scene, l, id, { shadows: state.shadows ? lab.shadows : null, merge: state.merge });
+        const inst = await loadCharacter(lab.scene, l, id, { shadows: state.shadows ? lab.shadows : null, merge: state.merge, lod: state.lod });
         inst.root.position.set(gx, 0, gz);
         if (state.freeze && state.direct) {
           freezeStatic(inst);
         }
         const nj = inst.joints.names.length;
-        a = { model: inst, inst, tpl: null, row: -1, x: gx, z: gz, scale: 1, tint: new Float32Array([1, 1, 1]), colours: null, attachments: [], mixer: null, offset: phase(i + 101) * 4, pose: new Pose(nj), bound: null, clip: '', loop: true, time: 0, world: new Float32Array(nj * 16), skin: null };
+        a = { model: inst, inst, tpl: null, tpls: null, switches: [0], lodCur: 0, tier: 0, tierAcc: 0, vat: null, vatOn: false, vatKey: '', vatArr: new Float32Array(12), row: -1, x: gx, z: gz, scale: 1, tint: new Float32Array([1, 1, 1]), colours: null, attachments: [], mixer: null, aim: null, twin: state.twin && i % 2 === 1, offset: phase((state.twin ? i >> 1 : i) + 101) * 4, pose: new Pose(nj), bound: null, clip: '', loop: true, time: 0, world: new Float32Array(nj * 16), skin: null };
         if (state.direct) {
           worldMatrices(inst.topology, inst.rest, a.world);
           a.skin = new DirectSkin(inst.skeletons, inst.joints, a.world);
         } else if (state.weapons) {
-          for (const [joint, prop] of weaponKit(id, inst.rig)) {
+          if (state.sheath) {
+            a.attachments.push(...(await sheathKit(l, inst, state.shadows ? lab.shadows : null)));
+          }
+          for (const [joint, prop] of state.sheath ? [] : state.weapon ? await gripKit(l, state.weapon) : weaponKit(id, inst.rig)) {
             if (l.catalogue.has(prop)) {
               const att = await attachProp(lab.scene, l, inst, prop, joint, state.shadows ? lab.shadows : null);
               if (att) {
@@ -622,6 +1182,7 @@ async function rebuild(): Promise<void> {
       }
       if (SCENARIOS[state.scenario]) {
         a.mixer = makeMixer(a.model);
+        a.aim = new Aim(a.model.topology, undefined, a.model.rest);
         return a;
       }
       const pool = CROWD_CLIPS[a.model.rig];
@@ -639,22 +1200,45 @@ async function rebuild(): Promise<void> {
   }
   actors = built;
   if (state.inst) {
+    // every level's template can hold all the instances of its model (an instance may switch level on any frame)
     const perTemplate = new Map<ModelTemplate, number>();
     for (const a of actors) {
-      if (a.tpl) {
-        perTemplate.set(a.tpl, (perTemplate.get(a.tpl) ?? 0) + 1);
+      for (const t of a.tpls ?? (a.tpl ? [a.tpl] : [])) {
+        perTemplate.set(t, (perTemplate.get(t) ?? 0) + 1);
       }
     }
     for (const [t, k] of perTemplate) {
       batches.reserve(t, k);
     }
-    const half = (side * spacing) / 2 + 3;
+    const half = STREET > 0 ? STREET + 6 : (side * spacing) / 2 + 3;
     batches.setCrowdBounds(perTemplate.keys(), new Vector3(-half, 0, -half), new Vector3(half, 6, half));
+    multi?.dispose();
+    multi = null;
+    batches.suppressTemplates = false;
+    if (USE_MULTIDRAW) {
+      try {
+        multi = new MultiDraw(lab.scene, allTemplates(), Math.max(1, actors.length), boneRows as BoneRows, state.shadows ? lab.shadows : null, [new Vector3(-half, 0, -half), new Vector3(half, 6, half)]);
+        batches.suppressTemplates = true;
+        // Every GPU buffer is built: drop Babylon's CPU copies of the vertex data (templates and merged meshes), which held
+        // ~350 MB at 100 characters × 3 levels and made every major GC long (the p95 tail).
+        lab.scene.clearCachedVertexData();
+        if (VAT_FROM_TIER < 99) {
+          vatAtlas?.dispose();
+          // rows: every distinct template × the crowd roles × ~40 frames (baked lazily, on tier entry)
+          vatAtlas = new VatAtlas(lab.scene, Math.max(1, allTemplates().size) * VAT_ROLES.length * 40 + 2048);
+          vatState.texture = vatAtlas.texture;
+        }
+      } catch (e) {
+        // no WEBGL_multi_draw on this GPU: the per-template path stays (README §6.4)
+        console.warn('multi-draw unavailable, per-template draws kept:', e);
+        multi = null;
+      }
+    }
   }
   const hero = actors[0];
   if (hero) {
     buildClipList(hero.model);
-    if (!state.cam && !bench) {
+    if (!state.cam && !bench && STREET === 0) {
       const extent = Math.max(hero.model.height * 2.4, side * SPACING_M * 1.1);
       lab.camera.target = new Vector3(0, hero.model.height * 0.5, 0);
       lab.camera.radius = extent;
@@ -663,7 +1247,7 @@ async function rebuild(): Promise<void> {
     const miss = b && b.missing.length ? `, ${String(b.missing.length)} joints absent (${b.missing.join(' ')})` : '';
     setStatus(
       `${hero.model.id} · ${hero.model.rig} · ${hero.clip || 'rest pose'}${b ? ` ${b.clip.duration.toFixed(2)} s · ${String(b.channels.length)} channels` : ''}` +
-        `${miss} · ${String(actors.length)} characters · retarget ${state.retarget ? 'on' : 'OFF'} · shadows ${state.shadows ? 'on' : 'off'} · ${state.inst ? `instanced (${String(templates.size)} templates)` : state.merge ? "merged" : "parts"}${state.direct ? ` · direct skin (rest check ${Math.max(0, ...actors.map((x) => x.skin?.restCheckError ?? 0)).toExponential(1)})` : ''}`,
+        `${miss} · ${String(actors.length)} characters · retarget ${state.retarget ? 'on' : 'OFF'} · shadows ${state.shadows ? 'on' : 'off'} · ${state.inst ? `instanced (${String(templates.size)} templates)` : state.merge ? "merged" : "parts"}${arrayInfo ? ` · arrays ${arrayInfo}` : ''}${state.direct ? ` · direct skin (rest check ${Math.max(0, ...actors.map((x) => x.skin?.restCheckError ?? 0)).toExponential(1)})` : ''}`,
       !b,
     );
   }
@@ -721,8 +1305,38 @@ function fail(e: unknown): void {
 
 async function main(): Promise<void> {
   setStatus('loading catalogue…');
-  lib = await AssetLibrary.open(ASSET_BASE);
-  if (state.cam) {
+  // `?catalogue=N` pins a published catalogue version (lab-only evidence aid: before/after comparisons on immutable files)
+  const pinned = Number(new URLSearchParams(location.search).get('catalogue') ?? '');
+  lib = await AssetLibrary.open(ASSET_BASE, Number.isInteger(pinned) && pinned > 0 ? pinned : undefined);
+  // `?arrays=1`: instanced templates sample ASSET's KTX2 character arrays (one material per class, README §8)
+  if (USE_ARRAYS) {
+    const arrays = await loadCharacterArrays(lab.scene, lib.catalogue);
+    setCharacterArrays(lib.catalogue, arrays);
+    arrayInfo = arrays.map((a) => `${a.key} ${String(a.layers.length)}×${String(a.size)} ${a.format} ${(a.gpuBytes / 1e6).toFixed(1)} MB`).join(', ');
+    arrayBytes = arrays.reduce((n, a) => n + a.gpuBytes, 0);
+  }
+  if (STREET > 0) {
+    // the lab ground is 60 m square: stretch it under the whole street
+    const ground = lab.scene.getMeshByName('ground');
+    if (ground) {
+      ground.scaling.set(1, 1, (STREET + 20) / 60);
+      ground.position.z = STREET / 2;
+    }
+    // `?sfrust=<m>` (GPU margin experiment): the sun's shadow frustum fixed to a square of that size centred 20 m down
+    // the street instead of auto-fitted to the whole crowd; fragments outside it skip the PCF taps (early out)
+    const sfrust = Number(new URLSearchParams(location.search).get('sfrust') ?? 0);
+    const sun = lab.scene.getLightByName('sun') as DirectionalLight | null;
+    if (sfrust > 0 && sun) {
+      sun.autoUpdateExtends = false;
+      sun.shadowFrustumSize = sfrust;
+      sun.position = new Vector3(8, 16, 12 + 20);
+    }
+    // gameplay third-person camera: 3 m up, 6 m behind the hero, looking 10 m down the street (perspective, Babylon fov 0.8)
+    lab.camera.target = new Vector3(0, 1.4, 10);
+    lab.camera.alpha = -Math.PI / 2;
+    lab.camera.beta = Math.acos(1.6 / Math.hypot(1.6, 10 - STREET_CAM_Z));
+    lab.camera.radius = Math.hypot(1.6, 10 - STREET_CAM_Z);
+  } else if (state.cam) {
     const [a, b, r, x, y, z] = state.cam;
     // Target FIRST: ArcRotateCamera's target setter recomputes alpha/beta/radius from the current position.
     lab.camera.target = new Vector3(x, y, z);
@@ -731,7 +1345,7 @@ async function main(): Promise<void> {
     lab.camera.radius = r;
   }
   camRestored = true;
-  select('character', lib.characters, state.character, (v) => {
+  select('character', lib.allCharacters, state.character, (v) => {
     state.character = v;
     pushUrl();
     void rebuild().catch(fail);

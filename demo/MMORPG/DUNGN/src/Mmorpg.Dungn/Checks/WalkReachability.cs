@@ -252,6 +252,11 @@ public static class WalkReachability
         // door-blocked: a reached room whose side of a door opening is never reached (a prop or a wall shut it).
         foreach (Door d in layout.Doors)
         {
+            if (!EdgeKinds.IsPassage(d.Kind))
+            {
+                continue; // a window is seen through, never walked through: no side of it has to be reached via it
+            }
+
             int width = walk.Levels[d.Level].Width;
             (int di, int dj) = Dirs.Step(d.Side);
             foreach ((int ci, int cj, bool far) in new[] { (d.I, d.J, false), (d.I + di, d.J + dj, true) })

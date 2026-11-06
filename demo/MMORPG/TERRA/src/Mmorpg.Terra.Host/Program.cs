@@ -4,13 +4,35 @@ using System.Text.Json;
 using Mmorpg.Terra.Bundle;
 using Mmorpg.Terra.Host;
 using Mmorpg.Terra.Params;
+using Mmorpg.Asset;
 using Mmorpg.Terra.Plan;
+using Mmorpg.Terra.Props;
 
 // TERRA dev host (README §5.1). The editor reaches it through Vite's /api proxy, so no CORS is needed. Loopback only.
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls("http://127.0.0.1:5310");
 builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 4 << 20); // perf runs and params are small
-builder.Services.AddSingleton<PlanCache>();
+// Scatter props: the published ASSET catalogue through ASSET's reader, from asset serve (5300) — never C:\media.
+// TERRA_PROPS=placeholder forces boxes; an unreachable asset server falls back to boxes with a warning (the bundle id says which).
+IPropSource props = PlaceholderPropSource.Instance;
+if (Environment.GetEnvironmentVariable("TERRA_PROPS") != "placeholder")
+{
+    try
+    {
+        // Not disposed: the catalogue keeps this source for descriptor and file reads (lives as long as the host).
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        var assetsUri = new Uri(Environment.GetEnvironmentVariable("TERRA_ASSETS") ?? "http://127.0.0.1:5300/");
+        AssetCatalogue catalogue = await AssetCatalogue.LoadAsync(new HttpAssetSource(http, assetsUri));
+        props = new CatalogueDrivenPropSource(catalogue);
+        Console.WriteLine($"props: {props.Identity} ({catalogue.Count} assets)");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"props: asset server unreachable ({ex.Message}); using placeholder boxes");
+    }
+}
+
+builder.Services.AddSingleton(new PlanCache(props: props));
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
     o.SerializerOptions.PropertyNamingPolicy = WorldManifest.Json.PropertyNamingPolicy;

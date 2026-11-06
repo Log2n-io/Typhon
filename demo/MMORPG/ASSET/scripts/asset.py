@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import http.server
 import json
+import math
 import os
 import re
 import sys
@@ -21,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gltfio  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # demo/MMORPG/ASSET
-OUT = os.path.join(ROOT, "build", "assets")
+OUT = os.environ.get("ASSET_OUT") or os.path.join(ROOT, "build", "assets")  # ASSET_OUT: a preview publish elsewhere
 REVISIONS = os.path.join(ROOT, "revisions.json")
 CATALOGUE_SCHEMA = 1
 DESCRIPTOR_SCHEMA = 1
@@ -211,18 +212,42 @@ def load_scales():
 
 
 PROPS = os.path.join(ROOT, "curation", "props.json")
-CURATED_TAG_KEYS = ("class", "shape", "biome", "use", "kit", "building")
+CURATED_TAG_KEYS = ("class", "shape", "biome", "use", "kit", "building", "style", "season")
 KNOWN_VALUES = {
     "class": {"tree", "bush", "rock", "grass", "flower", "mushroom", "log", "tree_cluster", "landform", "building",
-              "ruin", "town_wall", "fence", "clutter"},
+              "ruin", "town_wall", "fence", "clutter", "weapon", "ammo", "effect", "emplacement", "gear", "water_plant", "sapling", "ground_cover",
+              "pebbles", "gate", "signpost", "bench", "lantern"},
     "shape": {"broadleaf_round", "broadleaf_box", "umbrella", "conifer_stacked", "pine", "bare"},
-    "biome": {"temperate", "boreal", "arid", "alpine", "swamp"},
-    "use": {"scatter", "dressing", "building", "terrain"},
+    "biome": {"temperate", "boreal", "arid", "alpine", "swamp", "shore"},
+    "use": {"scatter", "dressing", "building", "terrain", "weapon", "effect"},
+    "style": {"fantasy", "modern", "scifi", "toy"},
+    "season": {"autumn", "winter", "spring"},
     "kit": {"lair", "ruin", "street", "camp"},
     "building": {"home", "tavern", "blacksmith", "market", "townhall", "church", "shrine", "barracks", "archery", "stables",
                  "workshop", "mill", "mine", "farm", "well", "tower", "castle", "docks", "bridge", "stage", "tent",
                  "scaffolding"},
 }
+
+
+WEAPON_HANDS = {"main", "off", "both"}
+WEAPON_FAMILIES = {"1h", "2h", "dual", "bow", "crossbow", "rifle", "pistol", "shotgun", "heavy", "thrown", "staff", "wand",
+                   "shield", "unarmed", "tool"}
+
+
+def weapon_block(cur, asset_id):
+    """The descriptor's `weapon` block (08-characters.md §5): hand and family from curation, grip identity (KayKit
+    authors held props around the hand slot) until AVATR verifies it, `for_rig` from the `_large` suffix."""
+    w = cur.get("weapon")
+    if not w:
+        return None
+    import slots
+    out = {"hand": w["hand"], "family": w["family"], "grip": {"pos": [0, 0, 0], "rot": [0, 0, 0, 1]},
+           "grip_verified": w.get("grip_verified", False), "sheath": slots.sheath(w["hand"], w["family"]),
+           "for_rig": "large" if asset_id.split(".")[-1].endswith("_large") else "medium"}
+    if "hand_scale" in w:  # revision 19: uniform scale applied only while held (platformer bombs, head-sized)
+        out["hand_scale"] = w["hand_scale"]
+    out["hand_scale_by_rig"] = slots.hand_scale_by_rig(out["for_rig"])  # revision 23: Medium props in Large hands
+    return out
 
 
 def load_props():
@@ -238,9 +263,138 @@ def load_props():
             for v in values if isinstance(values, list) else [values]:
                 if v not in KNOWN_VALUES[key]:
                     raise IndexError_(f"curation/props.json: unknown {key} '{v}' in rule {rule['match']}")
+        if "weapon" in rule:
+            w = rule["weapon"]
+            if (w.get("hand") not in WEAPON_HANDS or w.get("family") not in WEAPON_FAMILIES
+                    or set(w) - {"hand", "family", "grip_verified", "hand_scale"}
+                    or not isinstance(w.get("grip_verified", False), bool)
+                    or not 0 < w.get("hand_scale", 1) <= 4):
+                raise IndexError_(f"curation/props.json: bad weapon block {w} in rule {rule['match']}")
         if "scatter" in rule and rule["scatter"] not in props["scatter_defaults"]:
             raise IndexError_(f"curation/props.json: unknown scatter class '{rule['scatter']}'")
     return props
+
+
+DERIVED = {}  # derived id -> (source id, rule) (curation/derived.json), filled by derived_entries
+
+
+def derived_entries(entries):
+    """Derived assets (curation/derived.json, revision 32): for every rule and every discovered source id it matches, an
+    entry `mm.<pack>.<model>_<suffix>[.<variant>]` reading the same source, with the rule's scale / UV remap / tags /
+    curation applied by the index. Registers them in DERIVED for curate()."""
+    path = os.path.join(ROOT, "curation", "derived.json")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        rules = json.load(f)["rules"]
+    out = []
+    by_id = {e["id"]: e for e in entries}
+    for rule in rules:
+        if "merge" in rule:
+            out += _merged_entries(rule, entries, by_id)
+            continue
+        rx = re.compile(rule["match"])
+        for e in entries:
+            if not rx.search(e["id"]):
+                continue
+            parts = e["id"].split(".")
+            var = next((t.split(":", 1)[1] for t in e["tags"] if t.startswith("variant:")), None)
+            model_at = 2
+            parts[model_at] = f"{parts[model_at]}_{rule['suffix']}"
+            did = ".".join(["mm"] + parts[1:])
+            if did in DERIVED:
+                raise IndexError_(f"curation/derived.json: {did} derived twice")
+            DERIVED[did] = (e["id"], rule)
+            out.append({**e, "id": did, "tags": e["tags"] + [t for t in rule.get("tags", []) if t not in e["tags"]],
+                        "derived_from": e["id"], "derive": {k: rule[k] for k in ("scale", "uv_remap", "sink", "yaw") if k in rule}})
+            del var
+    return out
+
+
+def _merged_entries(rule, entries, by_id):
+    """A `merge` rule (revision 33): one asset `mm.<pack>.<merge>[.<variant>]` built from several KayKit models placed by
+    `parts` [{model, pos, yaw, scale}] (a pebble patch from small rocks). One entry per colour variant of the first
+    part that every part has; parts must share one atlas (checked when merged)."""
+    pack, first = rule["pack"], rule["parts"][0]["model"]
+    rx = re.compile(rf"^kk\.{pack}\.{first}(\.(?P<var>[a-z0-9_]+))?$")
+    out = []
+    for e in entries:
+        m = rx.match(e["id"])
+        if not m:
+            continue
+        suffix = f".{m['var']}" if m["var"] else ""
+        ids = [f"kk.{pack}.{p['model']}{suffix}" for p in rule["parts"]]
+        if any(i not in by_id for i in ids):
+            continue
+        did = f"mm.{pack}.{rule['merge']}{suffix}"
+        if did in DERIVED:
+            raise IndexError_(f"curation/derived.json: {did} derived twice")
+        DERIVED[did] = (e["id"], rule)
+        parts = [{"id": i, "source": by_id[i]["source"], "pos": p.get("pos", [0, 0, 0]), "yaw": p.get("yaw", 0),
+                  "scale": p.get("scale", 1.0)} for i, p in zip(ids, rule["parts"])]
+        out.append({**e, "id": did, "tags": e["tags"] + [t for t in rule.get("tags", []) if t not in e["tags"]],
+                    "duplicates": [], "derived_from": e["id"],
+                    "derive": {"merge": parts, **{k: rule[k] for k in ("scale", "sink") if k in rule}}})
+    return out
+
+
+def merge_parts(source, parts):
+    """The merged glTF of a `merge` derived asset: each part's scene under a root node carrying its placement
+    (translation, yaw about +Y, uniform scale). Returns (doc, binary, images); all parts must reference one atlas."""
+    loaded = [gltfio.load(os.path.join(source, p["source"])) for p in parts]
+    uris = {tuple(u for u, _ in imgs.values()) for _, _, imgs in loaded}
+    if len(uris) != 1:
+        raise IndexError_(f"merge: parts {[p['id'] for p in parts]} use different textures {sorted(uris)}")
+    doc, binary = gltfio.merge_as_lods([(d, b) for d, b, _ in loaded], [f"part:{p['id']}" for p in parts])
+    for root, p in zip(doc["scenes"][0]["nodes"], parts):
+        h = math.radians(p["yaw"]) / 2
+        doc["nodes"][root].update(translation=list(p["pos"]), rotation=[0.0, math.sin(h), 0.0, math.cos(h)],
+                                  scale=[p["scale"]] * 3)
+    images = {i: next(iter(v for k, v in loaded[0][2].items() if v[0] == img["uri"]))
+              for i, img in enumerate(doc.get("images", [])) if "uri" in img}
+    return doc, binary, images
+
+
+def rest_on_ground(doc, sink, has_root):
+    """Derived `sink` (revision 32): translates the scene so its lowest point is `sink` x its height below y = 0 (a fallen
+    log whose source origin is its centre would otherwise sit half-buried). Uses the world-scale root node when the
+    asset has one (`has_root`), else adds one at scale 1."""
+    if not has_root:
+        doc = gltfio.with_root_scale(doc, 1.0, WORLD_SCALE_NODE)
+    lo, hi = gltfio.stats(doc)["bounds"]
+    doc["nodes"][-1]["translation"] = [0.0, -lo[1] - sink * (hi[1] - lo[1]), 0.0]
+    return doc
+
+
+def apply_uv_remap(doc, binary, remap):
+    """Shifts the TEXCOORD_0 of every vertex inside `rect` [u0, v0, u1, v1] by `offset` (a recolour onto another swatch of
+    the same atlas). `remap` is one {rect, offset} or a list of them: a vertex moves by the first rect holding its SOURCE
+    UV (so remaps never chain). Returns (doc, binary) with new accessors; vertices outside every rect keep their UVs."""
+    import charlod
+    remaps = remap if isinstance(remap, list) else [remap]
+    binary = bytearray(binary)
+    moved = [0] * len(remaps)
+    for m in doc.get("meshes", []):
+        for p in m["primitives"]:
+            if "TEXCOORD_0" not in p["attributes"]:
+                continue
+            uv = gltfio.read_accessor(doc, binary, p["attributes"]["TEXCOORD_0"])
+            new = []
+            for u, v in uv:
+                for k, r in enumerate(remaps):
+                    u0, v0, u1, v1 = r["rect"]
+                    if u0 <= u < u1 and v0 <= v < v1:
+                        new.append((u + r["offset"][0], v + r["offset"][1]))
+                        moved[k] += 1
+                        break
+                else:
+                    new.append((u, v))
+            p["attributes"]["TEXCOORD_0"] = charlod.append_accessor(doc, binary, new, 5126, "VEC2")
+    for r, n in zip(remaps, moved):
+        if not n:
+            raise IndexError_(f"uv_remap {r}: no vertex inside the rect")
+    doc["buffers"] = [{**doc["buffers"][0], "byteLength": len(binary)}] if doc.get("buffers") else [{"byteLength": len(binary)}]
+    return doc, bytes(binary)
 
 
 def curate(asset_id, props):
@@ -248,6 +402,10 @@ def curate(asset_id, props):
     Assets of an excluded pack (D19) are never curated, whatever the rules say; a matching rule with "drop": true
     uncurates the asset (raw index only)."""
     out = {}
+    if asset_id in DERIVED:  # a derived asset: its source's curation, overridden by the rule
+        src_id, rule = DERIVED[asset_id]
+        base = curate(src_id, props)
+        return {**base, **rule.get("curate", {})} if base or rule.get("curate") else {}
     if asset_id.split(".")[1] in props.get("exclude_packs", []):
         return out
     for rule in props["rules"]:
@@ -256,6 +414,17 @@ def curate(asset_id, props):
                 return {}
             out.update({k: v for k, v in rule.items() if k not in ("match", "_re")})
     return out
+
+
+def asset_style(e, props):
+    """Revision 34 (D19 positive filter): the style of a curated asset without a per-id `style` rule: curated characters
+    `style_character`, else the pack default `style_by_pack` (a missing pack is a build error: decide it explicitly)."""
+    if e["kind"] == "character":
+        return props["style_character"]
+    pack = e["id"].split(".")[1]
+    if pack not in props["style_by_pack"]:
+        raise IndexError_(f"curation/props.json: no style_by_pack entry for curated pack '{pack}' ({e['id']})")
+    return props["style_by_pack"][pack]
 
 
 def curated_tags(cur):
@@ -280,38 +449,77 @@ LOD_PIPELINE = 2  # bump when build_lods changes what it produces: every cached 
 def lod_spec(cur, props):
     """Simplification error bounds (relative, meshoptimizer's E) for a curated asset, or [] (04-lods.md): scatter
     props by class, and buildings (D20)."""
-    if cur.get("use") not in ("scatter", "building"):
+    if cur.get("use") not in ("scatter", "building") and cur.get("class") not in ("weapon", "ammo", "emplacement", "gear"):
         return []
     return props.get("lod_defaults", {}).get(cur.get("class"), [])
 
 
-def build_lods(glb, errors, extent, gltfpack):
+MERGE_TEXTURE_PX = 1024  # held props merged on a character atlas: KayKit's 1024² (merge_materials checks the size)
+
+
+def merged_level_source(glb, atlas_name, extra_used=()):
+    """A multi-material held prop (ballistic shield: texture + transparent visor): the source of its simplified levels
+    with ONE material, untextured colours painted into the texture's reserved cell and per-vertex `_FLAGS`, exactly as
+    the character merge (08-characters.md §1.1; mmo-main 2026-11-06). Returns (glb, painted atlas bytes or None)."""
+    import charlod
+    doc, binary = gltfio.read_glb(glb)
+    binary = bytearray(binary)
+    imgs = {i: open(os.path.join(OUT, im["uri"]), "rb").read() for i, im in enumerate(doc.get("images", []))}
+    if extra_used and any(gltfio.png_size(b)[0] != MERGE_TEXTURE_PX for b in imgs.values()):
+        raise IndexError_(f"merged held prop on a texture not {MERGE_TEXTURE_PX} px wide: footprints would not line up")
+    charlod.author_glow_metallic(doc)
+    atlas, _ = charlod.merge_materials(doc, binary, imgs, extra_used)
+    if atlas is not None:
+        for im in doc["images"]:
+            im["uri"] = atlas_name
+    return gltfio.write_glb(doc, bytes(binary)), atlas
+
+
+def build_lods(glb, errors, extent, gltfpack, merge_atlas=None, merge_used=()):
     """The curated GLB: LOD0 + one simplified level per error bound, as sibling nodes lod0..lodN (levels after lod0
     hidden with KHR_node_visibility), meshopt-compressed and quantized by gltfpack. Cached by input digest: an
-    unchanged input is never rebuilt (README §Curation). Returns (glb bytes, render.lods)."""
-    key = sha256(glb + json.dumps({"errors": errors, "pipeline": LOD_PIPELINE}).encode())
+    unchanged input is never rebuilt (README §Curation). merge_atlas: the painted atlas name when the levels after
+    lod0 merge materials (merged_level_source). Returns (glb bytes, render.lods, painted atlas bytes or None)."""
+    spec = {"errors": errors, "pipeline": LOD_PIPELINE,
+            **({"merge": merge_atlas, "used": sorted(merge_used)} if merge_atlas else {})}
+    key = sha256(glb + json.dumps(spec).encode())  # unchanged for unmerged props: their cached builds stay valid
     cached = os.path.join(LOD_CACHE, key)
     if os.path.exists(cached + ".glb"):
+        atlas = open(cached + ".png", "rb").read() if os.path.exists(cached + ".png") else None
         with open(cached + ".glb", "rb") as f, open(cached + ".json", encoding="utf-8") as g:
-            return f.read(), with_vertices(f.name, json.load(g))
+            return f.read(), with_vertices(f.name, json.load(g)), atlas
     if not gltfpack:
         raise IndexError_("curated LODs to build: pass --gltfpack or set GLTFPACK")
     import subprocess
     import tempfile
+    import charlod
+    atlas = None
     with tempfile.TemporaryDirectory() as tmp:
         src = os.path.join(tmp, "src.glb")
         with open(src, "wb") as f:
             f.write(glb)
+        src_levels = src
+        if merge_atlas:
+            level_glb, atlas = merged_level_source(glb, merge_atlas, merge_used)
+            ldoc, lbin = gltfio.read_glb(level_glb)
+            charlod.carry_flags(ldoc, True)  # gltfpack drops `_FLAGS`, keeps COLOR_0 (charlod.carry_flags)
+            src_levels = os.path.join(tmp, "src_levels.glb")
+            with open(src_levels, "wb") as f:
+                f.write(gltfio.write_glb(ldoc, lbin))
         levels = []
         for k, e in enumerate([0.0] + list(errors)):
             out = os.path.join(tmp, f"l{k}.glb")
             simplify = ["-si", "0", "-se", str(e)] if e else []
             # -noq: plain buffers, merged below; strict simplification (no -sp): palette UV seams are kept.
-            subprocess.run([gltfpack, "-i", src, "-o", out, "-noq", "-tr", *simplify], check=True, capture_output=True)
+            subprocess.run([gltfpack, "-i", src if not k else src_levels, "-o", out, "-noq", "-tr", *simplify],
+                           check=True, capture_output=True)
             with open(out, "rb") as f:
-                levels.append(gltfio.read_glb(f.read()))
+                d, b = gltfio.read_glb(f.read())
+            charlod.carry_flags(d, False)
+            levels.append((d, b))
         names = [f"lod{k}" for k in range(len(levels))]
         merged_doc, merged_bin = gltfio.merge_as_lods(levels, names)
+        charlod.carry_flags(merged_doc, True)
         merged = os.path.join(tmp, "merged.glb")
         with open(merged, "wb") as f:
             f.write(gltfio.write_glb(merged_doc, merged_bin))
@@ -319,6 +527,7 @@ def build_lods(glb, errors, extent, gltfpack):
         subprocess.run([gltfpack, "-i", merged, "-o", final, "-c", "-tr", "-kn"], check=True, capture_output=True)
         with open(final, "rb") as f:
             doc, binary = gltfio.read_glb(f.read())
+        charlod.carry_flags(doc, False)
     index_of = {n.get("name"): i for i, n in enumerate(doc["nodes"])}
     lods = []
     for k, name in enumerate(names):
@@ -337,7 +546,10 @@ def build_lods(glb, errors, extent, gltfpack):
         f.write(out)
     with open(cached + ".json", "w", encoding="utf-8") as g:
         json.dump(lods, g)
-    return out, with_vertices(cached + ".glb", lods)
+    if atlas:
+        with open(cached + ".png", "wb") as f:
+            f.write(atlas)
+    return out, with_vertices(cached + ".glb", lods), atlas
 
 
 def with_vertices(glb_path, lods):
@@ -354,11 +566,20 @@ IMP_CACHE = os.path.join(LOD_CACHE, "impostors")
 IMP_PENDING = os.path.join(LOD_CACHE, "impostors-pending")
 
 
-def impostor_spec(cur, props):
-    """Impostor parameters for a curated asset (05-impostors.md), or None."""
+def impostor_spec(cur, props, height=None):
+    """Impostor parameters for a curated asset (05-impostors.md), or None: scatter trees and bushes, and rocks taller
+    than their `min_height_m` (TERRA, revision 29). The key of an existing impostor is unchanged (min_height_m is not
+    part of the render spec)."""
     if cur.get("use") != "scatter":
         return None
-    return props.get("impostor_defaults", {}).get(cur.get("class"))
+    spec = props.get("impostor_defaults", {}).get(cur.get("class"))
+    if spec is None:
+        return None
+    if "min_height_m" in spec:
+        if height is None or height < spec["min_height_m"]:
+            return None
+        spec = {k: v for k, v in spec.items() if k != "min_height_m"}
+    return spec
 
 
 def impostor_key(raw_glb, spec):
@@ -622,11 +843,25 @@ def latest_catalogue():
         return json.load(f)
 
 
-class Publisher:
-    """Writes immutable files into build/assets/. A name already published with other bytes is refused (Unbumped)."""
+def published_names(out=None):
+    """{name: sha256} over EVERY catalogue ever written: a name any catalogue published is immutable forever (clients
+    cache it `immutable`), even if a later catalogue dropped it."""
+    out = out or OUT
+    names = {}
+    for f in sorted(os.listdir(out)) if os.path.isdir(out) else []:
+        if re.fullmatch(r"catalogue-\d+\.json", f):
+            with open(os.path.join(out, f), encoding="utf-8") as g:
+                names.update(json.load(g).get("sha256", {}))
+    return names
 
-    def __init__(self, previous):
-        self.known = dict(previous["sha256"]) if previous else {}
+
+class Publisher:
+    """Writes immutable files into build/assets/. A name any catalogue published with other bytes is refused
+    (Unbumped). A file on disk that no catalogue names (left by a failed index run: files are written before the run's
+    final checks) is not published, so it is overwritten."""
+
+    def __init__(self, previous, known=None):
+        self.known = dict(known) if known is not None else (dict(previous["sha256"]) if previous else {})
         self.sha = {}
         self.unbumped = []
         self.written = 0
@@ -635,16 +870,18 @@ class Publisher:
         digest = sha256(data)
         before = self.known.get(name)
         path = os.path.join(OUT, name)
-        if before is None and os.path.exists(path):
-            with open(path, "rb") as f:
-                before = sha256(f.read())
         if before is not None and before != digest:
             self.unbumped.append(name)
             return
         if before is None:
-            with open(path, "wb") as f:
-                f.write(data)
-            self.written += 1
+            on_disk = None
+            if os.path.exists(path):
+                with open(path, "rb") as f:
+                    on_disk = sha256(f.read())
+            if on_disk != digest:
+                with open(path, "wb") as f:
+                    f.write(data)
+                self.written += 1
         self.sha[name] = digest
 
 
@@ -723,13 +960,532 @@ def check_textures_resolve(asset_id, kind, doc, images):
     return bad
 
 
+CHAR_PIPELINE = 5  # bump when charlod changes what it produces
+
+
+REGION_PIPELINE = 2  # bump when regions.character_cells changes what it finds
+
+
+def load_region_labels():
+    """curation/regions.json (AVATR's labels, 08-characters.md §2.1): {"<texture id>": {"x0,y0": region}}. Keys may
+    carry the published revision (`<id>-<rev>.png`): normalised to the texture id, so a texture's new revision keeps
+    its labels while its grid is unchanged (the build re-validates every used cell)."""
+    path = os.path.join(ROOT, "curation", "regions.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    out = {}
+    for k, v in raw.items():
+        if k.startswith("_"):
+            continue
+        out[re.sub(r"-\d+\.png$", "", k)] = v
+    return out
+
+
+def region_cells(texture_file, glb):
+    """regions.character_cells, cached by input digest (segmentation is pure Python, ~2 s per atlas)."""
+    import regions
+    path = os.path.join(OUT, texture_file)
+    with open(path, "rb") as f:
+        key = sha256(f.read() + glb + f"regions:{REGION_PIPELINE}".encode())
+    cached = os.path.join(LOD_CACHE, "regions-" + key + ".json")
+    if os.path.exists(cached):
+        with open(cached, encoding="utf-8") as f:
+            return json.load(f)
+    cells = regions.character_cells(path, glb)
+    os.makedirs(LOD_CACHE, exist_ok=True)
+    with open(cached, "w", encoding="utf-8") as f:
+        json.dump(cells, f)
+    return cells
+
+
+def region_block(cells, labels, atlas_png, painted):
+    """regions.labelled with per-cell linear colours measured on the sampled atlas, cached by input digest."""
+    import charlod
+    import regions
+    key = sha256(atlas_png + json.dumps([cells, labels, painted, REGION_PIPELINE], sort_keys=True).encode())
+    cached = os.path.join(LOD_CACHE, "regionblock-" + key + ".json")
+    if os.path.exists(cached):
+        with open(cached, encoding="utf-8") as f:
+            return tuple(json.load(f))
+    w, h, n, rows = charlod._png_rows(atlas_png)
+    out = regions.labelled(cells, {k: v for k, v in labels.items() if not k.startswith("_")}, painted,
+                           regions.Img(w=w, h=h, n=n, rows=rows), keep=labels.get("_keep_against_metal_rule", []))
+    os.makedirs(LOD_CACHE, exist_ok=True)
+    with open(cached, "w", encoding="utf-8") as f:
+        json.dump(out, f)
+    return out
+
+
+LAST_FACE_GROUP = []  # set by character_slots_and_sockets for the character being built
+VERIFIED_SOCKETS = set()  # curation/characters.json `socket_verified` (AVATR's visual checks), loaded by index
+REST_ROTATION_TOLERANCE = 1e-4  # sockets are offsets in joint frames that equal world axes only if joints are unrotated
+
+
+def load_slot_rules():
+    import slots
+    with open(os.path.join(ROOT, "curation", "characters.json"), encoding="utf-8") as f:
+        return slots.compile_rules(json.load(f).get("slot_rules", []))
+
+
+def character_slots_and_sockets(cid, glb, rules):
+    """(part_slots, sockets, unmatched node names) of a curated character's indexed GLB (revision 20)."""
+    import charlod
+    import slots
+    doc, binary = gltfio.read_glb(glb)
+    binary = bytearray(binary)
+    charlod.rigidize(doc, binary)  # rigid parts (dummy helmet, hats) baked into the bind frame, as in the LODs
+    binary = bytes(binary)
+    world = slots.joint_world(doc, binary)
+    err = slots.rest_rotation_error(world)
+    if err > REST_ROTATION_TOLERANCE:
+        raise IndexError_(f"{cid}: chest/hips/head rotated at bind pose ({err:.2e}): socket offsets would not be world axes")
+    rig = rig_of_world(world)
+    if abs(world["hips"][1][3] - slots.HIP_HEIGHT[rig]) > 0.01 * slots.HIP_HEIGHT[rig]:
+        raise IndexError_(f"{cid}: hips at {world['hips'][1][3]:.3f} m, not the {rig} rig's {slots.HIP_HEIGHT[rig]} m: "
+                          "sheath tilts would not clear the ground")
+    got = slots.hand_length(world)
+    if abs(got - slots.HAND_LENGTH[rig]) > slots.HAND_LENGTH_TOLERANCE * slots.HAND_LENGTH[rig]:
+        raise IndexError_(f"{cid}: hand length {got:.3f} m differs from the {rig} rig's {slots.HAND_LENGTH[rig]} m: "
+                          "hand_scale_by_rig would be wrong for it")
+    parts, unmatched = slots.part_slots(doc, binary, rules)
+    socks = slots.sockets(doc, binary, parts, world)
+    global LAST_FACE_GROUP
+    LAST_FACE_GROUP = slots.face_group(doc, binary, parts)
+    return parts, {k: {**v, "socket_verified": k in VERIFIED_SOCKETS} for k, v in socks.items()}, unmatched
+
+
+def rig_of_world(world):
+    """medium / large from the hand length (the two KayKit rigs differ by 2.4x)."""
+    import slots
+    got = slots.hand_length(world)
+    return min(slots.HAND_LENGTH, key=lambda r: abs(slots.HAND_LENGTH[r] - got))
+
+
+def load_verified_sockets():
+    with open(os.path.join(ROOT, "curation", "characters.json"), encoding="utf-8") as f:
+        return set(json.load(f).get("socket_verified", []))
+
+
+VARIANT_BASES = ("color1", "neutral")  # the base of a colour family, first present
+VARIANT_FLOAT_TOL = 1e-4  # gltfpack prints floats with ~9 digits: 1e-8..1.5e-5 noise between identical inputs
+
+
+def _same_json(a, b, tol=VARIANT_FLOAT_TOL):
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+        return abs(a - b) <= tol
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same_json(x, y, tol) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_json(a[k], b[k], tol) for k in a)
+    return a == b
+
+
+def _texture_offsets(doc):
+    """(doc without names, per-material KHR_texture_transform offsets) or (None, None) when a textured material has
+    no transform (the offset could not be carried)."""
+    import copy
+    d = copy.deepcopy(doc)
+    offs = []
+    for m in d.get("materials", []):
+        m.pop("name", None)
+        tt = m.get("pbrMetallicRoughness", {}).get("baseColorTexture", {}).get("extensions", {}).get("KHR_texture_transform")
+        if tt is None:
+            return None, None
+        offs.append(tt.pop("offset", [0.0, 0.0]))
+    for key in ("nodes", "meshes"):
+        for x in d.get(key, []):
+            x.pop("name", None)
+    d.pop("asset", None)
+    return d, offs
+
+
+def variant_offset(base_glb, glb):
+    """[du, dv] when `glb` is `base_glb` with only its texture-transform offset moved (binary chunk byte-identical,
+    JSON equal up to float printing, the same shift on every material), else None."""
+    bd, bb = gltfio.read_glb(base_glb)
+    vd, vb = gltfio.read_glb(glb)
+    if bb != vb:
+        return _baked_uv_offset(bd, bb, vd, vb)
+    bs, bo = _texture_offsets(bd)
+    vs, vo = _texture_offsets(vd)
+    if bs is None or vs is None or len(bo) != len(vo) or not _same_json(bs, vs):
+        return None
+    deltas = [[round(v[0] - b[0], 6), round(v[1] - b[1], 6)] for v, b in zip(vo, bo)]
+    return deltas[0] if deltas and all(_same_json(x, deltas[0]) for x in deltas) else None
+
+
+def _baked_uv_offset(bd, bb, vd, vb):
+    """Raw (uncompressed) variants whose UVs are baked per colour (grass, flowers): [du, dv] when every attribute and
+    index buffer is equal but TEXCOORD_0, shifted by one constant on every vertex, and the JSON matches up to the
+    accessors' own bounds; else None. Meshopt-compressed GLBs cannot be decoded here: None."""
+    if "EXT_meshopt_compression" in bd.get("extensionsUsed", []) + vd.get("extensionsUsed", []):
+        return None
+    if len(bd.get("meshes", [])) != len(vd.get("meshes", [])):
+        return None
+    delta = None
+    for bm, vm in zip(bd.get("meshes", []), vd.get("meshes", [])):
+        if len(bm["primitives"]) != len(vm["primitives"]):
+            return None
+        for bp, vp in zip(bm["primitives"], vm["primitives"]):
+            if bp["attributes"].keys() != vp["attributes"].keys() or ("indices" in bp) != ("indices" in vp):
+                return None
+            if "indices" in bp and gltfio.read_accessor(bd, bb, bp["indices"]) != gltfio.read_accessor(vd, vb, vp["indices"]):
+                return None
+            for a in bp["attributes"]:
+                x, y = gltfio.read_accessor(bd, bb, bp["attributes"][a]), gltfio.read_accessor(vd, vb, vp["attributes"][a])
+                if len(x) != len(y):
+                    return None
+                if a != "TEXCOORD_0":
+                    if x != y:
+                        return None
+                    continue
+                for p, q in zip(x, y):
+                    d = (round(q[0] - p[0], 5), round(q[1] - p[1], 5))
+                    if delta is None:
+                        delta = d
+                    elif abs(d[0] - delta[0]) > 1e-5 or abs(d[1] - delta[1]) > 1e-5:
+                        return None
+    return [delta[0], delta[1]] if delta is not None else None
+
+
+def collapse_variants(variant_glbs, assets):
+    """D21 (TERRA): a curated colour variant identical to its family's base but for the texture-transform offset gets
+    `variant_of` + `variant_uv_offset` in its catalogue entry (ASSET_FORMAT §4.2, revision 24), so all variants of a
+    model draw as one instanced mesh with a per-instance UV offset added after the base's transform. Verified on the
+    published GLBs. Prints the share of families that collapse."""
+    fams = {}
+    for cid in variant_glbs:
+        if cid not in assets:
+            continue  # waiting for its impostor: not published this run
+        var = next(t.split(":", 1)[1] for t in assets[cid]["tags"] if t.startswith("variant:"))
+        if cid.endswith("." + var):
+            fams.setdefault(cid[: -len(var) - 1], {})[var] = cid
+    full = partial = 0
+    not_collapsible = []
+    for model, vs in sorted(fams.items()):
+        if len(vs) < 2:
+            continue
+        base = next((b for b in VARIANT_BASES if b in vs), sorted(vs)[0])
+        offsets = {v: variant_offset(variant_glbs[vs[base]], variant_glbs[cid]) for v, cid in vs.items() if v != base}
+        ok = {v: o for v, o in offsets.items() if o is not None}
+        for v, o in ok.items():
+            assets[vs[v]]["variant_of"] = vs[base]
+            assets[vs[v]]["variant_uv_offset"] = o
+        if len(ok) == len(offsets):
+            full += 1
+        else:
+            partial += bool(ok)
+            not_collapsible.append(model)
+    total = full + len(not_collapsible)
+    print(f"colour variants: {full}/{total} curated families collapse onto their base (variant_uv_offset)"
+          + (f"; not: {not_collapsible[:8]}{' …' if len(not_collapsible) > 8 else ''}" if not_collapsible else ""))
+
+
+def build_impostor_arrays(assets, tex_entries):
+    """TERRA (revision 30): the impostor level collapses like the mesh levels. For each colour family whose variants
+    collapse onto their base (variant_of) and all carry an impostor of the same atlas size and normal atlas:
+    `impostor_arrays[base] = {width, height, albedo: [files, layer order: base, then variants by id], normal}` and every
+    member's catalogue entry gets `impostor_array` (= base) + `impostor_layer`. No new files: the layers are the
+    per-variant albedo atlases already published (a consumer builds one GPU array, as for the character arrays)."""
+    fams = {}
+    for cid, a in assets.items():
+        base = a.get("variant_of")
+        if base and base in assets:
+            fams.setdefault(base, []).append(cid)
+    out = {}
+    for base, members in sorted(fams.items()):
+        ids = [base] + sorted(members)
+        imps = [assets[i].get("impostor") for i in ids]
+        if not all(imps) or len({i["normal"] for i in imps}) != 1:
+            continue
+        sizes = set()
+        for i in imps:
+            t = tex_entries.get(re.sub(r"-\d+\.ktx2$", "", i["albedo"]))
+            sizes.add((t["width"], t["height"]) if t else None)
+        if len(sizes) != 1 or None in sizes:
+            continue
+        w, h = sizes.pop()
+        out[base] = {"width": w, "height": h, "albedo": [i["albedo"] for i in imps], "normal": imps[0]["normal"]}
+        for layer, i in enumerate(ids):
+            assets[i]["impostor_array"] = base
+            assets[i]["impostor_layer"] = layer
+    if out:
+        print(f"impostor arrays: {len(out)} families, {sum(len(v['albedo']) for v in out.values())} layers")
+    return out
+
+
+ARRAY_NAMES = {512: "char512", 1024: "char1024"}
+MIP_MIN_CELL = 4  # texels: a swatch cell narrower than this at a mip level bleeds into its neighbours
+
+
+def build_texture_arrays(layer_users, revs, pub, imp_textures, assets, ktx):
+    """A4d (ASSET_FORMAT §4.2, revision 21): every texture the curated characters' merged levels sample, as a KTX2
+    UASTC layer at its array class size (chartex: 512² unless the error at the users' UVs exceeds the limit), published
+    as `<texture id>.uastc<size>-<rev>.ktx2`. Returns the manifest {array: {size, layers: [file]}} (layers sorted by
+    file name) and writes `texture_array: {array, layer}` into each user's catalogue entry. Without ktx and without a
+    cached encode it publishes nothing and says so."""
+    import chartex
+    if not layer_users:
+        return None
+    built = {}
+    for file, u in sorted(layer_users.items()):
+        points = chartex.uv_points(u["uvs"], sorted(u["painted"]))
+        try:
+            data, meta = chartex.build_layer(ktx, os.path.join(OUT, file), points, LOD_CACHE) if ktx else                 chartex.cached_layer(os.path.join(OUT, file), points, LOD_CACHE)
+        except RuntimeError as x:
+            raise IndexError_(f"texture arrays: {x}") from x
+        if data is None:
+            print("texture arrays: ktx needed (--ktx or env KTX); layers not published this run", file=sys.stderr)
+            return None
+        base = re.sub(r"-\d+\.png$", "", file)
+        layer_id = f"{base}.uastc{meta['size']}"
+        rev = revs["textures"].get(layer_id, 1)
+        revs["textures"][layer_id] = rev
+        name = f"{layer_id}-{rev}.ktx2"
+        pub.put(name, data)
+        imp_textures[layer_id] = {"rev": rev, "file": name, "bytes": len(data), "width": meta["size"], "height": meta["size"]}
+        built[file] = (meta["size"], name, meta)
+    manifest = {}
+    for size, array in ARRAY_NAMES.items():
+        layers = sorted(name for s, name, _ in built.values() if s == size)
+        if layers:
+            # max_mip (revision 27): the last mip level whose smallest swatch cell is still >= MIP_MIN_CELL texels wide:
+            # below it, the whole-image mip chain blends neighbouring swatches (no per-cell padding in KayKit atlases)
+            cells = [layer_users[f]["grid"][0] * size / layer_users[f]["grid"][1]
+                     for f, (s, _, _) in built.items() if s == size and layer_users[f]["grid"]]
+            entry = {"size": size, "layers": layers}
+            if cells:
+                entry["max_mip"] = max(0, int(math.floor(math.log2(min(cells) / MIP_MIN_CELL))))
+            manifest[array] = entry
+    for file, (size, name, meta) in built.items():
+        for cid in layer_users[file]["ids"]:
+            assets[cid]["texture_array"] = {"array": ARRAY_NAMES[size], "layer": manifest[ARRAY_NAMES[size]]["layers"].index(name)}
+    worst = max(built.values(), key=lambda b: b[2]["max_err"])
+    print(f"texture arrays: " + ", ".join(f"{a} {len(m['layers'])} layers" for a, m in manifest.items())
+          + f"; worst level-0 error {worst[2]['max_err']}/255 ({worst[1]})")
+    return manifest
+
+
+LOCOMOTION = re.compile(r"(^|_)(Walk|Walking|Run|Running|Crawl|Crawling|Crouch|Crouching|Sneak|Sneaking|Strafe|Jog|Sprint)(_|$)")
+STRIDE_CALIBRATION = ("kk.anim.rig_medium_movementbasic", "Running_A")  # contact-measured run: the stride constant
+DURATION_TOL_S = 0.05
+_STRIDE_K = {}
+
+
+def load_clip_metadata():
+    """curation/clips.json (AVATR's clip analysis, core/clip-analysis.ts): {rig: {measured_on, height_m, animsets:
+    {animset id: {clip: {duration_s, loop, natural_speed_mps, gait, direction, contacts}}}}} → {animset id: {clip: m}}."""
+    path = os.path.join(ROOT, "curation", "clips.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    out = {}
+    for rig in raw.values():
+        for aid, clips in rig.get("animsets", {}).items():
+            out[aid] = clips
+    return out
+
+
+def _stride_k(source, entries):
+    """The stride constant (clipstride), calibrated on STRIDE_CALIBRATION's contact-measured speed."""
+    import clipstride
+    if "k" not in _STRIDE_K:
+        aid, clip = STRIDE_CALIBRATION
+        e = next(x for x in entries if x["id"] == aid)
+        doc, binary, _ = gltfio.load(os.path.join(source, e["source"]))
+        meta = load_clip_metadata()[aid][clip]
+        _STRIDE_K["k"] = clipstride.calibrate(doc, binary, clip, meta["natural_speed_mps"])
+    return _STRIDE_K["k"]
+
+
+def clip_metadata(e, clips, clip_meta, source, entries):
+    """animset clips[] with AVATR's measured metadata (ASSET_FORMAT §5.2, revision 26): `loop`, `contacts` (per foot,
+    phase intervals), and for LOCOMOTION clips only (looping, name in LOCOMOTION) `natural_speed_mps` + `direction`
+    [x left, z forward] + `speed_source`: "contacts" when measured from foot contacts, "stride" when estimated from the
+    feet's excursion for flight-phase runs (no measurable contact; constant calibrated on Medium Running_A). Speeds of
+    non-locomotion clips (attack foot shuffle: drift) are not published; an unknown speed is absent, never 0, with
+    `speed_note`. Fails on a clip the animset does not have or a duration that disagrees."""
+    meta = clip_meta.get(e["id"])
+    if not meta:
+        return clips
+    names = {c["name"] for c in clips}
+    unknown = sorted(set(meta) - names)
+    if unknown:
+        raise IndexError_(f"curation/clips.json: {e['id']} has no clip(s) {unknown}")
+    out = []
+    for c in clips:
+        m = meta.get(c["name"])
+        if m is None:
+            out.append(c)
+            continue
+        if abs(m["duration_s"] - c["duration_s"]) > DURATION_TOL_S:
+            raise IndexError_(f"curation/clips.json: {e['id']} {c['name']}: duration {m['duration_s']} vs {c['duration_s']}")
+        c = {**c, "loop": bool(m["loop"])}
+        if m.get("contacts"):
+            c["contacts"] = m["contacts"]
+        if m["loop"] and LOCOMOTION.search(c["name"]):
+            c["locomotion"] = True
+            if m.get("natural_speed_mps") and m.get("direction"):
+                c.update(natural_speed_mps=m["natural_speed_mps"], direction=m["direction"], speed_source="contacts")
+            elif re.search(r"(^|_)Run", c["name"]):
+                import clipstride
+                doc, binary, _ = gltfio.load(os.path.join(source, e["source"]))
+                v = clipstride.stride_speed(doc, binary, c["name"], _stride_k(source, entries))
+                c.update(natural_speed_mps=round(v, 2), direction=[0, 1], speed_source="stride",
+                         speed_note="no measurable foot contact (flight phase): estimated from the feet's fore-aft "
+                                    "excursion, calibrated on Medium Running_A")
+            else:
+                c["speed_note"] = m.get("gait", "no speed measured")
+        out.append(c)
+    return out
+
+
+def colour_semantics(loaded, props, tex_files):
+    """hue/lightness tags of curated colour variants (swatches.py, revision 31), dominant colours cached by input digest."""
+    import swatches
+    from measure_textures import read_png
+    measured, pngs = {}, {}
+    cache_path = os.path.join(LOD_CACHE, "swatches.json")
+    cache = json.load(open(cache_path, encoding="utf-8")) if os.path.exists(cache_path) else {}
+    for e, doc, binary in loaded:
+        var = next((t.split(":", 1)[1] for t in e["tags"] if t.startswith("variant:")), None)
+        cur = curate(e["id"], props)
+        if not var or not cur or not e.get("tex"):
+            continue
+        tex = tex_files[sorted(set(e["tex"].values()))[0]]
+        key = sha256(bytes(binary) + json.dumps([doc.get("materials"), tex]).encode())
+        if key not in cache:
+            if tex not in pngs:
+                pngs[tex] = read_png(os.path.join(OUT, tex))
+            rgb = swatches.dominant_colour(doc, binary, pngs[tex])
+            cache[key] = list(rgb) if rgb else None
+        if cache[key]:
+            measured[e["id"]] = (e["pack"], var, cur.get("class") in ("rock", "pebbles"), tuple(cache[key]))
+    os.makedirs(LOD_CACHE, exist_ok=True)
+    with open(cache_path, "w", encoding="utf-8") as f:
+        json.dump(cache, f)
+    return swatches.column_semantics(measured)
+
+
+def load_character_curation():
+    """The curated characters; refuses one that D19 dropped (curation/characters.json `dropped`)."""
+    with open(os.path.join(ROOT, "curation", "characters.json"), encoding="utf-8") as f:
+        d = json.load(f)
+    both = set(d["lods"]) & set(d.get("dropped", []))
+    if both:
+        raise IndexError_(f"curation/characters.json: dropped by D19 but listed in lods: {sorted(both)}")
+    return set(d["lods"])
+
+
+def extract_embedded_images(doc, binary, images):
+    """Embedded images of a GLB become URI images (published as shared textures, AVATR requirement e). Returns the count."""
+    n = 0
+    for i, img in enumerate(doc.get("images", [])):
+        if "bufferView" not in img:
+            continue
+        v = doc["bufferViews"][img["bufferView"]]
+        data = bytes(binary[v.get("byteOffset", 0): v.get("byteOffset", 0) + v["byteLength"]])
+        images[i] = (snake(img.get("name") or f"texture_{i}") + ".png", data)
+        n += 1
+    return n
+
+
+def build_character(e, glb, tex_files, atlas_name, gltfpack, head_nodes=()):
+    """A curated character's GLB with lod0 (parts) / lod1 / lod2 (merged), render.lods, and its painted atlas bytes (or
+    None). Cached by input digest like prop LODs (08-characters.md §1)."""
+    import subprocess
+    import charlod
+    key = sha256(glb + json.dumps({"pipeline": CHAR_PIPELINE, "levels": charlod.LEVELS, "atlas": atlas_name,
+                                   "head": sorted(head_nodes), "ladder": charlod.HEAD_LADDER,
+                                   "keep": charlod.FEATURE_KEEP}).encode())
+    cached = os.path.join(LOD_CACHE, "char-" + key)
+    if os.path.exists(cached + ".glb"):
+        with open(cached + ".glb", "rb") as f, open(cached + ".json", encoding="utf-8") as g:
+            meta = json.load(g)
+        atlas = None
+        if meta["atlas"]:
+            with open(cached + ".png", "rb") as f2:
+                atlas = f2.read()
+        with open(cached + ".glb", "rb") as f3:
+            return f3.read(), meta["lods"], atlas
+    if not gltfpack:
+        raise IndexError_("character LODs to build: pass --gltfpack or set GLTFPACK")
+    import tempfile
+    doc, _ = gltfio.read_glb(glb)
+    files = {im["uri"]: open(os.path.join(OUT, im["uri"]), "rb").read() for im in doc.get("images", []) if "uri" in im}
+    try:
+        out, binary, atlas, report = charlod.build_char_lods(glb, gltfpack, files, head_nodes)
+    except charlod.CharLodError as x:
+        raise IndexError_(f"{e['id']}: {x}") from x
+    for im in out.get("images", []):
+        if im.get("uri") == "atlas.png":
+            im["uri"] = atlas_name
+    with tempfile.TemporaryDirectory() as tmp:
+        for uri, data in {**files, **({atlas_name: atlas} if atlas else {})}.items():
+            with open(os.path.join(tmp, uri), "wb") as f:
+                f.write(data)
+        merged, final = os.path.join(tmp, "merged.glb"), os.path.join(tmp, "final.glb")
+        charlod.carry_flags(out, True)
+        with open(merged, "wb") as f:
+            f.write(gltfio.write_glb(out, binary))
+        r = subprocess.run([gltfpack, "-i", merged, "-o", final, "-c", "-vpf", "-tr", "-kn"], capture_output=True, text=True)
+        if r.returncode:
+            raise IndexError_(f"{e['id']}: gltfpack final pass: {r.stderr[-300:]}")
+        with open(final, "rb") as f:
+            doc, fbin = gltfio.read_glb(f.read())
+    charlod.carry_flags(doc, False)
+    index_of = {n.get("name"): i for i, n in enumerate(doc["nodes"])}
+    b = e["stats"]["bounds"]
+    extent = max(b[1][k] - b[0][k] for k in range(3))
+    lods = []
+    for k, name in enumerate(["lod0"] + [n for n, _ in charlod.LEVELS]):
+        if name not in index_of:
+            raise IndexError_(f"{e['id']}: gltfpack dropped LOD node {name}")
+        if k:
+            doc["nodes"][index_of[name]].setdefault("extensions", {})["KHR_node_visibility"] = {"visible": False}
+        err = 0.0 if not k else float(dict(zip(charlod.LEVELS[k - 1][1][::2], charlod.LEVELS[k - 1][1][1::2]))["-se"])
+        lods.append({"node": name, "triangles": gltfio.node_triangles(doc, index_of[name]),
+                     "vertices": gltfio.node_vertices(doc, index_of[name]), "error_m": round(err * extent, 3)})
+    for k, name in enumerate(["lod0"] + [n for n, _ in charlod.LEVELS]):  # AVATR 2: flags on every merged primitive
+        for p in gltfio.node_primitives(doc, index_of[name]):
+            acc = doc["accessors"][p["attributes"][charlod.FLAGS_ATTR]] if charlod.FLAGS_ATTR in p["attributes"] else None
+            if bool(k) != (acc is not None):
+                raise IndexError_(f"{e['id']}: {name}: {charlod.FLAGS_ATTR} {'missing' if k else 'unexpected'}")
+            if acc and (acc["componentType"], acc.get("normalized"), acc["type"]) != (5121, True, "VEC4"):
+                raise IndexError_(f"{e['id']}: {name}: {charlod.FLAGS_ATTR} is not normalized u8 VEC4: {acc}")
+    doc["extensionsUsed"] = sorted(set(doc.get("extensionsUsed", [])) | {"KHR_node_visibility"})
+    data = gltfio.write_glb(doc, fbin)
+    os.makedirs(LOD_CACHE, exist_ok=True)
+    with open(cached + ".glb", "wb") as f:
+        f.write(data)
+    if atlas:
+        with open(cached + ".png", "wb") as f:
+            f.write(atlas)
+    with open(cached + ".json", "w", encoding="utf-8") as f:
+        json.dump({"lods": lods, "atlas": bool(atlas), "report": report},
+                  f, indent=1)
+    return data, lods, atlas
+
+
+KIT_CLASSES = ("weapon", "ammo", "effect", "emplacement", "gear")  # props drawn with their owner character's atlas
+PER_DROP_PACKS = ("mm4", "mm5", "mm6")  # Mystery Monthly: no pack atlas, every drop ships its own textures
+
+
 def check_batchable(curated):
     """D21: a curated asset is one draw per (asset, LOD level) under thin instancing, so its GLB has exactly one
-    material, and every curated GLB of a pack names the same texture set (one atlas per pack). curated: [(id, pack,
-    material count, texture files)]. Returns the violations, [] when the invariant holds."""
-    bad = [f"{i}: {m} material(s), expected 1" for i, _, m, _ in curated if m != 1]
+    material (a merged held prop counts its merged levels' one), and every curated GLB of a pack names the same
+    texture set (one atlas per pack). Kit props (KIT_CLASSES: weapons, ammo, effects, emplacements, gear) sample their
+    owner character's atlas, a layer of the character texture arrays: they group by texture set, not by pack
+    (mmo-main 2026-11-06). curated: [(id, pack, material count, texture files[, class])]. Returns the violations."""
+    bad = [f"{c[0]}: {c[2]} material(s), expected 1" for c in curated if c[2] != 1]
     by_pack = {}
-    for i, pack, _, tex in curated:
+    for c in curated:
+        if (len(c) > 4 and c[4] in KIT_CLASSES) or c[1] in PER_DROP_PACKS:
+            continue  # grouped by texture: kit props and per-drop packs sample character atlases (array layers)
+        i, pack, _, tex = c[:4]
         by_pack.setdefault(pack, {}).setdefault(tuple(tex), []).append(i)
     for pack, sets in sorted(by_pack.items()):
         if len(sets) > 1:
@@ -738,13 +1494,28 @@ def check_batchable(curated):
     return bad
 
 
-def index(source, gltfpack=None):
+def kit_extra_textures(curated, character_textures):
+    """Kit props whose texture is no curated character's atlas: each brings that atlas as an extra texture outside the
+    character arrays (guns of dropped characters: style:modern/scifi, not in default content). {texture: [ids]}."""
+    out = {}
+    for c in curated:
+        if len(c) > 4 and c[4] in KIT_CLASSES:
+            for t in c[3]:
+                base = re.sub(r"\.merged-\d+\.png$|-\d+\.png$", "", t)
+                if base not in character_textures:
+                    out.setdefault(base, []).append(c[0])
+    return out
+
+
+def index(source, gltfpack=None, ktx=None):
     fmt_rev = format_revision()  # first: nothing is written under a revision the contract does not describe yet
+    import charlod
     entries = discover(source)
+    entries += derived_entries(entries)
     revs = load_revisions()
     os.makedirs(OUT, exist_ok=True)
     previous = latest_catalogue()
-    pub = Publisher(previous)
+    pub = Publisher(previous, published_names())
 
     # First pass: read every source, collect textures (deduplicated by content within a pack) and rig joint sets.
     loaded, textures, tex_by_digest = [], {}, {}
@@ -753,15 +1524,46 @@ def index(source, gltfpack=None):
     props = load_props()
     tile_rules = load_tiles()
     unresolved = []
+    char_lods = load_character_curation()
+    region_labels = load_region_labels()
+    slot_rules = load_slot_rules()
+    clip_meta = load_clip_metadata()
+    global VERIFIED_SOCKETS
+    VERIFIED_SOCKETS = load_verified_sockets()
+    variant_glbs = {}  # curated colour variants: id -> published GLB bytes
+    layer_users = {}  # sampled texture file -> its curated characters, their UVs, painted cells (A4d)
+    slot_unmatched = []
+    region_missing = []  # contradictions (metal rule): fail the build
+    region_pending = []  # characters published without `regions` until AVATR labels them
+    char_textures = set()
     for e in entries:
-        doc, binary, images = gltfio.load(os.path.join(source, e["source"]))
+        if e.get("derive", {}).get("merge"):
+            doc, binary, images = merge_parts(source, e["derive"]["merge"])
+        else:
+            doc, binary, images = gltfio.load(os.path.join(source, e["source"]))
         e["bound_textures"] = bind_named_textures(doc, images, source, e["source"])
+        e["extracted"] = extract_embedded_images(doc, binary, images) if e["id"] in char_lods else 0
+        cur0 = curate(e["id"], props)
+        if cur0.get("weapon") and len(doc.get("materials", [])) > 1:
+            # held props merged on a shared texture: the reserved cell must be free for ALL of them (both shields)
+            main = next(i for i, m in enumerate(doc["materials"]) if "baseColorTexture" in m.get("pbrMetallicRoughness", {}))
+            e["merge_footprint"] = charlod.uv_footprint_cells(doc, binary, main, MERGE_TEXTURE_PX)
         unresolved += check_textures_resolve(e["id"], classify(doc, gltfio.clips(doc, binary)), doc, images)
-        e["scale"] = scales["assets"].get(e["id"], scales["packs"].get(e["pack"], 1.0))
+        if e.get("derive", {}).get("uv_remap"):
+            doc, binary = apply_uv_remap(doc, binary, e["derive"]["uv_remap"])
+        e["scale"] = scales["assets"].get(e.get("derived_from", e["id"]), scales["packs"].get(e["pack"], 1.0))
+        e["scale"] *= e.get("derive", {}).get("scale", 1.0)
         if e["scale"] != 1.0:
             if e["source"].lower().endswith(".glb"):
                 raise IndexError_(f"{e['id']}: world scale on a .glb source is not supported yet")
             doc = gltfio.with_root_scale(doc, e["scale"], WORLD_SCALE_NODE)
+        if "yaw" in e.get("derive", {}):  # revision 34: bake a turn about +Y (a hex bridge spanning at 30 deg -> along z)
+            if e["scale"] == 1.0:
+                doc = gltfio.with_root_scale(doc, 1.0, WORLD_SCALE_NODE)
+            h = math.radians(e["derive"]["yaw"]) / 2
+            doc["nodes"][-1]["rotation"] = [0.0, math.sin(h), 0.0, math.cos(h)]
+        if "sink" in e.get("derive", {}):
+            doc = rest_on_ground(doc, e["derive"]["sink"], e["scale"] != 1.0 or "yaw" in e["derive"])
         e["clips"] = gltfio.clips(doc, binary)
         e["kind"] = classify(doc, e["clips"])
         e["joints"] = gltfio.joint_names(doc)
@@ -796,6 +1598,7 @@ def index(source, gltfpack=None):
         pub.put(name, t["data"])
         tex_files[tex_id] = name
 
+    hue_tags = colour_semantics(loaded, props, tex_files)
     assets = {}
     pending_impostors = []
     curated = []  # (id, pack, materials, textures) of every curated asset: the D21 batching invariant
@@ -803,7 +1606,7 @@ def index(source, gltfpack=None):
     for e, doc, binary in loaded:
         rev = revs["assets"].setdefault(e["id"], 1)
         glb_name, desc_name = f"{e['id']}-{rev}.glb", f"{e['id']}-{rev}.json"
-        if e["source"].lower().endswith(".glb") and not e["bound_textures"]:
+        if e["source"].lower().endswith(".glb") and not e["bound_textures"] and not e["extracted"]:
             with open(os.path.join(source, e["source"]), "rb") as f:
                 glb = f.read()
         else:
@@ -814,17 +1617,90 @@ def index(source, gltfpack=None):
             glb = gltfio.write_glb(doc, binary)
         cur = curate(e["id"], props)
         raw_glb = glb
+        regions_desc = None
+        char_parts = char_sockets = None
         lods = []
+        extra_tex = []
         lod_errors = lod_spec(cur, props)
         if lod_errors:
             b = e["stats"]["bounds"]
             extent = max(b[1][k] - b[0][k] for k in range(3))
-            glb, lods = build_lods(glb, lod_errors, extent, gltfpack)
+            merge = None
+            if cur.get("weapon") and len(doc.get("materials", [])) > 1:  # ballistic shields (mmo-main 2026-11-06)
+                src_tex = sorted(set(e["tex"].values()))
+                if len(src_tex) != 1:
+                    raise IndexError_(f"{e['id']}: {len(src_tex)} textures on a held prop; atlas packing needed")
+                merge_id = f"{src_tex[0]}.merged"
+                merge = f"{merge_id}-{revs['textures'].get(merge_id, 1)}.png"
+            used = set()
+            if merge:
+                for o in entries:
+                    if o.get("merge_footprint") and sorted(set(o["tex"].values())) == src_tex:
+                        used |= o["merge_footprint"]
+            glb, lods, prop_atlas = build_lods(glb, lod_errors, extent, gltfpack, merge, used)
             lods = [dict(level) for level in lods]
+            if prop_atlas:
+                revs["textures"][merge_id] = revs["textures"].get(merge_id, 1)
+                if merge_id in imp_textures and pub.sha.get(merge) != sha256(prop_atlas):
+                    raise IndexError_(f"{merge_id}: users of {src_tex[0]} painted different reserved cells")
+                extra_tex.append(merge)
+                pub.put(merge, prop_atlas)
+                w, h = gltfio.png_size(prop_atlas)
+                imp_textures[merge_id] = {"rev": revs["textures"][merge_id], "file": merge, "bytes": len(prop_atlas),
+                                          "width": w, "height": h}
+        elif e["id"] in char_lods:
+            # one painted atlas per source texture (6 skeletons share one): `<texture id>.merged`
+            src_tex = sorted(set(e["tex"].values()))
+            if len(src_tex) != 1:
+                raise IndexError_(f"{e['id']}: {len(src_tex)} textures; atlas packing needed (08-characters.md §1.1)")
+            atlas_id = f"{src_tex[0]}.merged"
+            atlas_rev = revs["textures"].get(atlas_id, 1)
+            atlas_name = f"{atlas_id}-{atlas_rev}.png"
+            index_glb = glb
+            char_parts, char_sockets, unmatched = character_slots_and_sockets(e["id"], index_glb, slot_rules)
+            slot_unmatched += [f"{e['id']}: {n}" for n in unmatched]
+            head_nodes = LAST_FACE_GROUP  # head + face slots + face-covering headwear (slots.face_group)
+            glb, lods, atlas = build_character(e, glb, tex_files, atlas_name, gltfpack, head_nodes)
+            sampled = atlas_name if atlas else tex_files[src_tex[0]]
+            idoc, ibin = gltfio.read_glb(index_glb)
+            uvs = [uv for m in idoc["meshes"] for p in m["primitives"] if "TEXCOORD_0" in p["attributes"]
+                   for uv in gltfio.read_accessor(idoc, ibin, p["attributes"]["TEXCOORD_0"])]
+            painted = [c["px"] for c in region_cells(tex_files[src_tex[0]], index_glb)["painted"]] if atlas else []
+            layer_users.setdefault(sampled, {"ids": [], "uvs": [], "painted": set(), "grid": None})
+            rc = region_cells(tex_files[src_tex[0]], index_glb)
+            if rc["grid_px"]:
+                layer_users[sampled]["grid"] = (min(rc["grid_px"]), rc["size"][0])  # smallest swatch side, atlas width
+            layer_users[sampled]["ids"].append(e["id"])
+            layer_users[sampled]["uvs"] += uvs
+            layer_users[sampled]["painted"] |= {tuple(px) for px in painted}
+            if src_tex[0] in region_labels:
+                import regions
+                cells = region_cells(tex_files[src_tex[0]], index_glb)
+                block, missing = region_block(cells, region_labels[src_tex[0]], atlas or open(
+                    os.path.join(OUT, tex_files[src_tex[0]]), "rb").read(), bool(atlas))
+                region_missing += [f"{e['id']} ({src_tex[0]}): {k}" for k in missing if "metal rule" in k]
+                unlabelled = [k for k in missing if "metal rule" not in k]
+                if unlabelled:  # published only when complete: AVATR labels the rest (08-characters.md §2)
+                    region_pending.append(f"{e['id']} ({src_tex[0]}): {len(unlabelled)} cell(s) {unlabelled}")
+                else:
+                    regions_desc = {"atlas": atlas_name if atlas else tex_files[src_tex[0]], **block}
+            else:
+                region_pending.append(f"{e['id']}: no labels yet for {src_tex[0]}")
+            if atlas:
+                revs["textures"][atlas_id] = atlas_rev
+                if atlas_id in imp_textures and pub.sha.get(atlas_name) != sha256(atlas):
+                    raise IndexError_(f"{atlas_id}: characters sharing {src_tex[0]} painted different reserved cells")
+                extra_tex.append(atlas_name)
+                pub.put(atlas_name, atlas)
+                w, h = gltfio.png_size(atlas)
+                imp_textures[atlas_id] = {"rev": atlas_rev, "file": atlas_name, "bytes": len(atlas), "width": w, "height": h}
         pub.put(glb_name, glb)
+        if cur and any(t.startswith("variant:") for t in e["tags"]):
+            variant_glbs[e["id"]] = glb  # D21: colour variants collapsing onto their base (variant_uv_offset)
 
         impostor = None
-        imp = impostor_spec(cur, props)
+        bnd = e["stats"]["bounds"]
+        imp = impostor_spec(cur, props, (bnd[1][1] - bnd[0][1]) if bnd else None)
         if imp:
             key = impostor_key(raw_glb, imp)
             built = load_impostor(key)
@@ -840,12 +1716,14 @@ def index(source, gltfpack=None):
         if rig:
             tags.append(f"rig:{rig}")
         tags.append(f"kind:{e['kind']}")
-        tags += curated_tags(cur)
+        tags += curated_tags(cur) + hue_tags.get(e["id"], [])
         if cur.get("class") == "grass":
             field = props.get("grass_density", {}).get("field_max_tris", 44)
             tags.append("grass_density:" + ("field" if e["stats"]["triangles"] <= field else "clump"))
         tile_cur = curate_tile(e["id"], tile_rules)
         tile_extra = build_tile(e, doc, binary, tile_cur, tile_rules) if tile_cur else {}
+        if (cur or tile_cur or e["id"] in char_lods) and not any(t.startswith("style:") for t in tags):
+            tags.append("style:" + asset_style(e, props))
         if tile_cur:
             tags = merge_tags(tags, tile_cur, e["id"])
         tex_list = sorted(set(e["tex"].values()))
@@ -861,14 +1739,15 @@ def index(source, gltfpack=None):
             "tags": tags,
             "source": {"collection": COLLECTION, "file": e["source"], "duplicates": e.get("duplicates", []),
                        "license": "CC0-1.0", **({"scale": e["scale"]} if e["scale"] != 1.0 else {}),
-                       **({"bound_textures": e["bound_textures"]} if e["bound_textures"] else {})},
+                       **({"bound_textures": e["bound_textures"]} if e["bound_textures"] else {}),
+                       **({"derived_from": e["derived_from"], "derive": e["derive"]} if e.get("derived_from") else {})},
             "render": {
                 "glb": glb_name,
                 "bytes": len(glb),
                 "triangles": st["triangles"],
                 "vertices": st["vertices"],
                 "draw_calls": st["draw_calls"],
-                "textures": [tex_files[t] for t in tex_list],
+                "textures": [tex_files[t] for t in tex_list] + extra_tex,
                 "embedded_textures": len(doc.get("images", [])) - len(e["tex"]),
                 "lods": lods,
             },
@@ -876,13 +1755,37 @@ def index(source, gltfpack=None):
         }
         if impostor:
             desc["impostor"] = impostor
+        weapon = weapon_block(cur, e["id"])
+        if weapon:
+            import colliders
+            import slots
+            wdoc, wbin = gltfio.read_glb(raw_glb)
+            wpts = colliders.world_points(wdoc, wbin)
+            tip = max(wpts, key=lambda p: p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) if wpts else (0, 0, 0)
+            weapon["sheath"], rot = slots.sheath_pose(weapon, tip)
+            if rot:
+                weapon["sheath_rot"] = rot
+            desc["weapon"] = weapon
+        col = None
+        if cur and e["kind"] == "prop" and not tile_extra.get("tile"):
+            import colliders
+            cdoc, cbin = gltfio.read_glb(raw_glb)
+            col = colliders.prop_colliders(cur, colliders.world_points(cdoc, cbin),
+                                           colliders.world_triangles(cdoc, cbin) if cur.get("class") in ("gate", "building") else None)
+            if col:
+                desc["colliders"], desc["pick"], desc["blocking"] = col
         desc.update(tile_extra)
         if e["kind"] in ("character", "animset"):
             desc["rig"] = {"name": rig, "joints": e["joints"], "rest_differs": rest_off}
         if e["kind"] == "character":
             desc["parts"] = [n["name"] for n in doc.get("nodes", []) if "mesh" in n]
+            if regions_desc:
+                desc["regions"] = regions_desc
+            if char_parts:
+                desc["part_slots"] = char_parts
+                desc["sockets"] = char_sockets
         if e["kind"] == "animset":
-            desc["clips"] = e["clips"]
+            desc["clips"] = clip_metadata(e, e["clips"], clip_meta, source, entries)
         pub.put(desc_name, json_bytes(desc))
         assets[e["id"]] = {
             "rev": rev,
@@ -890,7 +1793,7 @@ def index(source, gltfpack=None):
             "tags": tags,
             "descriptor": desc_name,
             "glb": glb_name,
-            "textures": [tex_files[t] for t in tex_list],
+            "textures": [tex_files[t] for t in tex_list] + extra_tex,
             "triangles": st["triangles"],
             "bytes": len(glb),
             "bounds": st["bounds"],
@@ -906,12 +1809,36 @@ def index(source, gltfpack=None):
         if "tile" in tile_extra:
             t = tile_extra["tile"]
             assets[e["id"]]["tile"] = {k: t[k] for k in ("slot", "covers", "opening") if k in t}
+        if weapon:
+            assets[e["id"]]["weapon"] = {"hand": weapon["hand"], "family": weapon["family"]}
+        if col:
+            assets[e["id"]]["blocking"] = col[2]
         if cur or tile_cur:
-            curated.append((e["id"], e["pack"], len(doc.get("materials", [])), [tex_files[t] for t in tex_list]))
+            curated.append((e["id"], e["pack"], 1 if (cur.get("weapon") and extra_tex) else len(doc.get("materials", [])),
+                            [tex_files[t] for t in tex_list], cur.get("class")))
+        if e["id"] in char_lods:
+            char_textures |= set(e["tex"].values())
 
+    if region_missing:
+        raise IndexError_(f"regions: {len(region_missing)} label(s) contradict the metal rule in curation/regions.json "
+                          "(fix the label or list it in `_keep_against_metal_rule`): " + "; ".join(region_missing[:12]))
+    if slot_unmatched:
+        print(f"part slots: {len(slot_unmatched)} unmatched node(s) published as `extra`: " + "; ".join(slot_unmatched))
+    if region_pending:
+        print(f"regions pending ({len(region_pending)} character(s), published without `regions`): "
+              + "; ".join(region_pending))
+
+    extra = kit_extra_textures(curated, char_textures)
+    if extra:
+        print(f"kit props on atlases outside the character arrays ({len(extra)}): "
+              + "; ".join(f"{t}: {ids}" for t, ids in sorted(extra.items())))
     bad = check_batchable(curated)
     if bad:
         raise IndexError_(f"D21 batching invariant: {len(bad)} violation(s): " + " | ".join(bad[:10]))
+
+    texture_arrays = build_texture_arrays(layer_users, revs, pub, imp_textures, assets, ktx)
+    collapse_variants(variant_glbs, assets)
+    impostor_arrays = build_impostor_arrays(assets, imp_textures)
 
     if pending_impostors:
         print(f"{len(pending_impostors)} impostor(s) to build (first: {pending_impostors[:3]}): run "
@@ -936,7 +1863,8 @@ def index(source, gltfpack=None):
     tex_table.update(imp_textures)
     tex_table = dict(sorted(tex_table.items()))
     body = {"format_revision": fmt_rev, "assets": dict(sorted(assets.items())), "textures": tex_table,
-            "sha256": dict(sorted(pub.sha.items()))}
+            **({"texture_arrays": texture_arrays} if texture_arrays else {}),
+            **({"impostor_arrays": impostor_arrays} if impostor_arrays else {}), "sha256": dict(sorted(pub.sha.items()))}
     if previous and {k: previous.get(k) for k in body} == body:
         print(f"unchanged: catalogue {previous['version']} ({len(assets)} assets, {len(textures)} textures)")
         return 0
@@ -1021,8 +1949,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                       ".png": "image/png", ".br": "application/octet-stream", ".wasm": "application/wasm",
                       ".js": "text/javascript"}
 
+    # HTTP/1.1 keep-alive: a 100-character load reuses connections instead of opening dozens. Every response carries
+    # Content-Length (files, send_error), so persistent connections are safe. An idle connection is closed after
+    # AssetServer.idle_timeout (120 s): long enough that a client reusing it races the close only negligibly (Node's
+    # agent, behind Vite's proxy, drops idle sockets after ~5 s), short enough that idle threads are reclaimed.
+    protocol_version = "HTTP/1.1"
+
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=OUT, **kwargs)
+        super().__init__(*args, directory=getattr(args[2], "root", OUT), **kwargs)
+
+    def setup(self):
+        self.timeout = getattr(self.server, "idle_timeout", None)  # StreamRequestHandler applies it to the socket
+        super().setup()
 
     def translate_path(self, path):
         # /_decoders/babylon-<version>/... is served from decoders/ (fetch-decoders), everything else from build/assets.
@@ -1051,11 +1989,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
+class AssetServer(http.server.ThreadingHTTPServer):
+    """One thread per connection. The listen backlog is what failed under load: socketserver's default of 5 made
+    Windows reset (and refuse) the overflow of a burst of parallel GETs, which Vite's proxy reports as Bad Gateway."""
+    request_queue_size = 1024  # the OS clamps it to its own maximum
+    daemon_threads = True
+
+    def __init__(self, addr, root=OUT, idle_timeout=120.0):
+        self.root = root
+        self.idle_timeout = idle_timeout
+        super().__init__(addr, Handler)
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], ConnectionError):  # client went away mid-response: not a server fault
+            return
+        super().handle_error(request, client_address)
+
+
 def serve(host, port):
     if not os.path.exists(os.path.join(OUT, "catalogue.json")):
         print(f"no catalogue in {OUT}: run 'python scripts/asset.py index' first", file=sys.stderr)
         return 2
-    server = http.server.ThreadingHTTPServer((host, port), Handler)
+    server = AssetServer((host, port))
     print(f"asset serve: http://{host}:{port}/catalogue.json  ({OUT})")
     try:
         server.serve_forever()
@@ -1072,6 +2027,8 @@ def main(argv=None):
                    help="gltfpack 1.3 executable, for curated LODs (default: env GLTFPACK); cached builds need none")
     p.add_argument("--source", default=os.environ.get("KAYKIT_ROOT"),
                    help="KayKit collection root (default: env KAYKIT_ROOT)")
+    p.add_argument("--ktx", default=os.environ.get("KTX"),
+                   help="ktx 4.4 executable, for the character texture-array layers (default: env KTX); cached encodes need none")
     p = sub.add_parser("bump", help="raise revisions (a texture cascades to the GLBs using it)")
     p.add_argument("ids", nargs="+")
     p = sub.add_parser("impostors", help="build the pending impostors (headless Blender + ktx), for 'index'")
@@ -1079,6 +2036,11 @@ def main(argv=None):
     p.add_argument("--ktx", default=os.environ.get("KTX"))
     p = sub.add_parser("fetch-decoders", help="download the pinned Babylon decoders (decoders.lock.json)")
     p.add_argument("--force", action="store_true")
+    p = sub.add_parser("release", help="zip one catalogue version and its files + write assets.lock.json (A5)")
+    p.add_argument("--version", type=int, default=None, help="catalogue version (default: the current pointer)")
+    p.add_argument("--url", default=None, help="where the zip is uploaded (set after the upload)")
+    p = sub.add_parser("fetch", help="download + verify + unpack the release in assets.lock.json into build/assets/")
+    p.add_argument("--zip", default=None, help="a local copy of the release zip instead of the lock's url")
     p = sub.add_parser("serve", help="serve build/assets/ (and the decoders under /_decoders/)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -1088,10 +2050,22 @@ def main(argv=None):
             print("KayKit root not found: pass --source or set KAYKIT_ROOT", file=sys.stderr)
             return 2
         try:
-            return index(args.source, args.gltfpack)
+            return index(args.source, args.gltfpack, args.ktx)
         except (IndexError_, gltfio.GltfError) as ex:
             print(f"index failed: {ex}", file=sys.stderr)
             return 1
+    if args.cmd == "release":
+        import release
+        lock = release.make_release(OUT, os.path.join(ROOT, "build", "release"), os.path.join(ROOT, "assets.lock.json"),
+                                    args.version, args.url)
+        print(f"{lock['zip']}: {lock['files']} files, {lock['bytes'] / 1e6:.1f} MB, sha256 {lock['sha256'][:12]}… "
+              f"(catalogue {lock['catalogue_version']}); assets.lock.json written")
+        return 0
+    if args.cmd == "fetch":
+        import release
+        w, k = release.fetch(OUT, os.path.join(ROOT, "assets.lock.json"), args.zip)
+        print(f"fetched: {w} file(s) written, {k} already present")
+        return 0
     if args.cmd == "bump":
         ids = []
         for a in args.ids:  # '@file' = one id per line (e.g. build/unbumped.txt)

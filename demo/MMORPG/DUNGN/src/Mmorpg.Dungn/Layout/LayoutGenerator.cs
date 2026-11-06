@@ -18,38 +18,48 @@ public sealed record LayoutResult(DungeonLayout Layout, bool Success, int Attemp
 /// rooms touch, else a corridor routed by A* over free cells (bends cost extra). A loop that cannot close is dropped and
 /// counted; required structure is never dropped.</item>
 /// <item><b>Retry.</b> A child that finds no free position after a bounded search fails the attempt; the whole layout is
-/// re-rolled with attempt + 1, up to <see cref="MaxAttempts"/>.</item>
+/// re-rolled with attempt + 1, up to <see cref="MaxAttempts"/>; then the next layout seed (stream round + 1, same graph)
+/// starts over, up to <see cref="MaxRounds"/> rounds.</item>
 /// </list>
 /// Rooms keep their graph id; corridors and stair rooms get ids after the graph's.
 /// </summary>
 public static class LayoutGenerator
 {
     public const int MaxAttempts = 30;
+    /// <summary>Layout seeds tried per dungeon seed (<see cref="MaxAttempts"/> attempts each) before the layout fails.</summary>
+    public const int MaxRounds = 4;
     private const int TriesPerChild = 160;
 
-    public static LayoutResult Generate(ulong seed, MissionGraph g, double compactness = 0)
+    public static LayoutResult Generate(ulong seed, MissionGraph g, double compactness = 0, double windows = 0.5)
     {
         ArgumentNullException.ThrowIfNull(g);
         string reason = "";
-        for (int attempt = 0; attempt < MaxAttempts; attempt++)
+        int tried = 0;
+        // Rounds: when a layout seed fails all its attempts, the next deterministic layout seed (same graph) starts over.
+        // Round 0 is the historical stream, so every seed that laid out before lays out byte-identically.
+        for (int round = 0; round < MaxRounds; round++)
         {
-            // Tightness decays over retries: full for attempts 0–4, then linearly to loose (0) at attempt 12, so a seed
-            // too crowded to pack tight still lays out (loose layouts succeed 100 % over 3 000 seeds).
-            double c = compactness * Math.Clamp((12 - attempt) / 8.0, 0, 1);
-            var a = new Attempt(seed, (ulong)attempt, g, c);
-            if (a.Run(out DungeonLayout layout, out reason))
+            for (int attempt = 0; attempt < MaxAttempts; attempt++)
             {
-                return new LayoutResult(layout, true, attempt + 1, a.LoopsClosed, a.LoopsDropped, "");
-            }
+                tried++;
+                // Tightness decays over retries: full for attempts 0–4, then linearly to loose (0) at attempt 12, so a seed
+                // too crowded to pack tight still lays out (loose layouts succeed 100 % over 3 000 seeds).
+                double c = compactness * Math.Clamp((12 - attempt) / 8.0, 0, 1);
+                var a = new Attempt(seed, ((ulong)(uint)round << 32) | (uint)attempt, g, c, windows);
+                if (a.Run(out DungeonLayout layout, out reason))
+                {
+                    return new LayoutResult(layout, true, tried, a.LoopsClosed, a.LoopsDropped, "");
+                }
 
-            if (a.Structural)
-            {
-                // A broken graph (missing parent edge, level jump) fails every attempt the same way: say so once.
-                return new LayoutResult(new DungeonLayout(1, 1, 0, [], []), false, attempt + 1, 0, 0, reason);
+                if (a.Structural)
+                {
+                    // A broken graph (missing parent edge, level jump) fails every attempt the same way: say so once.
+                    return new LayoutResult(new DungeonLayout(1, 1, 0, [], []), false, tried, 0, 0, reason);
+                }
             }
         }
 
-        return new LayoutResult(new DungeonLayout(1, 1, 0, [], []), false, MaxAttempts, 0, 0, reason);
+        return new LayoutResult(new DungeonLayout(1, 1, 0, [], []), false, tried, 0, 0, reason);
     }
 
     private sealed class Draft
@@ -73,10 +83,12 @@ public static class LayoutGenerator
         private readonly Dictionary<int, (int I0, int J0, int I1, int J1)> _box = [];
         private readonly List<(int I, int J)> _facing = [];
         private readonly double _compactness;
+        private readonly double _windows;
 
-        public Attempt(ulong seed, ulong attempt, MissionGraph g, double compactness)
+        public Attempt(ulong seed, ulong attempt, MissionGraph g, double compactness, double windows)
         {
             _g = g;
+            _windows = windows;
             _rng = new Rng(seed, Stage.Layout, attempt);
             _compactness = compactness;
         }
@@ -533,9 +545,102 @@ public static class LayoutGenerator
             return r;
         }
 
+        /// <summary>
+        /// Openings that carry no gameplay (Loïc, M3): a plain door between a pillared hall and a corridor becomes an
+        /// <b>arch</b>; two touching spaces with no opening between them (room–room or room–corridor) get a <b>window</b>
+        /// (see-through, not passable) with probability <c>windows</c> (a generation parameter). Drawn after every placement
+        /// draw, so the layout itself is unchanged.
+        /// A window edge needs its wall to run straight through both end vertices (the same rooms continue on both sides
+        /// along the wall), because an opening is a full-edge piece and never part of a joint.
+        /// </summary>
+        private void AddArchesAndWindows()
+        {
+            var byId = _rooms.ToDictionary(r => r.Id);
+            Draft RoomOf(int id) => byId[id];
+            for (int k = 0; k < _doors.Count; k++)
+            {
+                Door d = _doors[k];
+                if (d.Kind != EdgeKind.Door)
+                {
+                    continue;
+                }
+
+                Draft a = RoomOf(d.RoomA);
+                Draft b = RoomOf(d.RoomB);
+                if ((a.Shape == "hall" && b.Role == RoomRole.Corridor) || (b.Shape == "hall" && a.Role == RoomRole.Corridor))
+                {
+                    _doors[k] = d with { Kind = EdgeKind.Arch };
+                }
+            }
+
+            var opened = new HashSet<(int, int)>();
+            foreach (Door d in _doors)
+            {
+                opened.Add((Math.Min(d.RoomA, d.RoomB), Math.Max(d.RoomA, d.RoomB)));
+            }
+
+            // Candidate edges per room pair, in a deterministic order (rooms by id, cells in placement order, E then S).
+            var candidates = new SortedDictionary<(int A, int B), List<Door>>();
+            foreach (Draft r in _rooms)
+            {
+                if (!Windowed(r.Role))
+                {
+                    continue;
+                }
+
+                foreach ((int i, int j) in r.Cells)
+                {
+                    foreach (Dir side in new[] { Dir.E, Dir.S })
+                    {
+                        (int di, int dj) = Dirs.Step(side);
+                        if (!_occ.TryGetValue((r.Level, i + di, j + dj), out int other) || other == r.Id || !Windowed(RoomOf(other).Role)
+                            || (r.Role == RoomRole.Corridor && RoomOf(other).Role == RoomRole.Corridor))
+                        {
+                            continue; // corridor–corridor: a window between two passages shows nothing new
+                        }
+
+                        // Straight wall through both vertices: the cells beside A and beside B (across the wall's axis)
+                        // belong to the same two rooms.
+                        (int pi, int pj) = (dj, di); // perpendicular to the step
+                        bool straight = true;
+                        foreach (int s in new[] { 1, -1 })
+                        {
+                            straight &= _occ.TryGetValue((r.Level, i + pi * s, j + pj * s), out int a2) && a2 == r.Id
+                                && _occ.TryGetValue((r.Level, i + di + pi * s, j + dj + pj * s), out int b2) && b2 == other;
+                        }
+
+                        (int lo, int hi) = (Math.Min(r.Id, other), Math.Max(r.Id, other));
+                        if (!straight || opened.Contains((lo, hi)))
+                        {
+                            continue;
+                        }
+
+                        if (!candidates.TryGetValue((lo, hi), out List<Door> list))
+                        {
+                            candidates[(lo, hi)] = list = [];
+                        }
+
+                        list.Add(new Door(r.Id, other, r.Level, i, j, side, EdgeKind.Window));
+                    }
+                }
+            }
+
+            foreach (List<Door> list in candidates.Values)
+            {
+                if (_rng.NextDouble() < _windows)
+                {
+                    _doors.Add(list[_rng.NextInt(list.Count)]);
+                }
+            }
+        }
+
+        /// <summary>Spaces that take windows: rooms and corridors, never stair rooms or secret rooms (a window would give them away).</summary>
+        private static bool Windowed(RoomRole role) => role is not (RoomRole.Stair or RoomRole.Secret);
+
         /// <summary>Shifts everything so the minimum cell is (1, 1): a one-cell margin keeps every wall inside the grid.</summary>
         private DungeonLayout Build()
         {
+            AddArchesAndWindows();
             int mi = _rooms.SelectMany(r => r.Cells).Min(c => c.I);
             int mj = _rooms.SelectMany(r => r.Cells).Min(c => c.J);
             int xi = _rooms.SelectMany(r => r.Cells).Max(c => c.I);

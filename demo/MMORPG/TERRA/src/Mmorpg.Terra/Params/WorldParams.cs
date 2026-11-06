@@ -35,6 +35,10 @@ public sealed record WorldParams
 
     public RoadParams Road { get; init; } = new();
 
+    public ZoneParams Zone { get; init; } = new();
+
+    public ScatterParams Scatter { get; init; } = new();
+
     /// <summary>Throws when the parameters cannot describe an exact grid.</summary>
     public void Validate()
     {
@@ -104,6 +108,34 @@ public sealed record WorldParams
         Positive(Road.MaxGrade, "road.max_grade");
         Positive(Road.ReuseFactor, "road.reuse_factor");
         Positive(Road.WidthM, "road.width_m");
+        ArgumentNullException.ThrowIfNull(Zone);
+        ArgumentNullException.ThrowIfNull(Scatter);
+        Positive(Zone.ForestWavelengthM, "zone.forest_wavelength_m");
+        NonNegative(Zone.FarmRadiusM, "zone.farm_radius_m");
+        NonNegative(Scatter.RoadClearanceM, "scatter.road_clearance_m");
+        NonNegative(Poi.PadBlend, "poi.pad_blend");
+        NonNegative(Road.ShoulderM, "road.shoulder_m");
+        foreach ((string n, ScatterClassParams k) in Scatter.ByClass())
+        {
+            ArgumentNullException.ThrowIfNull(k, $"scatter.{n}");
+            // ≥ 1 m: a 16 km world at 0.5 m cells would be a billion candidates per class (allocation cap, review B1 spirit).
+            if (!(k.CellM >= 1) || double.IsInfinity(k.CellM))
+            {
+                throw new ArgumentException($"scatter.{n}.cell_m = {k.CellM}: ≥ 1 m is required");
+            }
+
+            if (!(k.Jitter >= 0 && k.Jitter <= 0.8))
+            {
+                throw new ArgumentException($"scatter.{n}.jitter = {k.Jitter}: [0, 0.8] is required");
+            }
+
+            NonNegative(k.ForestDensity, $"scatter.{n}.forest_density");
+            NonNegative(k.MeadowDensity, $"scatter.{n}.meadow_density");
+            NonNegative(k.FarmlandDensity, $"scatter.{n}.farmland_density");
+            NonNegative(k.RockFieldDensity, $"scatter.{n}.rock_field_density");
+            NonNegative(k.MaxSlope, $"scatter.{n}.max_slope");
+            NonNegative(k.WaterDensity, $"scatter.{n}.water_density");
+        }
 
         if (SizeM / SpacingM < CellsPerChunk)
         {

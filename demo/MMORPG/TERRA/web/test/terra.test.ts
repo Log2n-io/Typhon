@@ -6,8 +6,13 @@ import { type ChunkData, decodeChunk, getBit } from '../src/bundle/chunk-codec';
 import { clampField, getPath, mergeParams, setPath } from '../src/editor/panel';
 import { decodeState, diffParams, encodeState } from '../src/editor/url-state';
 import { cellHeight, chooseFlip } from '../src/render/cell-triangles';
-import { buildTerrainArrays } from '../src/render/terrain-mesh';
+import { buildTerrainArrays } from '../src/dev/reference-mesh';
+import { buildPatchPositions, packCellFlags } from '../src/render/patch-layout';
+import { downsample, fullTile, NO_SHORE, NOT_DRAWN } from '../src/render/patch-tile';
+import { CLASS_NAMES, packProps, PROP_STRIDE, selectLevels } from '../src/render/prop-layer-stride';
+import { patchSurfaceHeight, patchVertex } from './patch-twin';
 import { distToChunk, sampleGround } from '../src/stream/streamer';
+import { buildWaterPositions } from '../src/dev/reference-mesh';
 
 const golden = (name: string) => new URL(`./golden/${name}`, import.meta.url);
 
@@ -22,12 +27,35 @@ describe('chunk codec: C# ↔ TS parity', () => {
     expect(Array.from(c.diagonal)).toEqual(b64(want.diagonal));
     expect(Array.from(c.holes)).toEqual(b64(want.holes));
     expect(Array.from(c.surface)).toEqual(b64(want.surface));
+    expect(Array.from(c.ground)).toEqual(want.ground);
     expect(Array.from(c.water!)).toEqual(want.water);
     expect(Array.from(c.wet!)).toEqual(b64(want.wet));
     expect(Array.from(c.assets)).toEqual(want.assets);
     expect(c.instances).toEqual(want.instances);
   });
+
+  it('the client knows every instance class C# can emit (one per-class table entry each)', () => {
+    const want = JSON.parse(readFileSync(golden('chunk-c8.json'), 'utf8'));
+    expect(CLASS_NAMES.length).toBe(want.classes);
+  });
 });
+
+describe('packProps: instances grouped by class', () => {
+  const inst = (flags: number, x: number) => ({ x, y: 0, z: 0, yaw: 0, scale: 4096, flags, keepRank: 0, asset: 0 });
+  it('groups by class, keeps the order inside a class, and drops unknown classes', () => {
+    const { props, classStart, dropped } = packProps([inst(3, 1), inst(0, 2), inst(15, 9), inst(3, 3), inst(11, 4), inst(0, 5)]);
+    expect(dropped).toBe(1); // class 15: not in CLASS_NAMES
+    expect(classStart.length).toBe(CLASS_NAMES.length + 1);
+    expect(Array.from(classStart.slice(0, 5))).toEqual([0, 2, 2, 2, 4]);
+    expect(classStart[CLASS_NAMES.length]).toBe(5);
+    const xs = Array.from({ length: 5 }, (_, k) => props[k * PROP_STRIDE]);
+    expect(xs).toEqual([2, 5, 1, 3, 4]);
+    for (let k = 0; k < 5; k++) expect(props[k * PROP_STRIDE + 5]).toBe([0, 0, 3, 3, 11][k]);
+  });
+});
+
+/** RGB565 (6, 50, 6): a mid green. */
+const GROUND_565 = (6 << 11) | (50 << 5) | 6;
 
 /** A synthetic LOD-0 chunk with random heights and random diagonal bits. */
 function syntheticChunk(seed: number, cells = 8): ChunkData {
@@ -38,7 +66,8 @@ function syntheticChunk(seed: number, cells = 8): ChunkData {
   const diagonal = new Uint8Array((cells * cells + 7) >> 3).map(() => Math.floor(rnd() * 256));
   return {
     cx: 0, cz: 0, originX: 0, originY: 0, originZ: 0, spacing: 4, cells, heights, diagonal,
-    holes: new Uint8Array(diagonal.length), surface: new Uint8Array(cells * cells), water: null, wet: null,
+    holes: new Uint8Array(diagonal.length), surface: new Uint8Array(cells * cells), ground: new Uint16Array(posts).fill(GROUND_565),
+    water: null, wet: null,
     assets: new Uint16Array(0), instances: [],
   };
 }
@@ -47,7 +76,7 @@ describe('D7: the walk sampler reads the triangles the mesh draws', () => {
   it('sampleGround equals the height of the LOD-0 mesh triangle containing the point', () => {
     for (let seed = 1; seed <= 5; seed++) {
       const c = syntheticChunk(seed);
-      const mesh = buildTerrainArrays(c, [[1, 1, 1]], 0);
+      const mesh = buildTerrainArrays(c, 0);
       const pos = mesh.positions;
       for (let k = 0; k < 400; k++) {
         const x = ((k * 7919) % 3200) / 100, z = ((k * 104729) % 3200) / 100; // inside the 32 m chunk
@@ -68,7 +97,7 @@ describe('D7: the walk sampler reads the triangles the mesh draws', () => {
 
   it('every LOD-0 terrain triangle has an up-facing normal and is emitted clockwise from above (D12 rule)', () => {
     const c = syntheticChunk(9);
-    const m = buildTerrainArrays(c, [[1, 1, 1]], 0);
+    const m = buildTerrainArrays(c, 0);
     for (let t = 0; t < m.triangles; t++) {
       const o = t * 9, p = m.positions;
       // emitted order (a, c, b) of a CCW-from-+Y triangle ⇒ the emitted cross product points DOWN
@@ -92,11 +121,11 @@ describe('D7: the walk sampler reads the triangles the mesh draws', () => {
 
   it('LOD skirts carry up normals and no rock tint', () => {
     const c = syntheticChunk(3);
-    const m = buildTerrainArrays(c, [[0.2, 0.8, 0.2]], 1);
+    const m = buildTerrainArrays(c, 1);
     const terrainTris = (c.cells / 2) ** 2 * 2;
     for (let t = terrainTris; t < m.triangles; t++) {
       expect(m.normals[t * 9 + 1]).toBe(1);
-      expect(m.colors[t * 12 + 1]).toBeCloseTo(0.8, 5);
+      expect(m.colors[t * 12 + 1]).toBeCloseTo(50 / 63, 5); // GROUND_565's green, unrocked
     }
     expect(getBit(c.diagonal, 0)).toBeTypeOf('boolean');
   });
@@ -136,5 +165,245 @@ describe('editor helpers', () => {
     expect(distToChunk(10, 10, 0, 0, 0, 256)).toBe(0);
     expect(distToChunk(-3, -4, 0, 0, 0, 256)).toBe(5);
     expect(distToChunk(300, 10, 0, 0, 0, 256)).toBe(44);
+  });
+});
+
+describe('patch terrain (D21 study)', () => {
+  it('packs surface ids in bits 0-4, the wet bit in bit 5 and the LOD-0 diagonal bit in bit 7, cell for cell', () => {
+    const n = 8;
+    const surface = new Uint8Array(n * n).map((_, k) => k % 17);
+    const diagonal = new Uint8Array((n * n) / 8).map((_, k) => (k * 37) & 255);
+    const wet = new Uint8Array((n * n) / 8).map((_, k) => (k * 91 + 5) & 255);
+    const packed = packCellFlags(surface, diagonal, wet, n);
+    const dry = packCellFlags(surface, diagonal, null, n);
+    for (let k = 0; k < n * n; k++) {
+      expect(packed[k]! & 31).toBe(surface[k]);
+      expect(((packed[k]! >> 5) & 1) === 1).toBe(getBit(wet, k));
+      expect((packed[k]! >> 7) === 1).toBe(getBit(diagonal, k));
+      expect(packed[k]! & 0x40).toBe(0);
+      expect(dry[k]! & 0x20).toBe(0);
+    }
+  });
+});
+
+/** A synthetic hillside: steep random relief and a diagonal bit that is set for exactly half of the cells, shuffled. */
+function hillside(n: number, seed: number): ChunkData {
+  let s = seed >>> 0;
+  const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const pps = n + 1;
+  const heights = new Float32Array(pps * pps).map((_, k) => Math.fround(40 + (k % pps) * 2.5 + Math.floor(k / pps) * 1.5 + (rnd() - 0.5) * 12));
+  const order = Array.from({ length: n * n }, (_, k) => k).sort(() => rnd() - 0.5);
+  const diagonal = new Uint8Array(Math.ceil((n * n) / 8));
+  for (const k of order.slice(0, (n * n) / 2)) diagonal[k >> 3]! |= 1 << (k & 7);
+  return {
+    cx: 3, cz: 5, originX: 768, originY: 0, originZ: 1280, spacing: 4, cells: n, heights, diagonal,
+    holes: new Uint8Array(diagonal.length), surface: new Uint8Array(n * n).map((_, k) => 2 + (k % 11)),
+    ground: new Uint16Array(pps * pps).map((_, k) => Math.imul(k + 1, 2654435761) >>> 16),
+    water: null, wet: null, assets: new Uint16Array(0), instances: [],
+  };
+}
+
+describe('patch terrain honours the stored diagonal (D7, mmo-main condition for D21 option C)', () => {
+  const c = hillside(64, 7);
+
+  it('the fixture flips half of its cells', () => {
+    let set = 0;
+    for (let k = 0; k < 64 * 64; k++) if (getBit(c.diagonal, k)) set++;
+    expect(set).toBe(2048);
+  });
+
+  for (const lod of [0, 1, 2, 3, 4]) {
+    it(`LOD ${lod}: every patch triangle equals mode A's triangle (positions exact), skirts included`, () => {
+      const a = buildTerrainArrays(c, lod);
+      const codes = buildPatchPositions(64, lod);
+      const m = 64 >> lod;
+      let differing = 0;
+      for (let v = 0; v < codes.length / 3; v++) {
+        const A = codes[v * 3]!, B = codes[v * 3 + 1]!, code = codes[v * 3 + 2]!;
+        const pv = patchVertex(c, lod, A, B, code);
+        // Mode A's vertex index for the same (cell|segment, triangle, corner): cells first, then skirts interleaved N S W E per segment.
+        const t = Math.floor((code % 6) / 3), k = code % 3;
+        const tri = code < 6 ? (B * m + A) * 2 + t : m * m * 2 + A * 8 + B * 2 + t;
+        const o = (tri * 3 + k) * 3;
+        if (a.positions[o] !== Math.fround(pv.x) || a.positions[o + 1] !== Math.fround(pv.y) || a.positions[o + 2] !== Math.fround(pv.z)) differing++;
+      }
+      expect(differing).toBe(0);
+    });
+  }
+
+  it('LOD 0 uses the stored bit for every cell, LOD ≥ 1 the chooseFlip rule', () => {
+    for (let k = 0; k < 64 * 64; k++) expect(patchVertex(c, 0, k % 64, Math.floor(k / 64), 0).flip).toBe(getBit(c.diagonal, k));
+    const v = patchVertex(c, 1, 3, 4, 0);
+    const pps = 65, H = (i: number, j: number) => c.heights[j * pps + i]!;
+    expect(v.flip).toBe(chooseFlip(H(6, 8), H(8, 8), H(6, 10), H(8, 10)));
+  });
+
+  it('the rendered LOD-0 surface matches the collision sampler within 1 mm at 10 000 random points', () => {
+    let s = 99;
+    const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+    let worst = 0;
+    for (let q = 0; q < 10_000; q++) {
+      const x = rnd() * 256, z = rnd() * 256;
+      const d = Math.abs(patchSurfaceHeight(c, x, z) - sampleGround(c.heights, c.diagonal, 64, 4, x, z));
+      worst = Math.max(worst, Number.isNaN(d) ? Infinity : d);
+    }
+    expect(worst).toBeLessThanOrEqual(0.001);
+  });
+});
+
+describe('R4: test oracles stay out of the runtime (mmo-main, D24)', () => {
+  it('no runtime module imports the shader twin, and only dev/ imports the reference meshes', async () => {
+    const { readdirSync, statSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const root = new URL('../src/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+    const files: string[] = [];
+    const walk = (d: string) => {
+      for (const f of readdirSync(d)) {
+        const p = join(d, f);
+        if (statSync(p).isDirectory()) walk(p);
+        else if (p.endsWith('.ts')) files.push(p);
+      }
+    };
+    walk(root);
+    expect(files.length).toBeGreaterThan(10);
+    // Every module specifier of a file: static imports (multi-line included), re-exports and dynamic imports.
+    const specifiers = (src: string) => [
+      ...[...src.matchAll(/\b(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]/g)].map((m) => m[1]!),
+      ...[...src.matchAll(/^\s*import\s*['"]([^'"]+)['"]/gm)].map((m) => m[1]!),
+    ];
+    const dynamic = (src: string) => [...src.matchAll(/import\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]!);
+    for (const f of files) {
+      const src = readFileSync(f, 'utf8');
+      const isDev = f.slice(root.length).split(/[\\/]/).includes('dev');
+      const stat = specifiers(src), all = [...stat, ...dynamic(src)];
+      expect(all.filter((s) => /patch-twin/.test(s)), f).toEqual([]);
+      // Outside dev/, nothing statically imports dev/ (the reference meshes, the probes): dev code is loaded on demand only.
+      if (!isDev) expect(stat.filter((s) => /(^|\/)dev\//.test(s) || /reference-mesh/.test(s)), f).toEqual([]);
+    }
+    // main.ts reaches dev/ through dynamic imports only.
+    const main = readFileSync(join(root, 'main.ts'), 'utf8');
+    expect(dynamic(main).filter((s) => s.startsWith('./dev/')).length).toBeGreaterThan(0);
+  });
+});
+
+describe('per-LOD tiles (D24 atlases): a coarser tile derives exactly from any finer one', () => {
+  // The hillside plus a lake: water 2 m above ground on a disc, shore posts storing the lake level next to it.
+  const base = hillside(64, 11);
+  const water = new Float32Array(base.heights);
+  const wet = new Uint8Array(base.diagonal.length);
+  for (let j = 0; j < 64; j++) {
+    for (let i = 0; i < 64; i++) {
+      const d = Math.hypot(i - 30, j - 34);
+      if (d < 14) wet[(j * 64 + i) >> 3]! |= 1 << ((j * 64 + i) & 7);
+    }
+  }
+  for (let j = 0; j <= 64; j++) for (let i = 0; i <= 64; i++) if (Math.hypot(i - 30, j - 34) < 15) water[j * 65 + i] = Math.fround(base.heights[j * 65 + i]! + 2);
+  const c: ChunkData = { ...base, water, wet };
+
+  for (const lod of [1, 2, 3, 4]) {
+    it(`LOD ${lod}: chained 0 → … → ${lod} equals direct 0 → ${lod}, every array`, () => {
+      const direct = downsample(fullTile(c), lod);
+      let chained = fullTile(c);
+      for (let k = 1; k <= lod; k++) chained = downsample(chained, k);
+      for (const key of ['H', 'G', 'E', 'F', 'W', 'B'] as const) expect(Array.from(chained[key]!), key).toEqual(Array.from(direct[key]!));
+    });
+  }
+
+  it('the LOD-0 tile reproduces the chunk: posts, flags (surface | wet | diagonal), skirt depth = min of the segment ends', () => {
+    const t = fullTile(c);
+    expect(Array.from(t.H)).toEqual(Array.from(c.heights));
+    for (let k = 0; k < 64 * 64; k++) {
+      expect(t.F[k]! & 31).toBe(c.surface[k]! & 31);
+      expect(((t.F[k]! >> 5) & 1) === 1).toBe(getBit(wet, k));
+      expect((t.F[k]! >> 7) === 1).toBe(getBit(c.diagonal, k));
+    }
+    expect(t.E[5]).toBe(Math.min(c.heights[5]!, c.heights[6]!));
+  });
+
+  it('LOD-k skirt depth equals the reference mesh rule: min of all LOD-0 posts along the segment', () => {
+    for (const lod of [1, 2, 3, 4]) {
+      const t = downsample(fullTile(c), lod), st = 1 << lod, r = 64 >> lod;
+      for (let s = 0; s < r; s++) {
+        let north = Infinity, east = Infinity;
+        for (let q = s * st; q <= (s + 1) * st; q++) {
+          north = Math.min(north, c.heights[q]!);
+          east = Math.min(east, c.heights[q * 65 + 64]!);
+        }
+        expect(t.E[s]).toBe(north);
+        expect(t.E[3 * r + s]).toBe(east);
+      }
+    }
+  });
+
+  it('water blocks: drawn iff any post is shore or any fine cell is wet, level = max shore level (reference rule)', () => {
+    for (const lod of [0, 1, 2, 3]) {
+      const t = downsample(fullTile(c), lod), st = 1 << lod, r = 64 >> lod;
+      for (let J = 0; J < r; J++) {
+        for (let I = 0; I < r; I++) {
+          let level = -Infinity, anyWet = false;
+          for (let j = J * st; j <= (J + 1) * st; j++) for (let i = I * st; i <= (I + 1) * st; i++) if (water[j * 65 + i] !== c.heights[j * 65 + i]) level = Math.max(level, water[j * 65 + i]!);
+          for (let j = J * st; j < (J + 1) * st; j++) for (let i = I * st; i < (I + 1) * st; i++) anyWet ||= getBit(wet, j * 64 + i);
+          const want = level > -Infinity ? level : anyWet ? NO_SHORE : NOT_DRAWN;
+          expect(t.B![J * r + I], `lod ${lod} block ${I},${J}`).toBe(Math.fround(want));
+        }
+      }
+    }
+  });
+
+  it('refining a coarse tile is refused (the streamer refetches instead)', () => {
+    expect(() => downsample(downsample(fullTile(c), 3), 2)).toThrow();
+  });
+});
+
+describe('prop LOD selection (selectLevels): the reader rule plus the impostor fade band', () => {
+  const errs = [0, 0.1, 0.2]; // mesh levels' error, metres
+  const perErr = 100; // pixels per metre at 1 m / t: level k from errorM × 100 m
+  it('picks the last mesh level whose switch distance is reached', () => {
+    expect(selectLevels(5, errs, 0.4, perErr)).toEqual({ mesh: 0, impostor: false });
+    expect(selectLevels(10, errs, 0.4, perErr)).toEqual({ mesh: 1, impostor: false });
+    expect(selectLevels(25, errs, 0.4, perErr)).toEqual({ mesh: 2, impostor: false });
+  });
+  it('draws BOTH the last mesh level and the impostor inside the fade band [sw, 1.15 sw], the impostor alone beyond', () => {
+    expect(selectLevels(40, errs, 0.4, perErr)).toEqual({ mesh: 2, impostor: true });
+    expect(selectLevels(45.9, errs, 0.4, perErr)).toEqual({ mesh: 2, impostor: true });
+    expect(selectLevels(46, errs, 0.4, perErr)).toEqual({ mesh: -1, impostor: true });
+  });
+  it('without an impostor the last mesh level draws at any distance', () => {
+    expect(selectLevels(1e6, errs, Infinity, perErr)).toEqual({ mesh: 2, impostor: false });
+  });
+});
+
+describe('reference water rules (the oracle the water shader is checked against)', () => {
+  // Flat ground at 10 m; a river crossing column 2..3 (wet cells), water 10.5 m on its posts; one sea corner chunk.
+  const n = 8, pps = n + 1;
+  const mk = (ground: (i: number, j: number) => number, waterAt: (i: number, j: number) => number | null, wetCell: (i: number, j: number) => boolean): ChunkData => {
+    const heights = new Float32Array(pps * pps), water = new Float32Array(pps * pps), wet = new Uint8Array(n * n / 8);
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+      heights[j * pps + i] = ground(i, j);
+      water[j * pps + i] = waterAt(i, j) ?? ground(i, j);
+    }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) if (wetCell(i, j)) wet[(j * n + i) >> 3]! |= 1 << ((j * n + i) & 7);
+    return { cx: 0, cz: 0, originX: 0, originY: 0, originZ: 0, spacing: 4, cells: n, heights, diagonal: new Uint8Array(n * n / 8), holes: new Uint8Array(n * n / 8),
+      surface: new Uint8Array(n * n), ground: new Uint16Array(pps * pps), water, wet, assets: new Uint16Array(0), instances: [] };
+  };
+  it('a block with a water-carrying post: dry corners take the block highest level (flat under the bank)', () => {
+    const c = mk(() => 10, (i) => (i === 3 ? 10.5 : null), (i) => i === 2 || i === 3);
+    const out = buildWaterPositions(c, 0)!;
+    const ys = new Set<number>();
+    for (let k = 1; k < out.length; k += 3) ys.add(out[k]!);
+    expect([...ys]).toEqual([Math.fround(10.5)]);
+  });
+  it('a wet block with NO water-carrying post: its corners sink 0.3 m under their ground (never coplanar)', () => {
+    const c = mk(() => 10, () => null, (i, j) => i === 2 && j === 2);
+    const out = buildWaterPositions(c, 0)!;
+    expect(out.length).toBe(18);
+    for (let k = 1; k < out.length; k += 3) expect(out[k]).toBe(Math.fround(10 - Math.fround(0.3)));
+  });
+  it('blocks whose ground is all under the sea are not drawn (the sea plane covers them)', () => {
+    const c = mk((i) => (i < 4 ? -2 : 10), (i) => (i < 4 ? 0.5 : null), (i) => i < 4);
+    const out = buildWaterPositions(c, 0, 0)!;
+    // Cells 0..2 (all four corners under the sea) are dropped; column 3 straddles the coast (a corner on land) and stays.
+    expect(out.length).toBe(n * 18);
+    for (let k = 0; k < out.length; k += 3) expect(out[k]! >= 3 * 4 && out[k]! <= 4 * 4).toBe(true);
   });
 });

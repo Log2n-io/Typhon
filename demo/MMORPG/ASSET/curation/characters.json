@@ -1,0 +1,128 @@
+{
+ "_doc": "Curated characters (A4, doc/design/ASSET/08-characters.md): character LODs (lod0 parts, lod1/lod2 merged, one material, _FLAGS) and regions are built for `lods` only. D19 (Loic 2026-11-06): medieval-fantasy only; of the 13 ambiguous, 7 kept (added to `lods`) and 6 `dropped`: never curated, the build refuses them in `lods`. A dropped character's kit props may still be curated (toysoldier_rifle: a style:fantasy gun). slot_rules (revision 20, AVATR's vocabulary): a part node's slot by the SUFFIX of its name, first match wins; `shoulder` = side from the node's bind-pose centroid (+X = the character's left); `requires` = the slot it needs; an unmatched node becomes `extra` and is listed in the build report. socket_verified: sockets AVATR checked visually on all curated characters (AVATR M1 sheath check, 2026-11-06).",
+ "lods": [
+  "kk.adv.barbarian",
+  "kk.adv.barbarian_large",
+  "kk.adv.druid",
+  "kk.adv.knight",
+  "kk.adv.mage",
+  "kk.adv.ranger",
+  "kk.adv.rogue",
+  "kk.adv.rogue_hooded",
+  "kk.mm4.orcraider",
+  "kk.mm4.paladin",
+  "kk.mm4.paladin_with_helmet",
+  "kk.mm4.werewolf_wolf",
+  "kk.mm5.blackknight",
+  "kk.mm5.frostgolem",
+  "kk.mm5.tiefling",
+  "kk.mm5.vampire",
+  "kk.mm5.witch",
+  "kk.mm6.avianswordsman",
+  "kk.mm6.cleric",
+  "kk.mm6.farmer_a",
+  "kk.mm6.farmer_b",
+  "kk.mm6.lorekeeper",
+  "kk.mm6.monstrosity",
+  "kk.mm6.orcbrute",
+  "kk.mm6.plantwarrior",
+  "kk.proto.dummy",
+  "kk.skeletons.necromancer",
+  "kk.skeletons.skeleton_golem",
+  "kk.skeletons.skeleton_mage",
+  "kk.skeletons.skeleton_minion",
+  "kk.skeletons.skeleton_rogue",
+  "kk.skeletons.skeleton_warrior",
+  "kk.adv.engineer",
+  "kk.mm4.ninja",
+  "kk.mm4.werewolf_man",
+  "kk.mm5.caveman",
+  "kk.mm5.clanker",
+  "kk.mm6.hoarder",
+  "kk.mm6.magicalgirl"
+ ],
+ "dropped": [
+  "kk.mm4.monster",
+  "kk.mm5.helper_a",
+  "kk.mm5.helper_b",
+  "kk.mm5.protagonist_a",
+  "kk.mm5.protagonist_b",
+  "kk.mm6.toysoldier"
+ ],
+ "slot_rules": [
+  {
+   "suffix": "Body|Chest",
+   "slot": "body"
+  },
+  {
+   "suffix": "Head|Skull|Eyes|Jaw",
+   "slot": "head"
+  },
+  {
+   "suffix": "ArmLeft",
+   "slot": "arm.l"
+  },
+  {
+   "suffix": "ArmRight",
+   "slot": "arm.r"
+  },
+  {
+   "suffix": "LegLeft",
+   "slot": "leg.l"
+  },
+  {
+   "suffix": "LegRight",
+   "slot": "leg.r"
+  },
+  {
+   "suffix": "HelmetVisor",
+   "slot": "headwear",
+   "requires": [
+    "headwear"
+   ]
+  },
+  {
+   "suffix": "Helmet|Hat|BearHat|Hood|Crown|Headband",
+   "slot": "headwear"
+  },
+  {
+   "suffix": "Mask|FaceMask|Glasses|Goggles",
+   "slot": "face"
+  },
+  {
+   "suffix": "CollarArmor|Collar|Scarf|Necklace",
+   "slot": "neck"
+  },
+  {
+   "suffix": "Cape|Cloak|Backpack|Quiver|Warpack|BearPelt|TargetOnHisBack|WingLeft|WingRight|ExhaustLeft|ExhaustRight",
+   "slot": "back"
+  },
+  {
+   "suffix": "ShoulderLeft|ShoulderpadLeft",
+   "slot": "shoulder.l"
+  },
+  {
+   "suffix": "ShoulderRight|ShoulderpadRight",
+   "slot": "shoulder.r"
+  },
+  {
+   "suffix": "Shoulderpad",
+   "slot": "shoulder"
+  },
+  {
+   "suffix": "LegArmor|FrontPouch|FrontPouch_Sword|HipPouch_Left|HipPouch_Right|HolyWater",
+   "slot": "waist"
+  },
+  {
+   "suffix": "Tail",
+   "slot": "tail"
+  }
+ ],
+ "socket_verified": [
+  "hand.r",
+  "hand.l",
+  "hip.r",
+  "hip.l",
+  "back"
+ ]
+}

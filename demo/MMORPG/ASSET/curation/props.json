@@ -1,5 +1,5 @@
 {
- "_doc": "Curated prop tags and scatter hints (doc/design/ASSET/03-prop-curation.md, agreed with mmo-terra via mmo-main 2026-11-06). Rules match asset ids by regex, in order; a later rule's fields override an earlier one's. 'scatter' is a class name from 'scatter_defaults'. Biome membership is by SHAPE only; colours are chosen by the consumer through variant:colorN. lod_defaults: meshoptimizer error bounds per class for the simplified levels of use:scatter props (04-lods.md); LOD0 is always the full mesh. exclude_packs (D19, Loic 2026-11-06): RPG/medieval assets only; these packs are never curated or tagged for use, they stay in the raw index. 'kit' groups pieces for TERRA's lair/ruin recipes. Hex buildings (D20): exterior town dressing, class:building + building:<type>, LODs from lod_defaults.building. A rule with \"drop\": true uncurates its matches (Forest Grass_N_Mesh: untextured helper geometry, no material).",
+ "_doc": "Curated prop tags and scatter hints (doc/design/ASSET/03-prop-curation.md, agreed with mmo-terra via mmo-main 2026-11-06). Rules match asset ids by regex, in order; a later rule's fields override an earlier one's. 'scatter' is a class name from 'scatter_defaults'. Biome membership is by SHAPE only; colours are chosen by the consumer through variant:colorN. lod_defaults: meshoptimizer error bounds per class for the simplified levels of use:scatter props (04-lods.md); LOD0 is always the full mesh. exclude_packs (D19, Loic 2026-11-06): RPG/medieval assets only; these packs are never curated or tagged for use, they stay in the raw index. 'kit' groups pieces for TERRA's lair/ruin recipes. Hex buildings (D20): exterior town dressing, class:building + building:<type>, LODs from lod_defaults.building. A rule with \"drop\": true uncurates its matches (Forest Grass_N_Mesh: untextured helper geometry, no material). Firearms (Loic 2026-11-06): every gun, bomb, ammo, effect and emplacement prop is curated with a style:fantasy|modern|scifi|toy tag (game content filters on style:fantasy by default) and, when held, a weapon block {hand, family} (grip identity until AVATR corrects it); LODs for class weapon/ammo/emplacement from lod_defaults. Nature widening for TERRA (2026-11-06): forest tree_6/7, Halloween dead and autumn trees, Hex water plants (class water_plant), flax flowers, a mushroom, stumps (log), camp and farm dressing; scatter classes flower, mushroom, log, water_plant. rock_5 (smooth rounded boulders) also fits biome shore: TERRA's beach rocks (revision 33; sand colour = hue:sand). Town curation (revision 34): Halloween plain fences, pillars, gates (class gate: posts and lintel colliders apart), signposts, a bench, lanterns, all kit:street; the jack-o'-lantern, skull and decorated pieces stay uncurated. Style (revision 34, D19 positive filter): every curated asset carries one style tag, a per-id rule's `style` else `style_by_pack` (a curated pack missing from it fails the build), curated characters `style_character`. city/furniture/space are listed for completeness: they are excluded packs, never curated.",
  "scatter_defaults": {
   "tree": {
    "spacing_m": 2.5,
@@ -55,6 +55,118 @@
    "scale": [
     0.8,
     1.2
+   ]
+  },
+  "flower": {
+   "spacing_m": 0.3,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 30,
+   "align_normal": true,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.8,
+    1.3
+   ]
+  },
+  "mushroom": {
+   "spacing_m": 0.3,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 35,
+   "align_normal": true,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.7,
+    1.4
+   ]
+  },
+  "log": {
+   "spacing_m": 1.0,
+   "spacing_footprint_factor": 2.0,
+   "slope_max_deg": 25,
+   "align_normal": true,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.8,
+    1.2
+   ]
+  },
+  "water_plant": {
+   "spacing_m": 0.6,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 10,
+   "align_normal": false,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.8,
+    1.2
+   ]
+  },
+  "tree_ancient": {
+   "spacing_m": 7.0,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 20,
+   "align_normal": false,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.9,
+    1.15
+   ]
+  },
+  "sapling": {
+   "spacing_m": 0.8,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 30,
+   "align_normal": false,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.7,
+    1.3
+   ]
+  },
+  "ground_cover": {
+   "spacing_m": 1.5,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 35,
+   "align_normal": true,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.8,
+    1.3
+   ]
+  },
+  "pebbles": {
+   "spacing_m": 1.5,
+   "spacing_footprint_factor": 1.2,
+   "slope_max_deg": 30,
+   "align_normal": true,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.8,
+    1.25
    ]
   }
  },
@@ -169,6 +281,17 @@
    "kit": [
     "ruin",
     "lair"
+   ]
+  },
+  {
+   "match": "^kk\\.forest\\.rock_5_",
+   "biome": [
+    "temperate",
+    "boreal",
+    "arid",
+    "alpine",
+    "swamp",
+    "shore"
    ]
   },
   {
@@ -339,6 +462,486 @@
   {
    "match": "^kk\\.forest\\.grass_\\d(_singlesided)?_mesh$",
    "drop": true
+  },
+  {
+   "match": "^kk\\.mm6\\.toysoldier_rifle$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "both",
+    "family": "rifle",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.adv\\.shotgun$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "both",
+    "family": "shotgun",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.adv\\.crossbow_1handed$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "crossbow",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.adv\\.crossbow_2handed$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "both",
+    "family": "crossbow",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.skeletons\\.skeleton_crossbow$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "crossbow",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.platformer\\.bomb(_[ab])?\\.",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "thrown",
+    "hand_scale": 0.35,
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.adv\\.smokebomb$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "thrown",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.adv\\.(ammo_crate|ammo_crate_withlid|arrow_crossbow|arrow_crossbow_bundle)$",
+   "class": "ammo",
+   "use": "dressing",
+   "style": "fantasy"
+  },
+  {
+   "match": "^kk\\.mm4\\.muzzleflash(_long)?$",
+   "class": "effect",
+   "use": "effect",
+   "style": "fantasy"
+  },
+  {
+   "match": "^kk\\.mm4\\.gun$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "modern",
+   "weapon": {
+    "hand": "both",
+    "family": "rifle",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm4\\.shotgun$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "modern",
+   "weapon": {
+    "hand": "both",
+    "family": "shotgun",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm4\\.grenade$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "modern",
+   "weapon": {
+    "hand": "main",
+    "family": "thrown",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm4\\.ballistic_shield_[ab]$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "modern",
+   "weapon": {
+    "hand": "off",
+    "family": "shield",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.proto\\.gun_pistol$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "modern",
+   "weapon": {
+    "hand": "main",
+    "family": "pistol",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.proto\\.gun_(rifle|sniper)$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "modern",
+   "weapon": {
+    "hand": "both",
+    "family": "rifle",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.proto\\.(ammo_box|ammo_magazine|bullet)$",
+   "class": "ammo",
+   "use": "dressing",
+   "style": "modern"
+  },
+  {
+   "match": "^kk\\.mm4\\.spaceranger_rifle$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "scifi",
+   "weapon": {
+    "hand": "both",
+    "family": "rifle",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm5\\.combatmech_minigun$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "scifi",
+   "weapon": {
+    "hand": "both",
+    "family": "heavy",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm5\\.laserbeam$",
+   "class": "effect",
+   "use": "effect",
+   "style": "scifi"
+  },
+  {
+   "match": "^kk\\.adv\\.turret_base$",
+   "class": "emplacement",
+   "use": "dressing",
+   "style": "scifi"
+  },
+  {
+   "match": "^kk\\.mm4\\.clown_bomb$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "toy",
+   "weapon": {
+    "hand": "main",
+    "family": "thrown",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.holiday\\.snowball_cannon$",
+   "class": "emplacement",
+   "use": "dressing",
+   "style": "toy"
+  },
+  {
+   "match": "^kk\\.platformer\\.cannon_base\\.",
+   "class": "emplacement",
+   "use": "dressing",
+   "style": "toy"
+  },
+  {
+   "match": "^kk\\.platformer\\.cannon_bullet\\.",
+   "class": "ammo",
+   "use": "dressing",
+   "style": "toy"
+  },
+  {
+   "match": "^kk\\.adv\\.engineer_wrench$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "tool",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm4\\.ninja_katana$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "1h",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm4\\.ninja_shuriken$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "thrown",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm5\\.caveman_(axe|club)$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "1h",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm5\\.caveman_spear$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "both",
+    "family": "2h",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm6\\.hoarder_sword$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "1h",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm6\\.hoarder_backpack$",
+   "class": "gear",
+   "use": "dressing",
+   "style": "fantasy"
+  },
+  {
+   "match": "^kk\\.mm6\\.magicalgirl_wand$",
+   "class": "weapon",
+   "use": "weapon",
+   "style": "fantasy",
+   "weapon": {
+    "hand": "main",
+    "family": "wand",
+    "grip_verified": true
+   }
+  },
+  {
+   "match": "^kk\\.mm6\\.marksman_rifle$",
+   "drop": true,
+   "reason": "2 textures (marksman + ghillie): needs the marksman atlas packing, undecided (mmo-main 2026-11-06); style:modern, not in default content"
+  },
+  {
+   "match": "^kk\\.forest\\.tree_6_",
+   "class": "tree",
+   "shape": "broadleaf_box",
+   "biome": [
+    "temperate",
+    "swamp"
+   ],
+   "use": "scatter",
+   "scatter": "tree"
+  },
+  {
+   "match": "^kk\\.forest\\.tree_7_",
+   "class": "tree",
+   "shape": "umbrella",
+   "biome": [
+    "arid"
+   ],
+   "use": "scatter",
+   "scatter": "tree"
+  },
+  {
+   "match": "^kk\\.halloween\\.tree_dead_(medium|small)$",
+   "class": "tree",
+   "shape": "bare",
+   "biome": [
+    "arid",
+    "alpine",
+    "swamp"
+   ],
+   "use": "scatter",
+   "scatter": "tree",
+   "kit": [
+    "lair"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.tree_dead_large(_decorated)?$",
+   "class": "tree",
+   "use": "dressing",
+   "kit": [
+    "lair"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.tree_pine_(orange|yellow)_(large|medium|small)$",
+   "class": "tree",
+   "shape": "conifer_stacked",
+   "biome": [
+    "boreal",
+    "temperate"
+   ],
+   "use": "scatter",
+   "scatter": "tree",
+   "season": "autumn"
+  },
+  {
+   "match": "^kk\\.halloween\\.(pumpkin_orange|pumpkin_yellow|pumpkin_orange_small|pumpkin_yellow_small|haybale|wagon_hay)$",
+   "class": "clutter",
+   "use": "dressing"
+  },
+  {
+   "match": "^kk\\.halloween\\.gravestone$",
+   "class": "clutter",
+   "use": "dressing",
+   "kit": [
+    "lair"
+   ]
+  },
+  {
+   "match": "^kk\\.hex\\.(waterlily_[ab]|waterplant_[abc])$",
+   "class": "water_plant",
+   "biome": [
+    "temperate",
+    "swamp"
+   ],
+   "use": "scatter",
+   "scatter": "water_plant"
+  },
+  {
+   "match": "^kk\\.mixed1\\.flax_flower_[ab]$",
+   "class": "flower",
+   "biome": [
+    "temperate",
+    "boreal"
+   ],
+   "use": "scatter",
+   "scatter": "flower"
+  },
+  {
+   "match": "^kk\\.mm5\\.mushroom$",
+   "class": "mushroom",
+   "biome": [
+    "temperate",
+    "boreal",
+    "swamp"
+   ],
+   "use": "scatter",
+   "scatter": "mushroom"
+  },
+  {
+   "match": "^kk\\.mm4\\.log_[ab]$",
+   "class": "log",
+   "biome": [
+    "temperate",
+    "boreal",
+    "swamp"
+   ],
+   "use": "scatter",
+   "scatter": "log"
+  },
+  {
+   "match": "^kk\\.mm4\\.(log_split|log_stacks)$",
+   "class": "log",
+   "use": "dressing",
+   "kit": [
+    "camp"
+   ]
+  },
+  {
+   "match": "^kk\\.mm5\\.campfire_logs$",
+   "class": "clutter",
+   "use": "dressing",
+   "kit": [
+    "camp"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.(fence|fence_broken|fence_seperate|fence_seperate_broken|fence_pillar|fence_pillar_broken|pillar)$",
+   "class": "fence",
+   "use": "dressing",
+   "kit": [
+    "street"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.(fence_gate|arch_gate|wooden_gate)$",
+   "class": "gate",
+   "use": "dressing",
+   "kit": [
+    "street"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.(sign_both|sign_left|sign_right|post)$",
+   "class": "signpost",
+   "use": "dressing",
+   "kit": [
+    "street"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.bench$",
+   "class": "bench",
+   "use": "dressing",
+   "kit": [
+    "street"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.(lantern_standing|lantern_hanging|post_lantern)$",
+   "class": "lantern",
+   "use": "dressing",
+   "kit": [
+    "street"
+   ]
   }
  ],
  "lod_defaults": {
@@ -356,10 +959,79 @@
   "building": [
    0.02,
    0.05
+  ],
+  "weapon": [
+   0.02,
+   0.05
+  ],
+  "ammo": [
+   0.02,
+   0.05
+  ],
+  "emplacement": [
+   0.02,
+   0.05
+  ],
+  "gear": [
+   0.02,
+   0.05
+  ],
+  "flower": [
+   0.05
+  ],
+  "mushroom": [
+   0.05
+  ],
+  "log": [
+   0.05,
+   0.1
+  ],
+  "water_plant": [
+   0.05
+  ],
+  "sapling": [
+   0.05
+  ],
+  "ground_cover": [
+   0.1
+  ],
+  "pebbles": [
+   0.1
   ]
  },
  "impostor_defaults": {
   "tree": {
+   "view_px": 64,
+   "yaws": 8,
+   "elevations_deg": [
+    0,
+    40
+   ],
+   "top": true,
+   "error_factor_vs_last_lod": 2.0
+  },
+  "bush": {
+   "view_px": 64,
+   "yaws": 8,
+   "elevations_deg": [
+    0,
+    40
+   ],
+   "top": true,
+   "error_factor_vs_last_lod": 2.0
+  },
+  "rock": {
+   "view_px": 64,
+   "yaws": 8,
+   "elevations_deg": [
+    0,
+    40
+   ],
+   "top": true,
+   "error_factor_vs_last_lod": 2.0,
+   "min_height_m": 1.5
+  },
+  "ground_cover": {
    "view_px": 64,
    "yaws": 8,
    "elevations_deg": [
@@ -378,5 +1050,25 @@
  "grass_density": {
   "field_max_tris": 44,
   "_doc": "class:grass: grass_density:field when LOD0 has <= field_max_tris triangles, else clump"
- }
+ },
+ "style_by_pack": {
+  "adv": "fantasy",
+  "dungeon": "fantasy",
+  "forest": "fantasy",
+  "halloween": "fantasy",
+  "hex": "fantasy",
+  "mixed1": "fantasy",
+  "mm4": "fantasy",
+  "mm5": "fantasy",
+  "mm6": "fantasy",
+  "resource": "fantasy",
+  "skeletons": "fantasy",
+  "holiday": "toy",
+  "platformer": "toy",
+  "proto": "modern",
+  "city": "modern",
+  "furniture": "modern",
+  "space": "scifi"
+ },
+ "style_character": "fantasy"
 }

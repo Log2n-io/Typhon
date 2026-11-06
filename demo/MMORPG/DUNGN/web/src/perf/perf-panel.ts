@@ -38,7 +38,6 @@ export class PerfPanel {
     this.stats = stats;
     this.view = view;
     this.instr = new SceneInstrumentation(scene);
-    scene.onAfterRenderObservable.add(() => this.tick(true));
   }
 
   /** Page CPU of one frame: wall time around scene.render() (D17: the gate, not the frame interval). */
@@ -48,7 +47,7 @@ export class PerfPanel {
   }
 
   /**
-   * Called after each scene render (rendered = true) and by the 2D views' own loop (rendered = false), so the panel stays
+   * Called after each frame's measured bracket (rendered = true) and by the 2D views' own loop (rendered = false), so the panel stays
    * live when the 3D scene is not rendering; then old orbit CPU samples are dropped: they are not this view's page CPU.
    */
   tick(rendered: boolean): void {

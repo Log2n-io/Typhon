@@ -185,7 +185,8 @@ export async function preflight(ms = 2000, gpuMax = 10, cpuMax = 15) {
   const total = gpuUtil();
   const perProcess = gpuPerProcess(Math.max(2, Math.round(ms / 1000)));
   const b = cpuTimes();
-  const cpuPct = b.total > a.total ? +(100 * (1 - (b.idle - a.idle) / (b.total - a.total))).toFixed(1) : null;
+  // macOS: os.cpus() tick deltas proved unreliable there (null, or spurious 100 % / 33 %): use `top` instead.
+  const cpuPct = process.platform === 'darwin' ? darwinCpuPct() : b.total > a.total ? +(100 * (1 - (b.idle - a.idle) / (b.total - a.total))).toFixed(1) : null;
   return { sampledMs: ms, ...attributeLoad(perProcess, ownPids(), total, cpuPct, gpuMax, cpuMax) };
 }
 
@@ -210,6 +211,23 @@ export function attributeLoad(perProcess, own, total, cpuPct, gpuMax, cpuMax) {
     idle: warnings.length === 0,
     warnings,
   };
+}
+
+/** macOS CPU utilisation from the 2nd sample of `top -l 2` ("CPU usage: x% user, y% sys, z% idle"); null if unparsable. */
+function darwinCpuPct() {
+  try {
+    const out = execFileSync('top', ['-l', '2', '-n', '0', '-s', '1'], { encoding: 'utf8', timeout: 10000 });
+    return parseTopIdle(out);
+  } catch {
+    return null;
+  }
+}
+
+/** Pure parser (tested): utilisation % = 100 − idle % of the LAST "CPU usage" line (the first sample is since boot). */
+export function parseTopIdle(text) {
+  const lines = String(text).split(/\r?\n/).filter((l) => /CPU usage:/.test(l));
+  const m = /([\d.]+)%\s*idle/.exec(lines.at(-1) ?? '');
+  return m ? +(100 - Number(m[1])).toFixed(1) : null;
 }
 
 function processTable() {

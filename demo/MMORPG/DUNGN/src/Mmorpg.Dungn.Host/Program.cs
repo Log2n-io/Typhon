@@ -25,7 +25,10 @@ string generatedRoot = Path.GetFullPath(Path.Combine(app.Environment.ContentRoot
 ITileSource placeholders = new PlaceholderTileSource();
 // The kit: ASSET's catalogue on asset serve (5300), loaded on first use and kept (a new catalogue = restart the host).
 string catalogueUrl = builder.Configuration["Catalogue"] ?? "http://127.0.0.1:5300";
-var kit = new Lazy<Task<CatalogueTileSource>>(() => CatalogueTileSource.LoadAsync(new HttpAssetSource(new HttpClient(), new Uri(catalogueUrl))));
+// CatalogueVersion pins one version (M5 series: every bundle on the same catalogue); 0 = the latest published.
+// Validated at start-up (NumberStyles.None: no sign), never at the first kit request.
+int catalogueVersion = int.Parse(builder.Configuration["CatalogueVersion"] ?? "0", NumberStyles.None, CultureInfo.InvariantCulture);
+var kit = new KitLoader(catalogueUrl, catalogueVersion);
 var cache = new BundleCache(64);
 
 app.MapGet("/api/params/schema", () => Results.Json(new { defaults = new DungeonParams(), fields = ParamSchema.All() }, DungeonManifest.Json));
@@ -43,12 +46,12 @@ app.MapPost("/api/generate", async (GenerateRequest req) =>
     {
         try
         {
-            ITileSource tiles = p.Tiles == "kit" ? await kit.Value : placeholders;
+            ITileSource tiles = p.Tiles == "kit" ? await kit.GetAsync() : placeholders;
             r = DungeonGenerator.Generate(seed, p, tiles);
         }
-        catch (Exception ex) when (ex is AssetFormatException or HttpRequestException)
+        catch (KitLoadException ex)
         {
-            return Results.Problem($"catalogue at {catalogueUrl}: {ex.Message}", statusCode: 503);
+            return Results.Problem(ex.Message, statusCode: 503);
         }
         catch (ArgumentException ex)
         {
@@ -153,6 +156,42 @@ internal sealed class BundleCache(int capacity)
             _byRequest[request] = r;
             _byId[r.Manifest.BundleId] = r;
             _order.Enqueue((request, r.Manifest.BundleId));
+        }
+    }
+}
+
+/// <summary>A kit catalogue load failed (asset serve down, bad catalogue, timeout): the request answers 503.</summary>
+internal sealed class KitLoadException(string message, Exception inner) : Exception(message, inner);
+
+/// <summary>
+/// The kit, loaded on first use and kept while it succeeds. A failed load is forgotten (asset serve may come up later),
+/// never cached as a faulted task that would answer 503 until the host restarts.
+/// </summary>
+internal sealed class KitLoader(string url, int version)
+{
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private CatalogueTileSource _kit;
+
+    public async Task<CatalogueTileSource> GetAsync()
+    {
+        if (_kit != null)
+        {
+            return _kit;
+        }
+
+        await _gate.WaitAsync();
+        try
+        {
+            _kit ??= await CatalogueTileSource.LoadAsync(new HttpAssetSource(new HttpClient(), new Uri(url)), version);
+            return _kit;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            throw new KitLoadException($"catalogue at {url} (version {(version == 0 ? "latest" : version)}): {ex.Message}", ex);
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 }

@@ -201,6 +201,17 @@ def node_triangles(doc, node_index):
     return total
 
 
+def node_primitives(doc, node_index):
+    """Every primitive drawn by a node and its descendants."""
+    out, stack = [], [node_index]
+    while stack:
+        n = doc["nodes"][stack.pop()]
+        if "mesh" in n:
+            out += doc["meshes"][n["mesh"]]["primitives"]
+        stack.extend(n.get("children", []))
+    return out
+
+
 def node_vertices(doc, node_index):
     """Vertices submitted by a node and its descendants: the POSITION count of every primitive (read from the JSON, so
     it works on meshopt-compressed files too)."""

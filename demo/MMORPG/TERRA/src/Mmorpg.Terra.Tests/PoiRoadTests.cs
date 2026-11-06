@@ -46,7 +46,9 @@ public abstract class PoiRoadChecks(int seedCount)
                 {
                     Poi q = pois[b];
                     double d = Math.Sqrt((p.X - q.X) * (p.X - q.X) + (p.Z - q.Z) * (p.Z - q.Z));
-                    double need = p.Type == q.Type ? Rules(pp, p.Type).MinSpacingM : Math.Max(pp.CrossTypeSpacingM, (p.RadiusM + q.RadiusM) * (1 + pp.PadBlend) + 20);
+                    double need = p.Type == q.Type
+                        ? Rules(pp, p.Type).MinSpacingM
+                        : Math.Max(pp.CrossTypeSpacingM, (p.RadiusM + q.RadiusM) * (1 + pp.PadBlend) + 20);
                     Assert.That(d, Is.GreaterThanOrEqualTo(need - 1e-6), $"seed {plan.Seed}: {p.Type} {p.Id} and {q.Type} {q.Id} at {d:F0} m");
                 }
 

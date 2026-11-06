@@ -11,4 +11,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Mmorpg.Terra.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- ASSET's C# reader: the one catalogue reader (README §3.3); TERRA never parses the catalogue itself. -->
+    <ProjectReference Include="../../../ASSET/Mmorpg.Asset/Mmorpg.Asset.csproj" />
+  </ItemGroup>
 </Project>

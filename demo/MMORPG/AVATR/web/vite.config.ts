@@ -23,6 +23,7 @@ export default defineConfig({
   // The reader (file: dependency) has its own node_modules/@babylonjs as devDependencies. Without dedupe it imports a
   // second Babylon whose SceneLoader has no glTF plugin registered ("No plugin or fallback for .glb").
   resolve: { dedupe: ['@babylonjs/core', '@babylonjs/loaders'] },
-  build: { target: 'es2022' },
+  // Build chunks under _lab/, not Vite's default assets/: /assets is the proxy to asset serve (collided in preview).
+  build: { target: 'es2022', assetsDir: '_lab' },
   test: { include: ['test/**/*.test.ts'], environment: 'node' },
 });

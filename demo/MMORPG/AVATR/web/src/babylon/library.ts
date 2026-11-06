@@ -9,6 +9,7 @@ import { loadAssetContainer } from '@mmorpg/asset/babylon';
 import type { Clip } from '../core/clip';
 import type { RestMap } from '../core/retarget';
 import { extractAnimset, type Animset } from './tracks';
+import type { RegionCell } from './instanced';
 
 export type RigName = 'medium' | 'large';
 
@@ -16,23 +17,34 @@ export interface ClipRef {
   readonly name: string;
   readonly animset: string;
   readonly duration: number;
+  /** Published travel speed (ASSET `clips[]`, revision 26) at the rig's mannequin size, m/s; absent when unknown. */
+  readonly naturalSpeed?: number;
 }
 
 export class AssetLibrary {
   private readonly animsets = new Map<string, Promise<Animset>>();
   private readonly containers = new Map<string, Promise<AssetContainer>>();
+  private readonly regionCells = new Map<string, Promise<readonly RegionCell[] | null>>();
+  /** Labelling aid (`?regions=proposal`): cells for characters ASSET publishes no `regions` for yet. Published win. */
+  regionProposals: Readonly<Record<string, { readonly cells: readonly RegionCell[] }>> | null = null;
 
   private constructor(
     readonly catalogue: AssetCatalogue,
+    /** The curated characters (D19: `processed`, with LODs and regions): every crowd, series and lab default draws from these. */
     readonly characters: readonly string[],
+    /** Every published character, curated or not (clip validation, galleries). */
+    readonly allCharacters: readonly string[],
     /** Per rig, every clip by name (first animset wins on duplicates, e.g. `T-Pose`). */
     readonly clips: ReadonlyMap<RigName, ReadonlyMap<string, ClipRef>>,
     private readonly animsetJoints: ReadonlyMap<string, readonly string[]>,
   ) {}
 
-  static async open(baseUrl: string): Promise<AssetLibrary> {
-    const catalogue = await AssetCatalogue.load(baseUrl);
-    const characters = catalogue.query({ kind: 'character' }).map(([id]) => id);
+  /** `version`: a pinned catalogue (before/after evidence on immutable published files); undefined = the current one. */
+  static async open(baseUrl: string, version?: number): Promise<AssetLibrary> {
+    const catalogue = await AssetCatalogue.load(baseUrl, version === undefined ? {} : { version });
+    const allCharacters = catalogue.query({ kind: 'character' }).map(([id]) => id);
+    const curated = await Promise.all(allCharacters.map(async (id) => ((await catalogue.descriptor(id)).processed ? id : null)));
+    const characters = curated.filter((id): id is string => id !== null);
     const clips = new Map<RigName, Map<string, ClipRef>>([
       ['medium', new Map()],
       ['large', new Map()],
@@ -49,15 +61,43 @@ export class AssetLibrary {
       const byName = clips.get(rig);
       for (const c of d.clips ?? []) {
         if (byName && !byName.has(c.name)) {
-          byName.set(c.name, { name: c.name, animset: d.id, duration: c.duration_s });
+          byName.set(c.name, {
+            name: c.name,
+            animset: d.id,
+            duration: c.duration_s,
+            ...(c.locomotion && c.natural_speed_mps !== undefined ? { naturalSpeed: c.natural_speed_mps } : {}),
+          });
         }
       }
     }
-    return new AssetLibrary(catalogue, characters, clips, joints);
+    return new AssetLibrary(catalogue, characters, allCharacters, clips, joints);
   }
 
   descriptor(id: string): Promise<Descriptor> {
     return this.catalogue.descriptor(id);
+  }
+
+  /**
+   * The character's published region cells (ASSET `regions`, format revision 15+: each cell carries its `base_lum`, the
+   * mean linear luminance the remap divides by). Cells without `base_lum` are left out (never guessed, rule 3); null when
+   * the character publishes no regions.
+   */
+  regions(id: string): Promise<readonly RegionCell[] | null> {
+    let p = this.regionCells.get(id);
+    if (!p) {
+      p = this.descriptor(id).then((d) => {
+        const cells: RegionCell[] = [];
+        for (const c of d.regions?.cells ?? []) {
+          if (c.base_lum !== undefined) {
+            cells.push({ rect: c.rect, region: c.region, base: Math.max(1e-3, c.base_lum) });
+          }
+        }
+        return cells.length > 0 ? cells : (this.regionProposals?.[id]?.cells ?? null);
+      });
+      p.catch(() => this.regionCells.delete(id));
+      this.regionCells.set(id, p);
+    }
+    return p;
   }
 
   /** The character's container, loaded once (instantiate it, never add it to the scene). */

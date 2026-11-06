@@ -74,13 +74,19 @@ public sealed class GenerationResult
 /// </summary>
 public static class DungeonGenerator
 {
-    public const string Version = "0.1.0";
+    /// <summary>Joins the bundle identity; bump it with every output-changing edit (0.2.0: M3 kit, arches, windows, layout rounds).</summary>
+    public const string Version = "0.2.0";
 
     public static GenerationResult Generate(ulong seed, DungeonParams p, ITileSource tiles)
     {
         ArgumentNullException.ThrowIfNull(p);
         ArgumentNullException.ThrowIfNull(tiles);
         p.Validate();
+        // p.Tiles hashes into the bundle id: the source passed in must be the one it names.
+        if ((tiles is CatalogueTileSource) != (p.Tiles == "kit"))
+        {
+            throw new ArgumentException($"tiles '{p.Tiles}' does not match the tile source given ({tiles.GetType().Name})");
+        }
         var stats = new List<StageTiming>();
         var sw = Stopwatch.StartNew();
 
@@ -92,7 +98,7 @@ public static class DungeonGenerator
 
         LayoutResult laid = p.Preset == "fixed3"
             ? new LayoutResult(FixedLayouts.ThreeRooms(), true, 1, 0, 0, "")
-            : LayoutGenerator.Generate(seed, graph, p.Compactness);
+            : LayoutGenerator.Generate(seed, graph, p.Compactness, p.Windows);
         DungeonLayout layout = laid.Layout;
         if (!laid.Success)
         {

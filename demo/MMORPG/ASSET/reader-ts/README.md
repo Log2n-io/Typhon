@@ -46,4 +46,16 @@ Decoders (meshopt, KTX2) come from `asset serve` (`/_decoders/babylon-<version>/
   instances (found by DUNGN).
 - **`bindClipsByName`** drops the channels whose target the character lacks (an animset's own mannequin mesh, a joint
   missing on that character); Babylon would otherwise dereference a null target on `start()`.
+- **Skinned meshes leave their LOD group** (Babylon): the glTF loader parents a skinned mesh under the skeleton root's
+  parent and leaves an empty same-name TransformNode in its `lodN` group, so `KHR_node_visibility` hid nothing and a
+  character drew every level at once. `loadAssetContainer` hides the hidden levels' meshes (`hideSkinnedStandIns`,
+  exported for your own loads) and `lodLevels` finds a level's meshes through those stand-ins. Characters switch per
+  level GROUP (lod0 = several parts, lod1/lod2 = one mesh), so use `lodLevels` + `lodIndex`, not `applyLods`.
+- `_FLAGS` (merged character levels) needs the reader's loader extension: load through `loadAssetContainer` or call
+  `registerFlagsExtension()` first, then read `mesh.getVerticesData(FLAGS_KIND)`.
+- **`_FLAGS` shading**: `applyFlagsShading(meshes)` attaches `FlagsMaterialPlugin` (PBR: G → metallic, R → emissive,
+  A → dithered opacity) to the merged levels; without it, paladin gold turns matte and glass turns opaque.
+- **Character arrays**: `loadCharacterArrays(scene, catalogue)` builds the WebGL2 2D arrays from the per-layer KTX2
+  files (Babylon's loader refuses KTX2 arrays). It uses Babylon's internal `KhronosTextureContainer2._decodeAsync`
+  (pinned by a test). Read each material's `textureTransformOf` BEFORE dropping its texture for the array path.
 - The reader is `erasableSyntaxOnly` clean (no parameter properties, enums or namespaces): a consumer may keep that flag.

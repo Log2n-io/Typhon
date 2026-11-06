@@ -92,7 +92,9 @@ function keyBefore(times: Float32Array, t: number): number {
  * clip does not animate keep whatever `pose` held.
  */
 export function sampleClip(bound: BoundClip, time: number, pose: Pose): void {
-  for (const ch of bound.channels) {
+  const chans = bound.channels;
+  for (let ci = 0; ci < chans.length; ci++) {
+    const ch = chans[ci] as BoundChannel;
     const k = keyBefore(ch.times, time);
     const last = ch.times.length - 1;
     const a = k < 0 ? 0 : k;
@@ -101,7 +103,46 @@ export function sampleClip(bound: BoundClip, time: number, pose: Pose): void {
     const tb = ch.times[b] ?? 0;
     const u = b === a || tb <= ta ? 0 : (time - ta) / (tb - ta);
     if (ch.path === Path.Rotation) {
-      slerpInto(ch.values, a * 4, b * 4, u, pose.r, ch.joint * 4);
+      // slerpInto inlined: a non-inlined call boxed `u` into a heap number per channel per sample (allocation profile,
+      // M3: sampleClip was 25 % of the near tier's 20 MB/s)
+      const src = ch.values;
+      const ia = a * 4;
+      const ib = b * 4;
+      const ax = src[ia] ?? 0;
+      const ay = src[ia + 1] ?? 0;
+      const az = src[ia + 2] ?? 0;
+      const aw = src[ia + 3] ?? 1;
+      let bx = src[ib] ?? 0;
+      let by = src[ib + 1] ?? 0;
+      let bz = src[ib + 2] ?? 0;
+      let bw = src[ib + 3] ?? 1;
+      let cos = ax * bx + ay * by + az * bz + aw * bw;
+      if (cos < 0) {
+        cos = -cos;
+        bx = -bx;
+        by = -by;
+        bz = -bz;
+        bw = -bw;
+      }
+      let wa = 1 - u;
+      let wb = u;
+      if (cos <= 0.9995) {
+        const theta = Math.acos(cos);
+        const sin = Math.sin(theta);
+        wa = Math.sin((1 - u) * theta) / sin;
+        wb = Math.sin(u * theta) / sin;
+      }
+      const x = ax * wa + bx * wb;
+      const y = ay * wa + by * wb;
+      const z = az * wa + bz * wb;
+      const w = aw * wa + bw * wb;
+      const len = Math.sqrt(x * x + y * y + z * z + w * w) || 1;
+      const r = pose.r;
+      const o = ch.joint * 4;
+      r[o] = x / len;
+      r[o + 1] = y / len;
+      r[o + 2] = z / len;
+      r[o + 3] = w / len;
     } else {
       const out = ch.path === Path.Translation ? pose.t : pose.s;
       const o = ch.joint * 3;

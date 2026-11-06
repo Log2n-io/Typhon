@@ -5,12 +5,15 @@ export default defineConfig({
   server: {
     port: 5321,
     strictPort: true,
+    // perf-trace's browser modules (GPU timer, GL state probe) and ASSET's reader live outside this root.
+    fs: { allow: ['..', '../../tools/perf-trace/browser', '../../ASSET/reader-ts'] },
     proxy: {
       '/api': { target: 'http://127.0.0.1:5320' },
     },
   },
-  preview: { port: 5321, strictPort: true },
+  // M5 gate runs serve the production build (no reload mid-run); IPv4 so perf-trace's 127.0.0.1 URL reaches it.
+  preview: { port: 5321, strictPort: true, host: '127.0.0.1' },
   // One Babylon copy: the file: link to @mmorpg/asset would otherwise pull reader-ts's own (no glTF plugin there).
   resolve: { dedupe: ['@babylonjs/core', '@babylonjs/loaders'] },
-  build: { target: 'es2022' },
+  build: { target: 'es2022', assetsDir: 'static' }, // not assets/: that path is the asset-serve namespace
 });

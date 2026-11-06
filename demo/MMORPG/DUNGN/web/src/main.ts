@@ -13,6 +13,8 @@ import { PlaceholderRenderer } from './render/placeholders';
 import { GraphView } from './views/graph2d';
 import { Walker } from './views/walk';
 import { MapView } from './views/map2d';
+import { GpuTimer } from '../../../tools/perf-trace/browser/gpu-timer';
+import { StateProbe } from '../../../tools/perf-trace/browser/state-probe';
 
 async function main(): Promise<void> {
   const canvas = document.getElementById('view') as HTMLCanvasElement;
@@ -56,10 +58,25 @@ async function main(): Promise<void> {
 
   registerBuiltInLoaders(); // glTF for the kit's GLBs
   const renderer = new PlaceholderRenderer(scene);
+  const q = new URLSearchParams(location.search);
+  // M5 / D21: static structure merged per level at load is the default (−61 % draws, −28 % GPU); ?merge=0 = thin instances.
+  renderer.merge = q.get('merge') !== '0';
+  // perf-trace (D17 / D21): GPU timer only in the vsync-off GPU pass, GL state probe only in the state pass.
+  const gl = (engine as unknown as { _gl: WebGL2RenderingContext })._gl;
+  const gpuTimer = q.get('perfGpu') === '1' ? new GpuTimer(gl) : null;
+  const stateProbe = q.get('perfState') === '1' ? new StateProbe(gl) : null;
+  if (gpuTimer) {
+    scene.onBeforeRenderObservable.add(() => gpuTimer.begin());
+    scene.onAfterRenderObservable.add(() => gpuTimer.end());
+  }
+  if (stateProbe) {
+    scene.onBeforeRenderObservable.add(() => stateProbe.beginFrame());
+    scene.onAfterRenderObservable.add(() => stateProbe.endFrame());
+  }
   const kit = new KitLibrary(scene);
   const walker = new Walker(scene, canvas);
   let walkPlaced = false;
-  let walkScript = false;
+  let walkScript: { forward: number; turn: number } | 'weave' | null = null;
   let walkT = 0;
   const is3d = (v: ViewName) => v === 'orbit' || v === 'fp' || v === 'tp';
   const map = new MapView(mapCanvas);
@@ -114,9 +131,11 @@ async function main(): Promise<void> {
     draw2d();
     if (view === 'fp' || view === 'tp') {
       if (!walkPlaced && current) placeWalker();
+      cam.detachControl(); // the orbit camera's inputs would accumulate inertia while walking
       walker.enter(view);
     } else if (view === 'orbit') {
       scene.activeCamera = cam;
+      cam.attachControl(canvas, true);
     }
     if (is3d(view)) engine.resize();
     syncUrl();
@@ -131,46 +150,67 @@ async function main(): Promise<void> {
     walkPlaced = true;
   };
 
+  // Loads: a newer load supersedes an older one, unless every newer one failed (then the older one still commits).
+  // Nothing is committed (walker, lights, current, level…) before the last await, so a superseded or failed load never
+  // leaves the scene half on one bundle and half on another.
   let loadSeq = 0;
+  let loading = 0;
+  const failedSeqs = new Set<number>();
+  const superseded = (mine: number) => {
+    for (let k = mine + 1; k <= loadSeq; k++) if (!failedSeqs.has(k)) return true;
+    return false;
+  };
   const load = async (s: string, p: DungeonParams) => {
-    const mine = ++loadSeq; // a slower, older request must not overwrite a newer one
-    const t0 = performance.now();
-    const r = await generate(s, p);
-    if (mine !== loadSeq) return;
-    const [tilesBuf, walkBuf] = await Promise.all([fetchBin(r.bundle_id, 'tiles.bin'), fetchBin(r.bundle_id, 'walk.bin')]);
-    if (mine !== loadSeq) return;
-    const tiles = decodeTiles(tilesBuf);
-    const walk = decodeWalk(walkBuf);
-    walker.setBundle(walk, r.manifest.frame.level_m, r.manifest.frame.origin);
-    walkPlaced = false;
-    level = Math.max(0, Math.min(level, r.manifest.levels.length - 1)); // a level the new bundle does not have
-    map.level = level;
-    seed = s;
-    params = p;
-    current = { r, pieces: tiles.grid, free: tiles.free };
-    await renderer.setBundle(r.manifest, tiles.grid, tiles.free, p.tiles === 'kit' ? kit : null);
-    if (mine !== loadSeq) return;
-    renderer.setLevelCut(level);
-    lights.setBundle(r.manifest);
-    lights.minLevel = level;
-    lights.setCount(lights.count); // new materials learn the light budget
-    if (!camFromUrl) frameLevel();
-    camFromUrl = false;
-    panel.setLevels(r.manifest.levels.length, level);
-    const issues = r.checks.issues.length;
-    const gaps = r.checks.gaps.length;
-    const failing = [...new Set(r.checks.issues.map((x) => x.code))].join(', ');
-    panel.setChecks(
-      `${issues === 0 && gaps === 0 ? '✔' : '✘'} ${issues} check issues${failing ? ` (${failing})` : ''}, ${gaps} gaps\n` +
-        `${r.manifest.graph.nodes.length} graph nodes · ${r.manifest.rooms.length} rooms · ${r.stats.pieces} pieces · ${tiles.free.length} props
+    const mine = ++loadSeq;
+    loading++;
+    try {
+      const t0 = performance.now();
+      const r = await generate(s, p);
+      if (superseded(mine)) return;
+      const [tilesBuf, walkBuf] = await Promise.all([fetchBin(r.bundle_id, 'tiles.bin'), fetchBin(r.bundle_id, 'walk.bin')]);
+      if (superseded(mine)) return;
+      const tiles = decodeTiles(tilesBuf);
+      const walk = decodeWalk(walkBuf);
+      const built = await renderer.setBundle(r.manifest, tiles.grid, tiles.free, p.tiles === 'kit' ? kit : null);
+      if (!built || superseded(mine)) return;
+      // Commit.
+      walker.setBundle(walk, r.manifest.frame.level_m, r.manifest.frame.origin);
+      walkPlaced = false;
+      walkT = 0; // the scripted walk restarts with the bundle (same path per step of a series)
+      level = Math.max(0, Math.min(level, r.manifest.levels.length - 1)); // a level the new bundle does not have
+      map.level = level;
+      seed = s;
+      params = p;
+      current = { r, pieces: tiles.grid, free: tiles.free };
+      renderer.setLevelCut(level);
+      walker.minVisibleLevel = level;
+      lights.setBundle(r.manifest);
+      lights.minLevel = level;
+      lights.setCount(lights.count); // new materials learn the light budget
+      if (!camFromUrl) frameLevel();
+      camFromUrl = false;
+      panel.setLevels(r.manifest.levels.length, level);
+      const issues = r.checks.issues.length;
+      const gaps = r.checks.gaps.length;
+      const failing = [...new Set(r.checks.issues.map((x) => x.code))].join(', ');
+      panel.setChecks(
+        `${issues === 0 && gaps === 0 ? '✔' : '✘'} ${issues} check issues${failing ? ` (${failing})` : ''}, ${gaps} gaps
 ` +
-        `${r.manifest.markers.length} markers · ${r.manifest.lights.length} lights · density ${r.stats.layout.density.toFixed(2)} · attempts ${r.stats.layout.attempts}`,
-    );
-    const stages = r.stats.stages.map((x) => `${x.stage} ${x.ms.toFixed(2)}`).join(' · ');
-    status.textContent =
-      `bundle ${r.bundle_id} · seed ${r.manifest.seed} · gen ${r.stats.total_ms.toFixed(2)} ms (${stages}) · ` +
-      `round trip ${(performance.now() - t0).toFixed(0)} ms · walk ${walk.levels.map((l) => `${l.width}×${l.depth}`).join(', ')} @ ${walk.resolution}/cell`;
-    showView();
+          `${r.manifest.graph.nodes.length} graph nodes · ${r.manifest.rooms.length} rooms · ${r.stats.pieces} pieces · ${tiles.free.length} props
+` +
+          `${r.manifest.markers.length} markers · ${r.manifest.lights.length} lights · density ${r.stats.layout.density.toFixed(2)} · attempts ${r.stats.layout.attempts}`,
+      );
+      const stages = r.stats.stages.map((x) => `${x.stage} ${x.ms.toFixed(2)}`).join(' · ');
+      status.textContent =
+        `bundle ${r.bundle_id} · seed ${r.manifest.seed} · gen ${r.stats.total_ms.toFixed(2)} ms (${stages}) · ` +
+        `round trip ${(performance.now() - t0).toFixed(0)} ms · walk ${walk.levels.map((l) => `${l.width}×${l.depth}`).join(', ')} @ ${walk.resolution}/cell`;
+      showView();
+    } catch (e) {
+      failedSeqs.add(mine);
+      throw e;
+    } finally {
+      loading--;
+    }
   };
 
   const panel = buildPanel(document.getElementById('panel')!, schema, seed, params, view, {
@@ -185,6 +225,7 @@ async function main(): Promise<void> {
       level = l;
       map.level = l;
       renderer.setLevelCut(l);
+      walker.minVisibleLevel = l;
       lights.minLevel = l;
       frameLevel();
       showView();
@@ -197,33 +238,98 @@ async function main(): Promise<void> {
   // Probe for tools/perf-trace (D17): ready flag, per-frame numbers, and the light-count setter for the light series.
   let lastCpu = 0;
   (window as unknown as { __dungn: unknown }).__dungn = {
+    /** True once a bundle is committed and no load is in flight (a regenerate never reads as ready half-built). */
     get ready() {
-      return current !== null && is3d(view);
+      return current !== null && loading === 0 && is3d(view);
     },
-    probe: () => ({ cpu: lastCpu, lights: lights.count, emitters: lights.emitterCount, instances: renderer.stats.instances, triangles: renderer.stats.triangles }),
+    probe: () => ({
+      cpu: lastCpu,
+      ...(gpuTimer ? { gpu: gpuTimer.last } : {}),
+      ...(stateProbe ? stateProbe.last : {}),
+      lights: lights.count,
+      emitters: lights.emitterCount,
+      lightCap: lights.materialCap, // lights each material really accepts (M5: proves the light count rendered)
+      instances: renderer.stats.instances,
+      triangles: renderer.stats.triangles,
+      meshes: renderer.stats.meshes,
+      activeMeshes: scene.getActiveMeshes().length,
+    }),
+    /** perf-trace --setup: regenerate (seed, params over the current ones); resolves once the bundle is on screen. */
+    regenerate: (s: string, p: Partial<DungeonParams> = {}) => load(s, { ...params, ...p }),
+    /** Orbit framing of the whole dungeon, every level shown (series that must keep everything in view). */
+    frameAll: () => {
+      if (!current) return;
+      level = 0;
+      renderer.setLevelCut(0);
+      walker.minVisibleLevel = 0;
+      lights.minLevel = 0;
+      const m = current.r.manifest;
+      map.level = 0;
+      panel.setLevels(m.levels.length, 0);
+      let i0 = Infinity, i1 = -Infinity, j0 = Infinity, j1 = -Infinity;
+      for (const room of m.rooms) {
+        for (const [j, a, b] of room.rows as [number, number, number][]) {
+          i0 = Math.min(i0, a);
+          i1 = Math.max(i1, b + 1);
+          j0 = Math.min(j0, j);
+          j1 = Math.max(j1, j + 1);
+        }
+      }
+      if (!Number.isFinite(i0)) return; // no rooms: nothing to frame
+      const cell = m.frame.cell_m;
+      cam.target.set(m.frame.origin[0]! + ((i0 + i1) / 2) * cell, m.frame.origin[1]! - ((m.levels.length - 1) * m.frame.level_m) / 2, m.frame.origin[2]! + ((j0 + j1) / 2) * cell);
+      cam.alpha = Math.PI / 2;
+      cam.beta = 0.75;
+      cam.radius = Math.max(i1 - i0, j1 - j0) * cell * 1.25;
+      view = 'orbit';
+      showView();
+    },
     setLights: (n: number) => lights.setCount(n),
+    /** Debug / checks: put the walker somewhere and drive it with a fixed command (null = keyboard). */
+    teleport: (x: number, z: number, level: number, yaw: number) => {
+      walker.place(x, z, level);
+      walker.yaw = yaw;
+      walkPlaced = true;
+    },
+    drive: (cmd: { forward: number; turn: number } | null) => {
+      walkScript = cmd;
+    },
+    manifest: () => current?.r.manifest,
+    tpPitch: (beta: number) => {
+      walker.tpBeta = beta;
+    },
+    pos: () => ({ x: walker.x, z: walker.z, level: walker.level, y: walker.floorY(), yaw: walker.yaw }),
     /** Scripted first-person walk for the perf series: forward with a slow weave, sliding along walls. */
     walk: (mode: 'fp' | 'tp' = 'fp') => {
       view = mode;
-      walkScript = true;
+      walkScript = 'weave';
       walkT = 0;
       showView();
     },
     scene, // debugging and perf probes
   };
 
+  // ?walk=fp|tp: start the scripted walk on load (perf series: the page needs no driving).
+  const walkMode = q.get('walk');
+  if (walkMode === 'fp' || walkMode === 'tp') (window as unknown as { __dungn: { walk(m: string): void } }).__dungn.walk(walkMode);
+
+  // Scratch objects: the measured bracket allocates nothing per frame (D17 numbers carry no GC bias from the viewer).
+  const weave = { forward: 1, turn: 0 };
+  const lightAt = new Vector3();
   engine.runRenderLoop(() => {
     if (is3d(view)) {
       const t0 = performance.now();
       if (view !== 'orbit') {
         const dt = engine.getDeltaTime() / 1000;
         walkT += dt;
-        walker.update(Math.min(dt, 0.1), walkScript ? { forward: 1, turn: Math.sin(walkT * 0.7) * 0.9 } : null);
+        weave.turn = Math.sin(walkT * 0.7) * 0.9;
+        walker.update(Math.min(dt, 0.1), walkScript === 'weave' ? weave : walkScript);
       }
-      lights.update(view === 'orbit' ? cam.target : new Vector3(walker.x, walker.floorY(), walker.z)); // page work: inside the bracket
+      lights.update(view === 'orbit' ? cam.target : lightAt.set(walker.x, walker.floorY(), walker.z)); // page work: inside the bracket
       scene.render();
       lastCpu = performance.now() - t0;
       perf.recordCpu(lastCpu); // D17: page CPU per frame, not the frame interval
+      perf.tick(true); // the panel's own refresh is not page work: after the bracket
     } else {
       perf.tick(false);
     }

@@ -1,0 +1,491 @@
+// Terrain and water rendering (D24, chosen by M4 study 1 under D21): ONE shared patch mesh per LOD, thin-instanced over every
+// loaded chunk, with each chunk's data read from per-LOD texture atlases in the vertex shader. Draws = one per LOD in use for
+// terrain (≤ 5) and for water (≤ 4), whatever the view distance.
+//
+// Per-LOD atlases (render/patch-tile.ts): a LOD-k tile holds only the posts and cells that LOD draws, so a far chunk costs
+// ~2 KB instead of a full-resolution layer. The atlases are allocated up front: ~13 MiB at 64 cells per chunk (since the
+// ground colour rows of chunk schema 2), growing with cells² (~170 MB at 256; sizing them by a byte budget is open). A chunk changing LOD gets a tile in the other
+// atlas, built on the CPU from the tile it keeps (coarser: always; finer than what it kept: refetch). If an atlas is full the
+// chunk is drawn at the next coarser LOD rather than not at all.
+//
+// The shaders reproduce the M0–M3 per-chunk meshes (dev/reference-mesh.ts) exactly: same diagonal rule (stored bit at LOD 0
+// — rendered = collision, D7 — chooseFlip beyond), per-triangle shade, rock tint, per-post ground colour (facet = mean of
+// its three posts, schema 2), skirts, and the water block rule. Proven by transform feedback (dev/patch-parity.ts, report.md "M4 study 1").
+//
+// Terrain patch vertex encoding (position attribute, no geometry in it):
+//  - interior: (I, J, code) with code = t·3 + k, t = triangle 0|1 of coarse cell (I, J), k = emitted vertex 0..2;
+//  - skirt (LOD ≥ 1): (segment, edge 0..3 = N S W E, 6 + t·3 + k).
+// Water patch: (I, J, k), k = 0..5 over the block's two triangles; a dry block collapses to a point (no pixels).
+// Instance attribute terraChunk = (originX, originZ, tile·8 + lod, cx·1024 + cz), exact in float32. World position = origin
+// + local, both multiples of the spacing → exact; meshes sit at the origin with identity instance matrices, so the
+// floating-origin offset (D6, applied to the `world` uniform) is the same for every chunk and shared edge posts land on
+// bit-identical positions.
+
+import {
+  Constants, type AbstractEngine, MaterialPluginBase, Mesh, RawTexture, type Scene, type StandardMaterial, type SubMesh, type UniformBuffer,
+  VertexData,
+} from '@babylonjs/core';
+import { buildPatchPositions, buildWaterPatchPositions, WATER_MAX_LOD } from './patch-layout';
+import { type ChunkTile, downsample, packTile, tileDims } from './patch-tile';
+
+/**
+ * Tiles per LOD atlas. Sized for the 8 km maximum view with the default rings (LOD k out to 384 m · 2^k, 3D distance):
+ * ~15 / 45 / 160 / 600 / 3300 chunks, with room for hysteresis and high cameras.
+ */
+export const TILE_CAPACITY = [64, 192, 512, 1024, 4096];
+
+interface LodAtlas {
+  lod: number;
+  capacity: number;
+  grid: number; // tiles per atlas row
+  heights: RawTexture;
+  flags: RawTexture;
+  water: RawTexture | null;
+  free: number[];
+  mesh: Mesh;
+  waterMesh: Mesh | null;
+  inst: Float32Array;
+  waterInst: Float32Array;
+  count: number;
+  waterCount: number;
+  scratch: { h: Float32Array; w: Float32Array }; // packTile output, reused by every place() at this LOD (uploads copy it)
+}
+
+/** Largest atlas texture side accepted (WebGL2 guarantees 2048; desktop GPUs 16384: 8192 keeps a safety margin). */
+const MAX_ATLAS_SIDE = 8192;
+
+class PatchPlugin extends MaterialPluginBase {
+  private readonly atlases: LodAtlas[];
+  private readonly water: boolean;
+  spacing = 4;
+  cells = 64;
+  seaLevel = 0;
+
+  constructor(material: StandardMaterial, atlases: LodAtlas[], water: boolean) {
+    super(material, water ? 'TerraWaterPatch' : 'TerraPatch', 200, { TERRA_PATCH: false });
+    this.atlases = atlases;
+    this.water = water;
+    this.registerForExtraEvents = true; // hardBindForSubMesh (per-draw atlas binding) only runs for plugins that ask for it
+    this._enable(true);
+  }
+
+  override getClassName(): string {
+    return 'TerraPatchPlugin';
+  }
+
+  override prepareDefines(defines: { [k: string]: unknown }): void {
+    defines['TERRA_PATCH'] = true;
+  }
+
+  override getSamplers(samplers: string[]): void {
+    samplers.push('terraHeights', 'terraSurf');
+    if (this.water) samplers.push('terraWater');
+  }
+
+  override getAttributes(attributes: string[]): void {
+    attributes.push('terraChunk');
+  }
+
+  override getUniforms() {
+    return {
+      ubo: [{ name: 'terraSpacing', size: 1, type: 'float' }, { name: 'terraCells', size: 1, type: 'float' }, { name: 'terraSeaLevel', size: 1, type: 'float' }],
+      vertex: 'uniform float terraSpacing;\nuniform float terraCells;\nuniform float terraSeaLevel;\n',
+    };
+  }
+
+  override bindForSubMesh(ubo: UniformBuffer): void {
+    ubo.updateFloat('terraSpacing', this.spacing);
+    ubo.updateFloat('terraCells', this.cells);
+    ubo.updateFloat('terraSeaLevel', this.seaLevel);
+  }
+
+  // Textures depend on the mesh (each patch mesh is one LOD and reads that LOD's atlas), and consecutive draws share the
+  // material, so they are bound here: hardBind runs for every draw, bindForSubMesh only when the material changes.
+  override hardBindForSubMesh(ubo: UniformBuffer, _scene: Scene, _engine: AbstractEngine, subMesh: SubMesh): void {
+    const lod = (subMesh.getMesh().metadata as { terraLod?: number } | null)?.terraLod ?? 0;
+    const a = this.atlases[lod];
+    if (!a) return;
+    ubo.setTexture('terraHeights', a.heights);
+    ubo.setTexture('terraSurf', a.flags);
+    if (this.water) ubo.setTexture('terraWater', a.water);
+  }
+
+  override getCustomCode(shaderType: string): { [point: string]: string } | null {
+    if (shaderType !== 'vertex') return null;
+    return this.water
+      ? { CUSTOM_VERTEX_DEFINITIONS: DEFINITIONS + WATER_DEFINITIONS, CUSTOM_VERTEX_UPDATE_POSITION: WATER_MAIN }
+      : { CUSTOM_VERTEX_DEFINITIONS: DEFINITIONS, CUSTOM_VERTEX_UPDATE_POSITION: MAIN };
+  }
+}
+
+// No // comments inside the GLSL below: Babylon's shader processor splits lines on ';' and a comment's tail becomes code.
+// Coordinates inside a tile are COARSE (post / cell units of the tile's LOD); fine indices are only used for the hashes.
+export const DEFINITIONS = /* glsl */ `
+attribute vec4 terraChunk;
+uniform highp sampler2D terraHeights;
+uniform highp sampler2D terraSurf;
+ivec2 terraOrgH;
+ivec2 terraOrgF;
+ivec2 terraOrgW;
+int terraR;
+void terraTile(int tile, int r) {
+  int g = textureSize(terraHeights, 0).x / (r + 1);
+  terraR = r;
+  terraOrgH = ivec2((tile % g) * (r + 1), (tile / g) * (2 * r + 6));
+  terraOrgF = ivec2((tile % g) * r, (tile / g) * r);
+  terraOrgW = ivec2((tile % g) * (r + 1), (tile / g) * (2 * r + 1));
+}
+float terraH(int i, int j) { return texelFetch(terraHeights, terraOrgH + ivec2(i, j), 0).r; }
+float terraE(int edge, int seg) { return texelFetch(terraHeights, terraOrgH + ivec2(seg, terraR + 1 + edge), 0).r; }
+vec3 terraG(int i, int j) {
+  int v = int(texelFetch(terraHeights, terraOrgH + ivec2(i, terraR + 5 + j), 0).r + 0.5);
+  return vec3(float(v >> 11) / 31.0, float((v >> 5) & 63) / 63.0, float(v & 31) / 31.0);
+}
+int terraS(int i, int j) { return int(texelFetch(terraSurf, terraOrgF + ivec2(i, j), 0).r * 255.0 + 0.5); }
+float terraHash(int a, int b, int c) {
+  uint x = (uint(a) * 73856093u) ^ (uint(b) * 19349663u) ^ (uint(c) * 83492791u);
+  x = (x ^ (x >> 16u)) * 0x45d9f3bu;
+  x = (x ^ (x >> 16u)) * 0x45d9f3bu;
+  return float(x ^ (x >> 16u)) / 4294967296.0;
+}
+`;
+
+export const MAIN = /* glsl */ `
+{
+  int tA = int(position.x + 0.5), tB = int(position.y + 0.5), tCode = int(position.z + 0.5);
+  int tPack = int(terraChunk.z + 0.5), tLod = tPack & 7, tTile = tPack >> 3;
+  int tCC = int(terraChunk.w + 0.5), tCx = tCC >> 10, tCz = tCC & 1023;
+  int n = int(terraCells + 0.5), st = 1 << tLod, r = n >> tLod;
+  float sp = terraSpacing, cs = float(st) * sp;
+  terraTile(tTile, r);
+  vec3 tP; vec3 tN; vec3 tRgb; float tShade = 1.0; float tRock = 0.0;
+  if (tCode < 6) {
+    int I = tA, J = tB;
+    float h00 = terraH(I, J), h10 = terraH(I + 1, J), h01 = terraH(I, J + 1), h11 = terraH(I + 1, J + 1);
+    int sv = terraS(I, J), cell = J * st * n + I * st;
+    bool flip = tLod == 0 ? (sv & 128) != 0 : abs(h10 - h01) < abs(h00 - h11);
+    int t = tCode / 3, k = tCode - 3 * t;
+    float x0 = float(I) * cs, x1 = float(I + 1) * cs, z0 = float(J) * cs, z1 = float(J + 1) * cs;
+    vec3 p00 = vec3(x0, h00, z0), p10 = vec3(x1, h10, z0), p01 = vec3(x0, h01, z1), p11 = vec3(x1, h11, z1);
+    vec3 g00 = terraG(I, J), g10 = terraG(I + 1, J), g01 = terraG(I, J + 1), g11 = terraG(I + 1, J + 1);
+    vec3 a, b, c;
+    if (!flip) { if (t == 0) { a = p00; b = p01; c = p11; tRgb = g00 + g01 + g11; } else { a = p00; b = p11; c = p10; tRgb = g00 + g11 + g10; } }
+    else { if (t == 0) { a = p00; b = p01; c = p10; tRgb = g00 + g01 + g10; } else { a = p10; b = p01; c = p11; tRgb = g10 + g01 + g11; } }
+    tRgb *= 1.0 / 3.0;
+    float hs = terraHash(tCx, tCz, cell * 2 + t);
+    tShade = 0.94 + 0.06 * hs;
+    float dither = (terraHash(tCz, tCx, cell * 2 + 7 + t) - 0.5) * 0.12;
+    tN = normalize(cross(b - a, c - a));
+    tRock = smoothstep(0.2, 0.32, 1.0 - tN.y + dither);
+    tP = k == 0 ? a : (k == 1 ? c : b);
+  } else {
+    int seg = tA, edge = tB, tk = tCode - 6, t = tk / 3, k = tk - 3 * t;
+    int a = seg, b = seg + 1;
+    float side = float(n) * sp;
+    vec3 P0, P1;
+    if (edge == 0) {
+      P0 = vec3(float(b) * cs, terraH(b, 0), 0.0); P1 = vec3(float(a) * cs, terraH(a, 0), 0.0);
+      tRgb = terraG(a, 0) + terraG(b, 0);
+    } else if (edge == 1) {
+      P0 = vec3(float(a) * cs, terraH(a, r), side); P1 = vec3(float(b) * cs, terraH(b, r), side);
+      tRgb = terraG(a, r) + terraG(b, r);
+    } else if (edge == 2) {
+      P0 = vec3(0.0, terraH(0, a), float(a) * cs); P1 = vec3(0.0, terraH(0, b), float(b) * cs);
+      tRgb = terraG(0, a) + terraG(0, b);
+    } else {
+      P0 = vec3(side, terraH(r, b), float(b) * cs); P1 = vec3(side, terraH(r, a), float(a) * cs);
+      tRgb = terraG(r, a) + terraG(r, b);
+    }
+    float bottom = terraE(edge, seg) - 0.5;
+    vec3 a0 = P0, b0 = vec3(P0.x, bottom, P0.z), c0 = vec3(P1.x, bottom, P1.z);
+    if (t == 1) { b0 = vec3(P1.x, bottom, P1.z); c0 = P1; }
+    tP = k == 0 ? a0 : (k == 1 ? c0 : b0);
+    tN = vec3(0.0, 1.0, 0.0);
+    tRgb *= 0.5;
+  }
+  positionUpdated = vec3(terraChunk.x + tP.x, tP.y, terraChunk.y + tP.z);
+  normalUpdated = tN;
+  colorUpdated = vec4(mix(tRgb, vec3(0.55, 0.52, 0.48), tRock) * tShade, 1.0);
+}
+`;
+
+export const WATER_DEFINITIONS = /* glsl */ `
+uniform highp sampler2D terraWater;
+float terraW(int i, int j) { return texelFetch(terraWater, terraOrgW + ivec2(i, j), 0).r; }
+`;
+
+export const WATER_MAIN = /* glsl */ `
+{
+  int tA = int(position.x + 0.5), tB = int(position.y + 0.5), k = int(position.z + 0.5);
+  int tPack = int(terraChunk.z + 0.5), tLod = tPack & 7, tTile = tPack >> 3;
+  int n = int(terraCells + 0.5), st = 1 << tLod, r = n >> tLod;
+  float cs = float(st) * terraSpacing;
+  terraTile(tTile, r);
+  float block = terraW(tA, r + 1 + tB);
+  float wmax = max(max(terraW(tA, tB), terraW(tA + 1, tB)), max(terraW(tA, tB + 1), terraW(tA + 1, tB + 1)));
+  float hmax = max(max(terraH(tA, tB), terraH(tA + 1, tB)), max(terraH(tA, tB + 1), terraH(tA + 1, tB + 1)));
+  ivec2 c = k == 0 || k == 3 ? ivec2(0, 0) : (k == 1 || k == 5 ? ivec2(1, 1) : (k == 2 ? ivec2(0, 1) : ivec2(1, 0)));
+  int ci = tA + c.x, cj = tB + c.y;
+  float w = terraW(ci, cj);
+  float y = w != terraH(ci, cj) ? w : (block > -1e29 ? block : w - 0.3);
+  bool drawn = block < 1e29 && wmax > terraSeaLevel + 0.05 && hmax > terraSeaLevel;
+  positionUpdated = drawn ? vec3(terraChunk.x + float(ci) * cs, y, terraChunk.y + float(cj) * cs) : vec3(terraChunk.x, -10000.0, terraChunk.y);
+}
+`;
+
+export interface PatchSlot {
+  originX: number;
+  originZ: number;
+  minY: number; // over ground and water posts
+  maxY: number;
+  cx: number;
+  cz: number;
+  lod: number; // the LOD it is drawn at (its atlas)
+  tile: number; // tile index in that LOD's atlas
+  water: boolean;
+}
+
+/** Per-LOD atlases + one thin-instanced patch mesh per LOD for terrain and water. The streamer owns which chunks are loaded. */
+export class TerrainPatches {
+  private readonly scene: Scene;
+  private readonly terrainMat: StandardMaterial;
+  private readonly waterMat: StandardMaterial;
+  private readonly atlases: LodAtlas[] = [];
+  private readonly plugins: PatchPlugin[];
+  private readonly slots = new Set<PatchSlot>();
+  private cells = 0;
+  /** Chunks drawn coarser than wanted because their atlas was full. */
+  fallbacks = 0;
+
+  constructor(scene: Scene, terrainMat: StandardMaterial, waterMat: StandardMaterial) {
+    this.scene = scene;
+    this.terrainMat = terrainMat;
+    this.waterMat = waterMat;
+    this.plugins = [new PatchPlugin(terrainMat, this.atlases, false), new PatchPlugin(waterMat, this.atlases, true)];
+  }
+
+  /**
+   * Throws if this renderer cannot draw a world of that shape. The streamer calls it BEFORE dropping anything, so a refused
+   * world leaves the current one drawn and intact (review 2026-11-07).
+   */
+  static validateWorld(cells: number, maxLod: number, chunksPerSide: number): void {
+    // terraChunk.w packs cx · 1024 + cz for the facet hashes: beyond 1024 chunks per side they would alias (review).
+    if (chunksPerSide > 1024) throw new Error(`${chunksPerSide} chunks per side exceed the patch hash packing (1024)`);
+    for (let lod = 0; lod <= maxLod; lod++) {
+      const capacity = TILE_CAPACITY[Math.min(lod, TILE_CAPACITY.length - 1)]!;
+      const grid = Math.ceil(Math.sqrt(capacity)), rows = Math.ceil(capacity / grid), d = tileDims(cells, lod);
+      const w = grid * Math.max(d.hW, d.wW), h = rows * Math.max(d.hH, d.wH);
+      if (w > MAX_ATLAS_SIDE || h > MAX_ATLAS_SIDE) throw new Error(`LOD ${lod} atlas ${w}×${h} exceeds ${MAX_ATLAS_SIDE} (cells per chunk ${cells})`);
+    }
+  }
+
+  /** (Re)creates atlases and patches for a world's chunk size; drops every slot. */
+  setWorld(cells: number, spacing: number, maxLod: number, seaLevel: number, chunksPerSide = 0): void {
+    TerrainPatches.validateWorld(cells, maxLod, chunksPerSide);
+    if (cells !== this.cells || this.atlases.length !== maxLod + 1) {
+      for (const a of this.atlases) {
+        a.heights.dispose();
+        a.flags.dispose();
+        a.water?.dispose();
+        a.mesh.dispose();
+        a.waterMesh?.dispose();
+      }
+      this.atlases.length = 0;
+      for (let lod = 0; lod <= maxLod; lod++) this.atlases.push(this.buildAtlas(cells, lod));
+      this.cells = cells;
+    }
+    for (const p of this.plugins) {
+      p.spacing = spacing;
+      p.cells = cells;
+      p.seaLevel = seaLevel;
+    }
+    this.slots.clear();
+    for (const a of this.atlases) {
+      a.free.length = 0;
+      for (let t = a.capacity - 1; t >= 0; t--) a.free.push(t);
+    }
+    this.fallbacks = 0;
+  }
+
+  get maxLod(): number {
+    return this.atlases.length - 1;
+  }
+
+  /**
+   * Draws a chunk at `lod` (or the next coarser LOD with a free tile) from its source tile, which must be at `lod` or finer.
+   * Replaces `prev` (its old slot) once the new tile is uploaded. Returns the new slot, or null when every atlas from `lod`
+   * up is full.
+   */
+  place(src: ChunkTile, lod: number, box: Omit<PatchSlot, 'lod' | 'tile' | 'water'>, prev: PatchSlot | null, exact = false): PatchSlot | null {
+    const last = exact ? lod : this.atlases.length - 1;
+    for (let k = lod; k <= last; k++) {
+      const a = this.atlases[k]!;
+      const tile = a.free.pop();
+      if (tile === undefined) continue;
+      if (k !== lod) this.fallbacks++;
+      const t = downsample(src, k);
+      const p = packTile(t, a.scratch);
+      const d = tileDims(this.cells, k);
+      const tx = tile % a.grid, ty = Math.floor(tile / a.grid);
+      this.upload(a.heights, tx * d.hW, ty * d.hH, d.hW, d.hH, p.h);
+      this.upload(a.flags, tx * d.fW, ty * d.fH, d.fW, d.fH, p.f);
+      const water = p.w !== null && a.water !== null;
+      if (water) this.upload(a.water!, tx * d.wW, ty * d.wH, d.wW, d.wH, p.w!);
+      if (prev) this.release(prev);
+      const slot: PatchSlot = { ...box, lod: k, tile, water };
+      this.slots.add(slot);
+      return slot;
+    }
+    return null;
+  }
+
+  hasFree(lod: number): boolean {
+    return (this.atlases[lod]?.free.length ?? 0) > 0;
+  }
+
+  release(slot: PatchSlot): void {
+    if (!this.slots.delete(slot)) return;
+    this.atlases[slot.lod]!.free.push(slot.tile);
+  }
+
+  get tilesUsed(): number[] {
+    return this.atlases.map((a) => a.capacity - a.free.length);
+  }
+
+  get waterTilesUsed(): number {
+    let n = 0;
+    this.slots.forEach((s) => (n += s.water ? 1 : 0));
+    return n;
+  }
+
+  /** Fixed GPU bytes of the atlases (allocated whole). */
+  get gpuBytes(): number {
+    let b = 0;
+    for (const a of this.atlases) {
+      const d = tileDims(this.cells, a.lod);
+      b += a.capacity * (d.hW * d.hH * 4 + d.fW * d.fH + (a.water ? d.wW * d.wH * 4 : 0));
+    }
+    return b;
+  }
+
+  /**
+   * Rebuilds the per-LOD instance lists: every slot whose box intersects the frustum. Called once per frame before render;
+   * the buffers are reused (no allocation). scene.frustumPlanes are absolute (measured with the floating origin on) and one
+   * frame old: a chunk entering the view can miss one frame.
+   */
+  update(size: number): void {
+    this.visitPlanes = this.scene.frustumPlanes;
+    this.visitSize = size;
+    for (const a of this.atlases) a.count = a.waterCount = 0;
+    this.slots.forEach(this.visitSlot);
+    // Upload only the live instances (thinInstanceBufferUpdated re-sends the whole capacity-sized buffer: ~120 KB per
+    // frame for 9 meshes, review 2026-11-06).
+    for (const a of this.atlases) {
+      a.mesh.thinInstanceCount = a.count;
+      if (a.count > 0) a.mesh.thinInstancePartialBufferUpdate('terraChunk', a.inst.subarray(0, a.count * 4), 0);
+      a.mesh.setEnabled(a.count > 0);
+      if (a.waterMesh) {
+        a.waterMesh.thinInstanceCount = a.waterCount;
+        if (a.waterCount > 0) a.waterMesh.thinInstancePartialBufferUpdate('terraChunk', a.waterInst.subarray(0, a.waterCount * 4), 0);
+        a.waterMesh.setEnabled(a.waterCount > 0);
+      }
+    }
+  }
+
+  private visitPlanes: { normal: { x: number; y: number; z: number }; d: number }[] | null = null;
+  private visitSize = 0;
+
+  /** Hoisted, no closure per frame (review 2026-11-07): appends a visible slot to its LOD's instance lists. */
+  private readonly visitSlot = (s: PatchSlot): void => {
+    const planes = this.visitPlanes, size = this.visitSize;
+    if (planes && planes.length === 6 && !boxInFrustum(planes, s.originX, s.minY - 1, s.originZ, size, s.maxY - s.minY + 1, size)) return;
+    const a = this.atlases[s.lod]!;
+    let o = a.count++ * 4;
+    a.inst[o] = s.originX;
+    a.inst[o + 1] = s.originZ;
+    a.inst[o + 2] = s.tile * 8 + s.lod;
+    a.inst[o + 3] = s.cx * 1024 + s.cz;
+    if (!s.water || !a.waterMesh) return;
+    o = a.waterCount++ * 4;
+    a.waterInst[o] = s.originX;
+    a.waterInst[o + 1] = s.originZ;
+    a.waterInst[o + 2] = s.tile * 8 + s.lod;
+    a.waterInst[o + 3] = 0;
+  };
+
+  private buildAtlas(n: number, lod: number): LodAtlas {
+    const capacity = TILE_CAPACITY[Math.min(lod, TILE_CAPACITY.length - 1)]!;
+    const grid = Math.ceil(Math.sqrt(capacity));
+    const rows = Math.ceil(capacity / grid);
+    const d = tileDims(n, lod);
+    const tex = (w: number, h: number, type: number) => new RawTexture(null, w, h, Constants.TEXTUREFORMAT_R, this.scene, false, false,
+      Constants.TEXTURE_NEAREST_SAMPLINGMODE, type);
+    const hasWater = lod <= WATER_MAX_LOD;
+    const inst = new Float32Array(capacity * 4);
+    const waterInst = new Float32Array(capacity * 4);
+    return {
+      lod, capacity, grid,
+      heights: tex(grid * d.hW, rows * d.hH, Constants.TEXTURETYPE_FLOAT),
+      flags: tex(grid * d.fW, rows * d.fH, Constants.TEXTURETYPE_UNSIGNED_BYTE),
+      water: hasWater ? tex(grid * d.wW, rows * d.wH, Constants.TEXTURETYPE_FLOAT) : null,
+      free: [],
+      mesh: this.buildPatch(`terrain_patch_lod${lod}`, lod, buildPatchPositions(n, lod), true, this.terrainMat, inst, capacity),
+      waterMesh: hasWater ? this.buildPatch(`water_patch_lod${lod}`, lod, buildWaterPatchPositions(n, lod), false, this.waterMat, waterInst, capacity) : null,
+      inst, waterInst, count: 0, waterCount: 0,
+      scratch: { h: new Float32Array(d.hW * d.hH), w: new Float32Array(d.wW * d.wH) },
+    };
+  }
+
+  private upload(tex: RawTexture, x: number, y: number, w: number, h: number, data: ArrayBufferView): void {
+    const engine = this.scene.getEngine() as unknown as {
+      _gl: WebGL2RenderingContext;
+      _bindTextureDirectly(target: number, t: unknown, forUpdate?: boolean): boolean;
+      _unpackFlipY(v: boolean): void;
+    };
+    const gl = engine._gl;
+    engine._bindTextureDirectly(gl.TEXTURE_2D, tex.getInternalTexture(), true);
+    engine._unpackFlipY(false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RED, data instanceof Float32Array ? gl.FLOAT : gl.UNSIGNED_BYTE, data);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    engine._bindTextureDirectly(gl.TEXTURE_2D, null);
+  }
+
+  private buildPatch(name: string, lod: number, pos: Float32Array, lit: boolean, material: StandardMaterial, inst: Float32Array, capacity: number): Mesh {
+    const verts = pos.length / 3;
+    const mesh = new Mesh(name, this.scene);
+    mesh.metadata = { terraLod: lod }; // the plugin binds this LOD's atlas for this mesh's draw
+    const vd = new VertexData();
+    vd.positions = pos;
+    if (lit) {
+      // Placeholders: the shader writes normalUpdated and colorUpdated; the attributes only switch the NORMAL / VERTEXCOLOR paths on.
+      vd.normals = new Float32Array(verts * 3);
+      vd.colors = new Float32Array(verts * 4).fill(1);
+    }
+    vd.applyToMesh(mesh, false);
+    mesh.isUnIndexed = true;
+    mesh.material = material;
+    mesh.isPickable = false;
+    mesh.alwaysSelectAsActiveMesh = true; // culled per chunk on the CPU in update(), not by Babylon's per-mesh box
+    mesh.doNotSyncBoundingInfo = true;
+    // Identity matrices (the chunk origin rides in terraChunk, see header) and the per-chunk attribute buffer.
+    const mats = new Float32Array(capacity * 16);
+    for (let k = 0; k < capacity; k++) mats[k * 16] = mats[k * 16 + 5] = mats[k * 16 + 10] = mats[k * 16 + 15] = 1;
+    mesh.thinInstanceSetBuffer('matrix', mats, 16, true);
+    mesh.thinInstanceSetBuffer('terraChunk', inst, 4, false);
+    mesh.thinInstanceCount = 0;
+    mesh.setEnabled(false);
+    return mesh;
+  }
+}
+
+/** AABB (min corner + extents) against 6 planes (normal·p + d ≥ 0 inside). */
+function boxInFrustum(planes: { normal: { x: number; y: number; z: number }; d: number }[], x: number, y: number, z: number, sx: number, sy: number, sz: number): boolean {
+  for (let k = 0; k < 6; k++) {
+    const pl = planes[k]!;
+    const nn = pl.normal;
+    const px = nn.x >= 0 ? x + sx : x, py = nn.y >= 0 ? y + sy : y, pz = nn.z >= 0 ? z + sz : z;
+    if (nn.x * px + nn.y * py + nn.z * pz + pl.d < 0) return false;
+  }
+  return true;
+}

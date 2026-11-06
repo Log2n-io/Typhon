@@ -11,7 +11,8 @@ namespace Mmorpg.Terra.Bake;
 public static class Surfaces
 {
     public const byte None = 0, Seabed = 1, Beach = 2, Grassland = 3, Steppe = 4, Alpine = 5, Snow = 6, TemperateForest = 7,
-        BorealForest = 8, Swamp = 9, Savanna = 10, Desert = 11, Tundra = 12, RiverBed = 13, LakeBed = 14, Road = 15, TownGround = 16;
+        BorealForest = 8, Swamp = 9, Savanna = 10, Desert = 11, Tundra = 12, RiverBed = 13, LakeBed = 14, Road = 15, TownGround = 16,
+        Farmland = 17, SavannaWoodland = 18;
 
     /// <summary>Immutable (R5): a public static array could be mutated by any caller and would alias into every manifest.</summary>
     public static readonly System.Collections.Immutable.ImmutableArray<SurfaceInfo> Table =
@@ -33,6 +34,8 @@ public static class Surfaces
         new(LakeBed, "lakebed", "#8a8a70"),
         new(Road, "road", "#a8916a"),
         new(TownGround, "town_ground", "#9c8f6c"),
+        new(Farmland, "farmland", "#b3a65e"),
+        new(SavannaWoodland, "savanna_woodland", "#8f9150"),
     ];
 
     /// <summary>

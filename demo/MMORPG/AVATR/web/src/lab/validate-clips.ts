@@ -123,7 +123,7 @@ export async function validateClips(scene: Scene, lib: AssetLibrary, options: Va
 }> {
   const hz = options.hz ?? 30;
   const skinnedEvery = options.skinnedEvery ?? 6;
-  const ids = options.characters ?? lib.characters;
+  const ids = options.characters ?? lib.allCharacters; // the M1 evidence covered every published character
   const results: CharacterResult[] = [];
 
   for (const id of ids) {

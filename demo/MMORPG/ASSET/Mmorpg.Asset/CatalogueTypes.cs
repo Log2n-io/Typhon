@@ -111,6 +111,18 @@ public sealed record CatalogueAsset
     /// <summary>Dungeon tile summary, <c>null</c> unless the asset is a grid piece (revision 6).</summary>
     public TileSummary Tile { get; init; }
 
+    /// <summary>Revision 24: the base this colour variant collapses onto (same mesh, UVs shifted), or <c>null</c>.</summary>
+    public string VariantOf { get; init; }
+
+    /// <summary>Revision 24: [du, dv] added to the base's transformed UVs; empty when not a collapsed variant.</summary>
+    public IReadOnlyList<double> VariantUvOffset { get; init; } = [];
+
+    /// <summary>Revision 29: false = walk-through; <c>null</c> = no collision data published.</summary>
+    public bool? Blocking { get; init; }
+
+    /// <summary>Held-prop summary, <c>null</c> unless the asset is a weapon, shield, tool or thrown item (revision 17).</summary>
+    public WeaponSummary Weapon { get; init; }
+
     public bool HasTag(string tag)
     {
         for (var i = 0; i < Tags.Count; i++)
@@ -123,6 +135,88 @@ public sealed record CatalogueAsset
 
         return false;
     }
+}
+
+/// <summary>Catalogue summary of a held prop's <c>weapon</c> block (revision 17): <c>main</c>|<c>off</c>|<c>both</c> and the family.</summary>
+public sealed record WeaponSummary(string Hand, string Family);
+
+/// <summary>
+/// A held prop's <c>weapon</c> block (ASSET_FORMAT §5.5, revisions 17 and 19). <see cref="GripPos"/> / <see cref="GripRot"/> place the
+/// prop relative to the hand slot (glTF frame, quaternion x, y, z, w); identity until <see cref="GripVerified"/>.
+/// <see cref="HandScale"/>: uniform scale applied only while held, about the hand slot (1 when absent); world placement keeps the
+/// published size.
+/// </summary>
+public sealed record WeaponInfo
+{
+    public required string Hand { get; init; }
+    public required string Family { get; init; }
+    public required IReadOnlyList<double> GripPos { get; init; }
+    public required IReadOnlyList<double> GripRot { get; init; }
+    public required bool GripVerified { get; init; }
+    public required string ForRig { get; init; }
+    public double HandScale { get; init; } = 1.0;
+
+    /// <summary>Revision 23: scale in the other rigs' hands (rig name to scale); multiplies <see cref="HandScale"/>.</summary>
+    public IReadOnlyDictionary<string, double> HandScaleByRig { get; init; } = new Dictionary<string, double>();
+
+    /// <summary>Revision 20: <c>back</c> · <c>hip.r</c> · <c>hip.l</c>, or <c>null</c> before it.</summary>
+    public string Sheath { get; init; }
+
+    /// <summary>Revision 29: rotation relative to the hip socket while sheathed (x, y, z, w); empty when none.</summary>
+    public IReadOnlyList<double> SheathRot { get; init; } = [];
+}
+
+/// <summary>One labelled colour cell of a character atlas (revision 14; colours revision 15, linear light).</summary>
+/// <param name="Rect">[u0, v0, u1, v1] in the atlas UV space (v down, as glTF).</param>
+/// <param name="Region"><c>skin</c> · <c>hair</c> · <c>shirt</c> · <c>pants</c> · <c>accent</c> · <c>metal</c> · <c>fixed</c>.</param>
+/// <param name="Painted">The untextured material whose colour fills this reserved cell, or <c>null</c>.</param>
+/// <param name="BaseLum">Mean linear Rec. 709 luminance over the cell; 0 when not published.</param>
+/// <param name="Top">Linear RGB of the gradient's first row (empty when not published).</param>
+/// <param name="Bottom">Linear RGB of the gradient's last row (empty when not published).</param>
+public sealed record RegionCell(IReadOnlyList<double> Rect, string Region, string Painted, double BaseLum,
+    IReadOnlyList<double> Top, IReadOnlyList<double> Bottom);
+
+/// <summary>A curated character's <c>regions</c> block (ASSET_FORMAT §5.2, revision 14).</summary>
+/// <param name="Atlas">The texture file the merged levels sample.</param>
+/// <param name="GridPx">Swatch cell size in pixels, or <c>null</c> when the atlas has no grid.</param>
+public sealed record RegionsInfo(string Atlas, IReadOnlyList<int> GridPx, IReadOnlyList<RegionCell> Cells);
+
+/// <summary>A part node's slot (revision 20). Replaces / Requires are empty when absent.</summary>
+public sealed record PartSlotEntry(string Node, string Slot, IReadOnlyList<string> Replaces, IReadOnlyList<string> Requires);
+
+/// <summary>An attachment frame (revision 20): offset from Joint in its bind frame; Rot = x, y, z, w.</summary>
+public sealed record SocketInfo(string Joint, IReadOnlyList<double> Pos, IReadOnlyList<double> Rot, bool SocketVerified);
+
+/// <summary>An animset clip (revision 1; metadata revision 26). Speed fields are set only on locomotion clips;
+/// <see cref="NaturalSpeedMps"/> 0 = unknown (absent in the file).</summary>
+public sealed record ClipInfo
+{
+    public required string Name { get; init; }
+    public required double DurationS { get; init; }
+    public bool? Loop { get; init; }
+    public bool Locomotion { get; init; }
+    public double NaturalSpeedMps { get; init; }
+    /// <summary>[x = the character's left, z = forward]; empty when absent.</summary>
+    public IReadOnlyList<double> Direction { get; init; } = [];
+    /// <summary><c>contacts</c> or <c>stride</c>; <c>null</c> when no speed.</summary>
+    public string SpeedSource { get; init; }
+    /// <summary>Planted phase intervals per foot ("l", "r"), each [start, end] in 0..1.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<IReadOnlyList<double>>> Contacts { get; init; } =
+        new Dictionary<string, IReadOnlyList<IReadOnlyList<double>>>();
+}
+
+/// <summary>A measured collision primitive (revision 29), asset frame, true vertical extent. Box: <see cref="Size"/>;
+/// cylinder (axis +Y): <see cref="Radius"/> + <see cref="Height"/>.</summary>
+public sealed record ColliderInfo(string Role, string Shape, IReadOnlyList<double> Center, IReadOnlyList<double> Size, double Radius, double Height)
+{
+    /// <summary>Revision 35, <c>shape: ramp</c>: the walk surface's centre-line end points (linear between them); empty otherwise.</summary>
+    public IReadOnlyList<double> From { get; init; } = [];
+
+    /// <summary>Revision 35, <c>shape: ramp</c>: see <see cref="From"/>.</summary>
+    public IReadOnlyList<double> To { get; init; } = [];
+
+    /// <summary>Revision 35, <c>shape: ramp</c>: width across, horizontal and perpendicular to From→To; 0 otherwise.</summary>
+    public double Width { get; init; }
 }
 
 /// <summary>A shared texture of the catalogue.</summary>
@@ -161,6 +255,30 @@ public sealed record AssetDescriptor
 
     public MountInfo Mount { get; init; }
     public LightInfo Light { get; init; }
+
+    /// <summary>The <c>weapon</c> block, <c>null</c> unless the asset is a held prop (revision 17).</summary>
+    public WeaponInfo Weapon { get; init; }
+
+    /// <summary>The <c>regions</c> block, <c>null</c> unless the asset is a curated character with labels (revision 14).</summary>
+    public RegionsInfo Regions { get; init; }
+
+    /// <summary><c>clips</c> of an animset, empty otherwise.</summary>
+    public IReadOnlyList<ClipInfo> Clips { get; init; } = [];
+
+    /// <summary>Movement colliders (revision 29); empty for walk-through props or when not published.</summary>
+    public IReadOnlyList<ColliderInfo> Colliders { get; init; } = [];
+
+    /// <summary>Pick (selection) shapes, never for movement (revision 29).</summary>
+    public IReadOnlyList<ColliderInfo> Pick { get; init; } = [];
+
+    /// <summary><c>blocking</c> (revision 29): <c>null</c> = not published, false = walk-through.</summary>
+    public bool? Blocking { get; init; }
+
+    /// <summary><c>part_slots</c> (revision 20), empty unless a curated character.</summary>
+    public IReadOnlyList<PartSlotEntry> PartSlots { get; init; } = [];
+
+    /// <summary><c>sockets</c> by name (revision 20), empty unless a curated character.</summary>
+    public IReadOnlyDictionary<string, SocketInfo> Sockets { get; init; } = new Dictionary<string, SocketInfo>();
 
     /// <summary>The whole descriptor.</summary>
     public required JsonElement Raw { get; init; }

@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 10** (2026-11-06). Every change to what is published gets a revision and an entry in the
+**Format revision 34** (2026-11-07). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -72,7 +72,7 @@ catalogue directly, so a new publish never changes what a connected client sees.
 ```json
 { "schema": 1,
   "version": 3,
-  "format_revision": 10,
+  "format_revision": 34,
   "assets": {
     "<id>": { "rev": 1, "kind": "prop", "tags": ["pack:forest", "variant:color2", "kind:prop"],
               "descriptor": "<id>-1.json", "glb": "<id>-1.glb", "textures": ["kk.forest.forest_texture-1.png"],
@@ -90,6 +90,27 @@ catalogue directly, so a new publish never changes what a connected client sees.
 - `sha256`: one entry per descriptor, GLB and texture named: the bytes that name was published with. A reader may
   verify; it is not required to.
 - `scale` (revision 3, optional): the curated world-scale factor baked in the GLB (§2); absent = 1. Informative.
+- `variant_of`, `variant_uv_offset` (revision 24, curated colour variants): the variant is its base asset (`color1`,
+  else `neutral`) but for the base colour texture's UV offset: same GLB binary byte for byte, same JSON up to float
+  printing, only `KHR_texture_transform.offset` moved by `[du, dv]` on every material; or, for raw GLBs whose UVs are
+  baked per colour (grass, flowers), every buffer equal but TEXCOORD_0, shifted by `[du, dv]` on every vertex
+  (verified at publish). Draw all
+  variants of a model as ONE instanced mesh of the base: per instance, `uv = base transform(uv) + [du, dv]`. Absent
+  on a family that does not collapse (Hex buildings: only the team-colour vertices shift).
+- `impostor_arrays` (revision 30): for every colour family collapsed onto its base (`variant_of`) whose members all
+  have an impostor of one atlas size, `{<base id>: {width, height, albedo: [file], normal}}`: the members' albedo atlases
+  as the layers of ONE texture array (layer order = list order: the base, then the variants by id) and their shared
+  normal atlas. Members' entries carry `impostor_array` (the base id) and `impostor_layer`. No new files: draw all
+  variants' impostors as one instanced quad with a per-instance layer (TS reader `loadImpostorArray`).
+- `texture_arrays` (revision 21): the character texture arrays (A4d, D14). `{char512: {size: 512, layers: [file]},
+  char1024: {size: 1024, layers: [file]}}`: each layer is its own KTX2 UASTC + zstd file (sRGB, full mips) at the
+  array's size, `<texture id>.uastc<size>-<rev>.ktx2` (also in `textures`): the texture a curated character's
+  merged levels sample (the `.merged` atlas where painted), in the smallest class whose level 0 stays within 4/255
+  of the original at its users' UVs (measured at publish, build fails over). Layer order = the list order. Every
+  layer file loads alone through a standard KTX2 loader; a consumer builds the GPU 2D array by transcoding each layer
+  (the TS reader's `loadCharacterArrays` does it). `max_mip` (revision 27): the last mip level whose smallest swatch
+  cell is still >= 4 texels wide; clamp the sampler's max LOD to it (the mips are whole-image, so lower levels blend
+  neighbouring palette swatches). Curated characters' entries carry `texture_array: {array, layer}`.
 - `footprint_m` (revision 3, every `prop`): radius in metres on the ground plane (XZ), about the asset origin, of the
   smallest origin-centred circle holding every LOD0 vertex, at world scale. Measured. It is the full visual extent
   (a tree's canopy), not what blocks movement.
@@ -118,7 +139,7 @@ catalogue directly, so a new publish never changes what a connected client sees.
 | `processed` | bool | `false`: the GLB is the source as shipped (§6). `true` once the curated pipeline made it |
 | `frame` | string | `"glTF: metres, +Y up, right-handed"`, informative |
 | `tags` | string[] | As in the catalogue |
-| `source` | object | `{collection, file, duplicates[], license, scale?}`: provenance only (rule 7). `duplicates`: other paths of the collection with identical content, folded into this asset. `scale` (revision 2): the curated world-scale factor baked into the GLB (§2); absent = 1 |
+| `source` | object | `{collection, file, duplicates[], license, scale?}`: provenance only (rule 7). `duplicates`: other paths of the collection with identical content, folded into this asset. `scale` (revision 2): the curated world-scale factor baked into the GLB (§2); absent = 1. Derived assets (revision 32) add `derived_from` (the KayKit id) and `derive` (`{scale?, uv_remap?: {rect, offset} or a list (33), sink?, merge? (33): [{id, source, pos, yaw, scale}]}`), provenance only: everything is baked |
 | `render.glb` | string | GLB file name |
 | `render.bytes` | int | GLB size |
 | `render.triangles`, `render.vertices`, `render.draw_calls` | int | LOD0, over every mesh instance of the scene; `draw_calls` = primitives |
@@ -136,7 +157,10 @@ catalogue directly, so a new publish never changes what a connected client sees.
 | `rig.joints` | both | Joint names in this GLB's skin order. **Bind clips by joint name, never by index**: the order differs between files |
 | `rig.rest_differs` | both | Joints whose rest translation differs from the rig's animation files. Today `["head"]` on 9 Rig_Large characters (0.115 m higher) |
 | `parts` | character | Mesh node names (KayKit characters are modular: arms, legs, body, head, accessories) |
-| `clips` | animset | `[{name, duration_s, channels}]`. Clips play in place unless stated later |
+| `part_slots` | character (curated, revision 20) | `[{node, slot, replaces?, requires?}]`, one entry per part node (the nodes of `parts`); several nodes may share a slot. `slot` ∈ `body` · `head` · `arm.l` · `arm.r` · `leg.l` · `leg.r` · `headwear` · `face` · `neck` · `back` · `shoulder.l` · `shoulder.r` · `waist` · `tail` · `extra`. `head` holds the anatomy that swaps with it (skeleton eyes and jaw, a skull); `extra` = no rule matched (listed in the build report). `replaces`: slots this node stands in for (headwear on a character with no head node: `[head]`). `requires`: slots that must be present (a helmet visor requires `headwear`). Assigned by node-name suffix (`curation/characters.json` `slot_rules`) |
+| `sockets` | character (curated, revision 20) | `{name: {joint, pos, rot, socket_verified}}`: an attachment frame as an offset from a rig joint in its bind frame (`pos` metres, `rot` quaternion `[x, y, z, w]`). `hand.r` / `hand.l` (the hand slot joints, identity: `weapon.grip` is relative to them), `back` (on `chest`, on the outermost back surface: a cape or backpack pushes it out; faces −Z), `hip.r` / `hip.l` (on `hips`, side surfaces, +X = the character's left), `overhead` (on `head`, 0.25 m above the head top). Measured per character on its bind-pose mesh; the build checks that `chest`, `hips` and `head` are unrotated at bind (1e-4), so the offsets are in glTF world axes. `socket_verified`: AVATR's visual check |
+| `regions` | character (curated, revision 14) | `{atlas, grid_px, cells: [{rect, region, painted?, base_lum, top, bottom}]}`: the colour cells of the atlas the merged levels sample (same UV space as lod0's texture), each labelled `skin` · `hair` · `shirt` · `pants` · `accent` · `metal` · `fixed`. `rect` `[u0, v0, u1, v1]` (v down, as glTF UVs), covering a whole swatch cell (thin highlight strips inside it share its region). `grid_px`: the swatch cell size in pixels (`[128, 256]` on most 1024² atlases), `null` when the atlas has no grid. `painted`: a reserved cell holding an untextured material's colour (merged levels), always `fixed`. Every cell the character's UVs sample is listed; a recolour (region remap) changes listed regions and leaves `fixed` untouched. Revision 15, measured on `atlas`: `base_lum` = mean **linear** Rec. 709 luminance over the whole cell (strips included), `top` / `bottom` = linear RGB of its first / last pixel row over the central half of the cell (the gradient's ends): a remap needs no atlas fetch |
+| `clips` | animset | `[{name, duration_s, channels, loop?, contacts?, locomotion?, natural_speed_mps?, direction?, speed_source?, speed_note?}]`. Clips play in place. Revision 26 (AVATR's measurements on each rig's mannequin, `curation/clips.json`): `loop`; `contacts` `{l, r}`: per foot, the phase intervals `[[start, end]]` (0..1 of the cycle) the foot is planted; `locomotion: true` on looping travel clips (walk, run, crawl, crouch, sneak, strafe), which alone carry `natural_speed_mps` (in-place travel speed of the rig at its mannequin size, m/s), `direction` `[x, z]` (unit, x = the character's left, z = forward: strafes travel at 60°, not 90°) and `speed_source`: `contacts` (measured from planted feet) or `stride` (flight-phase runs with no measurable contact: estimated from the feet's fore-aft excursion, calibrated on Medium Running_A; Large Running_A ±~13 %). A locomotion clip without a known speed has none (never 0) and a `speed_note` |
 
 An `animset` GLB as shipped also holds KayKit's mannequin mesh; draw nothing from it, take only its animations.
 
@@ -206,6 +230,41 @@ floor_trap · foundation · ceiling · wall_plain · wall_deco · wall_broken ·
 stairs · stairs_side · stairs_wood · pillar · barrier · scaffold · banner · torch · shelf · candle · furniture ·
 tableware · storage · loot · mine · debris · key; `family:` + `state:` (plain · decorated · broken · tablecloth).
 
+### 5.5 Held props (revision 17): `weapon`
+
+Weapons, shields, tools, thrown items stay `kind: prop` with a `weapon` block (08-characters.md §5); the catalogue
+entry carries `weapon: {hand, family}`.
+
+| Field | Content |
+|---|---|
+| `hand` | `main` · `off` · `both` |
+| `family` | `1h` · `2h` · `dual` · `bow` · `crossbow` · `rifle` · `pistol` · `shotgun` · `heavy` · `thrown` · `staff` · `wand` · `shield` · `unarmed` · `tool` |
+| `grip` | `{pos, rot}`: the prop's transform relative to the character's hand slot (`handslot.r` for `main`/`both`, `handslot.l` for `off`), glTF frame. **Identity** today: KayKit authors held props around the hand slot |
+| `grip_verified` | `false` until AVATR M1 checks the grip on a rig and corrects it per prop |
+| `for_rig` | `medium` · `large` (`*_large` props) |
+| `hand_scale_by_rig` | Revision 23: `{rig: scale}` for the rigs the prop is NOT authored for: Medium props in Large hands take 2.41 (the measured wrist-to-hand-slot length ratio, identical on all 7 Large / 32 Medium characters; the build checks it). Multiplies `hand_scale`, only while held. A curated `<id>_large` variant, when one exists, will be named instead (`variants.large`; none today) |
+| `sheath_rot` | Revision 29, hip-sheathed props: the prop's rotation relative to its hip socket (whose own `rot` is [1, 0, 0, 0], blade down): the prop's long axis turned down and BACKWARDS at the smallest tilt from vertical (15°..80°) whose tip stays below the hip and 5 cm above the ground on every rig at its in-hand scale; a prop no tilt clears gets `sheath: back` |
+| `sheath` | Revision 20: the socket the prop rests in when not held: `back` for two-handed, long (rifle, shotgun, heavy, staff, bow) and shields; `hip.r` for main-hand, `hip.l` for off-hand otherwise |
+| `hand_scale` | Optional (revision 19), absent = 1: uniform scale a reader applies to the prop **only while held**, about the hand slot. World placement keeps the published size. Today the 8 platformer bombs, 0.35 (head-sized at world scale) |
+
+A held prop samples its owner character's atlas (a layer of the character texture arrays), so D21 groups kit props by
+texture, not by pack. A prop with several materials (ballistic shields: texture + transparent visor) keeps them at
+lod0 and is merged at lod1/lod2 like a character: one material, painted cell (in the first free 16 px cell from the
+texture's bottom-right, shared by every merged user of that texture), `_FLAGS`.
+
+### 5.6 Colliders and pick shapes (revision 29): `colliders`, `pick`, `blocking`
+
+Curated props carry measured collision data (A2, agreed with mmo-main); gates and the derived bridges since revision
+34; dungeon tiles and other buildings follow. **Walkable sloped surfaces are stepped `floor` boxes** (no sloped
+shape yet): the pipeline guarantees no step between consecutive floor slabs exceeds 0.2 m, so a mover with a
+step-up of at least 0.25 m walks them (contract assumption until MOTOR defines its own).
+
+| Field | Content |
+|---|---|
+| `colliders` | `[{role, shape, center, size?, radius?, height?}]`, asset frame, metres. `role` ∈ `obstacle` (blocks movement, not walkable) · `wall` · `floor` · `ramp`; `shape` ∈ `box` (`size` [x, y, z], axis-aligned) · `cylinder` (`radius`, `height`, axis +Y). Every shape at its TRUE vertical extent: no blocking band in the data, the consumer decides what blocks a body of its height (2.2 m chibis, ~4 m Large rig). Trees: one trunk cylinder from the lowest vertex to the first branching (canopies never collide); upright stumps a cylinder; rocks, bushes ≥ 0.5 m, logs, clutter, ammo, emplacements: an obstacle box |
+| `pick` | `[{shape, center, size}]`: the tight visual volume for selection and raycasts, never for movement |
+| `blocking` | `true` when `colliders` is non-empty; `false` for walk-through props (flowers, grass, mushrooms and bushes under 0.5 m, water plants, held weapons, effects), explicit so absence is never ambiguous. Also in the catalogue entry |
+
 ## 6. GLB
 
 - glTF 2.0 binary, one scene, the frame of §2.
@@ -226,6 +285,27 @@ tableware · storage · loot · mine · debris · key; `family:` + `state:` (pla
     visibility.
   - Each level is the source mesh simplified to an error bound (strict: UV seams kept, so palette colours never
     shift); one material and one shared texture for all levels. Textures stay PNG until the KTX2 step (D14).
+- **Curated characters (revision 11)**: the medieval-fantasy characters of `curation/characters.json`
+  (`doc/design/ASSET/08-characters.md` §1). meshopt + quantization (positions stay float: inverse bind matrices are
+  bit-exact), one skin per level, all levels on the **same joint nodes** (one skeleton, one set of clips).
+  - `lod0`: the authored parts and materials (the hero path; AVATR's part slots, glass and visor blending). Rigid
+    parts (hats, capes) are skinned to their nearest joint with weight 1: identical motion to the parented original.
+  - `lod1`, `lod2`: **one primitive, one material** (`<name>_merged`) each, the parts merged (one draw per character
+    and level). Untextured materials (glow, glass) are painted as flat 16 px cells from the texture's bottom-right
+    corner into a `<texture id>.merged-<rev>.png` atlas, published only when a character needs one and shared by
+    every character of that source texture; the others sample their original texture.
+  - Per-vertex **`_FLAGS`** on every lod1/lod2 primitive, never on lod0: VEC4, unsigned byte, normalized. R =
+    emissive (1 = the vertex belonged to an emissive material), G = the material's authored metallic factor (unset on an
+    emissive part: 0, not glTF's default 1; unset otherwise: 1), B = layer (0 today; reserved for
+    AVATR's region masks), A = opacity. A glTF application attribute (`_` prefix), so standard viewers ignore it.
+    **Babylon 9.26.2 drops `_` attributes**: the TS reader's loader extension (`registerFlagsExtension`, registered
+    by `loadAssetContainer`) loads it into vertex kind `flags` (`FLAGS_KIND`); a reader loading a character any other
+    way gets no flags.
+  - Skinned mesh nodes have no transform (readers ignore it, glTF §3.7.3.3); they are children of their `lodN` group.
+  - **Babylon** moves skinned meshes out of their glTF parent, so `KHR_node_visibility` on `lod1`/`lod2` hides
+    empty stand-ins only: the TS reader's `loadAssetContainer` hides the meshes themselves and `lodLevels` resolves a
+    level's meshes through the stand-ins. A reader that ignores LODs then draws lod0 only, as for props. Switch a
+    character per level group (`lodLevels` + `lodIndex`); `applyLods` pairs meshes 1:1 and skips them.
 - Announced in the changelog before publishing.
 
 ## 7. Tags
@@ -240,14 +320,18 @@ in a known namespace is a value you have no use for, not an error.
 | `pack` | 1 | §9 | KayKit pack |
 | `group` | 1 | folder path in the pack, dot-separated (`buildings`, `decoration.nature`, `tiles.rivers`) | Where KayKit filed it |
 | `variant` | 1 | `color1`…`color8`, `blue`, `green`, `red`, `yellow`, `neutral`, `waterless` | Colour (or no-water) sibling of the same model |
-| `size` | 1 | `large` | KayKit's `_Large` model |
+| `size` | 1 (32: `ancient`, `sapling`; 34: `small`) | `large`, `ancient`, `sapling`, `small` | `large`: KayKit's `_Large` model. `ancient` (forest `tree_1..7_a` ×2.6, 8–13 m) and `sapling` (`tree_1/3/6_c` ×0.18, 1–1.4 m): derived trees |
 | `drop` | 1 | Mystery Monthly drop (`orc_raider`, `black_knight`, …) | Which monthly set |
 | `rig` | 1 | `medium`, `large` | Characters and animsets |
-| `class` | 3 (8: `building`, `ruin`, `town_wall`, `fence`, `clutter`) | `tree`, `bush`, `rock`, `grass`, `flower`, `mushroom`, `log`, `tree_cluster`, `landform`, `building`, `ruin`, `town_wall`, `fence`, `clutter` | Curated: what it is. One per asset. Today on Forest, Hex nature and Resource |
+| `class` | 3 (8: `building`, `ruin`, `town_wall`, `fence`, `clutter`; 17: `weapon`, `ammo`, `effect`, `emplacement`, `gear`; 28: `water_plant`; 32: `sapling`, `ground_cover`; 33: `pebbles`; 34: `gate`, `signpost`, `bench`, `lantern`) | `tree`, `bush`, `rock`, `grass`, `flower`, `mushroom`, `log`, `tree_cluster`, `landform`, `building`, `ruin`, `town_wall`, `fence`, `clutter`, `weapon`, `ammo`, `effect`, `emplacement`, `gear`, `water_plant`, `sapling`, `ground_cover`, `pebbles`, `gate`, `signpost`, `bench`, `lantern` | Curated: what it is. One per asset. Today on Forest, Hex nature and Resource |
 | `shape` | 3 | `broadleaf_round`, `broadleaf_box`, `umbrella`, `conifer_stacked`, `pine`, `bare` | Curated, trees: the silhouette, so a forest can be mixed by shape |
-| `biome` | 3 | `temperate`, `boreal`, `arid`, `alpine`, `swamp` | Curated: biomes the asset fits, **by shape only** (zero or more). Colour is the consumer's choice through `variant:colorN` |
-| `use` | 3 | `scatter`, `dressing`, `building`, `terrain` | Curated: purpose. `scatter` props carry `scatter` hints; `terrain` = landform kits kept out of scatter (Forest hill kit, Hex hills/mountains); Hex tree clusters are `dressing` |
+| `biome` | 3 (33: `shore`) | `temperate`, `boreal`, `arid`, `alpine`, `swamp`, `shore` | Curated: biomes the asset fits, **by shape only** (zero or more). Colour is the consumer's choice through `variant:colorN` |
+| `use` | 3 (17: `weapon`, `effect`) | `scatter`, `dressing`, `building`, `terrain`, `weapon`, `effect` | Curated: purpose. `scatter` props carry `scatter` hints; `terrain` = landform kits kept out of scatter (Forest hill kit, Hex hills/mountains); Hex tree clusters are `dressing` |
 | `kit` | 7 (8: `street`, `camp`) | `lair`, `ruin`, `street`, `camp` | Groups pieces for TERRA's recipes (lairs, ruins, town streets, camps); a piece keeps its own `use`/`class` |
+| `style` | 17 | `fantasy` · `modern` · `scifi` · `toy` | Curated kit props (guns, bombs, ammo, effects, emplacements, character kit): the look. Game content filters on `style:fantasy` by default (D19 exception for gun props, Loïc 2026-11-06) |
+| `hue` | 31 | vegetation: `green` · `emerald` · `yellow_green` · `blue_green` · `autumn_yellow` · `autumn_orange` · `red` · `pink` · `purple`; rocks: `grey` · `warm_grey` · `blue_grey` · `tan` · `sand` · `red_brown` | Curated `colorN` variants: the column's meaning, MEASURED (the dominant atlas cell under each model's UVs; one label per pack column from the circular-mean hue). Forest: color1 green / grey rock, color2 emerald / red_brown, color3 yellow_green / warm_grey, color4 blue_green / blue_grey, color5 autumn_yellow / tan, color6 autumn_orange / warm_grey (dark), color7 red / sand, color8 pink / red_brown |
+| `lightness` | 31 | `dark` · `mid` · `light` | The asset's own dominant-colour lightness |
+| `season` | 29 | `autumn` · `winter` · `spring` | Curated nature in a seasonal colouring (Halloween autumn pines), so a consumer places it regionally like colour variants |
 | `building` | 8 | `home` `tavern` `blacksmith` `market` `townhall` `church` `shrine` `barracks` `archery` `stables` `workshop` `mill` `mine` `farm` `well` `tower` `castle` `docks` `bridge` `stage` `tent` `scaffolding` | `class:building` (Hex, D20): what the building is |
 | `grass_density` | 7 | `field` (≤ 44 triangles), `clump` | `class:grass`: tufts for dense fields vs hero clumps |
 | `theme` | 6 | `keep`, `mine`, `quarters` | Dungeon theme (§5.4) |
@@ -257,7 +341,11 @@ in a known namespace is a value you have no use for, not an error.
 
 - **Asset id** `kk.<pack>.<name>[.<variant>]`: lowercase, stable forever. `<name>` is the KayKit file name in snake_case
   with the variant token removed (`Bush_1_A_Color1.gltf` in `Color1/` → `kk.forest.bush_1_a.color1`). Assets built
-  later by script: `mm.<area>.<name>`.
+  later by script: `mm.<area>.<name>`. **Derived assets** (revision 32: a KayKit model rescaled, recoloured by a UV
+  remap or set on the ground, `curation/derived.json`): `mm.<pack>.<name>_<suffix>[.<variant>]`, e.g.
+  `mm.forest.tree_1_a_ancient.color1`, `mm.mixed1.flax_flower_a_red`; `source.derived_from` names the KayKit id.
+  Merged derived assets (revision 33: several KayKit models placed into one, e.g. a pebble patch):
+  `mm.<pack>.<name>[.<variant>]`, `source.derived_from` = the first part, `source.derive.merge` lists every part. `derive.yaw` (34): a baked turn about +Y in degrees.
 - **Texture id** `kk.<pack>.<image file name>`; identical images in one pack are one texture.
 - One content, one asset: a file KayKit ships in several places with identical bytes is published once (the animation
   GLBs, copied into six packs, are `kk.anim.*`).
@@ -277,6 +365,187 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
+
+### Revision 34: 2026-11-07 (additive)
+- **`style` on every curated asset** (D19 positive filter): props, dungeon tiles and the 39 curated characters carry
+  exactly one `style:` tag (a per-id rule's, else the pack default; characters `fantasy`). Query `style:fantasy`
+  instead of excluding packs. Uncurated assets (raw index, excluded packs city/furniture/space) carry none.
+- Town curation (TERRA): Halloween plain fences and pillars (`class:fence`), gates (`class:gate`: `wooden_gate` open
+  frame, `arch_gate` / `fence_gate` closed iron leaves), signposts (`class:signpost`), a bench (`class:bench`),
+  lanterns incl. the lamp post (`class:lantern`); all `use:dressing`, `kit:street`. Jack-o'-lantern, skull and
+  decorated pieces stay uncurated.
+- Bridges: `mm.hex.building_bridge_{a,b}_road.neutral` (stone road bridge, 17.8 m span along z, 3.4 m deck, humped
+  to 2.2 m, piers 8.9 m down into a river bed) and `mm.hex.building_bridge_a_foot.neutral` (half scale, `size:small`:
+  8.9 m span, 1.7 m deck). The KayKit bridges cross their hex tile at 30°, which axis-aligned boxes cannot follow:
+  the derived copies are turned (`derive.yaw` -30) so the span runs along z; the KayKit ids keep no colliders.
+- Colliders (§5.6) for gates (posts and lintel as `wall` boxes, the opening stays free; a closed leaf: one
+  `obstacle`) and bridges (`floor` slabs following the deck height, i.e. a stepped hump, `wall` parapets, and the
+  structure under the deck as `wall`).
+- Catalogue 43 (catalogue 42 superseded for the 3 bridges): catalogue 42 cut the deck into 1 m slabs, which stepped
+  up to 0.75 m on the ramps (~37°). The deck is now sampled every 0.1 m and grouped while it stays within 0.1 m:
+  **no step between deck slabs exceeds 0.2 m** (measured 0.17 m), the steep ramps get short slabs, the flat top
+  up to 2 m ones (155 boxes per road bridge).
+
+### Revision 33: 2026-11-07 (additive)
+- Catalogue 41 (catalogue 40 is superseded: it gave the pebble patches vegetation hues, `hue:green`; they use the rock
+  names now). Derived batch 2 (TERRA shores and meadows):
+  - pebble patches `mm.forest.pebbles_{a,b}.*` (~1 m / 1.6 m, 9 / 14 stones, colour variants), `class:pebbles`,
+    walk-through, scatter class `pebbles`, biomes shore + temperate, boreal, alpine, arid. First **merged** derived
+    asset (§8): `source.derive.merge`;
+  - driftwood `mm.resource.wood_log_b_driftwood` (×1.4, bark and cut face recoloured grey-taupe, 20 % sunk),
+    `class:log`, `biome:shore`;
+  - white flax `mm.mixed1.flax_flower_{a,b}_white` (meadow range now red, yellow, pink, purple, white).
+- Beach rocks: `biome:shore` on the forest `rock_5_*` (smooth rounded boulders; sand colour = `hue:sand`). 64
+  descriptors at a new revision, no new ids.
+- `biome:shore`, `class:pebbles`; `derive.uv_remap` may be a list.
+- Not derived: ferns. Hex `waterplant_a` (the recolour candidate) reads as three broad leaves, not fronds: a B item.
+
+### Revision 32: 2026-11-06 (additive)
+- **Derived assets** (§8, TERRA plan (a)): KayKit models rescaled / recoloured / grounded, no modelling, published
+  like any curated prop (LODs, impostors, colliders, colour variants collapsed). Batch 1, catalogue 39, 106 ids:
+  - ancient trees `mm.forest.tree_{1..7}_a_ancient.*` ×2.6 (8–13 m), `size:ancient`, scatter class `tree_ancient`,
+    impostors (+ impostor arrays);
+  - saplings `mm.forest.tree_{1,3,6}_c_sapling.*` ×0.18 (1–1.4 m), `class:sapling`, `size:sapling`, walk-through;
+  - fallen logs `mm.resource.wood_log_{a,b}_fallen` ×1.6 (2.2 m long), `class:log` scatter, 15 % sunk into the
+    ground (`derive.sink`: the source's origin is the log's centre);
+  - ground cover `mm.forest.grass_{1,2}_d_singlesided_patch.*` ×2.2 (1.2–2 m), `class:ground_cover`, LOD + impostor;
+  - flax recolours `mm.mixed1.flax_flower_{a,b}_{red,yellow,pink,purple}` (petal UV remap onto another swatch).
+- `source.derived_from` / `source.derive` (§5.1); `size:ancient` / `size:sapling`; `class:sapling` /
+  `class:ground_cover`; scatter classes `tree_ancient`, `sapling`, `ground_cover`.
+- `hip.r` / `hip.l` `socket_verified`: AVATR checked all 39 characters with rot ∘ `sheath_rot`. Correction: they were
+  already published `true` since revision 29, against that entry's "hips NOT verified"; no bytes change now.
+
+### Revision 31: 2026-11-06 (additive)
+- `hue` + `lightness` tags on curated colour variants (§7), measured (`scripts/swatches.py`). The neutral grey rock
+  TERRA asked for already exists: `hue:grey` (forest rocks color1). 1 584 descriptors at a new revision.
+
+### Revision 30: 2026-11-06 (additive)
+- `impostor_arrays` + per-member `impostor_array` / `impostor_layer` (§4.2), catalogue only; TS reader
+  `loadImpostorArray`.
+
+### Revision 29: 2026-11-06 (additive + fix)
+- Colliders with roles, pick shapes, `blocking` on curated props (§5.6), catalogue `blocking`.
+- Impostors for scatter bushes and rocks taller than 1.5 m (TERRA: far bushes were most of the triangles and draws).
+- Sockets: `hip.r` / `hip.l` rotation [1, 0, 0, 0] (blade down; identity held swords blade up) and per-prop
+  `weapon.sheath_rot` (§5.5); hips NOT verified (AVATR re-checks); `back` verified.
+- `season` tag namespace (`autumn` on the Halloween pines). TS reader: `FlagsMaterialPlugin` registered for clone().
+
+### Revision 28: 2026-11-06 (additive)
+- Nature set widened for TERRA: forest `tree_6` (broadleaf_box) and `tree_7` (umbrella) with impostors; Halloween
+  dead trees (bare, lair) and autumn pines (conifer_stacked); `class:water_plant` (Hex waterlilies, waterplants,
+  cattails; lilies' origin at the water surface); flax flowers (`flower`), a mushroom, upright stumps (`log`), all
+  `use:scatter` with LODs; camp (split logs, log stack, campfire) and farm (pumpkins, hay) dressing; gravestone (lair).
+  New scatter classes `flower`, `mushroom`, `log`, `water_plant` (§4.2 `scatter`).
+- D21: Mystery Monthly packs (no pack atlas: each drop ships its own textures) group by texture, like kit props.
+
+### Revision 27: 2026-11-06 (additive)
+- `texture_arrays.<key>.max_mip` (§4.2), catalogue only. TS reader: `loadCharacterArrays`, `characterLayer`,
+  `textureTransformOf` (`@mmorpg/asset/babylon`).
+
+### Revision 26: 2026-11-06 (additive)
+- Animset clip metadata (§5.2): `loop`, `contacts`, `locomotion`, `natural_speed_mps`, `direction`, `speed_source`,
+  `speed_note`, from AVATR's clip analysis (`curation/clips.json`). Speeds only on locomotion clips (attack foot
+  shuffles are drift); flight-phase runs get a stride estimate. The animsets at a new revision (descriptors only).
+
+### Revision 25: 2026-11-06 (fix)
+- The face-preserving LOD budget (revision 22) also protects headwear that FRAMES the face: seen first from the front
+  over >= 15 % of the eye band (proto.dummy's helmet eye holes, knight's helmet and visor, skeleton helmets and hood,
+  bear hats, ninja headband); brimmed hats above the eyes are not.
+- Part slots, sockets and the face test now measure the RIGIDIZED character (rigid capes, wings, hats baked into the
+  bind frame, as in the LODs): `back` and `overhead` move on 7 characters (vampire's back outside its wings,
+  skeleton overheads above their hats); verified sockets (hands, hips) unchanged. 11 characters at a new revision.
+
+### Revision 24: 2026-11-06 (additive)
+- `variant_of` + `variant_uv_offset` on curated colour variants (§4.2), catalogue only (descriptors and GLBs unchanged).
+
+### Revision 23: 2026-11-06 (fix + additive)
+- `sockets.back.rot` = [-0.6744, -0.2126, 0.2126, 0.6744] (−90° about X then 35° about Z: the prop runs up-left
+  across the back; yaw 180° made it stick out behind). `socket_verified: true` on hand.r/l and hip.r/l of all 39
+  (AVATR's sheath check); `back` re-checked next, `overhead` unverified.
+- `weapon.hand_scale_by_rig` on the 34 held props (§5.5).
+- Character lod2 simplification is seam-preserving (no `-sp`; skeleton_rogue's hood had UVs dragged into the next
+  swatch); only a stalled body falls back to it (frostgolem, plantwarrior lod1). 39 characters + 34 props at a new
+  revision.
+
+### Revision 22: 2026-11-06 (fix)
+- Character lod1 / lod2 keep the face (Loïc): the head group (slots `head` + `face`: eyes, jaw, glasses, masks) is
+  simplified apart with a tighter error ladder; the build measures, per face-feature UV cell, the front-projected
+  area kept against lod0 and takes the first budget keeping >= 80 % (the last step leaves the head unsimplified).
+  The 39 characters at a new revision (GLBs and `render.lods` triangles change; the merged levels stay one draw).
+
+### Revision 21: 2026-11-06 (additive)
+- `texture_arrays` + per-character `texture_array` in the catalogue (§4.2), and the KTX2 layer files. Catalogue
+  only: descriptors and GLBs unchanged (the GLBs still reference the PNG atlases).
+
+### Revision 20: 2026-11-06 (additive)
+- `part_slots` and `sockets` on the 39 curated characters (§5.2), shapes agreed with AVATR via mmo-main;
+  `weapon.sheath` (§5.5). `grip_verified: true` on the 9 platformer bombs (checked at `hand_scale` 0.35).
+- Characters and held props at a new revision (descriptors only).
+- Readers: TS and C# types for both blocks and `sheath`.
+
+### Revision 19: 2026-11-06 (additive)
+- `weapon.grip_verified: true` on 26 held props: AVATR M1 checked each in its published hand and family pose on
+  `kk.adv.rogue` (orientation and placement, one front view; few-cm offsets not checked). The identity grip holds.
+- `weapon.hand_scale` (§5.5): 0.35 on the 8 `kk.platformer.bomb*`, which stay thrown fantasy weapons; their grip stays
+  unverified until checked at that scale. The 34 held props at a new revision (descriptors only).
+
+### Revision 18: 2026-11-06 (labels)
+- `regions` on the 7 characters kept by D19 (engineer, ninja, werewolf_man, caveman, clanker, hoarder, magicalgirl):
+  AVATR's labels. clanker (robot) has no remappable region by design (metal and accent: tint and scale only).
+  werewolf_man's new cells join `kk.mm4.werewolf_a`; the wolf's reviewed cells unchanged. The 7 at a new revision
+  (descriptors only).
+
+### Revision 17: 2026-11-06 (additive)
+- **Gun and kit props curated** (Loïc): 52 props with `style:` (§7), LODs, and a `weapon` block on held ones (§5.5):
+  firearms, crossbows and bolts, bombs and grenades, ammo, muzzle flashes and laser beam (`effect`), turret base and
+  cannons (`emplacement`), and the kept characters' kit (engineer wrench, ninja katana and shuriken, caveman axe, club
+  and spear, hoarder sword and backpack, magical girl wand). `marksman_rifle` stays uncurated (2 textures, packing
+  undecided).
+- **D19 characters**: 7 more curated (engineer, ninja, werewolf_man, caveman, clanker, hoarder, magicalgirl) with
+  LODs and `_FLAGS`; 6 dropped (`curation/characters.json` `dropped`). Their `regions` are published once AVATR labels
+  them; `regions` appears only when every sampled cell is labelled.
+- **Metal rule** (AVATR): a cell sampled only by metallic materials is `metal`; a contradicting label fails the build
+  unless kept explicitly. Paladin cell 384,0 `shirt` → `metal`.
+- TS reader: `Descriptor.weapon`, `WeaponBlock`, catalogue `weapon`.
+
+### Revision 16: 2026-11-06 (labels)
+- AVATR's corrections on `kk.mm4.paladin_texture_a` (paladin, paladin_with_helmet): cell 512,0 (gold armour and
+  helmet) `shirt` → `metal`; cell 128,0 (dark grey, sampled only by `Paladin_Head`) `metal` → `hair`. Both
+  characters at a new revision (descriptors only).
+
+### Revision 15: 2026-11-06 (additive)
+- `regions.cells[].base_lum`, `top`, `bottom` (§5.2), linear light, measured on the atlas the merged levels sample.
+  AVATR's remap no longer fetches atlas PNGs. The 32 characters at a new revision (descriptors only).
+
+### Revision 14: 2026-11-06 (additive)
+- `regions` on the 32 curated characters (§5.2): AVATR's labels (`curation/regions.json`, one set per source texture)
+  over ASSET's segmentation (fitted swatch grid, 08-characters.md §2.1). The publish fails if a sampled cell is
+  unlabelled. Descriptors only: the 32 characters at a new revision, GLB bytes unchanged.
+- TS reader: `Descriptor.regions`, `Region`.
+
+### Revision 13: 2026-11-06 (fix)
+- lod0 of a curated character: an emissive material that leaves `metallicFactor` unset gets it written as 0 (the
+  skeletons' `Glow`), so lod0 renders as the merged levels' `_FLAGS` say: no change at the LOD switch. The 6 skeleton
+  characters at a new revision.
+
+### Revision 12: 2026-11-06 (semantic)
+- `_FLAGS` G = the source material's **authored** metallic factor. Where the material does not set it: 0 on an emissive
+  part (was glTF's default 1), 1 otherwise. Changes the 6 skeleton characters (`Glow` was emissive and metallic) at a
+  new revision; `paladin_metallic` (unset, not emissive) stays metallic, as rendered at lod0. lod0 materials unchanged (revision 13 aligns them).
+
+### Revision 11: 2026-11-06 (additive)
+- **Curated characters (§6)**: the 32 medieval-fantasy characters of `curation/characters.json` at a new revision,
+  `processed: true`, with `lod0` (authored parts) / `lod1` / `lod2` (merged, one draw) and `render.lods` (`error_m` =
+  gltfpack error × the character's extent). The 13 ambiguous ones wait for D19.
+- `_FLAGS` per-vertex attribute on the merged levels, and the TS reader hook that loads it (§6). This replaces the
+  `COLOR_0` mention in revision 10's reader note: flags in `COLOR_0` would tint every standard renderer.
+- Character textures are no longer embedded: each is a shared texture (`<texture id>-<rev>.png`, in `textures`),
+  `render.embedded_textures` 0; plus the `<texture id>.merged-<rev>.png` atlases where a character has untextured
+  materials. Readers resolve them by relative URI as for props.
+- TS reader: `registerFlagsExtension`, `FLAGS_KIND`, `hideSkinnedStandIns` (applied by `loadAssetContainer`), and
+  `lodLevels` resolves skinned levels (§6). Load characters through the reader, or apply both yourself.
+- Simplification: a level keeping more than 60 % of lod0's triangles (flat-shaded parts) is redone permissive; only
+  `frostgolem`'s lod1 today (64 %).
 
 ### Revision 10: 2026-11-06 (additive + fix)
 - `source.bound_textures` (descriptor): PNGs the import bound to an untextured material named exactly like them

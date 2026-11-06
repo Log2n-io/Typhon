@@ -46,10 +46,14 @@ public class KitTests
     {
         CatalogueTileSource kit = Kit();
         var ph = new PlaceholderTileSource();
-        TileChoice p = AllChoices(ph).Single(c => c.AssetId == placeholder);
+        TileChoice p = AllChoices(ph).First(c => c.AssetId == placeholder);
         TileChoice k = AllChoices(kit).First(c => c.AssetId == kitId);
         Assert.That(k.Geometry.Covers, Is.EqualTo(p.Geometry.Covers), $"{kitId} covers {k.Geometry.Covers:b4} vs {placeholder} {p.Geometry.Covers:b4}");
         Assert.That(k.Geometry.Anchor, Is.EqualTo(p.Geometry.Anchor));
+        Assert.That(
+            (k.Geometry.AnchorX, k.Geometry.AnchorY, k.Geometry.AnchorZ),
+            Is.EqualTo((p.Geometry.AnchorX, p.Geometry.AnchorY, p.Geometry.AnchorZ)),
+            "anchor offset");
     }
 
     /// <summary>Every slot the generator can ask for has at least one kit piece, in every theme (no unbuildable template).</summary>
@@ -94,9 +98,9 @@ public class KitTests
         }
     }
 
-    /// <summary>The AABB check bites: a stair whose anchor offset is dropped sits 2 m off and overlaps the next floor.</summary>
+    /// <summary>The AABB check bites: a stair whose anchor offset is applied twice sits 2 m off and overlaps the upper landing.</summary>
     [Test]
-    public void AabbCheck_FlagsAStairWithoutItsAnchorOffset()
+    public void AabbCheck_FlagsAStairWithADoubledAnchorOffset()
     {
         CatalogueTileSource kit = Kit();
         GenerationResult ok = DungeonGenerator.Generate(3, new DungeonParams { Preset = "large", Tiles = "kit" }, kit);
@@ -107,7 +111,7 @@ public class KitTests
         TilePlacement p = new TilePlacer(kit, "keep", 3).Place(grids, layout);
         Assert.That(AabbCheck.Run(p), Is.Empty, "baseline");
 
-        // Same pieces, but every stair moved 2 m back towards its rise (anchor offset applied twice).
+        // Same pieces, but every stair pushed 2 m on towards its rise (anchor offset applied twice): its top runs into the upper landing.
         var assets = new AssetTable();
         foreach (AssetEntry e in p.Assets.Entries)
         {

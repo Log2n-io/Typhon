@@ -34,6 +34,18 @@ export interface CatalogueAsset {
   readonly scatter?: ScatterHints;
   /** Revision 6, dungeon grid pieces: summary of the descriptor's `tile` block. */
   readonly tile?: { readonly slot: TileSlot; readonly covers?: readonly HalfEdge[]; readonly opening?: string };
+  /** Revision 29: false = walk-through (absent = no collision data published yet). */
+  readonly blocking?: boolean;
+  /** Revision 30: the impostor array (its base id) and this variant's layer in it. */
+  readonly impostor_array?: string;
+  readonly impostor_layer?: number;
+  /** Revision 21: curated characters: the texture-array layer their merged levels sample. */
+  readonly texture_array?: { readonly array: string; readonly layer: number };
+  /** Revision 24: this colour variant IS `variant_of` with its base texture UVs shifted by `variant_uv_offset`. */
+  readonly variant_of?: string;
+  readonly variant_uv_offset?: readonly [number, number];
+  /** Revision 17: summary of the descriptor's `weapon` block, for queries without a descriptor fetch. */
+  readonly weapon?: { readonly hand: WeaponHand; readonly family: WeaponFamily };
 }
 
 export type HalfEdge = '-x' | '+x' | '-z' | '+z';
@@ -88,7 +100,64 @@ export interface Clip {
   readonly name: string;
   readonly duration_s: number;
   readonly channels: number;
+  /** Revision 26 (AVATR's clip analysis). */
+  readonly loop?: boolean;
+  /** Per foot, the planted phase intervals [start, end] in 0..1 of the cycle. */
+  readonly contacts?: { readonly l?: readonly (readonly [number, number])[]; readonly r?: readonly (readonly [number, number])[] };
+  /** Looping travel clip: the only clips with a speed. */
+  readonly locomotion?: boolean;
+  /** In-place travel speed at the rig's mannequin size, m/s. Absent when unknown (never 0). */
+  readonly natural_speed_mps?: number;
+  /** Unit travel direction [x = the character's left, z = forward]. */
+  readonly direction?: readonly [number, number];
+  readonly speed_source?: 'contacts' | 'stride';
+  readonly speed_note?: string;
 }
+
+/** Region vocabulary (ASSET_FORMAT §5.2, revision 14); unknown values are skipped, never guessed (rule 3). */
+export type Region = 'skin' | 'hair' | 'shirt' | 'pants' | 'accent' | 'metal' | 'fixed';
+
+/** Revision 17: held props (ASSET_FORMAT §5.5). */
+export type WeaponHand = 'main' | 'off' | 'both';
+export type WeaponFamily = '1h' | '2h' | 'dual' | 'bow' | 'crossbow' | 'rifle' | 'pistol' | 'shotgun' | 'heavy' | 'thrown' | 'staff' | 'wand' | 'shield' | 'unarmed' | 'tool';
+export interface WeaponBlock {
+  readonly hand: WeaponHand;
+  readonly family: WeaponFamily;
+  /** Transform from the hand slot to the prop: identity until AVATR verifies it (`grip_verified`). */
+  readonly grip: { readonly pos: readonly [number, number, number]; readonly rot: readonly [number, number, number, number] };
+  readonly grip_verified: boolean;
+  /** Revision 19: uniform scale while held (the published size is the world size); absent = 1. */
+  readonly hand_scale?: number;
+  /** Revision 23: scale in the other rigs' hands ({large: 2.41} for Medium props); multiplies hand_scale. */
+  readonly hand_scale_by_rig?: Readonly<Partial<Record<'medium' | 'large', number>>>;
+  readonly for_rig: 'medium' | 'large';
+  /** Revision 29: the prop's rotation relative to its hip socket while sheathed (x, y, z, w). */
+  readonly sheath_rot?: readonly [number, number, number, number];
+  /** Revision 20: the socket the prop rests in when not held. */
+  readonly sheath?: 'back' | 'hip.r' | 'hip.l';
+}
+
+/** Revision 20 (ASSET_FORMAT §5.2). */
+export type PartSlot = 'body' | 'head' | 'arm.l' | 'arm.r' | 'leg.l' | 'leg.r' | 'headwear' | 'face' | 'neck' | 'back' | 'shoulder.l' | 'shoulder.r' | 'waist' | 'tail' | 'extra';
+export interface PartSlotEntry { readonly node: string; readonly slot: PartSlot; readonly replaces?: readonly PartSlot[]; readonly requires?: readonly PartSlot[] }
+/** Offset from `joint` in its bind frame (metres; quaternion x, y, z, w). */
+export interface Socket { readonly joint: string; readonly pos: readonly [number, number, number]; readonly rot: readonly [number, number, number, number]; readonly socket_verified: boolean }
+
+/** Revision 29 (ASSET_FORMAT §5.6): a measured collision primitive, asset frame, true vertical extent. Revision 35:
+ *  `shape: 'ramp'` (role `floor`): a walk surface linear from `from` to `to` (points on the surface, centre line), `width`
+ *  across, horizontal perpendicular to from→to; no `center`. */
+export interface Collider {
+  readonly role: 'obstacle' | 'wall' | 'floor';
+  readonly shape: 'box' | 'cylinder' | 'ramp';
+  readonly center?: readonly [number, number, number];
+  readonly size?: readonly [number, number, number];
+  readonly radius?: number;
+  readonly height?: number;
+  readonly from?: readonly [number, number, number];
+  readonly to?: readonly [number, number, number];
+  readonly width?: number;
+}
+export interface PickShape { readonly shape: 'box'; readonly center: readonly [number, number, number]; readonly size: readonly [number, number, number] }
 
 export interface Descriptor {
   readonly schema: number;
@@ -129,6 +198,32 @@ export interface Descriptor {
   readonly light?: { readonly pos: Vec3; readonly radius_m: number; readonly color: Vec3; readonly estimated: boolean };
   readonly rig?: { readonly name: 'medium' | 'large' | null; readonly joints: readonly string[]; readonly rest_differs: readonly string[] };
   readonly parts?: readonly string[];
+  /** Revision 17, held props. */
+  readonly weapon?: WeaponBlock;
+  /** Revision 29, curated props: movement colliders (empty = walk-through), pick shapes, explicit blocking. */
+  readonly colliders?: readonly Collider[];
+  readonly pick?: readonly PickShape[];
+  readonly blocking?: boolean;
+  /** Revision 20, curated characters. */
+  readonly part_slots?: readonly PartSlotEntry[];
+  /** Revision 20, curated characters: `hand.r`, `hand.l`, `back`, `hip.r`, `hip.l`, `overhead`. */
+  readonly sockets?: Readonly<Record<string, Socket>>;
+  /** Revision 14, curated characters: the atlas's colour cells labelled by region (ASSET_FORMAT §5.2). `rect` in the
+   * atlas UV space (= lod0's texture's), `painted` = a reserved cell of an untextured material (always `fixed`). */
+  readonly regions?: {
+    readonly atlas: string;
+    readonly grid_px: readonly [number, number] | null;
+    readonly cells: readonly {
+      readonly rect: readonly [number, number, number, number];
+      readonly region: Region;
+      readonly painted?: string;
+      /** Revision 15: mean linear Rec. 709 luminance over the cell (the region-remap denominator). */
+      readonly base_lum?: number;
+      /** Revision 15: linear RGB of the gradient's first / last row (central half of the cell). */
+      readonly top?: readonly [number, number, number];
+      readonly bottom?: readonly [number, number, number];
+    }[];
+  };
   readonly clips?: readonly Clip[];
 }
 
@@ -164,12 +259,31 @@ export interface LoadOptions {
   readonly onSkip?: (id: string, reason: string) => void;
 }
 
+/** Revision 21 (27: max_mip): one character texture array, each layer its own KTX2 file at `size`. */
+export interface TextureArrayManifest {
+  readonly size: number;
+  /** Layer files in layer order. */
+  readonly layers: readonly string[];
+  /** Last mip level whose smallest swatch cell is still >= 4 texels: clamp the sampler's max LOD to it. */
+  readonly max_mip?: number;
+}
+
+/** Revision 30: one colour family's impostor albedo atlases as array layers, and their shared normal atlas. */
+export interface ImpostorArrayManifest {
+  readonly width: number;
+  readonly height: number;
+  readonly albedo: readonly string[];
+  readonly normal: string;
+}
+
 interface RawCatalogue {
   schema: number;
   version: number;
   format_revision: number;
   assets: Record<string, CatalogueAsset & { kind: string }>;
   textures: Record<string, CatalogueTexture>;
+  texture_arrays?: Record<string, TextureArrayManifest>;
+  impostor_arrays?: Record<string, ImpostorArrayManifest>;
   sha256: Record<string, string>;
 }
 
@@ -204,6 +318,10 @@ export class AssetCatalogue {
   private readonly assets: ReadonlyMap<string, CatalogueAsset>;
   readonly textures: ReadonlyMap<string, CatalogueTexture>;
   readonly sha256: Readonly<Record<string, string>>;
+  /** Revision 21: the character texture arrays by key (`char512`, `char1024`). */
+  readonly textureArrays: ReadonlyMap<string, TextureArrayManifest>;
+  /** Revision 30: impostor arrays by base id. */
+  readonly impostorArrays: ReadonlyMap<string, ImpostorArrayManifest>;
   private readonly fetchFn: Fetch;
 
   // Explicit fields, no parameter properties: the reader stays `erasableSyntaxOnly` clean (DUNGN, consumers with the flag).
@@ -215,6 +333,8 @@ export class AssetCatalogue {
     textures: ReadonlyMap<string, CatalogueTexture>,
     sha256: Readonly<Record<string, string>>,
     fetchFn: Fetch,
+    textureArrays: ReadonlyMap<string, TextureArrayManifest> = new Map(),
+    impostorArrays: ReadonlyMap<string, ImpostorArrayManifest> = new Map(),
   ) {
     this.baseUrl = baseUrl;
     this.version = version;
@@ -223,6 +343,8 @@ export class AssetCatalogue {
     this.textures = textures;
     this.sha256 = sha256;
     this.fetchFn = fetchFn;
+    this.textureArrays = textureArrays;
+    this.impostorArrays = impostorArrays;
   }
 
   /** Loads the catalogue from `baseUrl` (e.g. `http://127.0.0.1:5300/`). */
@@ -262,6 +384,8 @@ export class AssetCatalogue {
       new Map(Object.entries(cat.textures ?? {})),
       cat.sha256 ?? {},
       fetchFn,
+      new Map(Object.entries(cat.texture_arrays ?? {})),
+      new Map(Object.entries(cat.impostor_arrays ?? {})),
     );
   }
 

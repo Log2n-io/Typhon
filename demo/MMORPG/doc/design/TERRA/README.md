@@ -119,6 +119,8 @@ Poisson-like spacing without a global pass, as a jittered hash grid in **global*
 
 **Density sweep without regeneration:** each instance carries an 8-bit `keep rank` (hash quantile). The client draws
 instances with `rank < multiplier × 255`, so density can be swept at runtime from 0 to the baked maximum.
+As built: density is capped at 1 so the rank is uniform; the sweep equals a scaled bake except that cross-class
+suppression stays decided at full density (thinning trees does not bring back the bushes they suppressed).
 
 ### 3.3 Asset-query interface (owned by TERRA)
 
@@ -182,7 +184,8 @@ web app (a reader is not a twin: it decodes bytes, it does not regenerate them).
 | Heights | f32 `(C+1)²`, row-major z-outer. Chunk-local x, z are implicit (`i · s`, exact); **y is world height** (origin.y = 0, see note) | 16.9 KB |
 | Diagonal | 1 bit per cell | 512 B |
 | Holes | 1 bit per cell (all zero in the prototype; the field exists for D7) | 512 B |
-| Surface | u8 per cell: zone/biome surface id → ground colour, collision material later | 4 KB |
+| Surface | u8 per cell: zone/biome surface id (scatter, collision material later; no longer the render colour) | 4 KB |
+| Ground colour | **schema 2.** RGB565 u16 per post `(C+1)²`: a radial-weighted mean (radius 2.2 cells) of the surface colours of the cells around the post, × a ±6 % brightness noise (~36 m). A facet takes the mean of its three posts, so the ground is a continuous field with flat facets, no cell-aligned blocks. Border posts read global cells, so neighbours store the same value (seam invariant) | 8.3 KB |
 | Water | f32 water surface height **per post** `(C+1)²`, world y, same grid and rule as heights (a river slopes smoothly downstream instead of stepping cell by cell); plus a **wet bit per cell**. Dry posts store their ground, except posts beside a lake, which store the lake level so the renderer draws one flat surface under the shore (the terrain's depth test cuts the shoreline along the facets); the wet bit alone says where water is. A section flag says "no water in this chunk" so a dry chunk stores nothing | 0 or 17.4 KB |
 | Asset list | u16 indices into `assets[]` used by this chunk (§7.1 streaming) | small |
 | Instances | per instance: asset u16, keep rank u8, flags u8, chunk-local position 3 × f32, yaw u16, scale u16 (fixed point) | 20 B each |
@@ -237,34 +240,66 @@ web (Vite :5311)    editor: renders, edits params, measures — never generates
 - **Streaming:**
   - rings around the camera with fetch + decode in a Web Worker;
   - priority by distance, a cap on concurrent requests, unload with hysteresis;
+  - each loaded chunk keeps ONE source tile (`render/patch-tile.ts`): LOD 0 (~22 KB) while it is drawn within LOD 2,
+    and a LOD-3 tile (~1 KB) beyond;
+  - a LOD change uploads a tile derived on the CPU from that source into the target LOD's atlas;
+  - only a change to a LOD finer than the source refetches the chunk, and the old tile stays drawn until then;
+  - the walk sampler uses the LOD-0 source (heights + diagonal), always present under the camera;
   - chunk load latency is measured request → first frame drawn.
-- **Terrain mesh:**
-  - **First implementation:** non-indexed triangles (3 vertices each, face normal, face colour from the surface byte)
-    on the standard material. Simple and correct with lighting.
-  - **Alternative if GPU memory says so:** indexed posts + flat normals in the shader (derivatives) + colour from a
-    per-chunk cell texture (4 B/post instead of ~84 B/triangle).
+- **Terrain (D24):**
+  - M4 study 1 ([report](report.md#m4-study-1-terrain-batching-d21-2026-11-06)) chose ONE thin-instanced patch mesh per
+    LOD, with its shader reading the chunk from per-LOD texture atlases. That gives 3–4 terrain draws at any view
+    distance, against 149 for one mesh per chunk at 3 km.
+  - A LOD-k tile holds only what LOD k draws:
+    - posts at stride 2ᵏ, plus one skirt depth per edge segment;
+    - cell flags (surface, wet, diagonal) plus the south and east skirt colours;
+    - water posts plus per-block water levels.
+  - Atlas capacities are 64 / 192 / 512 / 1024 / 4096 tiles for LOD 0–4: an 8 km view (~2 900 chunks) fits in 9.9 MiB.
+    A full atlas draws the chunk one LOD coarser rather than not at all.
+  - The shader rebuilds the faceted look of the M0–M3 meshes exactly: face normal, surface colour, per-triangle shade,
+    rock tint by facet slope, biome-border dither. It runs as a StandardMaterial plugin, so lighting and fog are
+    unchanged.
+  - The M0–M3 per-chunk mesh builders (`web/src/dev/reference-mesh.ts`) are kept only as the parity oracle, used by the
+    tests and by the on-demand dev check.
   - **LOD:** stride 2ᵏ beyond rings (with hysteresis), with skirts against cracks. Collision is always LOD0, so a distant
     LOD changes nothing but pixels.
-  - **Draw calls (D21: instancing first):** today one draw per chunk (115 at 3 km). M3 measures the draws-vs-distance
-    series, then decides between merging distant LOD rings into fewer meshes and one instanced patch mesh per LOD with
-    heights read in the vertex shader.
+  - **Diagonals in the patch (D7):** the patch is non-indexed and fixes no diagonal; each vertex only encodes (cell,
+    triangle, corner), and the shader places it.
+    - LOD 0 reads the cell's stored diagonal bit, so the rendered triangles ARE the collision triangles. Proofs:
+      - the real GLSL run through transform feedback on chunks with 5 %, 53 % and 63 % flipped cells gives 0 differing
+        triangles against the per-chunk mesh at every LOD;
+      - a unit test samples the rendered surface against the collision sampler at 10 000 points, within ≤ 1 mm.
+    - LOD ≥ 1 re-chooses each coarse cell's diagonal from its corners (`chooseFlip`), as the per-chunk mesh does. It
+      only changes pixels: collision is always LOD 0.
 - **Props (D21):**
   - one thin-instance mesh per (asset, LOD level) for the WHOLE visible set, not per chunk group: draws stay flat as
     content grows (ASSET's forest reference: 50 k trees in 72–96 draws);
   - per-instance matrices relative to a floating group origin (D6), rebased in batches when the camera moves far;
-  - each thin-instance mesh carries the bounds of its VISIBLE instance set, refreshed when the set changes: Babylon culls a
-    thin-instance mesh, and fits directional-light shadows, by one box (AVATR pitfall);
+  - as built: the visible set is range-limited on the CPU and the meshes are drawn with `alwaysSelectAsActiveMesh` (no
+    per-mesh box). Before directional shadows arrive they need the bounds of their visible set (AVATR pitfall);
   - never share geometry between two instance sets: Babylon 9.26 stores thin-instance matrices ON the geometry, and
     mesh.clone() shares it, so every clone would draw the last clone's instances (DUNGN pitfall). One mesh per (asset, LOD)
     built from the loaded geometry, or makeGeometryUnique() before setting a buffer;
   - an environment texture is set before metallic KayKit PBR props load (Hex/Dungeon metal renders black without one):
     the editor bakes its own sky + ground into a reflection-probe cube once, as AVATR does (no external HDR);
   - investigated next: one mesh per pack (KayKit packs share one atlas) with per-instance variant selection;
-  - per-class draw distance (grass ≪ bushes < trees); every series reports draws AND GPU state changes per frame.
+  - world dressing (camps, lairs, guard posts) uses only `style:fantasy` props by default (D19, ASSET catalogue 23);
+  - per-class draw distance (grass ≪ bushes < trees); every series reports draws AND GPU state changes per frame;
+  - **LOD / impostor switch:** screen-space error threshold t, per hardware class (D23). `error_m` is a worst case, so
+    1 px is far too conservative (AVATR: LOD1 would only start below ~19 px). AVATR settled on t = 6 px with 15 %
+    hysteresis on desktop.
+    - M4 compares t = 1/3/6/10 px for trees, rocks, bushes and impostors, judged visually and on draws, triangles and
+      vertices.
+    - Goal: props and characters share one t per class if the visuals agree.
 - **Water:**
   - a sea plane following the camera;
-  - flat lake meshes per lake;
-  - river cells as quads at the stored water height.
+  - lakes and rivers (D24): one thin-instanced water patch per LOD (to LOD 3, ~3 km), over the chunks that have a water
+    section, reading the water part of the chunk's LOD tile:
+    - per block (stride 2ᵏ), drawn if any fine cell is wet or any post stores a level other than its ground;
+    - the level is the highest such value, and dry corners take it, so the flat surface runs under the shore and the
+      terrain's depth test cuts the shoreline along the facets;
+    - a dry block collapses to a point;
+    - parity with the M3 water meshes is proven by transform feedback (report).
 - **Perf panel:**
   - fps, frame ms (p50/p95/p99 over a window);
   - draw calls, active meshes, triangles drawn;
@@ -298,16 +333,42 @@ Evidence: `doc/design/TERRA/report.md` + `img/`.
 
 ## 7. Milestones
 
-Each milestone ends with a report to `mmo-main`. Times are on Loïc's 7950X; fps on his GPU.
+Each milestone ends with a report to `mmo-main`. Times are on Loïc's 7950X; fps on his GPU. Status: ✅ done, 🔄 in progress,
+⏸️ blocked (reason given); kept current in the same change as the work. Evidence: [report.md](report.md).
 
 | # | Deliverable | Acceptance criteria (measurable) |
 |---|---|---|
-| **M0** Skeleton | Projects, host, editor shell, perf panel, flat chunks streamed, URL state | `dotnet build` + `npm run build` clean; the editor shows 16 km of flat chunks streaming around a fly camera; the perf panel shows all its fields; reloading a shared URL restores seed, params and camera |
-| **M1** Elevation + format | Layer 1, chunk format v1, faceted terrain, LOD + skirts, walk camera, elevation overlay | **Seam test:** 16 km bake, every shared edge post (heights, and water posts from M2) compared byte for byte ⇒ **0 mismatches**. **Determinism:** two runs and serial vs parallel ⇒ identical sha256 per file. **Isolation:** chunk baked alone == chunk from a full bake. Seam and determinism runs are T2 (§6). **Frame:** the asymmetric-seed test passes. 16 km full bake time recorded |
-| **M2** Climate, biomes, water | Layers 2–4 + overlays, water rendering | Automatic checks over 10 seeds: 100 % of rivers end in sea or a lake; river beds never rise downstream; lake levels flat and ≤ their rim; water posts pass the seam test; biome map has no single-cell islands after dithering. Screenshots: coast, mountains |
-| **M3** POIs + roads | Layers 5–6 + overlays, pads, road beds | Over 10 seeds: all spacing constraints hold; the town road graph is connected; no road segment exceeds `maxGrade`; no road under water except bridges; road beds continuous across chunk borders (seam test extended to road cells). Screenshots: road, town site, lair site |
-| **M4** Zones + scatter + dressing | Layer 7–8, placeholder boxes, then KayKit through `CatalogueDrivenPropSource`; per-chunk asset lists; town dressing | **Draws and GPU state changes measured first** as a series vs instance count (D21: one thin-instance mesh per (asset, LOD) over the whole visible set; draws must stay flat). Scatter isolation: instances of a chunk baked alone == full bake; 0 instances on water, roads or pads (check); **0 overlapping footprints** across classes (check); **ground contact** \|instance y − surface(x, z)\| ≤ 1 mm (check); per-chunk asset list == the set of assets its instances use; the density multiplier changes the drawn count with no regeneration. Screenshots: town, forest, vista |
+| ✅ **M0** Skeleton — flat 16 km streams, URL state round-trips | Projects, host, editor shell, perf panel, flat chunks streamed, URL state | `dotnet build` + `npm run build` clean; the editor shows 16 km of flat chunks streaming around a fly camera; the perf panel shows all its fields; reloading a shared URL restores seed, params and camera |
+| ✅ **M1** Elevation + format — 0 seam mismatches, deterministic, schema 1 frozen | Layer 1, chunk format v1, faceted terrain, LOD + skirts, walk camera, elevation overlay | **Seam test:** 16 km bake, every shared edge post (heights, and water posts from M2) compared byte for byte ⇒ **0 mismatches**. **Determinism:** two runs and serial vs parallel ⇒ identical sha256 per file. **Isolation:** chunk baked alone == chunk from a full bake. Seam and determinism runs are T2 (§6). **Frame:** the asymmetric-seed test passes. 16 km full bake time recorded |
+| ✅ **M2** Climate, biomes, water — 10 seeds pass the water checks | Layers 2–4 + overlays, water rendering | Automatic checks over 10 seeds: 100 % of rivers end in sea or a lake; river beds never rise downstream; lake levels flat and ≤ their rim; water posts pass the seam test; biome map has no single-cell islands after dithering. Screenshots: coast, mountains |
+| ✅ **M3** POIs + roads — 10 seeds pass; gate series in window #2 (near-idle, re-run due) | Layers 5–6 + overlays, pads, road beds | Over 10 seeds: all spacing constraints hold; the town road graph is connected; no road segment exceeds `maxGrade`; no road under water except bridges; road beds continuous across chunk borders (seam test extended to road cells). Screenshots: road, town site, lair site |
+| 🔄 **M4** Zones + scatter + dressing — steps below | Layer 7–8, placeholder boxes, then KayKit through `CatalogueDrivenPropSource`; per-chunk asset lists; town dressing | **Draws and GPU state changes measured first** as a series vs instance count (D21: one thin-instance mesh per (asset, LOD) over the whole visible set; draws must stay flat). Scatter isolation: instances of a chunk baked alone == full bake; 0 instances on water, roads or pads (check); **0 overlapping footprints** across classes (check); **ground contact** \|instance y − surface(x, z)\| ≤ 1 mm (check); per-chunk asset list == the set of assets its instances use; the density multiplier changes the drawn count with no regeneration. Screenshots: town, forest, vista |
 | **M5** Measure + verdict | Benchmark runs, 64 km headless bake, report | All of [prototypes.md §2](../0MAIN/prototypes.md) acceptance: 16 km time, 64 km time and bytes, seam test, fps / draw calls / triangles / instances / view distance / chunk latency / memory at ground and at 300 m, max density at 60 fps, the 7 screenshots, verdict on size, density and view distance |
+
+**M4 steps** (the order relayed by `mmo-main`, 2026-11-06):
+
+| Step | Status |
+|---|---|
+| Study 1: terrain batching (D21) | ✅ option C chosen (D24): 3–4 terrain draws at any distance, 0 differing triangles vs mode A |
+| D24: terrain + water as patches, mode A and the LOD re-request removed | ✅ 11–13 draws for the whole scene, 500 m → 3 km |
+| Per-LOD atlases (8 km view) | ✅ 2 895 chunks, 12 draws, 9.9 MiB GPU, parity intact |
+| Water z-fighting fix | ✅ hits 777 / 51 / 34 → floor + 9 / 6 / 14 px; river-mouth stacking on coastline blocks goes to the water study |
+| Zones (layer 7) + scatter (layer 8a) through `CatalogueDrivenPropSource` | ✅ all scatter checks pass (0 on water/roads/pads, 0 overlaps, contact 0.008 mm); 69 KB, 22 ms per chunk |
+| Prop rendering: placeholders per class | ✅ 86 k instances in 4 draws |
+| Prop rendering: KayKit per (base model, LOD), variants collapsed (UV offset), impostors, draw series, 1/3/6/10 px | ✅ 151–180 draws, 0.55 M tris at t = 6 px; variant parity max diff 0 |
+| Natural look: clustering, soft forest edges, edge shrubs | ✅ first pass (screenshots in report) |
+| Code review (high) after real props | ✅ 18 findings fixed (3 high), tests added and mutation-checked |
+| Look pass 1: grove colours + accents, harder clustering, thickets, savanna woodland ground | ✅ (screenshots m4-look-*) |
+| New nature classes (log, water plant, flower, mushroom; ASSET catalogue 35) | ✅ all 8 classes checked; water plants on the surface |
+| Ground colour: continuous per-post field (schema 2), border dither retired | ✅ 0 ground seam mismatches, parity intact (m4-ground-colour-*) |
+| Ancient trees + saplings (catalogue 39), class byte bits 0–3 | ✅ 68 ancient / 769 saplings over 27 chunks |
+| Dressing: towns (lots, Hex buildings), fortresses, lair / ruin / camp kits | ✅ first pass (m4-dress-*); streets and walls open |
+| Code review (high) after dressing | ✅ 3 high, 5 medium, perf/test/design items fixed (report) |
+| Towns pass 2: street graph, lots fronting streets, dirt streets + grass between lots, density gradient, landmarks, bridges + bank setback, debug-pillar toggle | 🔄 next |
+| Draw budget at the 110 m town view: ≤ 150 draws (proposal; draws-vs-models series in one perf window) | ⏸️ with towns pass 2 |
+| Catalogue 41/42: pebbles, driftwood, white flax, `shore`; `style:fantasy` query; bridges; town kit (fences, gates, signposts, bench, lanterns) | ⏸️ after towns pass 2 |
+| Terrain lighting: baked AO + horizon maps (schema 3) | ⏸️ queued, design first |
+| Water rendering study | ⏸️ queued, design first |
 
 Order rationale: M1 freezes the format and the seam invariant first, because everything later writes into it.
 Real assets arrive at M4, when ASSET's curated scale and tags are most likely to exist.

@@ -47,7 +47,12 @@
    "textures": [],
    "triangles": 48,
    "bytes": 4192,
-   "bounds": null
+   "bounds": null,
+   "variant_of": "kk.forest.rock_1_a.color1",
+   "variant_uv_offset": [
+    0.125,
+    0.0
+   ]
   },
   "kk.adv.knight": {
    "rev": 1,
@@ -73,7 +78,11 @@
      2.54,
      0.7
     ]
-   ]
+   ],
+   "texture_array": {
+    "array": "char512",
+    "layer": 0
+   }
   },
   "kk.city.building_a": {
    "rev": 4,
@@ -150,6 +159,38 @@
      "+z"
     ]
    }
+  },
+  "kk.platformer.bomb_a.red": {
+   "rev": 3,
+   "kind": "prop",
+   "tags": [
+    "pack:platformer",
+    "kind:prop",
+    "class:weapon",
+    "use:weapon",
+    "style:fantasy"
+   ],
+   "descriptor": "kk.platformer.bomb_a.red-3.json",
+   "glb": "kk.platformer.bomb_a.red-3.glb",
+   "textures": [],
+   "triangles": 688,
+   "bytes": 30000,
+   "bounds": [
+    [
+     -0.4,
+     0,
+     -0.4
+    ],
+    [
+     0.4,
+     0.9,
+     0.4
+    ]
+   ],
+   "weapon": {
+    "hand": "main",
+    "family": "thrown"
+   }
   }
  },
  "textures": {
@@ -161,5 +202,14 @@
    "height": 256
   }
  },
- "sha256": {}
+ "sha256": {},
+ "texture_arrays": {
+  "char512": {
+   "size": 512,
+   "layers": [
+    "kk.adv.knight_texture.uastc512-1.ktx2"
+   ],
+   "max_mip": 4
+  }
+ }
 }

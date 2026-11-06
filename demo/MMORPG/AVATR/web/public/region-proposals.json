@@ -1,0 +1,2906 @@
+{
+ "characters": {
+  "kk.adv.engineer": {
+   "cells": [
+    {
+     "rect": [
+      0.0,
+      0.0,
+      0.125,
+      0.25
+     ],
+     "region": "skin",
+     "base": 0.5723566574457928,
+     "key": "0,0",
+     "uv_vertices": 262,
+     "parts": [
+      "Engineer_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.0,
+      0.25,
+      0.25
+     ],
+     "region": "hair",
+     "base": 0.19004362815349787,
+     "key": "128,0",
+     "uv_vertices": 884,
+     "parts": [
+      "Engineer_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.0,
+      0.375,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.014798075556110901,
+     "key": "256,0",
+     "uv_vertices": 171,
+     "parts": [
+      "Engineer_Backpack",
+      "Engineer_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.0,
+      0.5,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.28977210905994905,
+     "key": "384,0",
+     "uv_vertices": 943,
+     "parts": [
+      "Engineer_Backpack",
+      "Engineer_Body",
+      "Engineer_Goggles"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.0,
+      0.625,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.08354486880661464,
+     "key": "512,0",
+     "uv_vertices": 1068,
+     "parts": [
+      "Engineer_Body",
+      "Engineer_LegLeft",
+      "Engineer_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.625,
+      0.0,
+      0.75,
+      0.25
+     ],
+     "region": "shirt",
+     "base": 0.42552966143877674,
+     "key": "640,0",
+     "uv_vertices": 177,
+     "parts": [
+      "Engineer_Backpack",
+      "Engineer_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.75,
+      0.0,
+      0.875,
+      0.25
+     ],
+     "region": "accent",
+     "base": 0.14770912312727164,
+     "key": "768,0",
+     "uv_vertices": 144,
+     "parts": [
+      "Engineer_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.875,
+      0.0,
+      1.0,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.12263318745527382,
+     "key": "896,0",
+     "uv_vertices": 750,
+     "parts": [
+      "Engineer_ArmLeft",
+      "Engineer_ArmRight",
+      "Engineer_Backpack",
+      "Engineer_Body",
+      "Engineer_Goggles"
+     ]
+    },
+    {
+     "rect": [
+      0.0,
+      0.25,
+      0.125,
+      0.5
+     ],
+     "region": "metal",
+     "base": 0.244947360103773,
+     "key": "0,256",
+     "uv_vertices": 475,
+     "parts": [
+      "Engineer_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.25,
+      0.25,
+      0.5
+     ],
+     "region": "accent",
+     "base": 0.19545203250545143,
+     "key": "128,256",
+     "uv_vertices": 156,
+     "parts": [
+      "Engineer_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.25,
+      0.375,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.7311382418387975,
+     "key": "256,256",
+     "uv_vertices": 4,
+     "parts": [
+      "Engineer_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.25,
+      0.5,
+      0.5
+     ],
+     "region": "metal",
+     "base": 0.28977210905994905,
+     "key": "384,256",
+     "uv_vertices": 219,
+     "parts": [
+      "Engineer_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.25,
+      0.625,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.08354486880661464,
+     "key": "512,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.25,
+      0.75,
+      0.5
+     ],
+     "region": "accent",
+     "base": 0.14770912312727164,
+     "key": "640,256",
+     "uv_vertices": 160,
+     "parts": [
+      "Engineer_ArmLeft",
+      "Engineer_ArmRight"
+     ]
+    },
+    {
+     "rect": [
+      0.75,
+      0.25,
+      0.875,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.244947360103773,
+     "key": "768,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.25,
+      1.0,
+      0.5
+     ],
+     "region": "shirt",
+     "base": 0.42552966143877674,
+     "key": "896,256",
+     "uv_vertices": 635,
+     "parts": [
+      "Engineer_Body",
+      "Engineer_LegLeft",
+      "Engineer_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.0,
+      0.5,
+      0.125,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.7311382418387975,
+     "key": "0,512",
+     "uv_vertices": 112,
+     "parts": [
+      "Engineer_ArmLeft",
+      "Engineer_ArmRight"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.5,
+      0.25,
+      0.75
+     ],
+     "region": "shirt",
+     "base": 0.42552966143877674,
+     "key": "128,512",
+     "uv_vertices": 180,
+     "parts": [
+      "Engineer_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.5,
+      0.375,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.19343843813749745,
+     "key": "256,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.5,
+      0.5,
+      0.75
+     ],
+     "region": "metal",
+     "base": 0.12263318745527382,
+     "key": "384,512",
+     "uv_vertices": 404,
+     "parts": [
+      "Engineer_LegLeft",
+      "Engineer_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.5,
+      0.625,
+      0.75
+     ],
+     "region": "metal",
+     "base": 0.28977210905994905,
+     "key": "512,512",
+     "uv_vertices": 136,
+     "parts": [
+      "Engineer_LegLeft",
+      "Engineer_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.625,
+      0.5,
+      0.75,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.244947360103773,
+     "key": "640,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.5,
+      0.875,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.5,
+      1.0,
+      0.75
+     ],
+     "region": "accent",
+     "base": 0.42552966143877674,
+     "key": "896,512",
+     "uv_vertices": 328,
+     "parts": [
+      "Engineer_ArmLeft",
+      "Engineer_ArmRight"
+     ]
+    },
+    {
+     "rect": [
+      0.0,
+      0.75,
+      0.125,
+      1.0
+     ],
+     "region": "accent",
+     "base": 0.42552966143877674,
+     "key": "0,768",
+     "uv_vertices": 30,
+     "parts": [
+      "Engineer_Goggles"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.75,
+      0.25,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.6901508364011266,
+     "key": "128,768",
+     "uv_vertices": 31,
+     "parts": [
+      "Engineer_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.75,
+      0.375,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.19004362815349787,
+     "key": "256,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.75,
+      0.5,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.19343843813749745,
+     "key": "384,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.75,
+      0.625,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "512,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.75,
+      0.75,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "640,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.75,
+      0.875,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.75,
+      1.0,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.15667639555654345,
+     "key": "896,768",
+     "uv_vertices": 0,
+     "parts": []
+    }
+   ]
+  },
+  "kk.mm4.ninja": {
+   "cells": [
+    {
+     "rect": [
+      0.0,
+      0.0,
+      0.125,
+      0.25
+     ],
+     "region": "skin",
+     "base": 0.5518121300832921,
+     "key": "0,0",
+     "uv_vertices": 779,
+     "parts": [
+      "Ninja_ArmLeft",
+      "Ninja_ArmRight",
+      "Ninja_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.0,
+      0.25,
+      0.25
+     ],
+     "region": "hair",
+     "base": 0.016798855286973967,
+     "key": "128,0",
+     "uv_vertices": 625,
+     "parts": [
+      "Ninja_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.0,
+      0.375,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.014798075556110901,
+     "key": "256,0",
+     "uv_vertices": 112,
+     "parts": [
+      "Ninja_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.0,
+      0.5,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.28977210905994905,
+     "key": "384,0",
+     "uv_vertices": 352,
+     "parts": [
+      "Ninja_ArmLeft",
+      "Ninja_Headband"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.0,
+      0.625,
+      0.25
+     ],
+     "region": "shirt",
+     "base": 0.08354486880661464,
+     "key": "512,0",
+     "uv_vertices": 556,
+     "parts": [
+      "Ninja_Chest",
+      "Ninja_Mask"
+     ]
+    },
+    {
+     "rect": [
+      0.625,
+      0.0,
+      0.75,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.22295601726700015,
+     "key": "640,0",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.0,
+      0.875,
+      0.25
+     ],
+     "region": "pants",
+     "base": 0.14770912312727164,
+     "key": "768,0",
+     "uv_vertices": 416,
+     "parts": [
+      "Ninja_Headband",
+      "Ninja_LegLeft",
+      "Ninja_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.875,
+      0.0,
+      1.0,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.12263318745527382,
+     "key": "896,0",
+     "uv_vertices": 372,
+     "parts": [
+      "Ninja_LegLeft",
+      "Ninja_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.0,
+      0.25,
+      0.125,
+      0.5
+     ],
+     "region": "shirt",
+     "base": 0.15667639555654345,
+     "key": "0,256",
+     "uv_vertices": 662,
+     "parts": [
+      "Ninja_ArmLeft",
+      "Ninja_ArmRight",
+      "Ninja_Chest",
+      "Ninja_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.25,
+      0.25,
+      0.5
+     ],
+     "region": "metal",
+     "base": 0.28977210905994905,
+     "key": "128,256",
+     "uv_vertices": 34,
+     "parts": [
+      "Ninja_Chest"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.25,
+      0.375,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.6766852221340935,
+     "key": "256,256",
+     "uv_vertices": 20,
+     "parts": [
+      "Ninja_Chest"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.25,
+      0.5,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.28977210905994905,
+     "key": "384,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.25,
+      0.625,
+      0.5
+     ],
+     "region": "pants",
+     "base": 0.014798075556110901,
+     "key": "512,256",
+     "uv_vertices": 194,
+     "parts": [
+      "Ninja_Chest",
+      "Ninja_LegLeft",
+      "Ninja_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.625,
+      0.25,
+      0.75,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.22295601726700015,
+     "key": "640,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.25,
+      0.875,
+      0.5
+     ],
+     "region": "pants",
+     "base": 0.4818296514765655,
+     "key": "768,256",
+     "uv_vertices": 44,
+     "parts": [
+      "Ninja_LegLeft",
+      "Ninja_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.875,
+      0.25,
+      1.0,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.14770912312727164,
+     "key": "896,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.5,
+      0.125,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.15667639555654345,
+     "key": "0,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.5,
+      0.25,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.15667639555654345,
+     "key": "128,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.5,
+      0.375,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.15667639555654345,
+     "key": "256,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.5,
+      0.5,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.22295601726700015,
+     "key": "384,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.5,
+      0.625,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.14770912312727164,
+     "key": "512,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.5,
+      0.75,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.14770912312727164,
+     "key": "640,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.5,
+      0.875,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.28977210905994905,
+     "key": "768,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.5,
+      1.0,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.20248378515190804,
+     "key": "896,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.75,
+      0.125,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "0,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.75,
+      0.25,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "128,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.75,
+      0.375,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "256,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.75,
+      0.5,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "384,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.75,
+      0.625,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "512,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.75,
+      0.75,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "640,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.75,
+      0.875,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.75,
+      1.0,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,768",
+     "uv_vertices": 0,
+     "parts": []
+    }
+   ]
+  },
+  "kk.mm4.werewolf_man": {
+   "cells": [
+    {
+     "rect": [
+      0.0,
+      0.0,
+      0.125,
+      0.25
+     ],
+     "region": "skin",
+     "base": 0.5723566574457928,
+     "key": "0,0",
+     "uv_vertices": 631,
+     "parts": [
+      "Werewolf_Man_ArmLeft",
+      "Werewolf_Man_ArmRight",
+      "Werewolf_Man_Body",
+      "Werewolf_Man_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.0,
+      0.25,
+      0.25
+     ],
+     "region": "hair",
+     "base": 0.12263318745527382,
+     "key": "128,0",
+     "uv_vertices": 500,
+     "parts": [
+      "Werewolf_Man_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.0,
+      0.375,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.014798075556110901,
+     "key": "256,0",
+     "uv_vertices": 80,
+     "parts": [
+      "Werewolf_Man_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.0,
+      0.5,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.28977210905994905,
+     "key": "384,0",
+     "uv_vertices": 134,
+     "parts": [
+      "Werewolf_Man_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.0,
+      0.625,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.08354486880661464,
+     "key": "512,0",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.0,
+      0.75,
+      0.25
+     ],
+     "region": "shirt",
+     "base": 0.19545203250545143,
+     "key": "640,0",
+     "uv_vertices": 1005,
+     "parts": [
+      "Werewolf_Man_ArmLeft",
+      "Werewolf_Man_ArmRight",
+      "Werewolf_Man_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.75,
+      0.0,
+      0.875,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.1542255678615961,
+     "key": "768,0",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.0,
+      1.0,
+      0.25
+     ],
+     "region": "shirt",
+     "base": 0.14770912312727164,
+     "key": "896,0",
+     "uv_vertices": 138,
+     "parts": [
+      "Werewolf_Man_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.0,
+      0.25,
+      0.125,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.19545203250545143,
+     "key": "0,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.25,
+      0.25,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.244947360103773,
+     "key": "128,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.25,
+      0.375,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.28977210905994905,
+     "key": "256,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.25,
+      0.5,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.28977210905994905,
+     "key": "384,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.25,
+      0.625,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.08354486880661464,
+     "key": "512,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.25,
+      0.75,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.22295601726700015,
+     "key": "640,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.25,
+      0.875,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.14770912312727164,
+     "key": "768,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.25,
+      1.0,
+      0.5
+     ],
+     "region": "pants",
+     "base": 0.15488751994769206,
+     "key": "896,256",
+     "uv_vertices": 238,
+     "parts": [
+      "Werewolf_Man_Body",
+      "Werewolf_Man_LegLeft",
+      "Werewolf_Man_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.0,
+      0.5,
+      0.125,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.7311382418387975,
+     "key": "0,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.5,
+      0.25,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.19945801316297562,
+     "key": "128,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.5,
+      0.375,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.41684674767224483,
+     "key": "256,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.5,
+      0.5,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.22295601726700015,
+     "key": "384,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.5,
+      0.625,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.14770912312727164,
+     "key": "512,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.5,
+      0.75,
+      0.75
+     ],
+     "region": "pants",
+     "base": 0.14770912312727164,
+     "key": "640,512",
+     "uv_vertices": 362,
+     "parts": [
+      "Werewolf_Man_LegLeft",
+      "Werewolf_Man_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.75,
+      0.5,
+      0.875,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.12263318745527382,
+     "key": "768,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.5,
+      1.0,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.75,
+      0.125,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "0,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.75,
+      0.25,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "128,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.75,
+      0.375,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "256,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.75,
+      0.5,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "384,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.75,
+      0.625,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "512,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.75,
+      0.75,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "640,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.75,
+      0.875,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.75,
+      1.0,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,768",
+     "uv_vertices": 0,
+     "parts": []
+    }
+   ]
+  },
+  "kk.mm5.caveman": {
+   "cells": [
+    {
+     "rect": [
+      0.0,
+      0.0,
+      0.125,
+      0.25
+     ],
+     "region": "skin",
+     "base": 0.4449546581386004,
+     "key": "0,0",
+     "uv_vertices": 1794,
+     "parts": [
+      "Caveman_ArmLeft",
+      "Caveman_ArmRight",
+      "Caveman_Body",
+      "Caveman_Head",
+      "Caveman_LegLeft",
+      "Caveman_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.0,
+      0.25,
+      0.25
+     ],
+     "region": "hair",
+     "base": 0.14770912312727164,
+     "key": "128,0",
+     "uv_vertices": 826,
+     "parts": [
+      "Caveman_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.0,
+      0.375,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.014798075556110901,
+     "key": "256,0",
+     "uv_vertices": 80,
+     "parts": [
+      "Caveman_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.0,
+      0.5,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.6901508364011266,
+     "key": "384,0",
+     "uv_vertices": 20,
+     "parts": [
+      "Caveman_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.0,
+      0.625,
+      0.25
+     ],
+     "region": "accent",
+     "base": 0.1944349851156194,
+     "key": "512,0",
+     "uv_vertices": 390,
+     "parts": [
+      "Caveman_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.625,
+      0.0,
+      0.75,
+      0.25
+     ],
+     "region": "pants",
+     "base": 0.5026736031562594,
+     "key": "640,0",
+     "uv_vertices": 367,
+     "parts": [
+      "Caveman_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.75,
+      0.0,
+      0.875,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.12263318745527382,
+     "key": "768,0",
+     "uv_vertices": 152,
+     "parts": [
+      "Caveman_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.875,
+      0.0,
+      1.0,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.14770912312727164,
+     "key": "896,0",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.25,
+      0.125,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.28977210905994905,
+     "key": "0,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.25,
+      0.25,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.08354486880661464,
+     "key": "128,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.25,
+      0.375,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.510809188011097,
+     "key": "256,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.25,
+      0.5,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.22295601726700015,
+     "key": "384,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.25,
+      0.625,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.14770912312727164,
+     "key": "512,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.25,
+      0.75,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.12263318745527382,
+     "key": "640,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.25,
+      0.875,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.25,
+      1.0,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.5,
+      0.125,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "0,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.5,
+      0.25,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "128,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.5,
+      0.375,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "256,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.5,
+      0.5,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "384,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.5,
+      0.625,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "512,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.5,
+      0.75,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "640,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.5,
+      0.875,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.5,
+      1.0,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.75,
+      0.125,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "0,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.75,
+      0.25,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "128,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.75,
+      0.375,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "256,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.75,
+      0.5,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "384,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.75,
+      0.625,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "512,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.75,
+      0.75,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "640,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.75,
+      0.875,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.75,
+      1.0,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,768",
+     "uv_vertices": 0,
+     "parts": []
+    }
+   ]
+  },
+  "kk.mm5.clanker": {
+   "cells": [
+    {
+     "rect": [
+      0.0,
+      0.0,
+      0.25,
+      0.5
+     ],
+     "region": "metal",
+     "base": 0.1612248866761067,
+     "key": "0,0",
+     "uv_vertices": 6057,
+     "parts": [
+      "Clanker_ArmLeft",
+      "Clanker_ArmRight",
+      "Clanker_Body",
+      "Clanker_Head",
+      "Clanker_LegLeft",
+      "Clanker_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.0,
+      0.5,
+      0.5
+     ],
+     "region": "accent",
+     "base": 0.2721019674536295,
+     "key": "256,0",
+     "uv_vertices": 8111,
+     "parts": [
+      "Clanker_ArmLeft",
+      "Clanker_ArmRight",
+      "Clanker_Body",
+      "Clanker_ExhaustLeft",
+      "Clanker_ExhaustRight",
+      "Clanker_LegLeft",
+      "Clanker_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.0,
+      0.75,
+      0.5
+     ],
+     "region": "metal",
+     "base": 0.12263318745527382,
+     "key": "512,0",
+     "uv_vertices": 1883,
+     "parts": [
+      "Clanker_ArmLeft",
+      "Clanker_ArmRight",
+      "Clanker_LegLeft",
+      "Clanker_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.75,
+      0.0,
+      1.0,
+      0.5
+     ],
+     "region": "metal",
+     "base": 0.07786522480210328,
+     "key": "768,0",
+     "uv_vertices": 1696,
+     "parts": [
+      "Clanker_ArmLeft",
+      "Clanker_ArmRight",
+      "Clanker_Body",
+      "Clanker_ExhaustLeft",
+      "Clanker_ExhaustRight",
+      "Clanker_Head",
+      "Clanker_LegLeft",
+      "Clanker_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.0,
+      0.5,
+      0.25,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.014798075556110901,
+     "key": "0,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.5,
+      0.5,
+      1.0
+     ],
+     "region": "accent",
+     "base": 0.41684674767224483,
+     "key": "256,512",
+     "uv_vertices": 88,
+     "parts": [
+      "Clanker_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.5,
+      0.75,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.5019930793114377,
+     "key": "512,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.5,
+      1.0,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.5019930793114377,
+     "key": "768,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.984375,
+      0.984375,
+      1.0,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 1.0,
+     "key": "1008,1008",
+     "uv_vertices": 0,
+     "parts": []
+    }
+   ]
+  },
+  "kk.mm6.hoarder": {
+   "cells": [
+    {
+     "rect": [
+      0.0,
+      0.0,
+      0.125,
+      0.25
+     ],
+     "region": "skin",
+     "base": 0.5723566574457928,
+     "key": "0,0",
+     "uv_vertices": 601,
+     "parts": [
+      "Hoarder_ArmLeft",
+      "Hoarder_ArmRight",
+      "Hoarder_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.0,
+      0.25,
+      0.25
+     ],
+     "region": "hair",
+     "base": 0.20286201477005805,
+     "key": "128,0",
+     "uv_vertices": 2245,
+     "parts": [
+      "Hoarder_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.0,
+      0.375,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.014798075556110901,
+     "key": "256,0",
+     "uv_vertices": 110,
+     "parts": [
+      "Hoarder_Backpack",
+      "Hoarder_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.0,
+      0.5,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.2608552936191373,
+     "key": "384,0",
+     "uv_vertices": 6436,
+     "parts": [
+      "Hoarder_ArmLeft",
+      "Hoarder_ArmRight",
+      "Hoarder_Backpack",
+      "Hoarder_Body",
+      "Hoarder_CollarArmor",
+      "Hoarder_FrontPouch",
+      "Hoarder_FrontPouch_Sword",
+      "Hoarder_HipPouch_Left",
+      "Hoarder_HipPouch_Right",
+      "Hoarder_LegLeft",
+      "Hoarder_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.0,
+      0.625,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.08354486880661464,
+     "key": "512,0",
+     "uv_vertices": 304,
+     "parts": [
+      "Hoarder_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.625,
+      0.0,
+      0.75,
+      0.25
+     ],
+     "region": "pants",
+     "base": 0.13493068266705754,
+     "key": "640,0",
+     "uv_vertices": 5809,
+     "parts": [
+      "Hoarder_Backpack",
+      "Hoarder_FrontPouch",
+      "Hoarder_FrontPouch_Sword",
+      "Hoarder_HipPouch_Left",
+      "Hoarder_HipPouch_Right",
+      "Hoarder_LegLeft",
+      "Hoarder_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.75,
+      0.0,
+      0.875,
+      0.25
+     ],
+     "region": "shirt",
+     "base": 0.14770912312727164,
+     "key": "768,0",
+     "uv_vertices": 912,
+     "parts": [
+      "Hoarder_Backpack",
+      "Hoarder_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.875,
+      0.0,
+      1.0,
+      0.25
+     ],
+     "region": "metal",
+     "base": 0.12263318745527382,
+     "key": "896,0",
+     "uv_vertices": 1053,
+     "parts": [
+      "Hoarder_ArmLeft",
+      "Hoarder_ArmRight",
+      "Hoarder_Backpack",
+      "Hoarder_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.0,
+      0.25,
+      0.125,
+      0.5
+     ],
+     "region": "shirt",
+     "base": 0.18456650126284038,
+     "key": "0,256",
+     "uv_vertices": 248,
+     "parts": [
+      "Hoarder_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.25,
+      0.25,
+      0.5
+     ],
+     "region": "accent",
+     "base": 0.15488751994769206,
+     "key": "128,256",
+     "uv_vertices": 238,
+     "parts": [
+      "Hoarder_FaceMask"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.25,
+      0.375,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.7311382418387975,
+     "key": "256,256",
+     "uv_vertices": 22,
+     "parts": [
+      "Hoarder_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.25,
+      0.5,
+      0.5
+     ],
+     "region": "accent",
+     "base": 0.41007962652726293,
+     "key": "384,256",
+     "uv_vertices": 231,
+     "parts": [
+      "Hoarder_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.25,
+      0.625,
+      0.5
+     ],
+     "region": "accent",
+     "base": 0.476798376617213,
+     "key": "512,256",
+     "uv_vertices": 762,
+     "parts": [
+      "Hoarder_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.625,
+      0.25,
+      0.75,
+      0.5
+     ],
+     "region": "accent",
+     "base": 0.4818296514765655,
+     "key": "640,256",
+     "uv_vertices": 543,
+     "parts": [
+      "Hoarder_Backpack"
+     ]
+    },
+    {
+     "rect": [
+      0.75,
+      0.25,
+      0.875,
+      0.5
+     ],
+     "region": "accent",
+     "base": 0.1368536830854146,
+     "key": "768,256",
+     "uv_vertices": 842,
+     "parts": [
+      "Hoarder_ArmLeft",
+      "Hoarder_ArmRight",
+      "Hoarder_Backpack",
+      "Hoarder_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.875,
+      0.25,
+      1.0,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,256",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.5,
+      0.125,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "0,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.5,
+      0.25,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "128,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.5,
+      0.375,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "256,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.5,
+      0.5,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "384,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.5,
+      0.625,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "512,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.5,
+      0.75,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "640,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.5,
+      0.875,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.5,
+      1.0,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.75,
+      0.125,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "0,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.75,
+      0.25,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "128,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.75,
+      0.375,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "256,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.75,
+      0.5,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "384,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.75,
+      0.625,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "512,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.75,
+      0.75,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "640,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.75,
+      0.875,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.75,
+      1.0,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,768",
+     "uv_vertices": 0,
+     "parts": []
+    }
+   ]
+  },
+  "kk.mm6.magicalgirl": {
+   "cells": [
+    {
+     "rect": [
+      0.0,
+      0.0,
+      0.125,
+      0.25
+     ],
+     "region": "skin",
+     "base": 0.5723566574457928,
+     "key": "0,0",
+     "uv_vertices": 593,
+     "parts": [
+      "MagicalGirl_ArmLeft",
+      "MagicalGirl_ArmRight",
+      "MagicalGirl_Body",
+      "MagicalGirl_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.0,
+      0.25,
+      0.25
+     ],
+     "region": "hair",
+     "base": 0.5026736031562594,
+     "key": "128,0",
+     "uv_vertices": 1754,
+     "parts": [
+      "MagicalGirl_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.0,
+      0.375,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.014798075556110901,
+     "key": "256,0",
+     "uv_vertices": 98,
+     "parts": [
+      "MagicalGirl_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.0,
+      0.5,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.28977210905994905,
+     "key": "384,0",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.0,
+      0.625,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.08354486880661464,
+     "key": "512,0",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.0,
+      0.75,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.22295601726700015,
+     "key": "640,0",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.0,
+      0.875,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.14770912312727164,
+     "key": "768,0",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.0,
+      1.0,
+      0.25
+     ],
+     "region": "fixed",
+     "base": 0.12263318745527382,
+     "key": "896,0",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.25,
+      0.125,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.7254722203409671,
+     "key": "0,256",
+     "uv_vertices": 851,
+     "parts": [
+      "MagicalGirl_ArmLeft",
+      "MagicalGirl_ArmRight",
+      "MagicalGirl_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.125,
+      0.25,
+      0.25,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.7254722203409671,
+     "key": "128,256",
+     "uv_vertices": 218,
+     "parts": [
+      "MagicalGirl_Body",
+      "MagicalGirl_LegLeft",
+      "MagicalGirl_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.25,
+      0.25,
+      0.375,
+      0.5
+     ],
+     "region": "fixed",
+     "base": 0.7254722203409671,
+     "key": "256,256",
+     "uv_vertices": 236,
+     "parts": [
+      "MagicalGirl_ArmLeft",
+      "MagicalGirl_ArmRight"
+     ]
+    },
+    {
+     "rect": [
+      0.375,
+      0.25,
+      0.5,
+      0.5
+     ],
+     "region": "pants",
+     "base": 0.5026736031562594,
+     "key": "384,256",
+     "uv_vertices": 92,
+     "parts": [
+      "MagicalGirl_LegLeft",
+      "MagicalGirl_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.5,
+      0.25,
+      0.625,
+      0.5
+     ],
+     "region": "shirt",
+     "base": 0.35625842220291015,
+     "key": "512,256",
+     "uv_vertices": 266,
+     "parts": [
+      "MagicalGirl_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.625,
+      0.25,
+      0.75,
+      0.5
+     ],
+     "region": "shirt",
+     "base": 0.35625842220291015,
+     "key": "640,256",
+     "uv_vertices": 452,
+     "parts": [
+      "MagicalGirl_Body"
+     ]
+    },
+    {
+     "rect": [
+      0.75,
+      0.25,
+      0.875,
+      0.5
+     ],
+     "region": "shirt",
+     "base": 0.15667639555654345,
+     "key": "768,256",
+     "uv_vertices": 1900,
+     "parts": [
+      "MagicalGirl_ArmLeft",
+      "MagicalGirl_ArmRight",
+      "MagicalGirl_Body",
+      "MagicalGirl_Head"
+     ]
+    },
+    {
+     "rect": [
+      0.875,
+      0.25,
+      1.0,
+      0.5
+     ],
+     "region": "pants",
+     "base": 0.15667639555654345,
+     "key": "896,256",
+     "uv_vertices": 510,
+     "parts": [
+      "MagicalGirl_LegLeft",
+      "MagicalGirl_LegRight"
+     ]
+    },
+    {
+     "rect": [
+      0.0,
+      0.5,
+      0.125,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "0,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.5,
+      0.25,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "128,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.5,
+      0.375,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "256,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.5,
+      0.5,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "384,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.5,
+      0.625,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "512,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.5,
+      0.75,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "640,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.5,
+      0.875,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.5,
+      1.0,
+      0.75
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,512",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.0,
+      0.75,
+      0.125,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "0,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.125,
+      0.75,
+      0.25,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "128,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.25,
+      0.75,
+      0.375,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "256,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.375,
+      0.75,
+      0.5,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "384,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.5,
+      0.75,
+      0.625,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "512,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.625,
+      0.75,
+      0.75,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "640,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.75,
+      0.75,
+      0.875,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "768,768",
+     "uv_vertices": 0,
+     "parts": []
+    },
+    {
+     "rect": [
+      0.875,
+      0.75,
+      1.0,
+      1.0
+     ],
+     "region": "fixed",
+     "base": 0.49829446167833835,
+     "key": "896,768",
+     "uv_vertices": 0,
+     "parts": []
+    }
+   ]
+  }
+ }
+}

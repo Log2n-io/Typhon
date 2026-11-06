@@ -8,10 +8,14 @@ namespace Mmorpg.Dungn.Checks;
 /// (cell centre, edge midpoint or vertex), at y = −level · 4 m. Two pieces conflict when their boxes intersect by more
 /// than <see cref="JointOverlapM"/> on BOTH horizontal axes and by more than <see cref="VerticalTolM"/> vertically:
 /// walls meeting at a vertex (≤ 0.5 m into each other's thickness, A3 <c>joint_overlap_m</c>) and floors under walls
-/// (a few cm) pass; a misplaced anchor or a piece in the wrong slot does not.
-/// Pairs are compared within a layer only — cells and stairs together, edge pieces on the same axis together. Vertex joints are L / T
-/// shaped, so one AABB also covers the floor square between their arms: comparing them would flag every corner. They,
-/// and pillars, are validated exactly by <see cref="CoverageCheck"/>'s half-edge and vertex rules.
+/// (a few cm) pass; a misplaced anchor or offset does not. Code <c>aabb-axis</c>: an edge piece's world box must run along
+/// its edge (longer on the edge's axis than across it), which catches a piece rotated a quarter turn.
+/// Pairs are compared within a layer only: cells and stairs together, edge pieces on the same axis together. Vertex
+/// joints are L / T shaped, so one AABB also covers the floor square between their arms: comparing them would flag every
+/// corner. They, and pillars, are validated exactly by <see cref="CoverageCheck"/>'s half-edge and vertex rules.
+/// Buckets are grid columns across all levels, because a stair spans two levels and its top meets the upper landing.
+/// This assumes every piece stays within about [−0.1, 4.1] m of its own level's floor; the vertical tolerance absorbs
+/// floors under walls. Issues are sorted, so their order never depends on dictionary enumeration.
 /// </summary>
 public static class AabbCheck
 {
@@ -25,7 +29,8 @@ public static class AabbCheck
         var issues = new List<CheckIssue>();
         int n = placement.Pieces.Count;
         var boxes = new Aabb[n];
-        var buckets = new Dictionary<(int L, int I, int J), List<int>>();
+        // Buckets by column only (see the class comment); Y overlap separates the levels.
+        var buckets = new Dictionary<(int I, int J), List<int>>();
         for (int k = 0; k < n; k++)
         {
             PlacedPiece p = placement.Pieces[k];
@@ -35,13 +40,21 @@ public static class AabbCheck
             }
 
             boxes[k] = WorldBox(p, placement.Assets.Entries[p.Asset].Geometry);
+            double alongX = boxes[k].MaxX - boxes[k].MinX;
+            double alongZ = boxes[k].MaxZ - boxes[k].MinZ;
+            if ((p.Slot == PieceSlot.EdgeX && alongZ > alongX) || (p.Slot == PieceSlot.EdgeZ && alongX > alongZ))
+            {
+                string id = placement.Assets.Entries[p.Asset].Id;
+                issues.Add(new CheckIssue("aabb-axis", p.Level, p.I, p.J, $"{id} ({p.Slot} {p.I},{p.J}) runs across its edge: {alongX:F2} × {alongZ:F2} m"));
+            }
+
             for (int i = (int)Math.Floor(boxes[k].MinX / CellM); i <= (int)Math.Floor(boxes[k].MaxX / CellM); i++)
             {
                 for (int j = (int)Math.Floor(boxes[k].MinZ / CellM); j <= (int)Math.Floor(boxes[k].MaxZ / CellM); j++)
                 {
-                    if (!buckets.TryGetValue((p.Level, i, j), out List<int> list))
+                    if (!buckets.TryGetValue((i, j), out List<int> list))
                     {
-                        buckets[(p.Level, i, j)] = list = [];
+                        buckets[(i, j)] = list = [];
                     }
 
                     list.Add(k);
@@ -68,16 +81,22 @@ public static class AabbCheck
 
                     PlacedPiece pa = placement.Pieces[a];
                     PlacedPiece pb = placement.Pieces[b];
-                    issues.Add(new CheckIssue(
-                        "aabb-overlap",
-                        pa.Level,
-                        pa.I,
-                        pa.J,
-                        $"{placement.Assets.Entries[pa.Asset].Id} ({pa.Slot} {pa.I},{pa.J}) intersects {placement.Assets.Entries[pb.Asset].Id} ({pb.Slot} {pb.I},{pb.J})"));
+                    string ida = placement.Assets.Entries[pa.Asset].Id;
+                    string idb = placement.Assets.Entries[pb.Asset].Id;
+                    string detail = $"{ida} ({pa.Slot} {pa.I},{pa.J}) intersects {idb} ({pb.Slot} {pb.I},{pb.J})";
+                    issues.Add(new CheckIssue("aabb-overlap", pa.Level, pa.I, pa.J, detail));
                 }
             }
         }
 
+        issues.Sort(static (x, y) =>
+        {
+            int c = x.Level.CompareTo(y.Level);
+            c = c != 0 ? c : x.I.CompareTo(y.I);
+            c = c != 0 ? c : x.J.CompareTo(y.J);
+            c = c != 0 ? c : string.CompareOrdinal(x.Code, y.Code);
+            return c != 0 ? c : string.CompareOrdinal(x.Detail, y.Detail);
+        });
         return issues;
     }
 

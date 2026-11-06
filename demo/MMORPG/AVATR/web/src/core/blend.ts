@@ -180,3 +180,20 @@ export function fade(now: number, start: number, duration: number): number {
 export function maskFrom(names: readonly string[], weights: Readonly<Record<string, number>>): Float32Array {
   return Float32Array.from(names.map((n) => weights[n] ?? 0));
 }
+
+/**
+ * Exact step of a critically damped spring toward `target` (ω rad/s): stable and accurate for ANY dt. Semi-implicit Euler
+ * diverged once 2ωdt > 1, i.e. on the far tier's decimated updates (M2: hits at k = 4 hit the 35° additive cap).
+ * x(t) = target + (e0 + (v0 + ω e0) t) e^(−ωt), e0 = x0 − target.
+ */
+/** Out pair for {@link critSpring} (position, velocity): reuse one per caller, no tuple per step. */
+export type SpringOut = Float64Array;
+
+export function critSpring(x: number, v: number, target: number, omega: number, dt: number, out: SpringOut = new Float64Array(2)): SpringOut {
+  const e0 = x - target;
+  const c = v + omega * e0;
+  const decay = Math.exp(-omega * dt);
+  out[0] = target + (e0 + c * dt) * decay;
+  out[1] = (v - omega * c * dt) * decay;
+  return out;
+}

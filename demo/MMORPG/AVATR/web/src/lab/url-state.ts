@@ -31,6 +31,18 @@ export interface LabState {
   weapons: boolean;
   /** M2 mixing scenario played by every character (empty = single clip per character, the M1 path). */
   scenario: string;
+  /** LOD level loaded for every character (0 parts, 1 / 2 merged, ASSET rev 11). */
+  lod: number;
+  /** Per-instance mesh LOD (M3): the allowed error in pixels (t, D23); 0 = off, every character at `lod`. */
+  lodT: number;
+  /** Recording aid: every character gets an event-free twin beside it (same locomotion and aim). */
+  twin: boolean;
+  /** `debug`: flat colour per region instead of the texture; `proposal`: unpublished characters use public/region-proposals.json. */
+  regions: string;
+  /** Grip check: this one weapon prop replaces the character's kit, in the hand its `weapon` block names. */
+  weapon: string;
+  /** Socket check: the character carries a sheathed kit (back + hip) on its published sockets. */
+  sheath: boolean;
   /** ArcRotate camera: alpha, beta, radius, target x, y, z. */
   cam: readonly [number, number, number, number, number, number] | null;
 }
@@ -52,6 +64,12 @@ export const DEFAULT_STATE: LabState = {
   models: 0,
   weapons: false,
   scenario: '',
+  lod: 0,
+  lodT: 0,
+  twin: false,
+  regions: '',
+  weapon: '',
+  sheath: false,
   cam: null,
 };
 
@@ -90,6 +108,12 @@ export function parseState(search: string): LabState {
     models: Math.max(0, Math.floor(num(q.get('models'), 0))),
     weapons: q.get('weapons') === '1',
     scenario: q.get('scenario') ?? '',
+    lod: Math.max(0, Math.min(2, Math.floor(num(q.get('lod'), 0)))),
+    lodT: Math.max(0, num(q.get('lodt'), 0)),
+    twin: q.get('twin') === '1',
+    regions: q.get('regions') ?? '',
+    weapon: q.get('weapon') ?? '',
+    sheath: q.get('sheath') === '1',
     cam,
   };
 }
@@ -139,6 +163,24 @@ export function serializeState(s: LabState): string {
   }
   if (s.scenario) {
     q.set('scenario', s.scenario);
+  }
+  if (s.lod > 0) {
+    q.set('lod', String(s.lod));
+  }
+  if (s.lodT > 0) {
+    q.set('lodt', String(s.lodT));
+  }
+  if (s.twin) {
+    q.set('twin', '1');
+  }
+  if (s.regions) {
+    q.set('regions', s.regions);
+  }
+  if (s.weapon) {
+    q.set('weapon', s.weapon);
+  }
+  if (s.sheath) {
+    q.set('sheath', '1');
   }
   if (s.cam) {
     q.set('cam', s.cam.map((v) => +v.toFixed(3)).join(','));

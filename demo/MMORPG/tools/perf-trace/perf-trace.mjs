@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 // perf-trace — D17 frame-cost measurement for any WebGL page. See README.md for flags, page contract and output.
 import { chromium } from 'playwright-core';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { acquireLock, LOCK_PATH, preflight, waitForBrowsersGone } from './machine.mjs';
 import { angleBackend, isSoftwareRenderer } from './lib.mjs';
+
+// The report's tool version comes from package.json: a literal drifted (0.6.5 in reports from 0.6.7, DUNGN).
+const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 import { gpuReliability, linearFit, round3, roundAll, substitute, summary, topAllocations, topSelfTime } from './lib.mjs';
 
 const HELP = `usage: perf-trace --url <url> [--ready <expr>] [--probe <expr>] [--setup <expr> --series a,b,c]
-                  [--duration 10] [--warmup 3] [--vsync on|off] [--heap [bytes]] [--heap-top 20] [--cpu-profile [µs]]
+                  [--fast] [--fresh-check param] [--duration 10] [--warmup 3] [--vsync on|off] [--heap [bytes]] [--heap-top 20] [--cpu-profile [µs]]
                   [--gpu-pass] [--state-pass] [--size 1920x1080] [--canvas sel] [--visible-key k] [--visible-expect n] [--record expr] [--angle <backend|default>] [--allow-software] [--label <session>] [--idle-gpu 10] [--idle-cpu 15] [--headless] [--out report.json]`;
 
 function parseArgs(argv) {
-  const o = { duration: 10, warmup: 3, vsync: 'on', headless: false, ready: 'true', probe: null, setup: null, series: null, url: null, out: null, heap: 0, heapTop: 20, cpuProfile: 0, gpuPass: false, statePass: false, size: [1920, 1080], canvas: 'canvas', visibleKey: null, visibleExpect: null, record: null, label: null, idleGpu: 10, idleCpu: 15, angle: null, allowSoftware: false };
+  const o = { duration: 10, warmup: 3, vsync: 'on', headless: false, ready: 'true', probe: null, setup: null, series: null, url: null, out: null, heap: 0, heapTop: 20, cpuProfile: 0, gpuPass: false, statePass: false, size: [1920, 1080], canvas: 'canvas', visibleKey: null, visibleExpect: null, record: null, freshCheck: null, label: null, idleGpu: 10, idleCpu: 15, angle: null, allowSoftware: false, refreshHz: 60 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -26,12 +29,18 @@ function parseArgs(argv) {
       case '--probe': o.probe = next(); break;
       case '--setup': o.setup = next(); break;
       case '--series': o.series = next().split(',').map((s) => s.trim()).filter(Boolean); break;
+      // --fast: the D22 10-minute window preset (4 s measured, 2 s warm-up); a later --duration/--warmup overrides it
+      case '--fast': o.duration = 4; o.warmup = 2; break;
+      // --fresh-check <param>: after the GPU pass, reload each step FRESH (url&<param>=<value>, no setup) and compare its
+      // GPU time with the setup path's; a > 2× gap flags a setup path that diverges from a fresh load (AVATR window #4)
+      case '--fresh-check': o.freshCheck = next(); break;
       case '--duration': o.duration = Number(next()); break;
       case '--warmup': o.warmup = Number(next()); break;
       case '--vsync': o.vsync = next(); break;
       case '--headless': o.headless = true; break;
       case '--angle': o.angle = next(); break;
       case '--allow-software': o.allowSoftware = true; break;
+      case '--refresh-hz': o.refreshHz = Number(next()); break;
       case '--heap': {
         const v = argv[i + 1];
         o.heap = v !== undefined && /^\d+$/.test(v) ? Number(argv[++i]) : 32768;
@@ -139,7 +148,12 @@ async function openPass(vsync, perfGpu, perfState = false) {
   cdp = await page.context().newCDPSession(page);
 }
 
-async function measureStep(value) {
+/**
+ * One step. `trace` = record the CDP trace (and the heap / CPU profiles): only the gating pass reads it (slow-frame
+ * attribution, GC, GPU-process fallback). The GPU and state passes read the page probe only; tracing an uncapped
+ * vsync-off pass (thousands of frames per second) cost 45–60 s per step for nothing (DUNGN, 2026-11-06).
+ */
+async function measureStep(value, trace = true) {
   // Ready BEFORE setup too: a setup that calls into the page must not run while the page is still booting (TERRA).
   await page.waitForFunction(opts.ready, null, { timeout: 180000, polling: 100 });
   if (opts.setup) {
@@ -150,13 +164,15 @@ async function measureStep(value) {
 
   const events = [];
   const onData = (e) => events.push(...e.value);
-  cdp.on('Tracing.dataCollected', onData);
-  const traceDone = new Promise((r) => cdp.once('Tracing.tracingComplete', r));
-  await cdp.send('Tracing.start', {
-    categories: 'devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.frame,v8,v8.gc,gpu',
-    transferMode: 'ReportEvents',
-  });
-  if (opts.heap > 0) {
+  const traceDone = trace ? new Promise((r) => cdp.once('Tracing.tracingComplete', r)) : null;
+  if (trace) {
+    cdp.on('Tracing.dataCollected', onData);
+    await cdp.send('Tracing.start', {
+      categories: 'devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.frame,v8,v8.gc,gpu',
+      transferMode: 'ReportEvents',
+    });
+  }
+  if (trace && opts.heap > 0) {
     await cdp.send('HeapProfiler.enable');
     await cdp.send('HeapProfiler.startSampling', {
       samplingInterval: opts.heap,
@@ -164,7 +180,7 @@ async function measureStep(value) {
       includeObjectsCollectedByMinorGC: true,
     });
   }
-  if (opts.cpuProfile > 0) {
+  if (trace && opts.cpuProfile > 0) {
     await cdp.send('Profiler.enable');
     await cdp.send('Profiler.setSamplingInterval', { interval: opts.cpuProfile });
     await cdp.send('Profiler.start');
@@ -200,11 +216,13 @@ async function measureStep(value) {
       }),
     { ms: opts.duration * 1000, probeSrc: opts.probe },
   );
-  const cpuProfile = opts.cpuProfile > 0 ? (await cdp.send('Profiler.stop')).profile : null;
-  const heapProfile = opts.heap > 0 ? (await cdp.send('HeapProfiler.stopSampling')).profile : null;
-  await cdp.send('Tracing.end');
-  await traceDone;
-  cdp.off('Tracing.dataCollected', onData);
+  const cpuProfile = trace && opts.cpuProfile > 0 ? (await cdp.send('Profiler.stop')).profile : null;
+  const heapProfile = trace && opts.heap > 0 ? (await cdp.send('HeapProfiler.stopSampling')).profile : null;
+  if (trace) {
+    await cdp.send('Tracing.end');
+    await traceDone;
+    cdp.off('Tracing.dataCollected', onData);
+  }
   const step = analyse(value, rows, events);
   if (opts.visibleKey) {
     const seen = rows.slice(1).map((r) => r[opts.visibleKey]).filter((x) => typeof x === 'number');
@@ -267,7 +285,9 @@ function analyse(value, rows, events) {
       };
     });
   const hasGpu = col('gpu').length > 0;
-  const period = summary(frames.map((f) => f.interval)).p50 ?? 16.67;
+  // The DISPLAY period, not the frame interval: with vsync off the interval is the frame cost itself, so a GPU-bound
+  // frame would match "one period" and be flagged by mistake (AVATR gate run, 2026-11-06). --refresh-hz, default 60.
+  const period = 1000 / opts.refreshHz;
   const gpuCheck = hasGpu ? gpuReliability(col('gpu'), period) : { reliable: false, reason: 'fallback source' };
   return {
     value,
@@ -324,9 +344,54 @@ await waitForBrowsersGone(15000);
 if (opts.gpuPass) {
   await openPass('off', true);
   for (const [i, v] of values.entries()) {
-    const g = await measureStep(v);
-    steps[i].gpuPass = { vsync: 'off', ...g.gpu, cpuWithTimer: g.cpu };
+    const g = await measureStep(v, false);
+    // Did vsync-off actually take effect? With it off, frames run faster than the display period; a median interval at
+    // the period means the flags were ignored (suspected on macOS / Metal) and the GPU numbers then span present waits.
+    const effective = (g.interval.p50 ?? 0) < 0.75 * (1000 / opts.refreshHz) ? 'off' : 'ON (vsync flags ignored)';
+    steps[i].gpuPass = {
+      vsync: 'off',
+      vsyncEffective: effective,
+      flags: ['--disable-gpu-vsync', '--disable-frame-rate-limit'],
+      ...g.gpu,
+      ...(effective === 'off' ? {} : { reliable: false, UNRELIABLE: `vsync still on in the GPU pass (interval p50 ${g.interval.p50} ms)` }),
+      cpuWithTimer: g.cpu,
+    };
     console.error(`gpu pass ${v ?? '-'}: gpu p50 ${g.gpu.p50} ms${g.gpu.reliable === false ? ' (UNRELIABLE)' : ''}`);
+  }
+  if (opts.freshCheck) {
+    for (const [i, v] of values.entries()) {
+      const u = new URL(passUrl(true));
+      u.searchParams.set(opts.freshCheck, String(v));
+      await page.goto(u.toString());
+      await page.waitForFunction(opts.ready, null, { timeout: 180000, polling: 100 });
+      await page.waitForTimeout(opts.warmup * 1000);
+      const gpus = await page.evaluate(
+        ({ probeSrc }) =>
+          new Promise((resolve) => {
+            const probe = new Function(`return (${probeSrc});`);
+            const xs = [];
+            const t0 = performance.now();
+            const tick = () => {
+              const g = probe()?.gpu;
+              if (typeof g === 'number' && Number.isFinite(g)) xs.push(g);
+              if (performance.now() - t0 < 2000) requestAnimationFrame(tick);
+              else resolve(xs);
+            };
+            requestAnimationFrame(tick);
+          }),
+        { probeSrc: opts.probe },
+      );
+      const fresh = gpus.length ? summary(gpus).p50 : null;
+      const setupP50 = steps[i].gpuPass?.p50 ?? null;
+      const ratio = fresh && setupP50 ? setupP50 / fresh : null;
+      const ok = ratio === null || (ratio <= 2 && ratio >= 0.5);
+      steps[i].freshCheck = { param: opts.freshCheck, gpuP50: fresh === null ? null : round3(fresh), ratio: ratio === null ? null : round3(ratio), ok };
+      if (!ok) {
+        console.error(`perf-trace: WARNING step ${v}: setup-path GPU ${setupP50} ms vs fresh load ${round3(fresh)} ms (×${round3(ratio)}): the setup path diverges`);
+      } else {
+        console.error(`fresh check ${v}: gpu p50 ${fresh === null ? 'n/a' : round3(fresh)} ms (×${ratio === null ? 'n/a' : round3(ratio)})`);
+      }
+    }
   }
   await browser.close();
   await waitForBrowsersGone(15000);
@@ -337,7 +402,7 @@ if (opts.gpuPass) {
 if (opts.statePass) {
   await openPass(opts.vsync, false, true);
   for (const [i, v] of values.entries()) {
-    const g = await measureStep(v);
+    const g = await measureStep(v, false);
     steps[i].statePass = Object.fromEntries(Object.entries(g.extras).filter(([k]) => k.startsWith('gl')));
     const d = steps[i].statePass.glDraws?.p50;
     console.error(`state pass ${v ?? '-'}: draws p50 ${d ?? 'n/a'}, program switches p50 ${steps[i].statePass.glProgramSwitches?.p50 ?? 'n/a'}`);
@@ -354,7 +419,8 @@ const fit = (pick) => {
 };
 const extraKeys = [...new Set(steps.flatMap((s) => Object.keys(s.extras)))];
 const report = {
-  tool: 'perf-trace 0.6.3 (D17, D21)',
+  tool: `perf-trace ${VERSION} (D17, D21)`,
+  refreshHz: opts.refreshHz,
   size: { requested: opts.size, ...render },
   label,
   url: opts.url,

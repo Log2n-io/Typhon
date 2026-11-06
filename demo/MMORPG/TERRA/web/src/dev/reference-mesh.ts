@@ -1,6 +1,10 @@
+// REFERENCE ONLY since D24 (never imported by the runtime): the per-chunk mesh builders of M0–M3, kept as the oracle that the
+// patch shaders are checked against (unit tests, dev/patch-parity.ts).
+//
 // Faceted terrain mesh from a decoded chunk (README §5.2, first implementation): non-indexed triangles, one face normal
-// and one face colour per triangle. The colour is the cell's surface (biome) blended towards rock by the TRIANGLE's own
-// slope with a hashed per-triangle dither, so the grass/rock boundary follows facets, never the grid (M2 review).
+// and one face colour per triangle. The colour is the mean of the triangle's three ground colour posts (schema 2: a
+// continuous field baked in C#, no cell-aligned blocks), blended towards rock by the TRIANGLE's own slope with a hashed
+// per-triangle dither, so the grass/rock boundary follows facets, never the grid (M2 review).
 //  - LOD 0 follows the chunk's stored diagonal bit, so the rendered surface IS the collision surface (D7).
 //  - LOD k (stride 2^k) re-chooses each coarse cell's diagonal with the same rule from its corner posts; collision is
 //    always LOD 0, so a distant LOD changes nothing but pixels. Skirts hang from the four edges to hide LOD cracks.
@@ -9,7 +13,7 @@
 // on, visible with it off), recorded in D12. Normals stay +Y-facing: computed from the listed order.
 
 import { type ChunkData, getBit } from '../bundle/chunk-codec';
-import { chooseFlip } from './cell-triangles';
+import { chooseFlip } from '../render/cell-triangles';
 
 export interface TerrainArrays {
   positions: Float32Array; // chunk-local
@@ -18,8 +22,13 @@ export interface TerrainArrays {
   triangles: number;
 }
 
-/** palette[surfaceId] = [r, g, b] in 0..1. `lod` 0..log2(cells). */
-export function buildTerrainArrays(c: ChunkData, palette: number[][], lod: number): TerrainArrays {
+/** RGB565 → [r, g, b] in 0..1, as the patch shader's terraG decodes it. */
+export function rgb565(v: number): number[] {
+  return [(v >> 11) / 31, ((v >> 5) & 63) / 63, (v & 31) / 31];
+}
+
+/** `lod` 0..log2(cells). */
+export function buildTerrainArrays(c: ChunkData, lod: number): TerrainArrays {
   const n = c.cells;
   const pps = n + 1;
   const stride = Math.min(1 << lod, n);
@@ -67,28 +76,25 @@ export function buildTerrainArrays(c: ChunkData, palette: number[][], lod: numbe
 
   const h = c.heights;
   const H = (i: number, j: number) => h[j * pps + i]!;
+  const G = (i: number, j: number) => rgb565(c.ground[j * pps + i]!);
+  const mean = (...cs: number[][]) => [0, 1, 2].map((q) => cs.reduce((s, v) => s + v[q]!, 0) / cs.length);
   for (let J = 0; J < m; J++) {
     for (let I = 0; I < m; I++) {
       const i0 = I * stride, j0 = J * stride, i1 = i0 + stride, j1 = j0 + stride;
       const x0 = i0 * s, x1 = i1 * s, z0 = j0 * s, z1 = j1 * s;
       const h00 = H(i0, j0), h10 = H(i1, j0), h01 = H(i0, j1), h11 = H(i1, j1);
       const cell = j0 * n + i0;
-      const rgb = palette[c.surface[cell]!] ?? [1, 0, 1];
       const ha = hash01(c.cx, c.cz, cell * 2), hb = hash01(c.cx, c.cz, cell * 2 + 1);
       const shadeA = 0.94 + 0.06 * ha, shadeB = 0.94 + 0.06 * hb;
       const dA = (hash01(c.cz, c.cx, cell * 2 + 7) - 0.5) * 0.12, dB = (hash01(c.cz, c.cx, cell * 2 + 8) - 0.5) * 0.12;
       const flip = lod === 0 ? getBit(c.diagonal, cell) : chooseFlip(h00, h10, h01, h11);
-      // Biome borders per TRIANGLE (M2 visual note 2): at LOD 0 each triangle may take the surface of the neighbour cell
-      // across one of its two grid edges, so a border zigzags along facets instead of stepping along cells.
-      const sA = lod === 0 ? borderSurface(c, I, J, flip ? WEST_SOUTH : WEST_NORTH, ha) : c.surface[cell]!;
-      const sB = lod === 0 ? borderSurface(c, I, J, flip ? NORTH_EAST : EAST_SOUTH, hb) : c.surface[cell]!;
-      const rgbA = palette[sA] ?? rgb, rgbB = palette[sB] ?? rgb;
+      const g00 = G(i0, j0), g10 = G(i1, j0), g01 = G(i0, j1), g11 = G(i1, j1);
       if (!flip) {
-        put(x0, h00, z0, x0, h01, z1, x1, h11, z1, rgbA, shadeA, dA);
-        put(x0, h00, z0, x1, h11, z1, x1, h10, z0, rgbB, shadeB, dB);
+        put(x0, h00, z0, x0, h01, z1, x1, h11, z1, mean(g00, g01, g11), shadeA, dA);
+        put(x0, h00, z0, x1, h11, z1, x1, h10, z0, mean(g00, g11, g10), shadeB, dB);
       } else {
-        put(x0, h00, z0, x0, h01, z1, x1, h10, z0, rgbA, shadeA, dA);
-        put(x1, h10, z0, x0, h01, z1, x1, h11, z1, rgbB, shadeB, dB);
+        put(x0, h00, z0, x0, h01, z1, x1, h10, z0, mean(g00, g01, g10), shadeA, dA);
+        put(x1, h10, z0, x0, h01, z1, x1, h11, z1, mean(g10, g01, g11), shadeB, dB);
       }
     }
   }
@@ -96,7 +102,7 @@ export function buildTerrainArrays(c: ChunkData, palette: number[][], lod: numbe
   if (skirtTris > 0) {
     // Each edge segment gets a vertical quad down to (min of its two posts − depth). Listed so the face points outward.
     // Depth: below the lowest LOD-0 post along the segment (the finer neighbour's surface cannot dip under it), not a
-    // stride heuristic (review). Colour: the ground's own, unrocked (dither −1): a crack must read as ground.
+    // stride heuristic (review). Colour: the mean of its two ground posts, unrocked (dither −1): a crack reads as ground.
     const edge = (ax: number, az: number, ha: number, bx: number, bz: number, hb: number, lo: number, rgb: number[]) => {
       const bottom = lo - 0.5;
       put(ax, ha, az, ax, bottom, az, bx, bottom, bz, rgb, 1, -1);
@@ -116,40 +122,16 @@ export function buildTerrainArrays(c: ChunkData, palette: number[][], lod: numbe
     const side = n * s;
     for (let k = 0; k < m; k++) {
       const a = k * stride, b = a + stride;
-      const col = (ci: number) => palette[c.surface[ci]!] ?? [1, 0, 1];
-      edge(b * s, 0, H(b, 0), a * s, 0, H(a, 0), minAlong(0, a, b, true), col(a)); // north edge (z = 0), facing −Z
-      edge(a * s, side, H(a, n), b * s, side, H(b, n), minAlong(n, a, b, true), col((n - 1) * n + a)); // south edge, facing +Z
-      edge(0, a * s, H(0, a), 0, b * s, H(0, b), minAlong(0, a, b, false), col(a * n)); // west edge, facing −X
-      edge(side, b * s, H(n, b), side, a * s, H(n, a), minAlong(n, a, b, false), col(a * n + n - 1)); // east edge, facing +X
+      edge(b * s, 0, H(b, 0), a * s, 0, H(a, 0), minAlong(0, a, b, true), mean(G(a, 0), G(b, 0))); // north edge (z = 0), facing −Z
+      edge(a * s, side, H(a, n), b * s, side, H(b, n), minAlong(n, a, b, true), mean(G(a, n), G(b, n))); // south edge, facing +Z
+      edge(0, a * s, H(0, a), 0, b * s, H(0, b), minAlong(0, a, b, false), mean(G(0, a), G(0, b))); // west edge, facing −X
+      edge(side, b * s, H(n, b), side, a * s, H(n, a), minAlong(n, a, b, false), mean(G(n, a), G(n, b))); // east edge, facing +X
     }
   }
   return { positions, normals, colors, triangles };
 }
 
 const ROCK = [0.55, 0.52, 0.48];
-
-// The two grid edges of each triangle, as cell offsets (di, dj): "north" = j+1 here is the z1 side of the cell.
-const WEST_NORTH: [number, number, number, number] = [-1, 0, 0, 1]; // flip=false, triangle (00, 01, 11)
-const EAST_SOUTH: [number, number, number, number] = [1, 0, 0, -1]; // flip=false, triangle (00, 11, 10)
-const WEST_SOUTH: [number, number, number, number] = [-1, 0, 0, -1]; // flip=true,  triangle (00, 01, 10)
-const NORTH_EAST: [number, number, number, number] = [0, 1, 1, 0]; //  flip=true,  triangle (10, 01, 11)
-
-/** Biome surfaces that blend at their borders (not water beds, roads, town ground or seabed). */
-function blends(s: number): boolean {
-  return s >= 2 && s <= 12;
-}
-
-/** The surface a border triangle shows: its cell's, or (half the time, by hash) a differing neighbour's across one edge. */
-function borderSurface(c: ChunkData, i: number, j: number, edges: [number, number, number, number], h: number): number {
-  const n = c.cells;
-  const own = c.surface[j * n + i]!;
-  if (!blends(own) || h < 0.5) return own;
-  const pick = h < 0.25 ? 0 : 2;
-  const ni = i + edges[pick]!, nj = j + edges[pick + 1]!;
-  if (ni < 0 || nj < 0 || ni >= n || nj >= n) return own;
-  const other = c.surface[nj * n + ni]!;
-  return blends(other) ? other : own;
-}
 
 function smooth(e0: number, e1: number, v: number): number {
   const t = Math.min(1, Math.max(0, (v - e0) / (e1 - e0)));
@@ -160,7 +142,7 @@ function smooth(e0: number, e1: number, v: number): number {
  * Water surface of a chunk: two triangles per wet block (stride 2^lod), at the stored per-post water heights (lakes flat,
  * rivers sloping downstream). Dry posts store their ground height, so shores meet the terrain. Same winding rule.
  */
-export function buildWaterPositions(c: ChunkData, lod: number): Float32Array | null {
+export function buildWaterPositions(c: ChunkData, lod: number, seaLevel = 0): Float32Array | null {
   if (!c.water || !c.wet) return null;
   const n = c.cells, pps = n + 1, stride = Math.min(1 << lod, n), m = n / stride, s = c.spacing;
   const w = c.water;
@@ -184,6 +166,10 @@ export function buildWaterPositions(c: ChunkData, lod: number): Float32Array | n
       for (let j = J * stride; j < (J + 1) * stride && !wet; j++) {
         for (let i = I * stride; i < (I + 1) * stride && !wet; i++) wet = getBit(c.wet, j * n + i);
       }
+      // Not drawn where the sea plane already is: water at sea level (coplanar transparent surfaces z-fight) or over a
+      // block whose ground is all under the sea (a river mouth stacked on the sea), 2026-11-06.
+      const k00 = J * stride * pps + I * stride, k10 = k00 + stride, k01 = k00 + stride * pps, k11 = k01 + stride;
+      if (Math.max(w[k00]!, w[k10]!, w[k01]!, w[k11]!) <= seaLevel + 0.05 || Math.max(h[k00]!, h[k10]!, h[k01]!, h[k11]!) <= seaLevel) wet = false;
       if (wet) {
         blocks.push(I, J);
         levels.push(level);
@@ -197,7 +183,8 @@ export function buildWaterPositions(c: ChunkData, lod: number): Float32Array | n
   const v = (i: number, j: number) => {
     const k = j * pps + i;
     out[p++] = i * s;
-    out[p++] = w[k] !== h[k] || level === -Infinity ? w[k]! : level;
+    // A dry corner takes the shore level (lakes) or sinks 0.3 m under its bank (rivers): never coplanar with the terrain.
+    out[p++] = w[k] !== h[k] ? w[k]! : level !== -Infinity ? level : Math.fround(w[k]! - Math.fround(0.3));
     out[p++] = j * s;
   };
   for (let b = 0; b < blocks.length; b += 2) {

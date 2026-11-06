@@ -1,0 +1,1762 @@
+{
+ "medium": {
+  "measured_on": "kk.anim.mannequin_medium",
+  "height_m": 2.204,
+  "animsets": {
+   "kk.anim.rig_medium_combatmelee": {
+    "Melee_1H_Attack_Chop": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "too slow",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_1H_Attack_Jump_Chop": {
+     "duration_s": 1.333,
+     "loop": true,
+     "natural_speed_mps": 0.6,
+     "gait": "gait",
+     "direction": [
+      0,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.163
+       ],
+       [
+        0.525,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.163
+       ],
+       [
+        0.525,
+        1
+       ]
+      ]
+     }
+    },
+    "Melee_1H_Attack_Slice_Diagonal": {
+     "duration_s": 1,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.r: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_1H_Attack_Slice_Horizontal": {
+     "duration_s": 1.367,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_1H_Attack_Stab": {
+     "duration_s": 1.6,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "too slow",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_2H_Attack_Chop": {
+     "duration_s": 1.633,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.r: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_2H_Attack_Slice": {
+     "duration_s": 1.1,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_2H_Attack_Spin": {
+     "duration_s": 2.4,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_2H_Attack_Spinning": {
+     "duration_s": 0.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_2H_Attack_Stab": {
+     "duration_s": 1.6,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_2H_Idle": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Block": {
+     "duration_s": 1.067,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Block_Attack": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0.083,
+     "gait": "gait",
+     "direction": [
+      -0.004,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.125
+       ],
+       [
+        0.141,
+        0.313
+       ],
+       [
+        0.547,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.375
+       ],
+       [
+        0.516,
+        1
+       ]
+      ]
+     }
+    },
+    "Melee_Block_Hit": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Blocking": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Dualwield_Attack_Chop": {
+     "duration_s": 1.267,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "too slow",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Dualwield_Attack_Slice": {
+     "duration_s": 1.167,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.r: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Dualwield_Attack_Stab": {
+     "duration_s": 1.6,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Unarmed_Attack_Kick": {
+     "duration_s": 0.933,
+     "loop": true,
+     "natural_speed_mps": 0.232,
+     "gait": "gait",
+     "direction": [
+      0.003,
+      -1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.054
+       ],
+       [
+        0.179,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.054
+       ],
+       [
+        0.946,
+        1
+       ]
+      ]
+     }
+    },
+    "Melee_Unarmed_Attack_Punch_A": {
+     "duration_s": 1.167,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Unarmed_Idle": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "T-Pose": {
+     "duration_s": 0,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    }
+   },
+   "kk.anim.rig_medium_combatranged": {
+    "Ranged_1H_Aiming": {
+     "duration_s": 1.067,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_1H_Reload": {
+     "duration_s": 1.167,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_1H_Shoot": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_1H_Shooting": {
+     "duration_s": 1.6,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_2H_Aiming": {
+     "duration_s": 1.6,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_2H_Reload": {
+     "duration_s": 1.6,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_2H_Shoot": {
+     "duration_s": 1.067,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_2H_Shooting": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Bow_Aiming_Idle": {
+     "duration_s": 1.833,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Bow_Draw": {
+     "duration_s": 1.333,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Bow_Draw_Up": {
+     "duration_s": 1.333,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Bow_Idle": {
+     "duration_s": 1.567,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Bow_Release": {
+     "duration_s": 1.333,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Bow_Release_Up": {
+     "duration_s": 1.367,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Magic_Raise": {
+     "duration_s": 2.1,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Magic_Shoot": {
+     "duration_s": 0.933,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Magic_Spellcasting": {
+     "duration_s": 0.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Magic_Spellcasting_Long": {
+     "duration_s": 2.533,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.r: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Ranged_Magic_Summon": {
+     "duration_s": 4.3,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    }
+   },
+   "kk.anim.rig_medium_general": {
+    "Death_A": {
+     "duration_s": 0.8,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Death_A_Pose": {
+     "duration_s": 0,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Death_B": {
+     "duration_s": 2.633,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Death_B_Pose": {
+     "duration_s": 0,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Hit_A": {
+     "duration_s": 0.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Hit_B": {
+     "duration_s": 0.867,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.r: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Idle_A": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Idle_B": {
+     "duration_s": 2.133,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Interact": {
+     "duration_s": 1.3,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "PickUp": {
+     "duration_s": 1.3,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Spawn_Air": {
+     "duration_s": 1.3,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Spawn_Ground": {
+     "duration_s": 1.3,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Throw": {
+     "duration_s": 1.367,
+     "loop": true,
+     "natural_speed_mps": 0.346,
+     "gait": "gait",
+     "direction": [
+      0.108,
+      0.994
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.22
+       ],
+       [
+        0.817,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.341
+       ],
+       [
+        0.549,
+        1
+       ]
+      ]
+     }
+    },
+    "Use_Item": {
+     "duration_s": 1.6,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    }
+   },
+   "kk.anim.rig_medium_movementadvanced": {
+    "Crawling": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0.31,
+     "gait": "gait",
+     "direction": [
+      0,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.219
+       ],
+       [
+        0.938,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0.438,
+        0.719
+       ]
+      ]
+     }
+    },
+    "Crouching": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 1.29,
+     "gait": "gait",
+     "direction": [
+      0,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0.203,
+        0.563
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.063
+       ],
+       [
+        0.688,
+        1
+       ]
+      ]
+     }
+    },
+    "Dodge_Backward": {
+     "duration_s": 0.4,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Dodge_Forward": {
+     "duration_s": 0.4,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Dodge_Left": {
+     "duration_s": 0.4,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Dodge_Right": {
+     "duration_s": 0.4,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Running_HoldingBow": {
+     "duration_s": 0.8,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 0.02 of the cycle",
+     "direction": null,
+     "contacts": null
+    },
+    "Running_HoldingRifle": {
+     "duration_s": 0.8,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 0.02 of the cycle",
+     "direction": null,
+     "contacts": null
+    },
+    "Running_Strafe_Left": {
+     "duration_s": 0.8,
+     "loop": true,
+     "natural_speed_mps": 3.614,
+     "gait": "gait",
+     "direction": [
+      0.867,
+      0.499
+     ],
+     "contacts": {
+      "l": [
+       [
+        0.146,
+        0.229
+       ]
+      ],
+      "r": [
+       [
+        0.667,
+        0.729
+       ]
+      ]
+     }
+    },
+    "Running_Strafe_Right": {
+     "duration_s": 0.8,
+     "loop": true,
+     "natural_speed_mps": 3.477,
+     "gait": "gait",
+     "direction": [
+      -0.867,
+      0.499
+     ],
+     "contacts": {
+      "l": [
+       [
+        0.146,
+        0.229
+       ]
+      ],
+      "r": [
+       [
+        0.646,
+        0.729
+       ]
+      ]
+     }
+    },
+    "Sneaking": {
+     "duration_s": 2.133,
+     "loop": true,
+     "natural_speed_mps": 0.546,
+     "gait": "gait",
+     "direction": [
+      0,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0.172,
+        0.594
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.094
+       ],
+       [
+        0.672,
+        1
+       ]
+      ]
+     }
+    },
+    "Walking_Backwards": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0.847,
+     "gait": "gait",
+     "direction": [
+      0,
+      -1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.047
+       ],
+       [
+        0.672,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0.172,
+        0.547
+       ]
+      ]
+     }
+    }
+   },
+   "kk.anim.rig_medium_movementbasic": {
+    "Jump_Full_Long": {
+     "duration_s": 2.333,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "too slow",
+     "direction": null,
+     "contacts": null
+    },
+    "Jump_Full_Short": {
+     "duration_s": 1.167,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "too slow",
+     "direction": null,
+     "contacts": null
+    },
+    "Jump_Idle": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "too slow",
+     "direction": null,
+     "contacts": null
+    },
+    "Jump_Land": {
+     "duration_s": 0.667,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Jump_Start": {
+     "duration_s": 0.6,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Running_A": {
+     "duration_s": 0.8,
+     "loop": true,
+     "natural_speed_mps": 3.182,
+     "gait": "gait",
+     "direction": [
+      0,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0.104,
+        0.271
+       ]
+      ],
+      "r": [
+       [
+        0.604,
+        0.771
+       ]
+      ]
+     }
+    },
+    "Running_B": {
+     "duration_s": 0.8,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 0.02 of the cycle",
+     "direction": null,
+     "contacts": null
+    },
+    "Walking_A": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0.847,
+     "gait": "gait",
+     "direction": [
+      0,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.453
+       ]
+      ],
+      "r": [
+       [
+        0.5,
+        0.922
+       ]
+      ]
+     }
+    },
+    "Walking_B": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0.915,
+     "gait": "gait",
+     "direction": [
+      0,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.063
+       ],
+       [
+        0.078,
+        0.375
+       ],
+       [
+        0.984,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0.484,
+        0.563
+       ],
+       [
+        0.578,
+        0.891
+       ]
+      ]
+     }
+    },
+    "Walking_C": {
+     "duration_s": 1.6,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    }
+   },
+   "kk.anim.rig_medium_simulation": {
+    "Cheering": {
+     "duration_s": 1.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Lie_Down": {
+     "duration_s": 3,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Lie_Idle": {
+     "duration_s": 2.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Lie_StandUp": {
+     "duration_s": 2.333,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Push_Ups": {
+     "duration_s": 1.033,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "too slow",
+     "direction": null,
+     "contacts": null
+    },
+    "Sit_Chair_Down": {
+     "duration_s": 0.8,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Sit_Chair_Idle": {
+     "duration_s": 3.6,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Sit_Chair_StandUp": {
+     "duration_s": 0.8,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Sit_Floor_Down": {
+     "duration_s": 1,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Sit_Floor_Idle": {
+     "duration_s": 4,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Sit_Floor_StandUp": {
+     "duration_s": 1.133,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Sit_Ups": {
+     "duration_s": 1.733,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Waving": {
+     "duration_s": 2.133,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    }
+   },
+   "kk.anim.rig_medium_special": {
+    "EXPERIMENTAL_Medium_Transform": {
+     "duration_s": 1,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Awaken_Floor": {
+     "duration_s": 2.3,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Awaken_Floor_Long": {
+     "duration_s": 3.833,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Awaken_Standing": {
+     "duration_s": 1,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Death": {
+     "duration_s": 2,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Death_Pose": {
+     "duration_s": 0,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Death_Resurrect": {
+     "duration_s": 2.7,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Idle": {
+     "duration_s": 4.267,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Inactive_Floor_Pose": {
+     "duration_s": 0,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Inactive_Standing_Pose": {
+     "duration_s": 0,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Spawn_Ground": {
+     "duration_s": 3.567,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Taunt": {
+     "duration_s": 1.033,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Taunt_Longer": {
+     "duration_s": 3,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Skeletons_Walking": {
+     "duration_s": 1.6,
+     "loop": true,
+     "natural_speed_mps": 0.549,
+     "gait": "gait",
+     "direction": [
+      0,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.396
+       ],
+       [
+        0.948,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0.448,
+        0.802
+       ]
+      ]
+     }
+    }
+   },
+   "kk.anim.rig_medium_tools": {
+    "Chop": {
+     "duration_s": 4.333,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Chopping": {
+     "duration_s": 1.333,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Dig": {
+     "duration_s": 4.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Digging": {
+     "duration_s": 1.4,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Fishing_Bite": {
+     "duration_s": 2.233,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Fishing_Cast": {
+     "duration_s": 1.933,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Fishing_Catch": {
+     "duration_s": 3.233,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Fishing_Idle": {
+     "duration_s": 2.333,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Fishing_Reeling": {
+     "duration_s": 1.6,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Fishing_Struggling": {
+     "duration_s": 3.433,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Fishing_Tug": {
+     "duration_s": 1.9,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Hammer": {
+     "duration_s": 4.333,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Hammering": {
+     "duration_s": 2.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Holding_A": {
+     "duration_s": 1,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Holding_B": {
+     "duration_s": 1,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Holding_C": {
+     "duration_s": 1,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Lockpick": {
+     "duration_s": 3,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Lockpicking": {
+     "duration_s": 2.333,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Pickaxe": {
+     "duration_s": 6.033,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Pickaxing": {
+     "duration_s": 3.733,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Saw": {
+     "duration_s": 2.4,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Sawing": {
+     "duration_s": 0.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Work_A": {
+     "duration_s": 2.533,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Work_B": {
+     "duration_s": 3.1,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Work_C": {
+     "duration_s": 3.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Working_A": {
+     "duration_s": 1.5,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Working_B": {
+     "duration_s": 2.533,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Working_C": {
+     "duration_s": 2,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    }
+   }
+  }
+ },
+ "large": {
+  "measured_on": "kk.anim.mannequin_large",
+  "height_m": 3.981,
+  "animsets": {
+   "kk.anim.rig_large_combatmelee": {
+    "Melee_1H_Slash": {
+     "duration_s": 1.567,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.r: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_1H_Stab": {
+     "duration_s": 1.4,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.r: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_2H_Attack": {
+     "duration_s": 1.333,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.r: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_2H_Idle": {
+     "duration_s": 1.567,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_2H_Slam": {
+     "duration_s": 2.833,
+     "loop": true,
+     "natural_speed_mps": 0.236,
+     "gait": "gait",
+     "direction": [
+      0.095,
+      0.995
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.035
+       ],
+       [
+        0.782,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.035
+       ],
+       [
+        0.782,
+        1
+       ]
+      ]
+     }
+    },
+    "Melee_Block": {
+     "duration_s": 1.067,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Block_Attack": {
+     "duration_s": 1.033,
+     "loop": true,
+     "natural_speed_mps": 0.423,
+     "gait": "gait",
+     "direction": [
+      -0.115,
+      0.993
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.177
+       ],
+       [
+        0.452,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.274
+       ],
+       [
+        0.355,
+        0.371
+       ],
+       [
+        0.468,
+        1
+       ]
+      ]
+     }
+    },
+    "Melee_Block_Hit": {
+     "duration_s": 0.667,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Blocking": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Dualwield_Slash": {
+     "duration_s": 1.033,
+     "loop": true,
+     "natural_speed_mps": 0.289,
+     "gait": "gait",
+     "direction": [
+      -0.245,
+      0.97
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.339
+       ],
+       [
+        0.5,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.419
+       ],
+       [
+        0.919,
+        1
+       ]
+      ]
+     }
+    },
+    "Melee_Dualwield_SlashCombo": {
+     "duration_s": 1.6,
+     "loop": true,
+     "natural_speed_mps": 0.414,
+     "gait": "gait",
+     "direction": [
+      -0.056,
+      0.998
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.302
+       ],
+       [
+        0.542,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.615
+       ],
+       [
+        0.99,
+        1
+       ]
+      ]
+     }
+    },
+    "Melee_Unarmed_Idle": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Unarmed_Kick": {
+     "duration_s": 1.7,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 0.04 of the cycle",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Unarmed_Punch": {
+     "duration_s": 1.233,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 0.01 of the cycle",
+     "direction": null,
+     "contacts": null
+    },
+    "Melee_Unarmed_Smash": {
+     "duration_s": 3.467,
+     "loop": true,
+     "natural_speed_mps": 0.164,
+     "gait": "gait",
+     "direction": [
+      -0.245,
+      0.969
+     ],
+     "contacts": {
+      "l": [
+       [
+        0,
+        0.029
+       ],
+       [
+        0.721,
+        1
+       ]
+      ],
+      "r": [
+       [
+        0,
+        0.029
+       ],
+       [
+        0.721,
+        1
+       ]
+      ]
+     }
+    },
+    "T-Pose": {
+     "duration_s": 0,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    }
+   },
+   "kk.anim.rig_large_general": {
+    "Death_A": {
+     "duration_s": 1.667,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Death_A_Pose": {
+     "duration_s": 0,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Hit_A": {
+     "duration_s": 0.7,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Idle_A": {
+     "duration_s": 1.967,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    },
+    "Idle_B": {
+     "duration_s": 6,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    }
+   },
+   "kk.anim.rig_large_movementadvanced": {
+    "Dodge_Backwards": {
+     "duration_s": 0.333,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Dodge_Forward": {
+     "duration_s": 0.333,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Dodge_Left": {
+     "duration_s": 0.333,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    },
+    "Dodge_Right": {
+     "duration_s": 0.333,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    }
+   },
+   "kk.anim.rig_large_movementbasic": {
+    "Running_A": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 0.03 of the cycle",
+     "direction": null,
+     "contacts": null
+    },
+    "Walking_A": {
+     "duration_s": 1.067,
+     "loop": true,
+     "natural_speed_mps": 2.301,
+     "gait": "gait",
+     "direction": [
+      0,
+      1
+     ],
+     "contacts": {
+      "l": [
+       [
+        0.125,
+        0.375
+       ]
+      ],
+      "r": [
+       [
+        0.609,
+        0.875
+       ]
+      ]
+     }
+    }
+   },
+   "kk.anim.rig_large_simulation": {
+    "Flexing": {
+     "duration_s": 4.3,
+     "loop": true,
+     "natural_speed_mps": 0,
+     "gait": "foot.l: longest contact 1.00 of the cycle, never lifts",
+     "direction": null,
+     "contacts": null
+    }
+   },
+   "kk.anim.rig_large_special": {
+    "EXPERIMENTAL_Large_Transform": {
+     "duration_s": 1.667,
+     "loop": false,
+     "natural_speed_mps": 0,
+     "gait": "not a loop",
+     "direction": null,
+     "contacts": null
+    }
+   }
+  }
+ }
+}

@@ -24,7 +24,17 @@ export interface PerfSnapshot {
   viewDistanceM: number;
 }
 
+/** What the prop layer drew last rebuild: thin instances per class, and its batches (one draw each) by kind. */
+export interface PropStats {
+  readonly drawn: readonly number[];
+  readonly kitDraws: number;
+  readonly impostorDraws: number;
+  readonly placeholderDraws: number;
+}
+
 export class PerfPanel {
+  /** Set by main once the prop layer exists. */
+  props: PropStats | null = null;
   private readonly frames: number[] = [];
   private readonly cpu: number[] = [];
   /** Page CPU of the last frame (for scripted probes, D17). */
@@ -95,7 +105,7 @@ export class PerfPanel {
       drawCalls: this.instr.drawCallsCounter.current,
       activeMeshes: this.scene.getActiveMeshes().length,
       triangles: this.streamer.triangles,
-      instances: 0, // props arrive in M4
+      instances: this.props ? this.props.drawn.reduce((a, b) => a + b, 0) : 0, // thin instances (props + dressing)
       chunksLoaded: s.loaded,
       chunksInFlight: s.inFlight,
       gpuMiB: s.gpuBytes / 1048576,
@@ -117,11 +127,14 @@ export class PerfPanel {
       `draw calls   ${p.drawCalls}`,
       `meshes       ${p.activeMeshes} active`,
       `triangles    ${(p.triangles / 1e6).toFixed(2)} M (loaded)`,
-      `instances    ${p.instances}`,
+      `instances    ${p.instances} thin` + (this.props
+        ? `  (batches: ${this.props.kitDraws} mesh, ${this.props.impostorDraws} impostor, ${this.props.placeholderDraws} placeholder)`
+        : ''),
       `chunks       ${p.chunksLoaded} loaded, ${p.chunksInFlight} in flight, ${s.queued} queued`,
       `chunk load   p50 ${f(p.chunkLatencyMs.p50)} ms  p95 ${f(p.chunkLatencyMs.p95)} ms  (n=${p.chunkLatencyMs.n})`,
       `GPU (terra)  ${f(p.gpuMiB)} MiB`,
-      ...s.perLod.map((l, k) => (l.chunks ? `  LOD${k}       ${String(l.chunks).padStart(4)} ch  ${f(l.gpuBytes / 1048576).padStart(6)} MiB  ${(l.gpuBytes / l.chunks / 1024).toFixed(0).padStart(5)} KiB/ch  ${(l.triangles / 1e6).toFixed(2)} Mtri` : '')).filter(Boolean),
+      // D24: GPU memory is the fixed texture arrays (line above); per LOD only chunks and drawn-patch triangles.
+      ...s.perLod.map((l, k) => (l.chunks ? `  LOD${k}       ${String(l.chunks).padStart(4)} ch  ${(l.triangles / 1e6).toFixed(2)} Mtri` : "")).filter(Boolean),
       `JS heap      ${p.heapMiB === null ? 'n/a' : f(p.heapMiB) + ' MiB'}`,
       `view dist    ${p.viewDistanceM} m`,
       `camera       ${f(p.camera.x, 0)}, ${f(p.camera.y, 0)}, ${f(p.camera.z, 0)}`,

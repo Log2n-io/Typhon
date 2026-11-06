@@ -3,14 +3,16 @@ using Mmorpg.Terra.Bake;
 using Mmorpg.Terra.Bundle;
 using Mmorpg.Terra.Params;
 using Mmorpg.Terra.Plan;
+using Mmorpg.Terra.Props;
 
 namespace Mmorpg.Terra;
 
 /// <summary>Entry point: <see cref="Plan"/> runs the global passes, <see cref="BakeChunk"/> the per-chunk fine pass.</summary>
 public static class WorldGenerator
 {
-    public static WorldPlan Plan(ulong seed, WorldParams p)
+    public static WorldPlan Plan(ulong seed, WorldParams p, IPropSource props = null)
     {
+        props ??= PlaceholderPropSource.Instance;
         var grid = new WorldGrid(p);
         var timings = new List<(string, double)>();
 
@@ -41,11 +43,17 @@ public static class WorldGenerator
         roads = RoadStage.AddSpurs(p, grid, water, pois, roads);
         timings.Add(("roads", Stopwatch.GetElapsedTime(t0).TotalMilliseconds));
 
-        return new WorldPlan(seed, p, grid, WorldPlan.ComputeBundleId(seed, p), continent, climate, water, biomes, pois, roads, timings);
+        t0 = Stopwatch.GetTimestamp();
+        var table = new PropTable(props);
+        timings.Add(("props", Stopwatch.GetElapsedTime(t0).TotalMilliseconds));
+
+        return new WorldPlan(seed, p, grid, WorldPlan.ComputeBundleId(seed, p, props.Identity), continent, climate, water, biomes, pois, roads, timings,
+            table);
     }
 
     /// <summary>The bundle id a plan of these inputs gets, without running the plan.</summary>
-    public static string BundleId(ulong seed, WorldParams p) => WorldPlan.ComputeBundleId(seed, p);
+    public static string BundleId(ulong seed, WorldParams p, IPropSource props = null)
+        => WorldPlan.ComputeBundleId(seed, p, (props ?? PlaceholderPropSource.Instance).Identity);
 
     public static ChunkData BakeChunk(WorldPlan plan, int cx, int cz) => ChunkBaker.Bake(plan, cx, cz);
 }

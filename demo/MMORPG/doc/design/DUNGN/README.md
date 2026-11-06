@@ -2,7 +2,7 @@
 
 **Owner:** `mmo-dungn` — [session](https://claude.ai/code/session_01UCUesvRrAUdaERQwoKWDFo), coordinated by `mmo-main`
 **Date:** 2026-11-06
-**Status:** Approved by `mmo-main` (2026-11-06) with review notes 1–4 folded in; M0–M2 and M4 done (2026-11-06), M3 next (A3 live, catalogue 11)
+**Status:** Approved by `mmo-main` (2026-11-06) with review notes 1–4 folded in; milestones in §8; M0–M5 done (2026-11-06; evidence and verdict in [report.md](report.md))
 **Depends on:** ASSET (catalogue + C# reader, through DUNGN's own tile-query interface; tile metadata = ASSET A3).
 **Consumed by (later):** RENDR, PATHS, MOTOR, QUEST (`IDungeonFactory`), SPAWN, SHARD through the bundle format.
 
@@ -373,14 +373,14 @@ Evidence: `doc/design/DUNGN/report.md` + `img/`.
 
 Each one ends with a report to `mmo-main` (AC evidence, numbers, open points). Times are measured on the 7950X.
 
-| # | Deliverable | Acceptance criteria (measurable) |
-|---|---|---|
-| **M0** Skeleton | Projects, `.gitignore`, host, viewer shell, perf panel, URL state, a fixed 3-room bundle drawn as boxes | `dotnet build` + `npm run build` clean; the viewer draws the fixed bundle in map and orbit views; every perf panel field is live; reloading a shared URL restores seed, params and camera; bundle write → read round trip is byte-identical (T1) |
-| **M1** Mission graph | Grammar, roles, locks/keys, loops, secret; graph overlay on the map | **1 000 seeds** × 3 size presets: 100 % pass the key-collecting reachability check (every node visited, every key before its lock); loop and lock counts within the preset's ranges (histogram in the report); same seed ⇒ identical graph (T1) |
-| **M2** Layout + raster (placeholders) | Templates, chain placement, A* loop closure, stairs/levels, rasterisation, placeholder pieces | **100 seeds** × presets (5-room, 15-room, 40-room, 3-level): **0 overlapping rooms**; geometric reachability (walk flood with keys) covers every room; layout success ≥ 99 % with the failures listed; optional loops dropped ≤ 10 % (counted); generation time p50/p95 per preset; determinism: two runs ⇒ identical sha256 |
-| **M3** Tile placement | Edge/vertex/cell/multi-cell resolution; `CatalogueTileSource` on ASSET A3 descriptors; visual fit tests of the kit conventions | **100 seeds: 0 connector mismatches, 0 overlapping pieces (slots + AABB minus declared joints), 0 uncovered boundary edges or wall vertices**; screenshots of every joint case (corner, T, cross, end, door, gate, stairs top/bottom) close up with no visible gap; before A3 the same checks pass on `PlaceholderTileSource` |
-| **M4** Dressing, markers, walk grid, themes | Recipes per role, lights, markers, `walk.bin`, themes keep/mine/quarters | 100 seeds: walk-grid flood (with keys) from the entrance reaches every room after dressing; 0 props in door clearances; every room has its role's markers (spawn count in range, loot tier increasing along progress); theme switch changes the pieces but not the layout (same seed); `walk.bin` round trip |
-| **M5** Measure + verdict | 100-seed headless batch, walk benchmark, report | All of [prototypes.md §3](../0MAIN/prototypes.md) acceptance criteria in `report.md`: the four checks over 100 seeds; size range from 5 rooms to multi-level with screenshots; the **missing pieces** list with priority and proposed builder-script specs for ASSET; verdict. **Performance per D17**, always as a scaling series (fixed overhead + marginal cost per item, by linear fit) and never as one point: generation time vs room count (5, 15, 40 rooms, multi-level); walk cost in **headed** Chrome via `tools/perf-trace` (page CPU per frame around `scene.render()`, GPU time, missed vsyncs, CDP attribution of slow frames) vs dungeon size and vs light count (off, N = 0, 4, 8, 16), in first- and third-person |
+| # | Deliverable | Acceptance criteria (measurable) | Status |
+|---|---|---|---|
+| **M0** Skeleton | Projects, `.gitignore`, host, viewer shell, perf panel, URL state, a fixed 3-room bundle drawn as boxes | `dotnet build` + `npm run build` clean; the viewer draws the fixed bundle in map and orbit views; every perf panel field is live; reloading a shared URL restores seed, params and camera; bundle write → read round trip is byte-identical (T1) | ✅ M0: skeleton, fixed 3-room bundle, byte-identical round trip |
+| **M1** Mission graph | Grammar, roles, locks/keys, loops, secret; graph overlay on the map | **1 000 seeds** × 3 size presets: 100 % pass the key-collecting reachability check (every node visited, every key before its lock); loop and lock counts within the preset's ranges (histogram in the report); same seed ⇒ identical graph (T1) | ✅ M1: 1 000 seeds × 3 presets, 100 % key-reachable, softlock/secret checks |
+| **M2** Layout + raster (placeholders) | Templates, chain placement, A* loop closure, stairs/levels, rasterisation, placeholder pieces | **100 seeds** × presets (5-room, 15-room, 40-room, 3-level): **0 overlapping rooms**; geometric reachability (walk flood with keys) covers every room; layout success ≥ 99 % with the failures listed; optional loops dropped ≤ 10 % (counted); generation time p50/p95 per preset; determinism: two runs ⇒ identical sha256 | ✅ M2: 3 000 placeholder seeds, 0 failures (eager loop closure, compactness) |
+| **M3** Tile placement | Edge/vertex/cell/multi-cell resolution; `CatalogueTileSource` on ASSET A3 descriptors; visual fit tests of the kit conventions | **100 seeds: 0 connector mismatches, 0 overlapping pieces (slots + AABB minus declared joints), 0 uncovered boundary edges or wall vertices**; screenshots of every joint case (corner, T, cross, end, door, gate, stairs top/bottom) close up with no visible gap; before A3 the same checks pass on `PlaceholderTileSource` | ✅ M3: 9 000 kit dungeons (3 presets × 3 themes, catalogue 19), 0 failures; 12 joint close-ups; arches, windows (room–room and room–corridor, `windows` parameter), layout-seed retry |
+| **M4** Dressing, markers, walk grid, themes | Recipes per role, lights, markers, `walk.bin`, themes keep/mine/quarters | 100 seeds: walk-grid flood (with keys) from the entrance reaches every room after dressing; 0 props in door clearances; every room has its role's markers (spawn count in range, loot tier increasing along progress); theme switch changes the pieces but not the layout (same seed); `walk.bin` round trip | ✅ M4: recipes, lights, markers, walk.bin, 3 themes; no-pocket rule |
+| **M5** Measure + verdict | 100-seed headless batch, walk benchmark, report | All of [prototypes.md §3](../0MAIN/prototypes.md) acceptance criteria in `report.md`: the four checks over 100 seeds; size range from 5 rooms to multi-level with screenshots; the **missing pieces** list with priority and proposed builder-script specs for ASSET; verdict. **Performance per D17**, always as a scaling series (fixed overhead + marginal cost per item, by linear fit) and never as one point: generation time vs room count (5, 15, 40 rooms, multi-level); walk cost in **headed** Chrome via `tools/perf-trace` (page CPU per frame around `scene.render()`, GPU time, missed vsyncs, CDP attribution of slow frames) vs dungeon size and vs light count (off, N = 0, 4, 8, 16), in first- and third-person | ✅ M5: verdict YES (report §7); gen 5.5 ms (large p50), render 0.5 ms CPU p50 / 0.1–0.33 ms GPU; merged structure = default path (pixel parity, −61 % draws, −17 % GPU, −0.3 ms CPU); lights budget 8 (GPU 0.146 ms + 0.02 ms/light) |
 
 Order rationale: graph and layout are independent of tile metadata. Every check runs on placeholders before A3, so
 M3 measures the kit, not the algorithm.
@@ -391,8 +391,81 @@ M3 measures the kit, not the algorithm.
    Visual confirmation of every joint case in M3.
 2. **Stairs as a level link:** 4 m rise over 4 m (45°) or 8 m (`stairs_long`, ~27°). MOTOR's slope limit decides which
    are walkable. Until then both are allowed and flagged.
-3. **Locks without doors:** with no door leaf, a lock is a `wall_gated` gate. A secret is a plain-looking wall piece
-   (`wall_cracked`/`wall_broken`) with the passage flag. Real door and secret-door pieces go on the missing list.
+3. ~~Locks without doors~~ **Settled (M3):** `wall_doorway` carries its leaf as a separate node (`wall_doorway_door`), so
+   doors render open. A lock is a `wall_gated` gate, whose portcullis is baked in (cannot be raised). A secret is a
+   plain-looking wall piece (`wall_cracked`) with the passage flag. The raised portcullis and a secret door go to
+   ASSET (§10.4).
 4. **Dungeon frame in the world:** realm-local frame with origin at vertex (0, 0, level 0). How an overworld entrance
    (TERRA POI) maps to it is SHARD/QUEST's concern, recorded here only as `entrance` marker + its yaw.
 5. **Dressing recipes as data:** DUNGN-local JSON in the prototype, moved to CODEX when it exists.
+
+## 10. From prototype to module (refactor plan)
+
+The prototype answered its question (report.md §7). This is the plan to turn it into the real L1 module. It is design
+only, and nothing moves before KERNL and CODEX exist.
+
+### 10.1 What survives as-is
+
+- **The generator library `Mmorpg.Dungn`:**
+  - the pipeline (graph → layout → raster → tiles → checks → walk → dress → markers → encode);
+  - the half-edge wall model and the layout rounds;
+  - arches and windows.
+- **The independent checks:** coverage, AABB with the axis rule, dressing, walk reachability, graph. They stay in the
+  pipeline and gate every bundle; a bundle with an issue is never served.
+- **Bundle format v1:** `dungeon.json` (canonical JSON, identity hash), `tiles.bin`, `walk.bin` and their codecs. The
+  C# writer and the TS reader stay together, with a golden round-trip test.
+- **`CatalogueTileSource`** on ASSET's C# reader, and `dungn` CLI (`generate`, `batch`, `kit`).
+- **The tests:** T1 suite, Slow kit tests, goldens (fixed bundle, round-0 layout streams) and `perf/parity.mjs`.
+- **Not surviving:** the viewer is a lab (R8) and stays a lab. Its proven render recipe (structure merged per level at
+  load, props thin-instanced, one shared material, side orientation from the template, the light budget of 8) is
+  handed to RENDR as a spec, not as code.
+
+### 10.2 What changes
+
+| Area | Prototype | Module |
+|---|---|---|
+| Foundation | own `Core/Hash.cs`, `Rng` | KERNL's splittable RNG and hashing. The streams must stay byte-identical (goldens prove it), or the generator version is bumped with the switch |
+| Content | `Recipes.cs`, `PropIds`, `Canonical`, graph presets, themes in code | CODEX files (recipes per role and theme, tiers, weights, presets). The CODEX version joins the bundle identity: `(seed, params, generator version, CODEX version, catalogue version)` |
+| Markers | `tier`, `keyId`, role strings | carry CODEX ids (spawn table, loot table, encounter), so SPAWN, QUEST and ITEMS resolve them without DUNGN-side tables |
+| Entry point | dev host `/api/generate` | `IDungeonFactory` (§10.3), called by QUEST. The dev host stays as a lab-only wrapper |
+| Runtime state | none (the viewer animates nothing) | DUNGN stays L1 with **no `.Ecs` assembly**. Door, gate, key and secret state is runtime state owned by the module that owns interactables (QUEST or a shared L2 interactables piece), fed from the bundle's door list and markers |
+| Hosting | viewer loads bundles | SHARD loads bundles through the bundle reader and creates one instance realm per dungeon (§10.3) |
+| Navigation | walker on `walk.bin` in the viewer | PATHS consumes `walk.bin` (grid, heights, flags, stair links) and owns path queries; DUNGN guarantees reachability at generation |
+| Client | viewer re-renders from bundles | R3: the client streams the bundle and never re-runs DUNGN. RENDR renders `tiles.bin` with the recipe above |
+| Catalogue | latest or pinned per process | always pinned per request (the version is in the identity); the host caches tile sources per version |
+
+### 10.3 Contract surfaces
+
+| Surface | Consumer | Shape |
+|---|---|---|
+| `IDungeonFactory.Create(DungeonRequest)` | QUEST | request: seed, size preset, theme, objective shape (boss, key count, secret), level band, CODEX version, catalogue version. Returns a `DungeonHandle`: bundle id, location, summary (rooms, levels, entrance and exit poses, marker counts by type). Pure and deterministic, cached by identity. 5.5 ms p50 for the largest preset, so on demand in SHARD is fine; pre-baking stays possible |
+| Bundle reader (`Mmorpg.Dungn.Bundle`, no Typhon) | SHARD, PATHS, tools | manifest (frame, rooms, doors, stairs, markers, lights, assets with anchor offsets), `tiles.bin` pieces, `walk.bin` levels and links |
+| TS bundle codec (`client/packages/dungn`) | RENDR, CLINT, labs | same format; the only TS twin is the reader, never the generator (R3) |
+| `walk.bin` | PATHS (and MOTOR for floor height) | 0.5 m cells, flags (walkable, door, stair, hazard, secret), heights in mm, stair links (upper landing ↔ ramp top). Windows are non-passable by construction |
+| Markers | SPAWN, QUEST, ITEMS | entrance, exit, key, lock, secret, loot, spawn, boss, encounter, each with pose, room, level and CODEX id |
+| Realm handoff | SHARD | realm-local frame (origin = vertex (0, 0) of level 0, y = −4·level); the overworld POI ↔ `entrance` pose mapping belongs to SHARD and QUEST |
+| Tile query (`ITileSource`) and A3 metadata | ASSET | DUNGN owns the query interface; ASSET owns the descriptor fields (covers, opening, anchor offset, mount, light, theme tags) |
+
+### 10.4 Kit gaps for ASSET (from report.md §5)
+
+| Gap | Priority | What ASSET would add |
+|---|---|---|
+| Raised portcullis | High | split `wall_gated`'s portcullis into its own node (as `wall_doorway` does with its leaf), so unlocked gates can open |
+| Door leaf hinge metadata | High | the leaf exists, but the hinge is guessed (the leaf's −x edge). Add a hinge point and axis to the descriptor so renderers stop guessing |
+| Secret door | Medium | a wall variant with a pivot panel, same covers as `wall` |
+| Cave wall set | Medium | rock walls and joints on the same half-edge grid (enables a cave theme) |
+| Crypt props | Medium | coffin, sarcophagus, altar, bones, tagged `theme:crypt` |
+| Mine-theme tags | Low | tag fitting existing props `theme:mine` (banners, beds, bookcases, tables are missing there) |
+| Ceiling variants | Low | beams, broken ceiling |
+| Pit / chasm edge | Low | floor-edge pieces for hazard cells |
+| Diagonal walls | Low | 45° wall and 135° joint (octagon and round rooms) |
+| Composite stairs | Low (DUNGN side) | assemble `stairs_modular` left / centre / right for wider stairs |
+
+### 10.5 Order of work
+
+1. KERNL lands: switch RNG and hashing, goldens unchanged (or version bump).
+2. CODEX lands: move recipes, presets and themes; add the CODEX version to the identity; markers carry CODEX ids.
+3. Extract `Mmorpg.Dungn.Bundle` (reader) and `client/packages/dungn` (TS codec); define `IDungeonFactory` with QUEST.
+4. PATHS and SHARD integrate against the bundle reader (T2/T3 tests on their side); interactables own door and gate
+   state.
+5. RENDR adopts the render recipe; the viewer keeps running as the lab.

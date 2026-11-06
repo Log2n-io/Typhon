@@ -164,7 +164,8 @@ public abstract class WaterInvariantChecks(int seedCount)
             int full = plan.Grid.ChunksPerSide, n = plan.Grid.CellsPerChunk, pps = n + 1;
             int side = seedCount >= 10 ? full : Math.Min(full, 12), off = (full - side) / 2;
             var chunks = new ChunkData[side, side];
-            Parallel.For(0, side * side, k => chunks[k % side, k / side] = ChunkCodec.Decode(ChunkCodec.Encode(WorldGenerator.BakeChunk(plan, off + k % side, off + k / side))));
+            Parallel.For(0, side * side,
+                k => chunks[k % side, k / side] = ChunkCodec.Decode(ChunkCodec.Encode(WorldGenerator.BakeChunk(plan, off + k % side, off + k / side))));
             float W(ChunkData c, int k) => c.Water is null ? c.Heights[k] : c.Water[k];
             for (int cz = 0; cz < side; cz++)
             {
@@ -174,7 +175,8 @@ public abstract class WaterInvariantChecks(int seedCount)
                     for (int j = 0; j < pps; j++)
                     {
                         float wa = W(a, j * pps + n), wb = W(b, j * pps);
-                        Assert.That(BitConverter.SingleToInt32Bits(wa), Is.EqualTo(BitConverter.SingleToInt32Bits(wb)), $"seed {seed} x-edge ({cx},{cz}) post {j}");
+                        Assert.That(BitConverter.SingleToInt32Bits(wa), Is.EqualTo(BitConverter.SingleToInt32Bits(wb)),
+                            $"seed {seed} x-edge ({cx},{cz}) post {j}");
                         if (wa > a.Heights[j * pps + n])
                         {
                             wetEdges++;
@@ -190,7 +192,8 @@ public abstract class WaterInvariantChecks(int seedCount)
                     ChunkData a = chunks[cx, cz], b = chunks[cx, cz + 1];
                     for (int i = 0; i < pps; i++)
                     {
-                        Assert.That(BitConverter.SingleToInt32Bits(W(a, n * pps + i)), Is.EqualTo(BitConverter.SingleToInt32Bits(W(b, i))), $"seed {seed} z-edge ({cx},{cz}) post {i}");
+                        Assert.That(BitConverter.SingleToInt32Bits(W(a, n * pps + i)), Is.EqualTo(BitConverter.SingleToInt32Bits(W(b, i))),
+                            $"seed {seed} z-edge ({cx},{cz}) post {i}");
                         if (W(a, n * pps + i) > a.Heights[n * pps + i])
                         {
                             wetZEdges++;
@@ -261,7 +264,8 @@ public abstract class WaterInvariantChecks(int seedCount)
                     double x = r.X[k], z = r.Z[k];
                     int gx = (int)Math.Round((x - g.OriginM) / g.SpacingM), gz = (int)Math.Round((z - g.OriginM) / g.SpacingM);
                     double px = g.PostCoord(gx), pz = g.PostCoord(gz);
-                    if (Math.Sqrt((px - x) * (px - x) + (pz - z) * (pz - z)) > 0.3 * r.Width[k] / 2 || gx < 0 || gz < 0 || gx > g.CellsPerSide || gz > g.CellsPerSide)
+                    if (Math.Sqrt((px - x) * (px - x) + (pz - z) * (pz - z)) > 0.3 * r.Width[k] / 2
+                        || gx < 0 || gz < 0 || gx > g.CellsPerSide || gz > g.CellsPerSide)
                     {
                         continue;
                     }

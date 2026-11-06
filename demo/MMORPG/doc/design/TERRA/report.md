@@ -4,6 +4,623 @@
 
 ---
 
+## M4 step 7: dressing (layer 8b), ancient trees and saplings (2026-11-07)
+
+**Scatter additions (ASSET catalogue 39):**
+
+- **Ancient trees** are their own class. ASSET tags them `class:tree` + `size:ancient`, so the tree query was already
+  mixing them in at normal density; the tree query now excludes them. One candidate per 28 m cell, deep forest only
+  (forest margin ≥ 0.05–0.2), density × grove². They have the top footprint priority.
+- **Saplings:** regrowth on grove edges and mid-range detail in the open meadow, in small clumps (mmo-main note: the
+  meadow read empty between trees).
+- Fallen logs and the flax recolours arrive through the existing `class:log` / `class:flower` queries. The two "ground
+  cover" patches are not used (ASSET: they read as reed clumps).
+- **Class encoding:** new classes are APPENDED (8, 9), so existing worlds keep every candidate (hashes seed from the
+  class value). Footprint priority is now an explicit `ScatterClasses.Rank`. The instance `flags` byte holds the class in
+  bits 0–3, bits 4–7 reserved. Two client paths masked it with `& 7`; both are fixed, and a constructor guard now throws
+  if a per-class table is shorter than the class list (that bug crashed the client once).
+- Over 27 chunks: 15 069 trees, 68 ancient, 769 saplings.
+
+**Dressing (README §3.1 row 8):** `Bake/Dressing.cs`. Each POI's layout is a pure function of (plan, POI), cached on the
+plan. A chunk emits the items whose centre it owns.
+
+| POI | Recipe |
+|---|---|
+| Town (r 140 m) | Well on the plaza; civic ring (townhall, market, tavern, church, smithy, stables, workshop); outer rings of homes and trades every 14 m, ±2.5 m and ±0.2 rad jitter, 8 % yards; doors face the plaza; gate towers where roads cross the edge; carts and crates on the plaza and before doors. One team colour per town |
+| Fortress (r 70 m) | Castle at the centre, barracks / archery / smithy ring, 5–7 rim towers |
+| Lair (r 40 m) | A den: a ring of 16–20 large rocks (×2–3, one colour per den) with an opening, a chest and coins, ore, rubble, dead trees outside. Outside forests, 40 % are bandit camps instead: tents round a campfire, logs and racks |
+| Ruin (r 32 m) | A broken square of walls (35 % collapsed) with corner pillars, dirt floor patches and rubble |
+
+- Items stand at the pad height, inside `radius − 6 m`, clear of road ribbons by half width + 1.5 m + footprint, and
+  never overlap.
+- **Found by the test:** rivers and lakes carve AFTER the pad is flattened (towns are sited near water), so a pad is not
+  flat everywhere. A building stood 0.6 m above a riverbank. Every placement now checks that each post under its
+  footprint is dry and at pad height. The test failed before the fix and passes after.
+- **Style (D19):** ASSET's `style:fantasy` marks only 30 assets, nearly all weapons, and the kits carry no style tag.
+  Dressing therefore applies D19 as "no other style": `style:modern|scifi|toy`, City Builder and Furniture are excluded.
+- **Door side:** the Hex models' door is their +Z. The first pass (offset π) turned every door away from the plaza.
+- Instances use classes 10 (building) and 11 (dressing) with rank 0, so the density multiplier never drops them. Draw
+  distances: 3 km and 350 m.
+
+**Checks:** `DressingTests`: every POI dressed (towns ≥ 25 buildings); items on the pad, clear of roads, no overlaps;
+each item emitted by exactly one chunk at pad height on flat posts; the layout is a pure function of the plan. C# 71/71,
+TS 33/33. Scene at the town: 234 draws (130 kit, 91 impostor), page CPU p50 3.6 ms.
+
+**Images:** `img/m4-dress-town-110m.png`, `img/m4-dress-town-street.png`, `img/m4-dress-ruin.png`, `img/m4-dress-lair-den.png`.
+
+**Open (look):** no streets inside towns yet, only the roads (the bare pad shows between lots); no town walls or fences;
+camps not screenshotted (covered by the tests).
+
+### Code review (high) after steps 6–7
+
+Three reviewers, read-only, one per cluster: bake + dressing, props + codec, web client. Every finding below is fixed
+unless marked otherwise.
+
+| # | Finding | Fix |
+|---|---|---|
+| H1 | Client: a class byte above 11 indexed past every per-class table, so the first class appended in C# would make every rebuild throw | The worker groups instances by class (`packProps`) and drops and counts unknown classes; the constructor checks every table's length |
+| H2 | Dressing road index reach hard-coded (`half + 16`); an item wider than 14.5 m would pass as clear of roads. The test asserted through the same index, so it could not catch it | Reach derived from `PropTable.DressingFootprintM × MaxScale`; `Try` refuses scales above `MaxScale`; the test uses brute-force segment distance (mutation-checked: road check disabled ⇒ "building:well on a road") |
+| H3 | Dressing used libm `Sin`/`Cos`/`Atan2`, whose bits can differ between Windows and Linux; one ulp flips accept/reject decisions, so whole towns could differ between hosts | `Core/DetMath`: range reduction + series using only `+ − × /`, Floor and Sqrt; tested against libm (< 1e−13) |
+| M1 | NaN when a road segment's ends both sit exactly on the gate circle; a NaN item passed every check | Guard on `d0 == d1`; checks written as `!(a <= b)` |
+| M2 | Ancient trees were blocked outside forest only for Meadow, not Farmland or RockField | 0 outside Forest, whatever the zone densities |
+| M3 | Streamer cleared its state before `setWorld` could throw, leaving the old slots drawn with nothing to release them | `TerrainPatches.validateWorld` runs first; it also guards atlas textures against 8192 px |
+| M4 | `Query(Building)` silently returned grass | Throws for non-scatter classes |
+| M5 | The prop source identity ignored TERRA's mapping tables | `catalogue-N-mapM`, with `MappingVersion` |
+| P1 | `OnDryPad` (13–35 post samples) ran before the cheap overlap test | Overlaps first, then roads, then the pad |
+| P2 | Halo cells classified twice per chunk (ground colour, then scatter) | Ground colour returns its halo and the scatter reuses it |
+| P3 | Rebuild scanned every prop of every chunk within 3 km (buildings' distance) | Per-class offsets; a chunk skips classes out of reach |
+| P4 | Per-frame allocations: a settings string, a direction vector, a forEach closure; `place()` packed into fresh arrays; the worker copied decoded arrays | Field compares, `getDirectionToRef`, hoisted visitor, per-LOD scratch, ownership transfer |
+| P5 | One layout could be built by several threads at once; string tests per placed item; surface table re-parsed per chunk | `Lazy` cache entries, `Item.IsBuilding`, a static table |
+| T1 | Codec round trip ignored `Ground`; the golden test passed silently when its file was missing | Both fixed |
+| T2 | GPU parity always used tile 0, so the atlas origin and stride math was untested; no pass/fail threshold | Parity also runs the tile at index 4 of a 3×3 atlas filled with garbage, with a `pass` flag. 64 chunks × LOD 0–4 × both: 0 failures |
+| T3 | Dressing tests: flat check on 4 posts only; the camp branch could be dead; ownership checked on 3 POIs; no dressing-reach or class-table tests | Footprint disc via `SamplePost` (incl. dry); dens and camps both required; one POI of each type + a camp; `ClassTableTests`; the golden JSON carries C#'s class count and TS pins `CLASS_NAMES` to it |
+| D1 | Class list repeated in 3 places; instance quantisation duplicated; D19 deny list missed `pack:space`; the TS decoder lacked the C# header checks; 160-column breaches | `ScatterParams.ByClass()`; `PropInstances.Local`; `pack:space` added; checks ported; lines wrapped |
+| — | Not fixed (opinion): atlas capacities from a byte budget (n = 256 means ~170 MB up front); Babylon-internals upload adapter | Noted in `terrain-patch.ts`; to revisit if cells > 64 is ever used |
+
+**Incident during the fixes:** a script line `open(p, 'w').write(open(p).read())` truncated `web/src/render/terrain-patch.ts`
+(untracked) to 0 bytes. It was rebuilt by replaying the session transcript: the base write plus every later script and
+sed. The rebuild was verified line-exact against three windows the session had printed (lines 52–80, 100–260, 262–300,
+405–430) and against the line numbers the reviewers cited. GPU parity passes on it.
+
+**Result:** C# 74/74, TS 35/35, typecheck clean, parity 0 failures. Town view: 249 draws (145 mesh, 91 impostor
+batches), 17 976 thin instances; the HUD counter now reports them (it was hard-coded to 0).
+
+## M4 step 6: continuous ground colour, chunk schema 2 (2026-11-06)
+
+**Ask (mmo-main look notes):** the ground colour must be a continuous field, with no cell-aligned blocks and flat facets
+kept.
+
+**Why baked, not in the shader:** a tile has no neighbour cells, so a blend in the shader would step at every chunk edge.
+The blend therefore lives in the bake, where the halo classification (`Scatter.HaloCell`, already proven equal to the
+owning chunk's bake) gives every border post the same inputs from both sides.
+
+**What changed:**
+
+- **Chunk schema 2:** a new section after the surface bytes, an RGB565 u16 per post `(C+1)²` (+8.3 KB per chunk at
+  C = 64). `GeneratorVersion` is now 0.6.3-m4.
+- **Bake (`ChunkBaker.GroundColours`):** each post takes a radial-weighted mean of the surface colours of the cells whose
+  centres lie within 2.2 cells, × a ±6 % brightness noise (~36 m). Transitions become ~10 m gradients.
+- **Renderer:** the colour posts ride in extra rows of the heights atlas (exact u16 values in R32F), so there is no new
+  texture or binding. A facet takes the mean of its three posts and a skirt the mean of its two. The per-triangle shade
+  and the slope rock tint are kept.
+- **Removed:** the per-triangle border dither (`terraBorder`, `borderSurface`), the palette texture and the FS/FE skirt
+  flag rows of the tile.
+
+**Checks:**
+
+| Check | Result |
+|---|---|
+| Ground seams (new, in `Seams_AreBitIdentical_*`) | 16 km: 524 160 border posts, **0 mismatches**, 521 distinct border colours (non-vacuity) |
+| GPU parity, patch shader vs reference mesh | 64 chunks × LOD 0–4, direct and chained tiles: 0 position diffs, colour error ≤ 0.0001 / 255. Sensitivity: one flipped bit on 1/7 posts → 2.7 / 255 |
+| Water parity | 12 615 wet blocks, 0 bad |
+| Tests | C# 67/67, TS 33/33, typecheck clean. Codec golden vector regenerated (C# writes it, TS decodes it, now with `ground`) |
+
+**Images (same camera as the M4 look pass):**
+
+- 300 m, camera (0, 320, 3200): before `img/m4-look-300m-pass2.png` (farmland and savanna in cell blocks), after
+  `img/m4-ground-colour-300m-after.png`.
+- Ground, camera (0, 60, 2500): before `img/m4-look-ground.png` (checkerboard), after `img/m4-ground-colour-ground-after.png`.
+
+The before images were taken earlier in M4 at the same cameras. The props differ since then (look pass 2, new classes),
+the ground is what to compare.
+
+## M4 step 5: prop rebuild fix, family impostors (2026-11-06)
+
+**Window #6** (ground view, `--fast`, gating + gpu + state passes, 1920×1080; JSON `generated/perf/m4-ground.json`):
+
+- **Preflight:** idle; external GPU 0.9 %, CPU 11.9 %.
+- **CPU p50:** 3.6–4.1 ms up to 3 km. **p99:** 18–22 ms.
+- **GPU-pass p50:** 1.0–1.6 ms (p95 ≤ 2.6 ms).
+- **Draws:** 312–337, flat.
+- **8 km:** measured while still streaming, so not steady state.
+- **Attribution:** every slow frame was main-thread JS in requestAnimationFrame, with no GC and no GPU-process time.
+
+**Confirmed with a rebuild timer (diagnostic):**
+
+- `PropLayer` rebuilt every instance buffer on every loaded-set change.
+- That meant 806 rebuilds while an 8 km view streamed in, 13–18 ms each at 66 000 instances (peaks of 37 ms).
+- Settled, it never rebuilds.
+
+**Fix:**
+
+- Rebuilds on loaded-set changes are debounced (250 ms); a move, a turn (> 10°) or a setting rebuilds at once.
+- A per-chunk frustum cull with a 48 m margin (absolute planes) leaves about 19 000 instances in view instead of 66 000.
+- Per asset index, the kit entry is resolved once per rebuild (per-instance string-map lookups are gone).
+- The LOD/band selection is inlined, with no object per instance.
+- The worker ships cos/sin and the tint with each instance (`PROP_STRIDE` 13), so the rebuild does no trig.
+
+**Result:**
+
+| View | Rebuilds while streaming | Typical rebuild | Max |
+|---|---|---|---|
+| 500 m | 60 | 2.0 ms | 12.5 ms |
+| 1.5 km | 5 | 3.6 ms | 5.7 ms |
+| 3 km | 9 | 3.6 ms | 5.4 ms |
+| 8 km | 57 | 3.7 ms | 14.6 ms |
+
+- Before: 13–18 ms on every frame of a stream.
+- A full 360° turn takes 17 rebuilds.
+- The remaining maxima coincide with asset loads finishing.
+- To re-measure in a later window.
+
+**Family impostors** (ASSET revision 30, catalogue 37):
+
+- The reader's reference impostor shader is derived at runtime into an array variant (`render/impostor-array.ts`): a
+  per-instance `impLayer` attribute, and the albedo from the family's `sampler2DArray` (the normal stays shared).
+- The derivation throws if ASSET's shader text changes, so it can never silently drift.
+- 300 m view: **281 → 130 draws** (impostor draws 178 → 89, one per family in view), colours intact
+  (`img/m4-impostor-arrays-300m.png`).
+
+---
+
+## M4 step 4: look pass 1 + new nature classes (2026-11-06)
+
+From mmo-main's look notes on `m4-kit-ground.png` (Loïc: "low-poly but not ugly"). Generator 0.6.1-m4, catalogue 35.
+
+**Colour:** TERRA's palette per catalogue biome over the KayKit Forest leaf columns.
+
+- Columns read from the atlas: color1 green, 2 emerald, 3 lime, 4 teal, 5 gold, 6 orange, 7 red, 8 pink.
+- A grove takes a dominant tone from a 250 m noise. Each instance may be an accent (12–15 %: lime, autumn gold/orange,
+  rare red/pink).
+- Accents clump through a 40 m noise, so they read as autumn patches; pass 1 was per-instance confetti.
+- Plus a per-instance tone: brightness ±10 % and a warm/cool shift ±4 %, through Babylon's thin-instance colour.
+
+**Distribution:**
+
+- Trees follow a shaped grove field (160 m, smoothstep): dense groves, clear glades, strays only from the low tail.
+- Bush thickets gather on the grove outline.
+- Logs and mushrooms follow the groves; flowers take the open ground.
+
+**Ground:** savanna groves stand on a darker `savanna_woodland` surface (id 18). AO will add darkening under trees once
+the lighting work lands.
+
+**New scatter classes** (ASSET catalogue 35). Priority order: tree > rock > log > bush > water plant > flower > mushroom >
+grass.
+
+- **Log** (12 m cell): forest floor.
+- **Water plant** (3 m): waterlilies, water plants, cattails. In wet cells with 0.05–1.2 m of water, standing ON the water
+  surface (bilinear over the water posts). The climate biome under the bed picks the assets.
+- **Flower** (2 m): patches in the open.
+- **Mushroom** (3 m): clumps in groves.
+
+Per-class draw distances: log 250 m, water plant 220 m, flower 140 m, mushroom 60 m.
+
+**Checks** (T1 53/53):
+
+- All 8 classes are present in the scatter test blocks (tree 10.9 k, rock 669, log 1.5 k, bush 25.9 k, water plant 117,
+  flower 4.7 k, mushroom 5.2 k, grass 25.8 k).
+- Water plants: all in wet cells, at the water surface within 1 mm.
+- Every other class: off water, with ground contact ≤ 1 mm.
+- Overlap, seams, rank and asset lists still hold.
+
+**Images:**
+
+- `img/m4-look-ground.png`: pass 1, colour variety; too autumnal in savanna, since toned down.
+- `img/m4-look-300m-pass1.png`: polka-dot groves and confetti accents.
+- `img/m4-look-300m-pass2.png`: broader groves, clumped accents.
+
+**Counts:** whole scene 281–310 draws. The rise comes from impostors, which are per colour variant (178 impostor draws at
+300 m): the accents multiply them. Page CPU p95 rose to ~22 ms in the 300 m shot, likely the prop rebuild; to attribute in
+the next perf window.
+
+**Asked of ASSET:** variant impostors as ONE texture array per model, so the impostor level collapses like the mesh levels
+(a per-instance layer instead of a per-variant draw).
+
+---
+
+## M4 step 3: real KayKit vegetation (2026-11-06)
+
+Prop source: ASSET catalogue 31 (format revision 24).
+
+**Rendering:** `render/prop-layer.ts`, D21.
+
+- One thin-instanced mesh per (base model, LOD level) over the whole visible set.
+- Loaded lazily through the ASSET reader (`loadAssetContainer`, `lodLevels`).
+- Each level mesh is its own geometry with its glTF node chain (incl. dequantisation) baked in.
+- **Colour variants:** they collapse onto their base (`variant_of` + `variant_uv_offset`). A material plugin adds the
+  per-instance offset to the albedo UV after the texture transform, ASSET's rule.
+- **Impostors:** the reader's impostor is the far level, per variant (each variant has its own impostor atlas), loaded only
+  when an instance is beyond the last mesh level.
+
+**Bugs found on the way:**
+
+- `container.dispose()` also disposed the materials and textures the mesh copies use: everything rendered white
+  (`img/m4-kit-white-bug.png`).
+- `clone()` already registers the mesh, so an extra `addMesh` drew everything twice.
+
+**LOD threshold comparison** (D23), ground, 1.5 km view:
+
+| t (px) | Draws | Triangles | Vertices |
+|---|---|---|---|
+| 1 | 337 | 6.03 M | 6.4 M |
+| 3 | 290 | 1.01 M | 1.16 M |
+| 6 | 264 | 0.55 M | 0.68 M |
+| 10 | 253 | 0.45 M | 0.57 M |
+
+- **Visual:** `img/m4-lod-1px.png` vs `img/m4-lod-6px.png`. 1 px and 6 px look the same; the differing pixels (5 %) are the
+  dithered mesh→impostor band around 60 m.
+- **Chosen:** t = 6 px for desktop, AVATR's value. Props and characters can share it.
+
+**Draw series** (before the variant collapse, t = 6 px):
+
+- Prop draws: ground 241–251, 300 m 192–199, from 500 m to 3 km.
+- Instances over the same range: 35 000 → 86 000.
+- Draws are flat in instance count; their level is the number of distinct (asset, level) pairs in view.
+
+**Variant collapse:** ground 2 km, 180 draws (126 mesh + 41 impostor) against 264; 300 m, 151.
+
+**Variant parity:** `dev/variant-check.ts`. A variant rendered from its own GLB next to its base drawn through the
+layer's path:
+
+- tree color5 and color8, rock color3, baked-UV grass color4: max difference **0** over 6 000–11 000 px;
+- sensitivity: the same comparison with a zero offset differs (max 138 / 94);
+- the bush framing produced no pixels; to fix.
+- Dev limitation: the check's second Engine resets Babylon's global floating-origin overrides under the editor, so run it
+  in a fresh tab.
+
+**Natural look:** generator 0.5.1-m4, Loïc's "low-poly, not ugly".
+
+- **Clustering:** density × a smooth per-class noise (trees 70 m, rocks 40 m, bushes 28 m, grass 14 m) gives groves and
+  glades instead of an even sprinkle.
+- **Soft forest edges** from the forest field margin: trees thin over the last stretch inside a forest, strays stand in the
+  meadow beside it, and bushes gather along the edge (ecotone).
+- **Images:** `img/m4-kit-ground.png`, `img/m4-kit-town-300m.png`.
+- **Checks:** the scatter checks still pass (T1 50/50); golden SHA updated.
+
+**Cost:** page CPU p50 2.5–3 ms with ~73 000 instances (counts only; timings in a window).
+
+**Code review** (high effort, 3 reviewers: C# generation, web patches/streaming, web props/dev/tests). Findings fixed in
+the same pass; generator 0.5.2-m4.
+
+| Finding | Severity | Fix |
+|---|---|---|
+| Atlas full → endless refetch loop (trim decided on the drawn LOD; refine re-queued every frame; the arrival fell back again) | high | trim on the WANTED LOD; refine only when the wanted atlas has room; a refine arrival is placed exactly, never as a fallback |
+| Prop instances drawn with stale GPU matrices (`thinInstanceBufferUpdated` uploads the OLD count) | high | count set before upload; partial uploads |
+| Impostor fade band drew the impostor alone (stippled, see-through trees) | high | both the last mesh level and the impostor inside the band (`selectLevels`, tested, mutation-checked) |
+| World switch during a prop load orphaned meshes; materials leaked on every switch | medium | kit meshes and impostors kept across worlds (keyed by asset id); no disposal, no orphan |
+| Road and pad masks silently passed beyond the shared index reach (shoulder, pad blend) | medium | the scatter has its own pad/road indexes with exactly the reach it needs. Test: shoulder 0.5 m, the clearance still holds |
+| Density > 1 broke keep-rank uniformity | medium | density capped at 1; the rank is exact against a density × m bake (cross-class suppression still decided at full density: documented as approximate) |
+| PlanCache byte counter drifted up for ever when a plan was evicted mid-bake | medium | per-plan tallies summed (≤ 6 plans) |
+| Host disposed the `HttpClient` the catalogue keeps | medium | lives with the host |
+| Instance local coordinate could round to exactly 256 m | low | clamped below the chunk size |
+| Prop rebuild ignored pure climbs and resolution/FOV changes | low | 3D move; pixels factor in the trigger |
+| Failed prop loads never retried | low | retried after 30 s |
+| `cx·1024+cz` hash packing unchecked | low | refused above 1024 chunks per side |
+| Scatter evaluated a dead ±1 cell ring; global max footprint inflated every cross-class search | perf | ring dropped; per-class footprint reach |
+| Patch instance buffers re-sent whole every frame (~120 KB) | perf | partial uploads of the live count |
+| Variant check: 0 pixels read as a pass; bush near-clipped | dev | framed on the sphere centre, near plane scaled, < 100 px throws |
+| Parity tools left shaders and GL caches dirty | dev | shaders deleted; `engine.wipeCaches` in a `finally` through `terra.dev()` |
+| R4 guard blind to multi-line imports, re-exports and static dev imports | test | specifier-based guard; outside `dev/` nothing statically imports `dev/` (mutation-checked) |
+| No test of the halo classifier, PropTable variants, LOD/band selection, reference water rules | test | added. Halo: every border cell of 9 chunks == baked (mutation-checked) |
+
+**Correction to step 1c:** a river's water-carrying posts store water ≠ ground, so a river block counts as "shore". Its dry
+corners take the block's highest level (flat under the bank), exactly as at lakes. The 0.3 m sink only applies to blocks
+that are wet without any water-carrying post. The river-bank z-fight gain therefore came mainly from the depth bias and the
+near plane. The tests now pin both rules.
+
+**Left as design notes:**
+
+- Atlas capacities are fixed tile counts. With a 2 m spacing they should derive from the rings and the view distance.
+- Scatter memo: dense arrays instead of a tuple dictionary (about 1.3 MB per bake, LOH).
+- `PropLayer` has no CPU frustum cull: about 2–3× vertex work at a 60° FOV.
+- No LOD hysteresis yet (AVATR: 15 %).
+- The z-fight probe is blind to water-on-water ties.
+
+**Tests:** T1 53/53 (3 new), web 33/33 (6 new). Catalogue 35, 8 km view: 2 894 chunks, 0 failures.
+
+**Next:** the new nature classes from ASSET catalogue 35 (flower, mushroom, log, water_plant), then town and lair dressing.
+
+---
+
+## M4 step 2: zones + scatter (2026-11-06)
+
+Generator version `0.5.0-m4`.
+
+**Zones (layer 7), per cell:** `Bake/Zones.cs`.
+
+- **Order:** biome surface first (beds, sea, beach, snow and town ground get no zone), then rock field (slope > 0.75 or
+  alpine), farmland (a flat ring up to 360 m around towns), forest (biome affinity + smooth noise, 480 m), meadow.
+- **Ground colour:** the zone picks it within the biome family, dark under forest and open in meadows; farmland is a new
+  surface, id 17.
+- **One classifier:** the bake and the scatter's view of neighbour cells call the same function, so a cell decides
+  identically whichever chunk asks.
+
+**Scatter (layer 8a):** `Bake/Scatter.cs`, README §3.2.
+
+- **Grid:** per class, a jittered grid in global coordinates. Tree 7 m, rock 10 m, bush 4 m, grass 2.5 m; jitter 0.6.
+- **Simplification of §3.2:**
+  - the jitter is bounded, so two candidates of one class are ≥ (1 − jitter) × cell apart;
+  - there is therefore no same-class neighbour test;
+  - the cross-class rule is kept: farther than the larger footprint from every kept higher-priority candidate.
+- **Masks:** zone, wet cell, POI pad + footprint, road half-width + 1.5 m + footprint, triangle slope.
+- **Ground contact:** the collision triangle (diagonal bit) interpolated in double.
+- **Keep rank:** the density hash as a quantile, so the client's multiplier draws exactly what a scaled bake would keep.
+
+**Props:**
+
+- **Sources:** `IPropSource` has two implementations:
+  - `PlaceholderPropSource` (tests);
+  - `CatalogueDrivenPropSource`, over ASSET's C# reader (ProjectReference, no parser of TERRA's own).
+- **Host:** loads the catalogue from asset serve (5300) at startup; boxes are the fallback.
+- **Tags queried:** `class:<c> biome:<b> use:scatter`; grass is restricted to `grass_density:field` tufts.
+- **Colour variant:** TERRA's choice, a regional palette per biome over 900 m noise.
+- **Bundle id:** the prop source identity (`catalogue-27`) is part of it.
+- **Manifest:** `world.json` gains `zones[]`, `prop_source` and `assets[]` (index, id, class, footprint, height).
+
+**Acceptance checks** (`ScatterTests`, T1, 16 km plan, three 3×3 chunk blocks: town, road, densest forest; ~52 000
+instances), all pass:
+
+| Check | Result |
+|---|---|
+| Instances per class (tree, rock, bush, grass) | 18 872 / 557 / 12 531 / 19 992 |
+| On water, on a road, on a POI pad | 0 |
+| Cross-class footprint overlap, across chunk borders included | 0 |
+| Same-class spacing ≥ (1 − jitter) × cell; duplicates at seams | holds; 0 |
+| Ground contact \|y − collision surface\| | worst 0.0077 mm (≤ 1 mm asserted) |
+| Per-chunk asset list == assets its instances use | yes |
+| Keep rank uniform (multiplier 0.25 / 0.5 / 0.75 keeps that fraction ± 3 %) | yes |
+| Chunk baked from a fresh plan == same chunk | yes; the bytes-level isolation test also covers instances |
+| Mutation: cross-class test disabled | the overlap check fails |
+
+Golden SHA updated (an intentional change). T1: 50/50.
+
+**Host, catalogue 27 (968 scatter assets):** 64 chunks sampled.
+
+- Bytes per chunk: p50 69 KB, max 126 KB; instances p50 2 160, max 4 640. Instances now outweigh the terrain (~30 KB).
+- Bake: p50 22 ms, max 39 ms per chunk. Plan: +50 ms for the prop table.
+
+**Rendering, first pass:** `render/prop-layer.ts`.
+
+- One thin-instanced placeholder mesh per class over the whole visible set, sized by each asset's footprint and height.
+- Per-class draw distance: tree 1 500 m, rock 600 m, bush 250 m, grass 100 m.
+- Density multiplier by keep rank; group origin rebased every 1 km (D6).
+- Ground, 2 km view: 86 000 instances (84 000 trees) in 4 extra draws (17 total), page CPU p50 0.5 ms.
+- 300 m: 90 500 instances, 16 draws.
+- Images: `img/m4-scatter-ground.png`, `img/m4-scatter-town-300m.png`.
+
+**Next:**
+
+- KayKit meshes per (asset, LOD) through `@mmorpg/asset`. The draw count is the open question: about 120 models × palette
+  variants × LODs. It will be measured first as a series, then the 1/3/6/10 px threshold comparison.
+- Dressing.
+
+---
+
+## M4 step 1c: water z-fighting (2026-11-06)
+
+Loïc reported a lot of z-fighting on the water.
+
+**Probe** (`web/src/dev/zfight.ts`):
+
+- **Method:** at a pose, the camera creeps 16 × 2 cm along its view direction, and every pixel is classed as sky, water or
+  ground at each step. A real edge moves one way and toggles at most once, while a depth tie flips back and forth, so a
+  pixel toggling twice or more is a hit.
+- **Floor:** the same probe with water forced to win every depth test (polygon offset −200 000 units, so no tie is
+  possible) counts the anti-aliased corner pixels where two edges cross. The floor is this probe's noise, and the
+  **excess** over it is z-fighting.
+- **Static camera:** flicker between two consecutive frames is 0 by construction, since rendering is deterministic. The
+  creep is what exposes ties.
+
+**Cases found and fixed:**
+
+| Case | Cause | Fix |
+|---|---|---|
+| Everything far | near = 0.25 m against a 9 km far plane. A 24-bit depth buffer resolves ~d² / (near · 2²⁴): 0.24 m at 1 km, 15 m at 8 km | near follows the eye's height above ground: 0.02 × height, clamped to 0.25–6 m (walking keeps 0.25 m). Reverse depth was rejected: on WebGL2 without float depth and clip control it gains nothing |
+| River banks | dry bank posts store water = ground, so the river surface touched the terrain at the bank posts | a dry corner of a river block sinks 0.3 m under its bank, so water and bank cross at an angle. Lake shores keep the lake level |
+| River mouth on the sea | river blocks at sea level, or over ground all under the sea, drawn on the sea plane: coplanar or stacked transparent water | such blocks are not drawn (the sea covers them) |
+| Residual near-ties | — | water polygon offset −2 / −4 (water wins ties); sea +2 / +4 (beaches win) |
+
+The reference water mesh (`dev/reference-mesh.ts`) follows the same rules. GPU parity, 121 wet chunks × LOD 0–3, 283 K
+blocks: 0 mismatches.
+
+**Hits, three probe poses:**
+
+| Pose | Before | After | Floor | Excess after |
+|---|---|---|---|---|
+| Lake view (Loïc's) | 777 | 16 | 7 | 9 |
+| River bank | 51 | 31 | 25 | 6 |
+| River mouth / coast | 34 | 32 | 18 | 14 |
+
+**Scripted flight**, 8 stations along the longest river plus 2 lake views. Excess per station: 14, 0, 0, 0, 1, 3, 0, 19,
+9, 49 px.
+
+- The 49 are on a river 1–2 px wide at ~3 km, where depth resolution is still ~0.3 m. There are no z-fight bands left at
+  shores, banks or lakes.
+- Images:
+  - `img/m4-zfight-lake-before.png` and `img/m4-zfight-lake-after.png`: hits in red;
+  - `img/m4-zfight-mouth-before.png` and `img/m4-zfight-mouth-after.png`: the stacked patch at the river mouth.
+
+**Not fixed here:**
+
+- **Coastline blocks:** blocks that straddle the coastline still stack river water on the sea plane over part of the block.
+  The clean fix is to draw the sea through the same water material and patch scheme, which is part of the water rendering
+  study.
+- **Far, sub-pixel rivers:** the excess at ~3 km would need logarithmic depth on the water material (gl_FragDepth, which
+  turns off early-z). To be weighed with the water study's cost counts.
+
+**Babylon pitfall:** the GPU parity tool drives WebGL directly, so `engine.wipeCaches(true)` must follow it, or Babylon
+renders black with stale state.
+
+---
+
+## M4 step 1b: per-LOD atlases, the 8 km view (2026-11-06)
+
+**Defect found by Loïc:** at an 8 km view, tiles were missing and the panel showed "terrain texture arrays full".
+
+- **Cause:** the 1024-layer full-resolution arrays could not hold the ~2 900 chunks an 8 km view needs.
+  - Far chunks loaded first kept their layers, so chunks that became near as the camera moved could not load.
+  - Each failed upload also went into retry backoff, which refetched the chunk again and again (1 766 queued).
+  - The study had noted the ~4.3 km cap but the editor allowed 8 km.
+- **Fix:** per-LOD atlases (`render/patch-tile.ts`).
+  - A LOD-k tile holds only what LOD k draws: posts at stride 2ᵏ, skirt depth per edge segment, cell flags with the
+    south and east skirt colours, water posts and water block levels.
+  - Every part composes from any finer tile. Each chunk keeps one source tile (LOD 0 within LOD 2, LOD 3 beyond) and
+    derives coarser LODs on the CPU. Only going finer than the source refetches.
+  - A full atlas draws the chunk one LOD coarser.
+
+| | Before (layers) | After (atlases) |
+|---|---|---|
+| 8 km view, chunks drawn | ≤ 1024, holes, retry storm | 2 895, 0 failures, 0 fallbacks |
+| Draws / buffer binds (8 km) | — | 12 / 46 |
+| GPU memory, terrain + water | 24.6 MiB fixed | 9.9 MiB fixed |
+| CPU bytes per far chunk | 21.5 KB | ~1.1 KB (2 842 of 2 972 chunks after a 5 km flight) |
+
+- **GPU parity through the atlas path:** 177 chunks (every wet chunk on a 2-chunk grid plus the hillside set), LOD 0–4.
+  - Terrain: 2.0 M triangles, 0 differing.
+  - Water: 298 K blocks, 0 wrong / extra / missing.
+  - The result is the same with tiles built directly (0 → k) or through every intermediate LOD (0 → 1 → … → k).
+  - The inverted-diagonal reference still fails 8192 / 8192 triangles.
+- **Pixels:** identical to the previous patch render, and within 1/255 of the M3 meshes (the same 24 river pixels).
+- **Unit tests:** 8 new, 27/27 pass.
+  - Chained = direct for every array.
+  - Skirt depth = min of all LOD-0 posts along the segment.
+  - Water blocks follow the reference rule.
+  - Refining a coarse tile is refused.
+  - The water-block test caught a real bug on the way: the NOT_DRAWN / NO_SHORE sentinels were float64 constants
+    compared with their float32 copies, so composition never recognised "not drawn". They are now exact float32 values.
+- **Babylon pitfall:** a material plugin's `hardBindForSubMesh`, the only hook that runs on every draw (needed to bind
+  each LOD's atlas), is called only when the plugin sets `registerForExtraEvents = true`. Without it the terrain renders
+  black.
+
+---
+
+## M4 step 1: D24 implemented, terrain and water as patches (2026-11-06)
+
+mmo-main accepted option C as **D24**. Now in place:
+
+- **Water** uses the same scheme: one water patch per LOD (≤ 3), with per-post water levels in a 256-layer R32F array
+  and the wet bit in the cell-flag byte (bit 5).
+- **The per-chunk meshes are gone.** The worker fetches and decodes only; nothing is built.
+- **LOD changes are in place:** no request, no rebuild.
+- **The shader twin** (`test/patch-twin.ts`) is a test oracle only, as R4 requires (mmo-main). A guard test fails if any
+  `src/` module imports it, or if a runtime module imports the reference meshes. Checked by mutation: adding the import
+  to `roads.ts` fails the test.
+- **Dev tools:** `main.ts` reaches the GPU parity tool only through a dynamic import. In the production build it is a
+  separate `patch-parity` chunk, and the index chunk does not contain it.
+
+Whole-scene counts, `perfState=1`, bench camera, seed 1 (counts, not timings):
+
+| View | Chunks | Water layers | Draws | Buffer binds | Program switches | GPU MiB (terrain + water) |
+|---|---|---|---|---|---|---|
+| 500 m | 38 | 15 | 11 | 37 | 5 | 24.6 |
+| 1 km | 64 | 24 | 11 | 37 | 5 | 24.6 |
+| 1.5 km | 132 | 48 | 11 | 37 | 5 | 24.6 |
+| 2 km | 220 | 74 | 13 | 49 | 5 | 24.6 |
+| 3 km | 476 | 128 | 13 | 49 | 5 | 24.6 |
+
+Ground and 300 m are identical. In M3, the 3 km view took 149 draws and 373 binds. What remains is 4–5 terrain patches,
+3–4 water patches, POI markers, roads and the sea. Texture binds went from 0 to 2.
+
+- **Water parity, GPU** (real GLSL through transform feedback vs the M3 water triangles):
+  - covers every wet chunk on a 2-chunk sampling grid of the 16 km world: 121 chunks, from full lakes to a chunk wet only
+    by one shore post;
+  - LOD 0–3: **0 wrong, 0 extra, 0 missing blocks**;
+  - sensitivity: a reference with levels +0.25 m flags every drawn block, and a dry reference flags every drawn block as
+    extra.
+- **Terrain parity** on the same 121 chunks: 0 differing triangles at LOD 0.
+- **Pixels** at 300 m, D24 vs the M3 per-chunk meshes, same pose: 99.99 % exact, 24 pixels off by 1/255. All of them are
+  on the river, consistent with alpha-blend order (one water draw instead of many sorted ones).
+- **No refetch on LOD change:** flying 600 m east and back at 1.5 km view gave 67 LOD changes and 27 requests, all for
+  chunks entering the view radius.
+- **Collision data:** heights + diagonal are now kept for every loaded chunk, ≤ 18 MB at the layer cap. Before, they
+  were kept only at LOD ≤ 1; keeping them all spares a refetch when a chunk comes back near the camera.
+- **Tests:** 19/19 web tests and typecheck pass. The production build is clean.
+
+---
+
+## M4 study 1: terrain batching, D21 (2026-11-06)
+
+Question: how to stop terrain draws and buffer binds from growing with the visible chunk count (M3 gate). Three options; the
+metric is draws + buffer binds (`perfState=1` counters, one settled frame per point: counts, not timings, so no perf window).
+
+- **A, status quo:** one mesh per chunk (+ one water mesh per wet chunk).
+- **B, merged distant rings:** LOD 0–1 chunks stay separate, LOD ≥ 2 chunks merge per 4×4-chunk region (terrain and water).
+  *Computed* from the live visible set in mode A (regions of the active LOD ≥ 2 chunk meshes), binds scaled by A's
+  binds per draw; not rendered.
+- **C, patch + height textures:** `?terrain=patch` (`web/src/render/terrain-patch.ts`). One shared patch mesh per LOD,
+  thin-instanced over the loaded chunks (CPU frustum cull per chunk). Heights (R32F, 65²) and surface + diagonal bit (R8,
+  64²) live in 1024-layer texture arrays. The vertex shader, a StandardMaterial plugin (lighting and fog unchanged), rebuilds
+  each facet as terrain-mesh.ts does: diagonal, shade, rock tint, border dither, skirts. Chunk origins ride in an instance
+  attribute; instance matrices are identity, so shared edge posts are bit-identical under the floating origin (D6).
+
+Bench camera (0, 50 | 300, 2500), seed 1, 16 km. Ground and 300 m give the same counts; the rows are ground.
+
+| View | Chunks | A draws | A binds | B draws | B binds | C draws | C binds | C terrain draws | Water draws (A, C) |
+|---|---|---|---|---|---|---|---|---|---|
+| 500 m | 38 | 29 | 57 | 29 | 57 | 16 | 30 | 3 | 8 |
+| 1 km | 64 | 36 | 76 | 29 | 61 | 17 | 31 | 3 | 9 |
+| 1.5 km | 132 | 56 | 128 | 31 | 71 | 21 | 35 | 3 | 13 |
+| 2 km | 220 | 83 | 195 | 39 | 92 | 29 | 49 | 4 | 20 |
+| 3 km | 476 | 149 | 373 | 45 | 113 | 39 | 59 | 4 | 30 |
+
+- **C holds terrain at 3–4 draws at every distance** (one per LOD in use). What still grows in C is water: one mesh per
+  wet chunk, the same problem one layer down.
+- **B** cuts draws 3× at 3 km but still grows with area, and every region rebuilds when any of its 16 chunks changes LOD.
+- **Parity, C vs A:** pixel diff of the 3D view (640×410 crop). From 300 m, 0 pixels differ. On the ground (LOD 0 with the
+  border dither), 0 pixels differ when both modes load fresh into the same pose. The first ground diff showed 7 pixels,
+  all from different loaded sets (see the D7 check below).
+- **GPU memory:** C's texture arrays are a fixed 21.1 MiB for 1024 layers. A's terrain + water buffers take 19.5 MiB at 500 m
+  and 34.5 MiB at 3 km, and keep growing. 476 layers are used at 3 km, so the cap allows a view of about 4.3 km.
+- **Fixed on the way:** the biome-border dither in terrain-mesh.ts had a dead branch (`h < 0.25` after `h < 0.5` had
+  returned), so a border triangle only ever took its second edge's neighbour. It now picks either edge, half the time each,
+  and the shader matches.
+- **Pitfalls:**
+  - Babylon's shader processor splits lines on `;`, so a `//` comment's tail inside the injected GLSL becomes code. The
+    injected GLSL has no comments.
+  - `scene.frustumPlanes` are absolute, not eye-relative, even with the floating origin on (measured).
+
+**D7 check (mmo-main's condition before dropping A): C honours the stored diagonal.**
+
+The patch is non-indexed and encodes only (cell, triangle, corner). The vertex shader reads the cell's diagonal bit at LOD
+0 (`chooseFlip` from the corners beyond, as in A) and places each corner of the chosen triangle pair. Proofs:
+
+| Check | Result |
+|---|---|
+| GPU: the real injected GLSL through WebGL2 transform feedback (`web/src/dev/patch-parity.ts`) vs A's triangles at the chunk origin. Chunks (42,30) with 52.8 % flipped cells (161 m relief), (34,30) with 63.3 %, (42,22) with 5.3 % (270 m relief). LOD 0–4, skirts included | **0 differing triangles** at every LOD (positions exact). Normal error ≤ 1.2e-7, colour error 0 |
+| Sensitivity: same run against A built from the INVERTED diagonal bits | LOD 0: 8192 / 8192 triangles differ. LOD 1: 0 (corner rule), as expected |
+| CPU: twin of the shader (`terrain-patch-math.ts`) vs A on a synthetic hillside with exactly 50 % flips, LOD 0–4 | 0 differing triangles |
+| CPU: rendered LOD-0 surface (twin, barycentric) vs the collision sampler `sampleGround`, 10 000 random points | worst ≤ 1 mm (test asserts) |
+| Mutation: twin with a fixed diagonal | 7 tests fail |
+| Pixels, ground, both modes loaded fresh into the same pose | **0 / 262 400 differ** |
+
+The 7 differing pixels of the first ground diff were neither diagonals nor skirts. That patch-mode page came straight from
+the 3 km sweep, so it still held 42 far chunks retained by the unload hysteresis (174 loaded vs 132), at other LODs. Two
+pixels were at the horizon, five 1–2/255 off in distant fogged terrain.
+
+**Recommendation: C.**
+
+- It is the only option that makes terrain draws flat (D21), and it frees GPU memory instead of adding rebuild churn.
+- It also removes the mesh build from the worker. A LOD change only needs a new instance list, so the worker re-request
+  on LOD change can go (not done yet: the prototype keeps the streamer flow).
+- Next:
+  - move water to the same scheme, or merge it into one buffer;
+  - drop mode A;
+  - drop the LOD re-request.
+- Cost: a custom vertex shader to maintain, and a WGSL variant if WebGPU comes.
+- Timing evidence (CPU, GPU pass) waits for a scheduled window.
+
+---
+
 ## M3: POIs + roads, M2 visual notes (2026-11-06)
 
 | AC (16 km worlds; T2 = 10 seeds, T1 = 1) | Evidence |
@@ -44,7 +661,28 @@ Maps:
 
 **Plan cost (16 km, seed 7):** continent 75 ms, climate 29 ms, water 173 ms, biomes 2 ms, POIs 75 ms, roads 294 ms (the whole-world retries dominate when they happen). Tests: **56/56** (T1 + T2) in 8 s, Release.
 
-**Perf:** no gate series this milestone. mmo-main postponed perf window #2 (GPU back to Loïc, perf-trace preflight being fixed). Same-condition note only: the editor at 2.5 km shows 103 draw calls, i.e. terrain chunks + 1 road ribbon + 4 POI marker meshes (thin instances, flat in POI count). Draws and state changes vs view distance will be measured with `--state-pass` in the next window.
+**Perf: gate series, window #2** (`tools/perf-trace` 0.6.1):
+- run settings: 1920 × 1080 at DPR 1, vsync on, 8 s per step, `--gpu-pass` (vsync off, GPU only) and `--state-pass` (GL state probe); camera recorded per step; JSON in `generated/perf/m3-vd-{ground,air}.json`.
+- **Preflight: NOT idle**, external GPU 18.9 % / 16.2 % from the user's own Edge window + dwm, none of it ours. These are **near-idle numbers, flagged for a re-run in a fully idle window**. The GPU-pass values are the robust part.
+
+| Mode | View (m) | Chunks | CPU p50 / p95 / p99 ms | GPU-pass p50 / p95 ms | Draws | Buffer binds | Program switches | Missed vsync | GC / s |
+|---|---|---|---|---|---|---|---|---|---|
+| ground | 500 | 18 | 0.3 / 0.4 / 6.2 | 0.052 / 0.058 | 13 | 25 | 4 | 3/478 | 0.75 |
+| ground | 1000 | 64 | 0.4 / 5.3 / 6.5 | 0.071 / 0.101 | 34 | 74 | 5 | 3/479 | 0.25 |
+| ground | 1500 | 132 | 0.5 / 6.0 / 6.8 | 0.086 / 0.156 | 60 | 132 | 5 | 3/478 | 4.50 |
+| ground | 2000 | 220 | 0.7 / 6.2 / 11.8 | 0.104 / 0.234 | 90 | 202 | 5 | 6/477 | 2.50 |
+| ground | 3000 | 476 | 1.2 / 6.3 / 11.9 | 0.221 / 0.558 | 162 | 386 | 5 | 9/473 | 1.00 |
+| 300 m | 500 | 18 | 0.3 / 0.4 / 5.2 | 0.062 / 0.070 | 13 | 25 | 4 | 1/479 | 0.75 |
+| 300 m | 1000 | 64 | 0.3 / 0.5 / 7.4 | 0.092 / 0.119 | 34 | 74 | 5 | 1/480 | 0.25 |
+| 300 m | 1500 | 132 | 0.5 / 6.0 / 6.9 | 0.112 / 0.143 | 60 | 132 | 5 | 2/479 | 4.25 |
+| 300 m | 2000 | 220 | 0.6 / 6.4 / 11.6 | 0.129 / 0.206 | 89 | 199 | 5 | 6/474 | 2.25 |
+| 300 m | 3000 | 476 | 1.3 / 7.2 / 13.9 | 0.247 / 0.568 | 161 | 383 | 5 | 4/478 | 1.00 |
+
+**Reading:**
+- **Absolute cost is low:** ≤ 1.3 ms page CPU p50 and ≤ 0.25 ms GPU p50 at 3 km.
+- **D21 issue: draws and buffer binds grow linearly with visible chunks** (r² 0.99): ~0.33 draws per loaded chunk after frustum culling, ~2.4 buffer binds per draw, uniform uploads = draws.
+- **Flat with content:** program switches (4–5), texture binds (0), UBO binds (6–7), and the 3 instanced draws (POI marker types in view).
+- **Decision study (first M4 item):** an instanced patch mesh with heights from a texture, vs merged distant LOD rings, vs the status quo. Metric: draws + buffer binds.
 
 ---
 

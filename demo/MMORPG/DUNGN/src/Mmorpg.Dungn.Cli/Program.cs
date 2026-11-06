@@ -15,7 +15,7 @@ static int Run(string[] args)
 {
     const string Usage =
         "dungn generate    --seed <u64> [--preset fixed3|small|medium|large] [--theme keep|mine|quarters] [--compactness 0..1] [--out <dir>]\n" +
-        "dungn batch       [--seeds 100] [--preset all|small|medium|large] [--theme keep|mine|quarters] [--compactness 0..1] [--out <file.json>]\n" +
+        "dungn batch       [--seeds 100] [--preset all|small|medium|large] [--theme keep|mine|quarters] [--compactness 0..1] [--windows 0..1] [--reps 1] [--out <file.json>]\n" +
         "dungn graph-batch [--seeds 1000] [--preset all|small|medium|large]\n" +
         "dungn kit         [--catalogue <dir|url>] [--catalogue-version N]\n" +
         "  generate / batch also take: [--tiles placeholder|kit] [--catalogue <dir|url>] [--catalogue-version N]\n" +
@@ -29,7 +29,7 @@ static int Run(string[] args)
     string[] known = args[0] switch
     {
         "generate" => ["--seed", "--preset", "--theme", "--compactness", "--out", "--tiles", "--catalogue", "--catalogue-version"],
-        "batch" => ["--seeds", "--preset", "--theme", "--compactness", "--out", "--tiles", "--catalogue", "--catalogue-version"],
+        "batch" => ["--seeds", "--preset", "--theme", "--compactness", "--windows", "--reps", "--out", "--tiles", "--catalogue", "--catalogue-version"],
         "graph-batch" => ["--seeds", "--preset"],
         "kit" => ["--catalogue", "--catalogue-version"],
         _ => null,
@@ -83,13 +83,15 @@ static int Run(string[] args)
             case "batch":
                 string tilesName = opts.GetValueOrDefault("--tiles", "placeholder");
                 return Batch(
-                    Positive(opts.GetValueOrDefault("--seeds", "100")),
+                    Positive(opts.GetValueOrDefault("--seeds", "100"), "--seeds"),
                     opts.GetValueOrDefault("--preset", "all"),
                     opts.GetValueOrDefault("--out", null),
                     double.Parse(opts.GetValueOrDefault("--compactness", "0"), CultureInfo.InvariantCulture),
                     opts.GetValueOrDefault("--theme", "keep"),
                     tilesName,
-                    MakeTiles(tilesName, opts));
+                    MakeTiles(tilesName, opts),
+                    Positive(opts.GetValueOrDefault("--reps", "1"), "--reps"),
+                    double.Parse(opts.GetValueOrDefault("--windows", "0.5"), CultureInfo.InvariantCulture));
 
             case "kit":
                 var kit = (CatalogueTileSource)MakeTiles("kit", opts);
@@ -107,8 +109,14 @@ static int Run(string[] args)
                 return kit.Missing.Count == 0 ? 0 : 2;
 
             default:
-                return GraphBatch(Positive(opts.GetValueOrDefault("--seeds", "1000")), opts.GetValueOrDefault("--preset", "all"));
+                return GraphBatch(Positive(opts.GetValueOrDefault("--seeds", "1000"), "--seeds"), opts.GetValueOrDefault("--preset", "all"));
         }
+    }
+    catch (Exception e) when (e is AssetFormatException or HttpRequestException or IOException or UnknownAssetException)
+    {
+        // A bad or unreachable --catalogue is a usage error (1), never an unhandled crash with the CLR's exit code.
+        Console.Error.WriteLine($"{args[0]}: catalogue: {e.Message}");
+        return 1;
     }
     catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
     {
@@ -136,21 +144,22 @@ static int Run(string[] args)
         return CatalogueTileSource.LoadAsync(source, version).GetAwaiter().GetResult();
     }
 
-    static int Positive(string v)
+    static int Positive(string v, string flag)
     {
         int n = int.Parse(v, NumberStyles.None, CultureInfo.InvariantCulture);
-        return n > 0 ? n : throw new ArgumentException("--seeds must be at least 1");
+        return n > 0 ? n : throw new ArgumentException($"{flag} must be at least 1");
     }
 }
 
 // Full-pipeline acceptance run (M2+): N seeds × preset(s) → every check, layout outcome, generation time; then the D17
 // scaling fit of generation time against room count over all runs (fixed overhead = intercept, marginal = slope).
-static int Batch(int seeds, string preset, string outPath, double compactness, string theme, string tilesName, ITileSource tiles)
+static int Batch(int seeds, string preset, string outPath, double compactness, string theme, string tilesName, ITileSource tiles, int reps, double windows)
 {
     string[] presets = preset == "all" ? ["small", "medium", "large"] : [preset];
     var points = new List<(double Rooms, double Ms)>();
     var byAttempts = new List<(int Attempts, int Rooms, double Ms)>();
     var rows = new List<object>();
+    var seedRows = new List<object>();
     int failures = 0;
 
     // Warm-up so the first timed run is not JIT (a one-shot is cold JIT, not the generator).
@@ -172,6 +181,7 @@ static int Batch(int seeds, string preset, string outPath, double compactness, s
         var stageMs = new SortedDictionary<string, List<double>>(StringComparer.Ordinal);
         var density = new List<double>(seeds);
         var shapes = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var openings = new SortedDictionary<string, int>(StringComparer.Ordinal);
         int pillarsSum = 0;
         long cellsSum = 0;
         for (int s = 1; s <= seeds; s++)
@@ -179,7 +189,7 @@ static int Batch(int seeds, string preset, string outPath, double compactness, s
             GenerationResult r;
             try
             {
-                r = DungeonGenerator.Generate((ulong)s, new DungeonParams { Preset = name, Compactness = compactness, Theme = theme, Tiles = tilesName }, tiles);
+                r = DungeonGenerator.Generate((ulong)s, new DungeonParams { Preset = name, Compactness = compactness, Windows = windows, Theme = theme, Tiles = tilesName }, tiles);
             }
             catch (InvalidOperationException e)
             {
@@ -190,7 +200,22 @@ static int Batch(int seeds, string preset, string outPath, double compactness, s
                 continue;
             }
 
-            times.Add(r.TotalMs);
+            // --reps N: the generator is deterministic, so a seed's time is the median of N identical runs (M5 series).
+            double ms = r.TotalMs;
+            if (reps > 1)
+            {
+                var runs = new List<double>(reps) { r.TotalMs };
+                for (int k = 1; k < reps; k++)
+                {
+                    runs.Add(DungeonGenerator.Generate((ulong)s, new DungeonParams { Preset = name, Compactness = compactness, Windows = windows, Theme = theme, Tiles = tilesName }, tiles).TotalMs);
+                }
+
+                runs.Sort();
+                ms = Pct(runs, 0.5);
+            }
+
+            times.Add(ms);
+            seedRows.Add(new { preset = name, seed = s, rooms = r.Layout.Rooms, attempts = r.Layout.Attempts, ok = r.Layout.Success, pieces = r.PieceCount, props = r.FreeCount, ms });
             foreach (StageTiming st in r.Stats)
             {
                 if (!stageMs.TryGetValue(st.Stage, out List<double> l))
@@ -203,14 +228,19 @@ static int Batch(int seeds, string preset, string outPath, double compactness, s
             rooms.Add(r.Layout.Rooms);
             if (r.Layout.Success)
             {
-                points.Add((r.Layout.Rooms, r.TotalMs)); // failed layouts would skew the per-room slope
-                byAttempts.Add((r.Layout.Attempts, r.Layout.Rooms, r.TotalMs));
+                points.Add((r.Layout.Rooms, ms)); // failed layouts would skew the per-room slope
+                byAttempts.Add((r.Layout.Attempts, r.Layout.Rooms, ms));
             }
 
             density.Add(r.Layout.Density);
             foreach (RoomInfo room in r.Manifest.Rooms)
             {
                 shapes[room.Shape] = shapes.GetValueOrDefault(room.Shape) + 1;
+            }
+
+            foreach (DoorInfo door in r.Manifest.Doors)
+            {
+                openings[door.Kind] = openings.GetValueOrDefault(door.Kind) + 1;
             }
 
             pillarsSum += r.PillarCount;
@@ -250,7 +280,7 @@ static int Batch(int seeds, string preset, string outPath, double compactness, s
         rooms.Sort();
         int loops = closed + dropped;
         Console.WriteLine(
-            $"{name,-7} {seeds} seeds: {failed} failing · layout failed {layoutFailed} · attempts avg {attempts / (double)seeds:F2} · " +
+            $"{name,-7} {seeds} seeds: {failed} failing · layout failed {layoutFailed} · attempts avg {attempts / (double)times.Count:F2} · " +
             $"loops closed {closed}/{loops} (dropped {(loops == 0 ? 0 : 100.0 * dropped / loops):F1} %) · rooms {rooms[0]}–{rooms[^1]} · " +
             $"gen p50 {Pct(times, 0.5):F2} ms p95 {Pct(times, 0.95):F2} ms max {times[^1]:F2} ms");
         if (codes.Count > 0)
@@ -258,8 +288,9 @@ static int Batch(int seeds, string preset, string outPath, double compactness, s
             Console.WriteLine($"   issues: {string.Join(", ", codes.Select(kv => $"{kv.Key}×{kv.Value}"))}");
         }
 
-        Console.WriteLine($"   compactness {compactness:F2}: density mean {density.Average():F3} · cells mean {cellsSum / (double)seeds:F1}");
+        Console.WriteLine($"   compactness {compactness:F2}: density mean {density.Average():F3} · cells mean {cellsSum / (double)times.Count:F1}");
         Console.WriteLine($"   room shapes: {string.Join("  ", shapes.Select(kv => $"{kv.Key}:{kv.Value}"))} · pillars {pillarsSum}");
+        Console.WriteLine($"   openings: {string.Join("  ", openings.Select(kv => $"{kv.Key}:{kv.Value}"))}");
         Console.WriteLine($"   stage mean ms: {string.Join("  ", stageMs.Select(kv => $"{kv.Key} {kv.Value.Average():F3}"))}");
 
         rows.Add(new { preset = name, seeds, failed, layout_failed = layoutFailed, loops_closed = closed, loops_dropped = dropped, p50_ms = Pct(times, 0.5), p95_ms = Pct(times, 0.95), max_ms = times[^1] });
@@ -274,7 +305,7 @@ static int Batch(int seeds, string preset, string outPath, double compactness, s
     if (outPath != null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath)));
-        File.WriteAllText(outPath, System.Text.Json.JsonSerializer.Serialize(new { rows, fit = new { slope_ms_per_room = slope, intercept_ms = intercept, r2 }, points }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(outPath, System.Text.Json.JsonSerializer.Serialize(new { reps, rows, fit = new { slope_ms_per_room = slope, intercept_ms = intercept, r2 }, first_attempt_fit = new { slope_ms_per_room = s1, intercept_ms = i1, r2 = r1 }, seeds = seedRows }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
     }
 
     return failures == 0 ? 0 : 2;

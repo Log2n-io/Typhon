@@ -33,7 +33,7 @@ public class AssetCatalogueTests
         var skipped = new List<string>();
         var cat = await AssetCatalogue.LoadAsync(new FakeSource(), onSkip: (id, _) => skipped.Add(id));
         Assert.That(cat.Version, Is.EqualTo(7));
-        Assert.That(cat.Count, Is.EqualTo(5));
+        Assert.That(cat.Count, Is.EqualTo(6));
         Assert.That(skipped, Is.EqualTo(new[] { "kk.future.thing" }));
         Assert.That(cat.Has("kk.future.thing"), Is.False);
     }
@@ -63,7 +63,8 @@ public class AssetCatalogueTests
     {
         var cat = await AssetCatalogue.LoadAsync(new FakeSource(), version: 7);
         Assert.That(cat.Query(new AssetQuery { Kind = AssetKind.Prop }).Select(a => a.Id),
-            Is.EqualTo(new[] { "kk.city.building_a", "kk.dungeon.wall_corner", "kk.forest.rock_1_a.color2", "kk.forest.tree_1_a.color1" }));
+            Is.EqualTo(new[] { "kk.city.building_a", "kk.dungeon.wall_corner", "kk.forest.rock_1_a.color2", "kk.forest.tree_1_a.color1",
+                "kk.platformer.bomb_a.red" }));
         Assert.That(cat.Query(new AssetQuery { Tags = ["pack:forest", "variant:color1"] }).Select(a => a.Id),
             Is.EqualTo(new[] { "kk.forest.tree_1_a.color1" }));
         Assert.That(cat.Query(new AssetQuery { AnyTags = ["rig:medium", "variant:color2"] }).Select(a => a.Id),
@@ -85,6 +86,9 @@ public class AssetCatalogueTests
         Assert.That(tree.Bounds.Value.SizeY, Is.EqualTo(4.2).Within(1e-9));
         Assert.That(cat.Get("kk.city.building_a").Scale, Is.EqualTo(5.3));
         Assert.That(cat.Get("kk.forest.rock_1_a.color2").Bounds, Is.Null);
+        Assert.That(cat.Get("kk.forest.rock_1_a.color2").VariantOf, Is.EqualTo("kk.forest.rock_1_a.color1"));
+        Assert.That(cat.Get("kk.forest.rock_1_a.color2").VariantUvOffset, Is.EqualTo(new[] { 0.125, 0.0 }));
+        Assert.That(tree.VariantOf, Is.Null);
         Assert.That(cat.Textures["kk.forest.forest_texture"].Width, Is.EqualTo(256));
         Assert.Throws<UnknownAssetException>(() => cat.Get("kk.nope"));
     }
@@ -103,12 +107,41 @@ public class AssetCatalogueTests
         Assert.That(d1.RigName, Is.EqualTo("medium"));
         Assert.That(d1.RigJoints, Is.EqualTo(new[] { "root", "hips" }));
         Assert.That(d1.Kind, Is.EqualTo(AssetKind.Character));
+        Assert.That(d1.Regions.GridPx, Is.EqualTo(new[] { 128, 256 }));
+        Assert.That(d1.Regions.Cells[0].Region, Is.EqualTo("skin"));
+        Assert.That(d1.Regions.Cells[0].BaseLum, Is.EqualTo(0.5817));
+        Assert.That(d1.Regions.Cells[0].Painted, Is.Null);
+        Assert.That(d1.Regions.Cells[1].Painted, Is.EqualTo("Glow"));
+        Assert.That(d1.PartSlots[1].Node, Is.EqualTo("Knight_HelmetVisor"));
+        Assert.That(d1.PartSlots[1].Slot, Is.EqualTo("headwear"));
+        Assert.That(d1.PartSlots[1].Requires, Is.EqualTo(new[] { "headwear" }));
+        Assert.That(d1.PartSlots[0].Replaces, Is.Empty);
+        Assert.That(d1.Sockets["back"].Joint, Is.EqualTo("chest"));
+        Assert.That(d1.Sockets["back"].Pos, Is.EqualTo(new[] { 0.0, 0, -0.31 }));
+        Assert.That(d1.Sockets["back"].SocketVerified, Is.False);
         Assert.That(src.Reads.Count(r => r == "kk.adv.knight-1.json"), Is.EqualTo(2));
 
         var src2 = new FakeSource();
         src2.Overrides["kk.adv.knight-1.json"] = """{ "schema": 9 }""";
         var fresh = await AssetCatalogue.LoadAsync(src2, version: 7);
         Assert.ThrowsAsync<AssetFormatException>(() => fresh.DescriptorAsync("kk.adv.knight"));
+    }
+
+    [Test]
+    public async Task Weapon_SummaryInCatalogue_BlockWithHandScaleInDescriptor()
+    {
+        var cat = await AssetCatalogue.LoadAsync(new FakeSource(), version: 7);
+        Assert.That(cat.Get("kk.platformer.bomb_a.red").Weapon, Is.EqualTo(new WeaponSummary("main", "thrown")));
+        Assert.That(cat.Get("kk.dungeon.wall_corner").Weapon, Is.Null);
+        var w = (await cat.DescriptorAsync("kk.platformer.bomb_a.red")).Weapon;
+        Assert.That(w.Family, Is.EqualTo("thrown"));
+        Assert.That(w.GripPos, Is.EqualTo(new[] { 0.0, 0, 0 }));
+        Assert.That(w.GripRot, Is.EqualTo(new[] { 0.0, 0, 0, 1 }));
+        Assert.That(w.GripVerified, Is.False);
+        Assert.That(w.HandScale, Is.EqualTo(0.35));
+        Assert.That(w.Sheath, Is.EqualTo("hip.r"));
+        Assert.That(w.ForRig, Is.EqualTo("medium"));
+        Assert.That((await cat.DescriptorAsync("kk.dungeon.wall_corner")).Weapon, Is.Null);
     }
 
     [Test]
@@ -173,5 +206,11 @@ public class AssetCatalogueTests
         Assert.That(trees.All(t => t.Scatter != null && t.Scatter.SpacingM >= 2.5 && t.FootprintM > 0), Is.True);
         Assert.That(cat.TagValues("shape"), Does.Contain("conifer_stacked"));
         Assert.That(cat.Get("kk.city.building_a").Scale, Is.GreaterThan(1));
+
+        // Revision 35: walk ramps (shape ramp, role floor) on the derived road bridge.
+        var bridge = await cat.DescriptorAsync("mm.hex.building_bridge_a_road.neutral");
+        var ramps = bridge.Colliders.Where(c => c.Shape == "ramp").ToList();
+        Assert.That(ramps, Is.Not.Empty);
+        Assert.That(ramps.All(r => r.Role == "floor" && r.From.Count == 3 && r.To.Count == 3 && r.Width > 0 && r.Center.Count == 0), Is.True);
     }
 }

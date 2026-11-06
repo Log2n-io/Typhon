@@ -1,9 +1,151 @@
 {
- "schema": 1, "id": "kk.adv.knight", "rev": 1, "kind": "character", "pack": "adv", "processed": false,
- "frame": "glTF: metres, +Y up, right-handed", "tags": ["pack:adv", "rig:medium", "kind:character"],
- "source": {"collection": "The Complete KayKit Collection v8", "file": "KayKit Adventurers 2.0/Characters/gltf/Knight.glb", "duplicates": [], "license": "CC0-1.0"},
- "render": {"glb": "kk.adv.knight-1.glb", "bytes": 341688, "triangles": 5800, "vertices": 6000, "draw_calls": 9, "textures": [], "embedded_textures": 1, "lods": []},
- "bounds": {"render": [[-0.97, 0.0, -0.6], [0.97, 2.54, 0.7]]},
- "rig": {"name": "medium", "joints": ["root", "hips"], "rest_differs": []},
- "parts": ["Knight_Body", "Knight_Head"]
+ "schema": 1,
+ "id": "kk.adv.knight",
+ "rev": 1,
+ "kind": "character",
+ "pack": "adv",
+ "processed": false,
+ "frame": "glTF: metres, +Y up, right-handed",
+ "tags": [
+  "pack:adv",
+  "rig:medium",
+  "kind:character"
+ ],
+ "source": {
+  "collection": "The Complete KayKit Collection v8",
+  "file": "KayKit Adventurers 2.0/Characters/gltf/Knight.glb",
+  "duplicates": [],
+  "license": "CC0-1.0"
+ },
+ "render": {
+  "glb": "kk.adv.knight-1.glb",
+  "bytes": 341688,
+  "triangles": 5800,
+  "vertices": 6000,
+  "draw_calls": 9,
+  "textures": [],
+  "embedded_textures": 1,
+  "lods": []
+ },
+ "bounds": {
+  "render": [
+   [
+    -0.97,
+    0.0,
+    -0.6
+   ],
+   [
+    0.97,
+    2.54,
+    0.7
+   ]
+  ]
+ },
+ "rig": {
+  "name": "medium",
+  "joints": [
+   "root",
+   "hips"
+  ],
+  "rest_differs": []
+ },
+ "parts": [
+  "Knight_Body",
+  "Knight_Head"
+ ],
+ "regions": {
+  "atlas": "kk.adv.knight_texture-1.png",
+  "grid_px": [
+   128,
+   256
+  ],
+  "cells": [
+   {
+    "rect": [
+     0.0,
+     0.0,
+     0.125,
+     0.25
+    ],
+    "region": "skin",
+    "base_lum": 0.5817,
+    "top": [
+     0.9387,
+     0.6038,
+     0.4072
+    ],
+    "bottom": [
+     0.8879,
+     0.3916,
+     0.2086
+    ]
+   },
+   {
+    "rect": [
+     0.984375,
+     0.984375,
+     1.0,
+     1.0
+    ],
+    "region": "fixed",
+    "painted": "Glow",
+    "base_lum": 0.1,
+    "top": [
+     0.1,
+     0.1,
+     0.1
+    ],
+    "bottom": [
+     0.1,
+     0.1,
+     0.1
+    ]
+   }
+  ]
+ },
+ "part_slots": [
+  {
+   "node": "Knight_Head",
+   "slot": "head"
+  },
+  {
+   "node": "Knight_HelmetVisor",
+   "slot": "headwear",
+   "requires": [
+    "headwear"
+   ]
+  }
+ ],
+ "sockets": {
+  "hand.r": {
+   "joint": "handslot.r",
+   "pos": [
+    0,
+    0,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "socket_verified": false
+  },
+  "back": {
+   "joint": "chest",
+   "pos": [
+    0,
+    0,
+    -0.31
+   ],
+   "rot": [
+    0,
+    1,
+    0,
+    0
+   ],
+   "socket_verified": false
+  }
+ }
 }

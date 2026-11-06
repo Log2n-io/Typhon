@@ -45,7 +45,7 @@ internal static class ChunkBaker
         }
 
         byte[] wet = anyWater ? new byte[c.DiagonalBits.Length] : null;
-        BiomeParams bp = plan.Params.Biome;
+        var cells = new CellInfo[n * n];
         for (int j = 0; j < n; j++)
         {
             for (int i = 0; i < n; i++)
@@ -53,16 +53,22 @@ internal static class ChunkBaker
                 int cell = j * n + i;
                 int k00 = j * pps + i, k10 = k00 + 1, k01 = k00 + pps, k11 = k01 + 1;
                 float h00 = c.Heights[k00], h10 = c.Heights[k10], h01 = c.Heights[k01], h11 = c.Heights[k11];
-                ChunkData.SetBit(c.DiagonalBits, cell, ChooseDiagonal(h00, h10, h01, h11));
                 bool cellWet = inWater[k00] || inWater[k10] || inWater[k01] || inWater[k11];
                 if (cellWet)
                 {
                     ChunkData.SetBit(wet, cell, true);
                 }
 
-                double mean = ((double)h00 + h10 + h01 + h11) * 0.25;
+                // One classification for the bake AND for the scatter's view of neighbour cells (Scatter.Cell): same inputs,
+                // same function, so a cell decides identically whichever chunk asks (layer 7, README §3.1).
                 double x = g.PostCoord(gx0 + i) + g.SpacingM / 2, z = g.PostCoord(gz0 + j) + g.SpacingM / 2;
-                c.Surface[cell] = CellSurface(plan, bp, x, z, mean, cellWet);
+                CellInfo ci = Zones.Classify(plan, x, z, h00, h10, h01, h11, cellWet) with
+                {
+                    W00 = water[k00], W10 = water[k10], W01 = water[k01], W11 = water[k11],
+                };
+                cells[cell] = ci;
+                ChunkData.SetBit(c.DiagonalBits, cell, ci.Flip);
+                c.Surface[cell] = ci.Surface;
             }
         }
 
@@ -72,6 +78,9 @@ internal static class ChunkBaker
             c.WetBits = wet;
         }
 
+        Dictionary<(int, int), CellInfo> halo = GroundColours(plan, c, gx0, gz0, cells);
+        c.Instances = [.. Scatter.Bake(plan, gx0, gz0, n, cells, halo), .. Dressing.Bake(plan, gx0, gz0, n)];
+        c.Assets = [.. c.Instances.Select(q => q.Asset).Distinct().Order()];
         return c;
     }
 
@@ -181,7 +190,7 @@ internal static class ChunkBaker
     /// The cell's surface: lake/river bed when wet, else its biome from the coarse climate at the cell centre, jittered by
     /// SMOOTH noise (not white noise) so biome borders wander organically without salt-and-pepper single cells.
     /// </summary>
-    private static byte CellSurface(WorldPlan plan, BiomeParams bp, double x, double z, double meanHeight, bool wet)
+    internal static byte CellSurface(WorldPlan plan, BiomeParams bp, double x, double z, double meanHeight, bool wet)
     {
         if (wet)
         {
@@ -228,4 +237,103 @@ internal static class ChunkBaker
     /// </summary>
     internal static bool ChooseDiagonal(float h00, float h10, float h01, float h11)
         => Math.Abs((double)h10 - h01) < Math.Abs((double)h00 - h11);
+
+    /// <summary>Kernel reach in cells around a post: cells whose centre lies within <see cref="GroundRadiusCells"/> contribute.</summary>
+    private const int GroundRing = 2;
+
+    private const double GroundRadiusCells = 2.2;
+
+    /// <summary>
+    /// The per-post ground colour (schema 2): a radial-weighted mean of the surface colours of the cells around each post
+    /// (centres within 2.2 cells), times a gentle brightness noise (±6 %, ~36 m). Cells outside the chunk are classified
+    /// from global posts (<see cref="Scatter.HaloCell"/>, proven equal to the owning chunk's bake), so a border post gets the
+    /// same colour from both chunks. A continuous field: zone and biome transitions become gradients over ~10 m instead of
+    /// cell-aligned blocks (mmo-main look notes, 2026-11-06).
+    /// </summary>
+    /// <returns>The halo cells it classified, keyed by global cell: the scatter reuses them instead of classifying again.</returns>
+    private static Dictionary<(int, int), CellInfo> GroundColours(WorldPlan plan, ChunkData c, int gx0, int gz0, CellInfo[] cells)
+    {
+        int n = c.CellsPerChunk, pps = n + 1, ring = GroundRing, side = n + 2 * ring;
+        var surf = new byte[side * side];
+        var halo = new Dictionary<(int, int), CellInfo>((n + 2 * ring) * 4 * ring);
+        int cellsPerSide = plan.Grid.CellsPerSide;
+        for (int j = -ring; j < n + ring; j++)
+        {
+            for (int i = -ring; i < n + ring; i++)
+            {
+                byte sv;
+                if (i >= 0 && j >= 0 && i < n && j < n)
+                {
+                    sv = cells[j * n + i].Surface;
+                }
+                else
+                {
+                    int gi = Math.Clamp(gx0 + i, 0, cellsPerSide - 1), gj = Math.Clamp(gz0 + j, 0, cellsPerSide - 1);
+                    if (!halo.TryGetValue((gi, gj), out CellInfo hc))
+                    {
+                        hc = Scatter.HaloCell(plan, gi, gj);
+                        halo[(gi, gj)] = hc;
+                    }
+
+                    sv = hc.Surface;
+                }
+
+                surf[(j + ring) * side + i + ring] = sv;
+            }
+        }
+
+        double[] rgb = SurfaceRgb;
+        WorldGrid g = plan.Grid;
+        for (int pj = 0; pj <= n; pj++)
+        {
+            for (int pi = 0; pi <= n; pi++)
+            {
+                double r = 0, gr = 0, b = 0, wsum = 0;
+                for (int dj = -ring; dj < ring; dj++)
+                {
+                    for (int di = -ring; di < ring; di++)
+                    {
+                        double ex = di + 0.5, ez = dj + 0.5, w = GroundRadiusCells - Math.Sqrt(ex * ex + ez * ez);
+                        if (w <= 0)
+                        {
+                            continue;
+                        }
+
+                        int sv = surf[(pj + dj + ring) * side + pi + di + ring];
+                        r += w * rgb[sv * 3];
+                        gr += w * rgb[sv * 3 + 1];
+                        b += w * rgb[sv * 3 + 2];
+                        wsum += w;
+                    }
+                }
+
+                double x = g.PostCoord(gx0 + pi), z = g.PostCoord(gz0 + pj);
+                double tone = 1 + 0.06 * Noise.Fbm(plan.Keys.Palette ^ 0x6A09E667UL, x / 36, z / 36, 2);
+                r = Math.Clamp(r / wsum * tone, 0, 1);
+                gr = Math.Clamp(gr / wsum * tone, 0, 1);
+                b = Math.Clamp(b / wsum * tone, 0, 1);
+                c.Ground[pj * pps + pi] = (ushort)((int)Math.Round(r * 31) << 11 | (int)Math.Round(gr * 63) << 5 | (int)Math.Round(b * 31));
+            }
+        }
+
+        return halo;
+    }
+
+    /// <summary>Surface colours as linear 0..1 RGB triples, parsed once from <see cref="Surfaces.Table"/>.</summary>
+    private static readonly double[] SurfaceRgb = BuildSurfaceRgb();
+
+    private static double[] BuildSurfaceRgb()
+    {
+        System.Collections.Immutable.ImmutableArray<SurfaceInfo> table = Surfaces.Table;
+        var rgb = new double[table.Length * 3];
+        for (int k = 0; k < table.Length; k++)
+        {
+            int v = Convert.ToInt32(table[k].Color[1..], 16);
+            rgb[k * 3] = (v >> 16 & 255) / 255.0;
+            rgb[k * 3 + 1] = (v >> 8 & 255) / 255.0;
+            rgb[k * 3 + 2] = (v & 255) / 255.0;
+        }
+
+        return rgb;
+    }
 }

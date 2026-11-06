@@ -19,6 +19,7 @@ import {
   MaterialPluginBase,
   Matrix,
   Mesh,
+  MultiMaterial,
   type Plane,
   RawTexture,
   type Scene,
@@ -30,55 +31,67 @@ import {
   VertexBuffer,
   type AbstractEngine,
 } from '@babylonjs/core';
+import { applyFlagsShading, characterLayer, type CharacterArray } from '@mmorpg/asset/babylon';
+import type { AssetCatalogue } from '@mmorpg/asset';
+import type { BaseTexture } from '@babylonjs/core';
 import { mul, type Topology } from '../core/skeleton';
 import type { Pose, JointSet } from '../core/pose';
 import type { RestMap } from '../core/retarget';
 import { loadCharacter } from './character';
-import stopgapRegions from '../STOPGAP-region-masks.json';
 
-/** Remappable regions, in instance-colour order (README §3). Other cells keep their colour. */
-export const REMAP_REGIONS = ['skin', 'hair', 'shirt', 'pants'] as const;
+/** All regions; the first four are remappable, in instance-colour order (README §3). Others keep their colour. */
+export const REGIONS = ['skin', 'hair', 'shirt', 'pants', 'accent', 'metal', 'fixed'] as const;
 
-interface RegionCell {
-  readonly rect: readonly number[];
+/** A published region cell (ASSET `regions`). */
+export interface RegionCell {
+  readonly rect: readonly [number, number, number, number];
   readonly region: string;
-  readonly top: readonly number[];
-  readonly bottom: readonly number[];
+  /** The cell's published `base_lum` (mean linear luminance): the shader keeps its shading as colour × lum(a) / base. */
+  readonly base: number;
 }
 
-const srgbToLinear = (c: number): number => {
-  const x = c / 255;
-  return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
-};
-
-const cellLum = (rgb: readonly number[]): number =>
-  0.2126 * srgbToLinear(rgb[0] ?? 0) + 0.7152 * srgbToLinear(rgb[1] ?? 0) + 0.0722 * srgbToLinear(rgb[2] ?? 0);
+/** UV transform of the material's base-colour texture (KHR_texture_transform: curated GLBs quantize UVs, gltfpack). */
+interface UvTransform {
+  readonly uScale: number;
+  readonly vScale: number;
+  readonly uOffset: number;
+  readonly vOffset: number;
+}
 
 /**
- * Per-vertex region data from the STOPGAP region table (ASSET `regions` later): x = remap slot (0..3, -1 = keep),
- * y = linear luminance of the cell's mean colour, so the shader keeps the cell's gradient: out = colour * lum(a) / y.
+ * Per-vertex region data for vertices [start, start + count), written into `out`: x = region index (REGIONS; 0..3
+ * remapped, -1 = no cell), y = the cell's base luminance. `xf` = that range's material texture transform.
  */
-function regionAttribute(id: string, uvs: Float32Array | null, vertexCount: number): Float32Array | null {
-  const table = (stopgapRegions as unknown as { characters: Record<string, { cells: RegionCell[] }> }).characters[id];
-  if (!table || !uvs) {
-    return null;
-  }
-  const out = new Float32Array(vertexCount * 2);
-  for (let i = 0; i < vertexCount; i++) {
-    const u = uvs[i * 2] ?? 0;
-    const v = uvs[i * 2 + 1] ?? 0;
+function regionAttribute(
+  cells: readonly RegionCell[],
+  uvs: Float32Array,
+  out: Float32Array,
+  start: number,
+  count: number,
+  xf: UvTransform | null,
+): void {
+  for (let i = start; i < start + count; i++) {
+    // Raw UVs are quantized on curated GLBs; the texture transform dequantizes them (u' = u·scale + offset). Ignoring it
+    // put every vertex of a curated character in the atlas's first cell.
+    const u = (uvs[i * 2] ?? 0) * (xf?.uScale ?? 1) + (xf?.uOffset ?? 0);
+    const v = (uvs[i * 2 + 1] ?? 0) * (xf?.vScale ?? 1) + (xf?.vOffset ?? 0);
     out[i * 2] = -1;
     out[i * 2 + 1] = 1;
-    for (const c of table.cells) {
-      const [u0 = 0, v0 = 0, u1 = 0, v1 = 0] = c.rect;
+    for (const c of cells) {
+      const [u0, v0, u1, v1] = c.rect;
       if (u >= u0 && u < u1 && v >= v0 && v < v1) {
-        out[i * 2] = (REMAP_REGIONS as readonly string[]).indexOf(c.region);
-        out[i * 2 + 1] = Math.max(1e-3, (cellLum(c.top) + cellLum(c.bottom)) / 2);
+        out[i * 2] = (REGIONS as readonly string[]).indexOf(c.region); // -1 for an unknown label: kept, shown grey in debug
+        out[i * 2 + 1] = c.base;
         break;
       }
     }
   }
-  return out;
+}
+
+/** Texture transform of a material's base-colour texture (PBR albedo or Standard diffuse), null when untextured. */
+function uvTransformOf(mat: Material | null | undefined): UvTransform | null {
+  const t = mat as unknown as { albedoTexture?: UvTransform | null; diffuseTexture?: UvTransform | null } | null;
+  return t?.albedoTexture ?? t?.diffuseTexture ?? null;
 }
 import type { AssetLibrary, RigName } from './library';
 
@@ -89,6 +102,8 @@ const ROW_FLOATS = BONES_PER_ROW * 16;
 export class BoneRows {
   readonly data: Float32Array;
   readonly texture: RawTexture;
+  /** Region debug view (labelling): flat colour per region instead of the texture. Shared by every template. */
+  regionDebug = false;
   /** Rows written since the last upload (min..max inclusive), −1 when clean. */
   private dirtyMin = -1;
   private dirtyMax = -1;
@@ -126,12 +141,54 @@ export class BoneRows {
 
 export const DYN_UNIFORMS = `#ifdef DYNSKIN
 uniform float dynRowsHeight;
+uniform float dynRegionDebug;
 #endif`;
 
 /** Skinning from the shared bone texture by per-instance row (cf. SWG `CrowdSkinPlugin`, same lessons applied). */
+/**
+ * Character texture arrays (ASSET revision 27, `loadCharacterArrays`): when set, templates sample one sRGB 2D-array
+ * texture per class with a per-vertex layer, their UV transforms baked into the UVs, and share ONE material per
+ * (class, metallic, roughness): texture binds and program switches drop from per-character to per-class (D21).
+ */
+let arrayState: { readonly catalogue: AssetCatalogue; readonly arrays: ReadonlyMap<string, CharacterArray> } | null = null;
+
+/**
+ * Multi-draw meshes (spike, `babylon/multidraw.ts`): a merged class mesh drawn with ONE WEBGL_multi_draw call. Its
+ * instance data lives in textures (`dynInstTex`: 8 texels per slot; `dynBaseTex`: the first slot of each sub-draw),
+ * because WebGL2 has no baseInstance: slot = base[gl_DrawID] + gl_InstanceID.
+ */
+export const multiDrawTextures = new WeakMap<AbstractMesh, { readonly inst: BaseTexture; readonly base: BaseTexture }>();
+/** The VAT atlas (babylon/vat.ts) sampled by DYNMULTI instances whose VAT flag is set; null = no VAT tier. */
+export const vatState: { texture: BaseTexture | null } = { texture: null };
+const sharedMaterials = new Map<string, Material>();
+/**
+ * Drops the shared class materials: each holds a DynSkin plugin bound to the BoneRows it was built with, so every rebuild
+ * that replaces the bone-row texture must reset them (the grow path, setCount, kept the first build's materials and
+ * skinned from a disposed texture: garbage triangles, 30 ms GPU against 5.6 on a fresh load).
+ */
+export function resetSharedMaterials(): void {
+  for (const m of sharedMaterials.values()) {
+    m.dispose();
+  }
+  sharedMaterials.clear();
+}
+
+export function setCharacterArrays(catalogue: AssetCatalogue, arrays: readonly CharacterArray[] | null): void {
+  arrayState = arrays ? { catalogue, arrays: new Map(arrays.map((a) => [a.key, a])) } : null;
+  for (const m of sharedMaterials.values()) {
+    m.dispose();
+  }
+  sharedMaterials.clear();
+}
+
 export class DynSkinPlugin extends MaterialPluginBase {
-  constructor(material: Material, private readonly rows: BoneRows) {
-    super(material, 'DynSkin', 200, { DYNSKIN: false });
+  constructor(
+    material: Material,
+    private readonly rows: BoneRows,
+    /** Array mode: the class's 2D-array albedo (the material's own albedo texture is dropped). */
+    private readonly array: BaseTexture | null = null,
+  ) {
+    super(material, 'DynSkin', 200, { DYNSKIN: false, DYNARRAY: false, DYNMULTI: false }); // every define must be declared here, or toString() drops it
     this._enable(true);
   }
 
@@ -139,27 +196,56 @@ export class DynSkinPlugin extends MaterialPluginBase {
     return 'DynSkinPlugin';
   }
 
-  override prepareDefines(defines: Record<string, unknown>): void {
+  override prepareDefines(defines: Record<string, unknown>, _scene: Scene, mesh: AbstractMesh): void {
     defines['DYNSKIN'] = true;
+    defines['DYNARRAY'] = this.array !== null;
+    defines['DYNMULTI'] = multiDrawTextures.has(mesh);
   }
 
-  override getAttributes(attributes: string[]): void {
-    attributes.push('dynBones', 'dynWeights', 'dynRow', 'dynTint', 'dynRegion', 'dynCol0', 'dynCol1', 'dynCol2');
+  override getAttributes(attributes: string[], _scene: Scene, mesh: AbstractMesh): void {
+    attributes.push('dynBones', 'dynWeights', 'dynRegion');
+    if (!multiDrawTextures.has(mesh)) {
+      attributes.push('dynRow', 'dynTint', 'dynCol0', 'dynCol1', 'dynCol2');
+    }
+    if (this.array) {
+      attributes.push('dynLayer');
+      if (!attributes.includes('uv')) {
+        attributes.push('uv');
+      }
+    }
   }
 
   override getSamplers(samplers: string[]): void {
-    samplers.push('dynRowsTex');
+    samplers.push('dynRowsTex', 'dynArray', 'dynInstTex', 'dynBaseTex', 'dynVatTex');
   }
 
-  override getUniforms(): { ubo: { name: string; size: number; type: string }[]; vertex: string } {
+  override getUniforms(): { ubo: { name: string; size: number; type: string }[]; vertex: string; fragment: string } {
     // Declared for both paths: some user agents disable UBOs (SWG finding).
-    return { ubo: [{ name: 'dynRowsHeight', size: 1, type: 'float' }], vertex: DYN_UNIFORMS };
+    return {
+      ubo: [
+        { name: 'dynRowsHeight', size: 1, type: 'float' },
+        { name: 'dynRegionDebug', size: 1, type: 'float' },
+      ],
+      vertex: DYN_UNIFORMS,
+      fragment: DYN_UNIFORMS,
+    };
   }
 
   override bindForSubMesh(uniformBuffer: UniformBuffer, _scene: Scene, _engine: AbstractEngine, subMesh: SubMesh): void {
     uniformBuffer.updateFloat('dynRowsHeight', this.rows.capacity);
+    uniformBuffer.updateFloat('dynRegionDebug', this.rows.regionDebug ? 1 : 0);
     // On the EFFECT: a sampler is not a UBO member (SWG: UBO-only binding left every matrix zero).
     subMesh.effect?.setTexture('dynRowsTex', this.rows.texture);
+    if (this.array) {
+      subMesh.effect?.setTexture('dynArray', this.array);
+    }
+    const md = multiDrawTextures.get(subMesh.getMesh());
+    if (md) {
+      subMesh.effect?.setTexture('dynInstTex', md.inst);
+      subMesh.effect?.setTexture('dynBaseTex', md.base);
+      // without a VAT atlas the sampler still needs a float texture bound (never sampled: every VAT flag is 0)
+      subMesh.effect?.setTexture('dynVatTex', vatState.texture ?? this.rows.texture);
+    }
   }
 
   override getCustomCode(shaderType: string): Record<string, string> | null {
@@ -173,14 +259,30 @@ varying vec4 vDynTint;
 varying vec2 vDynRegion;
 varying vec3 vDynColour;
 #endif
+#ifdef DYNARRAY
+uniform highp sampler2DArray dynArray;
+varying vec2 vDynUV;
+varying float vDynLayer;
+#endif
 `,
         CUSTOM_FRAGMENT_UPDATE_ALBEDO: `
+#ifdef DYNARRAY
+// sRGB array: the hardware returns linear values (no gamma conversion here)
+surfaceAlbedo *= texture(dynArray, vec3(vDynUV, vDynLayer)).rgb;
+#endif
 #ifdef DYNSKIN
-if (vDynRegion.x > -0.5 && vDynColour.r >= 0.0) {
+if (vDynRegion.x > -0.5 && vDynRegion.x < 3.5 && vDynColour.r >= 0.0) {
   float lumA = dot(surfaceAlbedo, vec3(0.2126, 0.7152, 0.0722));
   surfaceAlbedo = vDynColour * (lumA / vDynRegion.y);
 }
 surfaceAlbedo *= vDynTint.rgb;
+if (dynRegionDebug > 0.5) {
+  int r = int(floor(vDynRegion.x + 0.5)); // floor: int() truncates -1 + 0.5 to 0 (unlabelled showed as skin)
+  // skin pink, hair yellow, shirt red, pants blue, accent green, metal grey, fixed black, unlabelled magenta
+  surfaceAlbedo = r == 0 ? vec3(1.0, 0.55, 0.55) : r == 1 ? vec3(1.0, 0.85, 0.1) : r == 2 ? vec3(0.85, 0.1, 0.1)
+    : r == 3 ? vec3(0.1, 0.25, 0.9) : r == 4 ? vec3(0.1, 0.75, 0.2) : r == 5 ? vec3(0.55, 0.55, 0.6)
+    : r == 6 ? vec3(0.03, 0.03, 0.03) : vec3(1.0, 0.0, 1.0);
+}
 #endif
 `,
       };
@@ -190,6 +292,10 @@ surfaceAlbedo *= vDynTint.rgb;
     }
     return {
       CUSTOM_VERTEX_MAIN_END: `
+#ifdef DYNARRAY
+vDynUV = uv;
+vDynLayer = dynLayer;
+#endif
 #ifdef DYNSKIN
 vDynTint = dynTint;
 vDynRegion = dynRegion;
@@ -198,23 +304,88 @@ vDynColour = slot == 0 ? dynCol0.rgb : slot == 1 ? vec3(dynCol0.a, dynCol1.rg) :
 #endif
 `,
       CUSTOM_VERTEX_DEFINITIONS: `
+#ifdef DYNARRAY
+#ifndef UV1
+attribute vec2 uv;
+#endif
+attribute float dynLayer;
+varying vec2 vDynUV;
+varying float vDynLayer;
+#endif
 #ifdef DYNSKIN
 uniform highp sampler2D dynRowsTex;
 attribute vec4 dynBones;
 attribute vec4 dynWeights;
+attribute vec2 dynRegion;
+#ifdef DYNMULTI
+uniform highp sampler2D dynInstTex;
+uniform highp sampler2D dynBaseTex;
+float dynRow;
+vec4 dynTint;
+vec4 dynCol0;
+vec4 dynCol1;
+vec4 dynCol2;
+mat4 dynPlace;
+uniform highp sampler2D dynVatTex;
+vec4 dynVatA; // rowA0, rowA1, tA, wB
+vec4 dynVatB; // rowB0, rowB1, tB, on
+vec4 dynVatH; // additive hit (option (b)): rowH0, rowH1, tH, wH
+mat4 dynVatRow(float row, float bone) {
+  int k = textureSize(dynVatTex, 0).x / 96;
+  int r = int(row);
+  ivec2 p = ivec2((r % k) * 96 + int(bone) * 4, r / k);
+  return mat4(texelFetch(dynVatTex, p, 0), texelFetch(dynVatTex, p + ivec2(1, 0), 0),
+              texelFetch(dynVatTex, p + ivec2(2, 0), 0), texelFetch(dynVatTex, p + ivec2(3, 0), 0));
+}
+#else
 attribute float dynRow;
 attribute vec4 dynTint;
-attribute vec2 dynRegion;
 attribute vec4 dynCol0;
 attribute vec4 dynCol1;
 attribute vec4 dynCol2;
+#endif
 varying vec4 vDynTint;
 varying vec2 vDynRegion;
 varying vec3 vDynColour;
 mat4 dynBone(float bone) {
+#ifdef DYNMULTI
+  if (dynVatB.w > 0.5) {
+    // VAT tier: lerp the two baked frames of clip A, then crossfade toward the fading-out clip B
+    mat4 a = dynVatRow(dynVatA.x, bone) * (1.0 - dynVatA.z) + dynVatRow(dynVatA.y, bone) * dynVatA.z;
+    if (dynVatA.w > 0.0 && dynVatB.x >= 0.0) {
+      mat4 b = dynVatRow(dynVatB.x, bone) * (1.0 - dynVatB.z) + dynVatRow(dynVatB.y, bone) * dynVatB.z;
+      a = a * (1.0 - dynVatA.w) + b * dynVatA.w;
+    }
+    if (dynVatH.w > 0.0) {
+      // S_base · lerp(I, D, w): the baked hit delta on top of the base clip (rows already masked per bone)
+      mat4 d = dynVatRow(dynVatH.x, bone) * (1.0 - dynVatH.z) + dynVatRow(dynVatH.y, bone) * dynVatH.z;
+      a = a * (mat4(1.0) * (1.0 - dynVatH.w) + d * dynVatH.w);
+    }
+    return a;
+  }
+#endif
   ivec2 p = ivec2(int(bone) * 4, int(dynRow));
   return mat4(texelFetch(dynRowsTex, p, 0), texelFetch(dynRowsTex, p + ivec2(1, 0), 0),
               texelFetch(dynRowsTex, p + ivec2(2, 0), 0), texelFetch(dynRowsTex, p + ivec2(3, 0), 0));
+}
+#endif
+`,
+      CUSTOM_VERTEX_MAIN_BEGIN: `
+#ifdef DYNMULTI
+{
+  int dynSlot = int(texelFetch(dynBaseTex, ivec2(gl_DrawID, 0), 0).r) + gl_InstanceID;
+  ivec2 q = ivec2((dynSlot % 128) * 11, dynSlot / 128);
+  dynPlace = mat4(texelFetch(dynInstTex, q, 0), texelFetch(dynInstTex, q + ivec2(1, 0), 0),
+                  texelFetch(dynInstTex, q + ivec2(2, 0), 0), texelFetch(dynInstTex, q + ivec2(3, 0), 0));
+  vec4 t4 = texelFetch(dynInstTex, q + ivec2(4, 0), 0);
+  dynTint = vec4(t4.rgb, 1.0);
+  dynRow = t4.a;
+  dynCol0 = texelFetch(dynInstTex, q + ivec2(5, 0), 0);
+  dynCol1 = texelFetch(dynInstTex, q + ivec2(6, 0), 0);
+  dynCol2 = texelFetch(dynInstTex, q + ivec2(7, 0), 0);
+  dynVatA = texelFetch(dynInstTex, q + ivec2(8, 0), 0);
+  dynVatB = texelFetch(dynInstTex, q + ivec2(9, 0), 0);
+  dynVatH = texelFetch(dynInstTex, q + ivec2(10, 0), 0);
 }
 #endif
 `,
@@ -222,6 +393,9 @@ mat4 dynBone(float bone) {
 #ifdef DYNSKIN
 mat4 dynM = dynBone(dynBones.x) * dynWeights.x + dynBone(dynBones.y) * dynWeights.y
           + dynBone(dynBones.z) * dynWeights.z + dynBone(dynBones.w) * dynWeights.w;
+#ifdef DYNMULTI
+dynM = dynPlace * dynM; // no thin instances: the placement comes from the instance texture
+#endif
 positionUpdated = (dynM * vec4(positionUpdated, 1.0)).xyz;
 #endif
 `,
@@ -261,8 +435,10 @@ export async function buildTemplate(
   id: string,
   rows: BoneRows,
   shadows: ShadowGenerator | null,
+  lod = 0,
 ): Promise<ModelTemplate> {
-  const inst = await loadCharacter(scene, lib, id, { shadows: null, merge: true });
+  // lod 1/2 are ASSET's merged levels (one primitive); lod 0 parts are merged here.
+  const [inst, cells] = await Promise.all([loadCharacter(scene, lib, id, { shadows: null, merge: true, lod }), lib.regions(id)]);
   const skeleton = inst.skeletons[0];
   if (!skeleton) {
     throw new Error(`${id}: no skeleton`);
@@ -300,8 +476,47 @@ export async function buildTemplate(
     tpl.setVerticesData('dynBones', Float32Array.from(bones), false, 4);
     tpl.setVerticesData('dynWeights', Float32Array.from(weights), false, 4);
     const nv = tpl.getTotalVertices();
-    const regions = regionAttribute(id, tpl.getVerticesData(VertexBuffer.UVKind) as Float32Array | null, nv);
-    tpl.setVerticesData('dynRegion', regions ?? new Float32Array(nv * 2).fill(-1), false, 2);
+    // Region per vertex. A multi-material merge (lod0 parts with different materials, e.g. the Paladins) has one sub-mesh
+    // per material: each vertex range dequantizes its UVs with its own material's texture transform.
+    const regions = new Float32Array(nv * 2);
+    for (let i = 0; i < nv; i++) {
+      regions[i * 2] = -1;
+      regions[i * 2 + 1] = 1;
+    }
+    const uvs = tpl.getVerticesData(VertexBuffer.UVKind) as Float32Array | null;
+    if (cells && uvs) {
+      if (m.material instanceof MultiMaterial) {
+        for (const sm of tpl.subMeshes) {
+          const sub = m.material.subMaterials[sm.materialIndex];
+          regionAttribute(cells, uvs, regions, sm.verticesStart, sm.verticesCount, uvTransformOf(sub));
+        }
+      } else {
+        regionAttribute(cells, uvs, regions, 0, nv, uvTransformOf(m.material));
+      }
+    }
+    tpl.setVerticesData('dynRegion', regions, false, 2);
+    // Array mode: bake each (sub)material's UV transform into the UVs and store the atlas layer per vertex, so the class
+    // shares one material whatever the character (README §8, texture arrays).
+    const arr = arrayState ? characterLayer(arrayState.catalogue, id) : null;
+    const arrTex = arr && arrayState ? (arrayState.arrays.get(arr.array) ?? null) : null;
+    if (arr && arrTex && uvs) {
+      const baked = new Float32Array(uvs);
+      const bake = (start: number, count: number, xf: UvTransform | null): void => {
+        for (let i = start; i < start + count; i++) {
+          baked[i * 2] = (uvs[i * 2] ?? 0) * (xf?.uScale ?? 1) + (xf?.uOffset ?? 0);
+          baked[i * 2 + 1] = (uvs[i * 2 + 1] ?? 0) * (xf?.vScale ?? 1) + (xf?.vOffset ?? 0);
+        }
+      };
+      if (m.material instanceof MultiMaterial) {
+        for (const sm of tpl.subMeshes) {
+          bake(sm.verticesStart, sm.verticesCount, uvTransformOf(m.material.subMaterials[sm.materialIndex]));
+        }
+      } else {
+        bake(0, nv, uvTransformOf(m.material));
+      }
+      tpl.setVerticesData(VertexBuffer.UVKind, baked, false, 2);
+      tpl.setVerticesData('dynLayer', new Float32Array(nv).fill(arr.layer), false, 1);
+    }
     // The template mesh sits at identity; the asset-local transform A (the glTF parent chain) goes into every instance
     // matrix as placement × A. Babylon applies a thin instance's matrix BEFORE the mesh world matrix (SWG pitfall), and
     // skinning happens first, so the vertex path is placement × A × skin(v), as on the skinned path.
@@ -317,12 +532,44 @@ export async function buildTemplate(
     tpl.rotationQuaternion = null;
     tpl.rotation.setAll(0);
     tpl.scaling.setAll(1);
-    const mat = m.material?.clone(`${m.material.name}.dyn`) ?? null;
-    if (mat) {
+    // Every drawn material gets the plugin: a MultiMaterial is only a list, so its sub-materials carry it (without this
+    // the Paladins' multi-material template drew unskinned, in bind pose, with no remap).
+    const dyn = (src: Material): Material => {
+      // Array mode only for textured materials: an untextured one (KayKit's emissive "Glow" eyes) keeps its own colour.
+      if (arr && arrTex && uvTransformOf(src)) {
+        // one material per (class, metallic, roughness, emissive): the textures differ only by layer, now per vertex
+        const pbr = src as unknown as { metallic?: number | null; roughness?: number | null; emissiveColor?: { toHexString(): string } };
+        const key = `${arr.array}|${String(pbr.metallic ?? '-')}|${String(pbr.roughness ?? '-')}|${pbr.emissiveColor?.toHexString() ?? '-'}`;
+        let shared = sharedMaterials.get(key);
+        if (!shared) {
+          shared = src.clone(`characters:${key}`) ?? src;
+          const t = shared as unknown as { albedoTexture?: unknown; diffuseTexture?: unknown };
+          if ('albedoTexture' in t) {
+            t.albedoTexture = null;
+          }
+          if ('diffuseTexture' in t) {
+            t.diffuseTexture = null;
+          }
+          new DynSkinPlugin(shared, rows, arrTex.texture);
+          shared.shadowDepthWrapper = new ShadowDepthWrapper(shared, scene);
+          sharedMaterials.set(key, shared);
+        }
+        return shared;
+      }
+      const mat = src.clone(`${src.name}.dyn`) ?? src;
       new DynSkinPlugin(mat, rows);
       mat.shadowDepthWrapper = new ShadowDepthWrapper(mat, scene);
-      tpl.material = mat;
+      return mat;
+    };
+    if (m.material instanceof MultiMaterial) {
+      const multi = new MultiMaterial(`${m.material.name}.dyn`, scene);
+      multi.subMaterials = m.material.subMaterials.map((s) => (s ? dyn(s) : null));
+      tpl.material = multi;
+    } else if (m.material) {
+      tpl.material = dyn(m.material);
     }
+    // `_FLAGS` shading on the merged levels (ASSET reference plugin, beside DynSkin; inactive without the buffer)
+    applyFlagsShading([tpl]);
     tpl.alwaysSelectAsActiveMesh = true; // our own per-instance culling decides what is drawn
     tpl.doNotSyncBoundingInfo = true;
     tpl.thinInstanceSetBuffer('matrix', new Float32Array(16), 16, false);
@@ -360,6 +607,10 @@ export class InstanceBatches {
   private readonly rowsBuf = new Map<ModelTemplate, Float32Array>();
   private readonly tintBuf = new Map<ModelTemplate, Float32Array>();
   private readonly colBuf = new Map<ModelTemplate, Float32Array[]>();
+  /** Multi-draw only: VAT sampling per instance (rowA0, rowA1, tA, wB, rowB0, rowB1, tB, on, rowH0, rowH1, tH, wH). */
+  private readonly vatBuf = new Map<ModelTemplate, Float32Array>();
+  /** Multi-draw only: 1 = the instance casts a shadow (shadow LOD: far instances skip the shadow pass). */
+  private readonly castBuf = new Map<ModelTemplate, Uint8Array>();
   private readonly counts = new Map<ModelTemplate, number>();
   private readonly frustum: Plane[] = Frustum.GetPlanes(Matrix.Identity());
 
@@ -370,6 +621,8 @@ export class InstanceBatches {
       this.rowsBuf.set(t, new Float32Array(capacity));
       this.tintBuf.set(t, new Float32Array(capacity * 4).fill(1));
       this.colBuf.set(t, [0, 1, 2].map(() => new Float32Array(capacity * 4).fill(-1)));
+      this.vatBuf.set(t, new Float32Array(capacity * 12));
+      this.castBuf.set(t, new Uint8Array(capacity));
       for (const m of t.meshes) {
         m.thinInstanceSetBuffer('matrix', this.matrices.get(t) ?? null, 16, false);
         m.thinInstanceSetBuffer('dynRow', this.rowsBuf.get(t) ?? null, 1, false);
@@ -398,6 +651,16 @@ export class InstanceBatches {
     this.counts.clear();
   }
 
+  /** Whether a bounding sphere (centre at ground x, y, z; radius r) is inside this frame's frustum. */
+  inFrustum(x: number, y: number, z: number, radius: number): boolean {
+    for (const p of this.frustum) {
+      if (p.normal.x * x + p.normal.y * (y + radius * 0.5) + p.normal.z * z + p.d < -radius) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** Adds an instance if its bounding sphere is in the frustum. Returns whether it was kept. */
   /**
    * @param colours Linear RGB of the 4 remap regions packed as 12 floats (skin, hair, shirt, pants); r < 0 = keep.
@@ -412,10 +675,20 @@ export class InstanceBatches {
     row: number,
     tint?: Float32Array,
     colours?: Float32Array,
+    vat?: Float32Array,
+    /** The caller already tested the frustum this frame (tiered path): skip the second test. */
+    visible?: boolean,
+    /** Shadow LOD: false = drawn but not cast into the shadow map (multi-draw path). */
+    casts = true,
   ): boolean {
-    for (const p of this.frustum) {
-      if (p.normal.x * x + p.normal.y * (y + radius * 0.5) + p.normal.z * z + p.d < -radius) {
-        return false;
+    if (visible === false) {
+      return false;
+    }
+    if (visible === undefined) {
+      for (const p of this.frustum) {
+        if (p.normal.x * x + p.normal.y * (y + radius * 0.5) + p.normal.z * z + p.d < -radius) {
+          return false;
+        }
       }
     }
     const k = this.counts.get(t) ?? 0;
@@ -448,21 +721,58 @@ export class InstanceBatches {
     }
     const cb = this.colBuf.get(t);
     if (cb) {
-      for (let i = 0; i < 12; i++) {
-        const buf = cb[i >> 2];
-        if (buf) {
-          buf[k * 4 + (i & 3)] = colours ? (colours[i] ?? -1) : -1;
+      const o4 = k * 4;
+      for (let c = 0; c < 3; c++) {
+        const buf = cb[c] as Float32Array;
+        for (let i = 0; i < 4; i++) {
+          buf[o4 + i] = colours ? (colours[c * 4 + i] ?? -1) : -1;
         }
+      }
+    }
+    const cs = this.castBuf.get(t);
+    if (cs) {
+      cs[k] = casts ? 1 : 0;
+    }
+    const vb = this.vatBuf.get(t);
+    if (vb) {
+      if (vat) {
+        const o12 = k * 12;
+        for (let i = 0; i < 12; i++) {
+          vb[o12 + i] = vat[i] ?? 0;
+        }
+      } else {
+        vb[k * 12 + 7] = 0;
       }
     }
     this.counts.set(t, k + 1);
     return true;
   }
 
+  /** This frame's instance data of a template (multi-draw packs it into its instance texture). */
+  frameData(t: ModelTemplate): { count: number; matrices: Float32Array; rows: Float32Array; tint: Float32Array; cols: Float32Array[]; vat: Float32Array; casts: Uint8Array } | null {
+    const m = this.matrices.get(t);
+    const r = this.rowsBuf.get(t);
+    const tb = this.tintBuf.get(t);
+    const cb = this.colBuf.get(t);
+    const vb = this.vatBuf.get(t);
+    const cs = this.castBuf.get(t);
+    return m && r && tb && cb && vb && cs ? { count: this.counts.get(t) ?? 0, matrices: m, rows: r, tint: tb, cols: cb, vat: vb, casts: cs } : null;
+  }
+
+  /** Multi-draw spike: the template meshes are not drawn (the merged class meshes are). */
+  suppressTemplates = false;
+
   /** Pushes this frame's instance counts and buffers to the meshes. */
   endFrame(all: Iterable<ModelTemplate>): void {
     for (const t of all) {
       const k = this.counts.get(t) ?? 0;
+      if (this.suppressTemplates) {
+        // multi-draw draws these instances from its own texture: no thin-instance upload for meshes that are not drawn
+        for (const m of t.meshes) {
+          (m as AbstractMesh).isVisible = false;
+        }
+        continue;
+      }
       for (const m of t.meshes) {
         m.thinInstanceCount = k;
         if (k > 0) {
@@ -473,7 +783,7 @@ export class InstanceBatches {
           m.thinInstanceBufferUpdated('dynCol1');
           m.thinInstanceBufferUpdated('dynCol2');
         }
-        (m as AbstractMesh).isVisible = k > 0;
+        (m as AbstractMesh).isVisible = k > 0 && !this.suppressTemplates;
       }
     }
   }

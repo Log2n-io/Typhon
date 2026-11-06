@@ -139,6 +139,52 @@ public class BakeInvariantTests
         TestContext.Out.WriteLine($"seam posts compared: {compared}, mismatches: {mismatches}");
         Assert.That(compared, Is.EqualTo(2L * side * (side - 1) * pps));
         Assert.That(mismatches, Is.Zero);
+        AssertGroundSeams(all, side, n);
+    }
+
+    /// <summary>
+    /// Ground colour posts (schema 2) obey the same seam rule: a border post's kernel reads global cells (halo
+    /// classification), so both chunks must store the same RGB565. A mismatch shows as a colour step along chunk edges.
+    /// </summary>
+    private static void AssertGroundSeams(Dictionary<(int, int), byte[]> all, int side, int n)
+    {
+        int pps = n + 1;
+        var ground = all.ToDictionary(kv => kv.Key, kv => ChunkCodec.Decode(kv.Value).Ground);
+        long compared = 0, mismatches = 0;
+        var values = new HashSet<ushort>();
+        for (int cz = 0; cz < side; cz++)
+        {
+            for (int cx = 0; cx < side; cx++)
+            {
+                ushort[] g = ground[(cx, cz)];
+                for (int t = 0; t < pps; t++)
+                {
+                    values.Add(g[t * pps + n]);
+                }
+
+                if (cx + 1 < side)
+                {
+                    ushort[] e = ground[(cx + 1, cz)];
+                    for (int j = 0; j < pps; j++, compared++)
+                    {
+                        mismatches += g[j * pps + n] != e[j * pps] ? 1 : 0;
+                    }
+                }
+
+                if (cz + 1 < side)
+                {
+                    ushort[] s = ground[(cx, cz + 1)];
+                    for (int i = 0; i < pps; i++, compared++)
+                    {
+                        mismatches += g[n * pps + i] != s[i] ? 1 : 0;
+                    }
+                }
+            }
+        }
+
+        TestContext.Out.WriteLine($"ground seam posts compared: {compared}, mismatches: {mismatches}, distinct border colours: {values.Count}");
+        Assert.That(values.Count, Is.GreaterThan(20), "border ground colours should vary");
+        Assert.That(mismatches, Is.Zero);
     }
 
     private static void AssertDeterministic(ulong seed, WorldParams p)

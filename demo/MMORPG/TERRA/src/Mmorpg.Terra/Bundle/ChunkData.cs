@@ -24,6 +24,7 @@ public sealed class ChunkData
         DiagonalBits = new byte[BitBytes(cells)];
         HoleBits = new byte[BitBytes(cells)];
         Surface = new byte[cells];
+        Ground = new ushort[posts];
     }
 
     public int Cx { get; }
@@ -51,6 +52,13 @@ public sealed class ChunkData
     public byte[] HoleBits { get; }
 
     public byte[] Surface { get; }
+
+    /// <summary>
+    /// Ground colour per post, RGB565 (schema 2): the surfaces of the cells around the post blended by a radial kernel, so the
+    /// ground is a continuous field (no cell-aligned blocks); facets take the mean of their three posts. Border posts are
+    /// computed from global cells, so neighbours store the same value.
+    /// </summary>
+    public ushort[] Ground { get; }
 
     /// <summary>Water surface per post, world y; <see langword="null"/> when the chunk is dry.</summary>
     public float[] Water { get; set; }

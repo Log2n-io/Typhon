@@ -65,7 +65,11 @@ export function readUrlState(): UrlState {
 }
 
 export function writeUrlState(s: UrlState): void {
-  const q = new URLSearchParams();
+  // Start from the current query: flags this module does not own (merge, doors, lwr, walk, perfGpu, perfState) survive the
+  // sync, so a reload keeps the same A/B arm.
+  const q = new URLSearchParams(location.search);
+  if (s.lights === null) q.delete('lights');
+  if (!s.cam) q.delete('cam');
   q.set('seed', s.seed);
   q.set('p', b64urlEncode(JSON.stringify(s.params)));
   q.set('view', s.view);

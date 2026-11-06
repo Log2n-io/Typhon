@@ -10,7 +10,13 @@ import { buildPanel, mergeParams } from './editor/panel';
 import { readUrlState, writeUrlState } from './editor/url-state';
 import { PerfPanel } from './perf/perf-panel';
 import { PoiMarkers } from './render/poi-markers';
+import { PropLayer } from './render/prop-layer';
+import { AssetCatalogue } from '@mmorpg/asset';
+import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
+
+const ASSET_SERVE = new URLSearchParams(location.search).get('assets') ?? 'http://127.0.0.1:5300/';
 import { RoadRibbons } from './render/roads';
+import { TerrainPatches } from './render/terrain-patch';
 import { ChunkStreamer } from './stream/streamer';
 
 const SKY = new Color3(0.62, 0.74, 0.86);
@@ -43,9 +49,10 @@ async function main(): Promise<void> {
   const sun = new DirectionalLight('sun', new Vector3(-0.45, -1, -0.3), scene);
   sun.intensity = 0.95;
 
-  const ground = new StandardMaterial('terrain', scene);
-  ground.diffuseColor = Color3.White();
-  ground.specularColor = Color3.Black();
+  // D24: terrain and water are patch meshes whose shaders read the chunk texture arrays (render/terrain-patch.ts).
+  const terrainMat = new StandardMaterial('terrain', scene);
+  terrainMat.diffuseColor = Color3.White();
+  terrainMat.specularColor = Color3.Black();
 
   const state = readUrlState();
   const schema = await fetchSchema();
@@ -59,10 +66,19 @@ async function main(): Promise<void> {
   waterMat.emissiveColor = new Color3(0.24, 0.48, 0.7);
   waterMat.alpha = 0.8;
   waterMat.backFaceCulling = false;
+  // Z-fight fix (2026-11-06): lakes and rivers win near-coplanar ties against the terrain (polygon offset towards the camera).
+  waterMat.zOffset = -2;
+  waterMat.zOffsetUnits = -4;
 
-  const streamer = new ChunkStreamer(scene, ground, waterMat, world);
+  const patches = new TerrainPatches(scene, terrainMat, waterMat);
+  const streamer = new ChunkStreamer(scene, world, patches);
   const markers = new PoiMarkers(scene);
   markers.setWorld(world);
+  const props = new PropLayer(scene);
+  props.setWorld(world);
+  // KayKit props through the ASSET reader, from asset serve (5300; never C:\media). Without it, placeholders stay.
+  registerBuiltInLoaders();
+  AssetCatalogue.load(ASSET_SERVE).then((c) => props.setCatalogue(c), (e) => console.warn(`[TERRA] no asset catalogue: ${String(e)}`));
   const roads = new RoadRibbons(scene);
   roads.setWorld(world, roadWidth(params));
 
@@ -77,6 +93,9 @@ async function main(): Promise<void> {
   seaMat.diffuseColor = new Color3(0.2, 0.42, 0.62);
   seaMat.specularColor = new Color3(0.15, 0.15, 0.15);
   seaMat.alpha = 0.82;
+  // The sea loses ties against flat beaches (offset away from the camera); lakes and rivers never overlap it (shader rule).
+  seaMat.zOffset = 2;
+  seaMat.zOffsetUnits = 4;
   sea.material = seaMat;
   sea.isPickable = false;
 
@@ -90,6 +109,7 @@ async function main(): Promise<void> {
   setViewDistance(state.viewDistanceM ?? 1500);
 
   const perf = new PerfPanel(document.getElementById('perf')!, engine, scene, streamer, () => fly.camera.position);
+  perf.props = props;
 
   const map = new Map2D(document.body);
   map.onTeleport = (x, z) => {
@@ -142,6 +162,7 @@ async function main(): Promise<void> {
       fly.seaLevelM = world.sea_level_m;
       streamer.setWorld(world);
       markers.setWorld(world);
+      props.setWorld(world);
       roads.setWorld(world, roadWidth(params));
       await loadMap();
       showStatus();
@@ -179,6 +200,22 @@ async function main(): Promise<void> {
 
   // Debug/benchmark handle (DevTools and tools/perf-trace); not an API.
   (window as unknown as { terra: unknown }).terra = {
+    patches,
+    props,
+    // Dev checks (GPU parity of the patch shaders against the reference meshes), loaded on demand: never on the runtime path.
+    dev: async () => {
+      const parity = await import('./dev/patch-parity');
+      // The parity tools drive WebGL directly: Babylon's state cache is wiped after every call, even a throwing one.
+      const wiped = <A extends unknown[], R>(f: (...a: A) => R) => (...a: A): R => {
+        try {
+          return f(...a);
+        } finally {
+          engine.wipeCaches(true);
+        }
+      };
+      return { ...parity, patchParity: wiped(parity.patchParity), waterParity: wiped(parity.waterParity), ...(await import('./dev/zfight')),
+        ...(await import('./dev/variant-check')), gl: (engine as unknown as { _gl: WebGL2RenderingContext })._gl, world };
+    },
     engine, scene, camera: fly.camera, fly, streamer, perf, setViewDistance,
     /** perf-trace --ready: streaming settled. */
     get idle() {
@@ -215,6 +252,12 @@ async function main(): Promise<void> {
     const c = fly.camera.position;
     streamer.update(c.x, c.y, c.z);
     sea.position.set(c.x, world.sea_level_m, c.z);
+    props.update(streamer, c.x, c.y, c.z);
+    // Depth precision (z-fight fix): a 24-bit depth buffer resolves ~d² / (near · 2²⁴); near = 0.25 m against a 9 km far plane
+    // left ~0.24 m at 1 km and ~15 m at 8 km. The near plane follows the eye's height above the ground (walking keeps 0.25 m).
+    const gy = streamer.groundAt(c.x, c.z);
+    const above = c.y - Math.max(Number.isNaN(gy) ? world.sea_level_m : gy, world.sea_level_m);
+    fly.camera.minZ = Math.min(6, Math.max(0.25, above * 0.02));
     scene.render();
     perf.recordCpu(performance.now() - t0);
     perf.tick();

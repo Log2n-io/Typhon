@@ -3,6 +3,7 @@
  * Containers are cached per id in the {@link AssetLibrary}; each instance is an instantiation (own nodes, own skeleton).
  */
 import { type AbstractMesh, Mesh, type Scene, TransformNode, Quaternion, type ShadowGenerator, type Skeleton } from '@babylonjs/core';
+import { applyFlagsShading, lodLevels } from '@mmorpg/asset/babylon';
 import { Pose, jointSet, type JointSet } from '../core/pose';
 import type { RestMap, RestTrs } from '../core/retarget';
 import { topology, type Topology } from '../core/skeleton';
@@ -31,6 +32,8 @@ export interface LoadOptions {
   readonly shadows?: ShadowGenerator | null;
   /** Merge the parts into one skinned mesh (one draw call per material) — measured against separate parts. */
   readonly merge?: boolean;
+  /** LOD level to keep (ASSET rev 11: 0 = authored parts, 1 / 2 = merged, one primitive). Others are disposed. */
+  readonly lod?: number;
 }
 
 export async function loadCharacter(scene: Scene, lib: AssetLibrary, id: string, options: LoadOptions = {}): Promise<CharacterInstance> {
@@ -80,6 +83,23 @@ export async function loadCharacter(scene: Scene, lib: AssetLibrary, id: string,
     rest.s.set(trs.s, i * 3);
   });
   let meshes: AbstractMesh[] = root.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0);
+  // Curated characters carry their LOD levels in the same GLB: keep the requested one, drop the rest (the reader resolves
+  // skinned levels, which Babylon moves out of their lodN group).
+  const levels = lodLevels(root, desc);
+  if (levels.length > 0) {
+    const keep = levels[Math.min(options.lod ?? 0, levels.length - 1)]?.meshes ?? [];
+    for (const lv of levels) {
+      for (const m of lv.meshes) {
+        if (!keep.includes(m)) {
+          m.dispose(false, false);
+        }
+      }
+    }
+    for (const m of keep) {
+      m.isVisible = true;
+    }
+    meshes = keep.filter((m) => m.getTotalVertices() > 0);
+  }
   if (options.merge && meshes.length > 1 && meshes.every((m) => m instanceof Mesh)) {
     meshes = mergeParts(meshes as Mesh[], root, id);
   }
@@ -87,6 +107,9 @@ export async function loadCharacter(scene: Scene, lib: AssetLibrary, id: string,
     m.receiveShadows = true;
     shadows?.addShadowCaster(m, false);
   }
+  // Merged lod1/lod2 carry per-vertex `_FLAGS` (G metallic, R emissive, A dithered opacity): ASSET's reference shading,
+  // a no-op on meshes without the buffer (lod0).
+  applyFlagsShading(meshes);
   const b = lib.catalogue.get(id).bounds;
   const height = b ? b[1][1] - b[0][1] : 2;
   return {
@@ -178,9 +201,9 @@ export interface Attachment {
 }
 
 /**
- * Attaches a prop to a joint node with an IDENTITY grip: KayKit authors weapons around the handslot, which is what the
- * M1 gallery verifies (ASSET A4 `weapon.grip` will carry per-weapon corrections). Skinned path only (the joint nodes
- * must be written: not with direct skinning).
+ * Attaches a prop to a joint node with its published `weapon` grip (hand slot → prop; identity for props without a
+ * weapon block) and its `hand_scale` (held props only: world placement keeps scale 1). Skinned path only (the joint
+ * nodes must be written: not with direct skinning).
  */
 export async function attachProp(
   scene: Scene,
@@ -188,6 +211,30 @@ export async function attachProp(
   inst: CharacterInstance,
   propId: string,
   joint: string,
+  shadows?: ShadowGenerator | null,
+): Promise<Attachment | null> {
+  const w = (await lib.descriptor(propId)).weapon;
+  return attachPropAt(scene, lib, inst, propId, joint, w?.grip.pos ?? [0, 0, 0], w?.grip.rot ?? [0, 0, 0, 1], heldScale(w, inst.rig), shadows);
+}
+
+/** Scale of a held or sheathed prop on a rig: `hand_scale` × `hand_scale_by_rig[rig]` (Medium props on Rig_Large: 2.41). */
+export function heldScale(w: { readonly hand_scale?: number; readonly hand_scale_by_rig?: Readonly<Partial<Record<'medium' | 'large', number>>> } | undefined, rig: 'medium' | 'large'): number {
+  return (w?.hand_scale ?? 1) * (w?.hand_scale_by_rig?.[rig] ?? 1);
+}
+
+/**
+ * Attaches a prop to a joint node at an explicit local transform (a published socket, or a grip), uniform scale `scale`.
+ * Skinned path only.
+ */
+export async function attachPropAt(
+  scene: Scene,
+  lib: AssetLibrary,
+  inst: CharacterInstance,
+  propId: string,
+  joint: string,
+  pos: readonly number[],
+  rot: readonly number[],
+  scale: number,
   shadows?: ShadowGenerator | null,
 ): Promise<Attachment | null> {
   const j = inst.joints.index.get(joint);
@@ -202,9 +249,11 @@ export async function attachProp(
     return null;
   }
   root.parent = node;
-  root.position.setAll(0);
-  root.rotationQuaternion = Quaternion.Identity();
-  root.scaling.setAll(1);
+  const [px = 0, py = 0, pz = 0] = pos;
+  const [rx = 0, ry = 0, rz = 0, rw = 1] = rot;
+  root.position.set(px, py, pz);
+  root.rotationQuaternion = new Quaternion(rx, ry, rz, rw);
+  root.scaling.setAll(scale);
   const meshes = root.getChildMeshes(false);
   for (const m of meshes) {
     shadows?.addShadowCaster(m, false);

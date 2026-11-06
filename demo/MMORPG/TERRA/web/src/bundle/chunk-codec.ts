@@ -2,7 +2,7 @@
 // A reader, not a twin: it decodes bytes, it never regenerates them (R3).
 
 export const CHUNK_MAGIC = 0x48435254; // "TRCH" little-endian
-export const CHUNK_SCHEMA = 1;
+export const CHUNK_SCHEMA = 2; // 2: per-post ground colour (RGB565) after the surface bytes
 const HEADER_BYTES = 64;
 const INSTANCE_BYTES = 20;
 const FLAG_WATER = 1;
@@ -30,6 +30,7 @@ export interface ChunkData {
   diagonal: Uint8Array; // bit per cell: set ⇒ (1,0)-(0,1)
   holes: Uint8Array;
   surface: Uint8Array; // u8 per cell
+  ground: Uint16Array; // RGB565 per post: continuous ground colour (schema 2)
   water: Float32Array | null; // per post, world y
   wet: Uint8Array | null;
   assets: Uint16Array;
@@ -52,9 +53,17 @@ export function decodeChunk(buf: ArrayBuffer): ChunkData {
   const total = v.getUint32(56, true);
   if (total !== buf.byteLength) throw new Error(`chunk declares ${total} bytes, got ${buf.byteLength}`);
 
+  // The C# Decode's checks (review 2026-11-07): a bad header fails here, with a reason, not later as a RangeError or a
+  // shader-side mismatch for a non-power-of-two n.
+  if (cells < 1 || cells > 4096 || (cells & (cells - 1)) !== 0) throw new Error(`chunk cells ${cells}: a power of two in 1..4096 is required`);
+  if (v.getFloat64(24, true) !== 0) throw new Error('chunk origin.y must be 0 (heights are world y)');
   const posts = (cells + 1) * (cells + 1);
   const cellCount = cells * cells;
   const bitBytes = (cellCount + 7) >> 3;
+  const water0 = (flags & FLAG_WATER) !== 0;
+  const beforeAssets = HEADER_BYTES + posts * 4 + bitBytes * 2 + cellCount + posts * 2 + (water0 ? posts * 4 + bitBytes : 0);
+  const expected = ((beforeAssets + assetCount * 2 + 3) & ~3) + instanceCount * INSTANCE_BYTES;
+  if (expected !== buf.byteLength) throw new Error(`chunk header implies ${expected} bytes, got ${buf.byteLength}`);
   let o = HEADER_BYTES;
   // Copies (slice) rather than views: sections are not guaranteed 4-byte aligned for every C, and copies transfer cleanly.
   const f32 = (n: number): Float32Array => {
@@ -72,6 +81,8 @@ export function decodeChunk(buf: ArrayBuffer): ChunkData {
   const diagonal = u8(bitBytes);
   const holes = u8(bitBytes);
   const surface = u8(cellCount);
+  const ground = new Uint16Array(buf.slice(o, o + posts * 2));
+  o += posts * 2;
   let water: Float32Array | null = null;
   let wet: Uint8Array | null = null;
   if ((flags & FLAG_WATER) !== 0) {
@@ -108,6 +119,7 @@ export function decodeChunk(buf: ArrayBuffer): ChunkData {
     diagonal,
     holes,
     surface,
+    ground,
     water,
     wet,
     assets,

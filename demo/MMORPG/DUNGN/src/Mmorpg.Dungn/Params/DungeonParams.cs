@@ -27,6 +27,12 @@ public sealed record DungeonParams
     /// </summary>
     public double Compactness { get; init; }
 
+    /// <summary>
+    /// Chance in [0, 1] that two touching spaces with no opening between them get a window (room–room or room–corridor;
+    /// never a secret or stair room, never corridor–corridor). See-through, not passable.
+    /// </summary>
+    public double Windows { get; init; } = 0.5;
+
     /// <summary>Pieces: <c>placeholder</c> boxes, or the Dungeon Pack <c>kit</c> through the ASSET catalogue (its version joins the bundle identity).</summary>
     public string Tiles { get; init; } = "placeholder";
 
@@ -51,6 +57,11 @@ public sealed record DungeonParams
         {
             throw new ArgumentException($"compactness {Compactness} outside [0, 1]");
         }
+
+        if (!(Windows >= 0 && Windows <= 1))
+        {
+            throw new ArgumentException($"windows {Windows} outside [0, 1]");
+        }
     }
 }
 
@@ -62,6 +73,7 @@ public static class ParamSchema
     [
         new("preset", "enum", "graph", "fixed3", DungeonParams.Presets, "Size preset: fixed3 (hand-made layout) or a generated graph size"),
         new("compactness", "number", "layout", 0.0, [], "0 = loose (M2), 1 = tight: shorter corridors, least bounding-box growth", 0, 1, 0.25),
+        new("windows", "number", "layout", 0.5, [], "Chance of a window between touching spaces with no opening (room–room, room–corridor)", 0, 1, 0.1),
         new("theme", "enum", "tiles", "keep", DungeonParams.Themes, "Theme tag for tile and dressing queries"),
         new("tiles", "enum", "tiles", "placeholder", DungeonParams.TileSources, "placeholder boxes, or the Dungeon Pack kit (ASSET catalogue)"),
     ];

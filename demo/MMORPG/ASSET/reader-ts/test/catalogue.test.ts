@@ -27,7 +27,7 @@ describe('AssetCatalogue', () => {
     const { fn } = fakeFetch({ 'catalogue.json': { schema: 1, version: 7, catalogue: 'catalogue-7.json' }, 'catalogue-7.json': CATALOGUE });
     const cat = await AssetCatalogue.load('http://assets.test', { fetch: fn, onSkip: (id) => skipped.push(id) });
     expect(cat.version).toBe(7);
-    expect(cat.size).toBe(5);
+    expect(cat.size).toBe(6);
     expect(skipped).toEqual(['kk.future.thing']);
     expect(cat.has('kk.future.thing')).toBe(false);
   });
@@ -49,7 +49,7 @@ describe('AssetCatalogue', () => {
   it('queries by kind, all tags, any tag and id prefix, sorted by id', async () => {
     const { fn } = fakeFetch({ 'catalogue-7.json': CATALOGUE });
     const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
-    expect(cat.query({ kind: 'prop' }).map(([id]) => id)).toEqual(['kk.city.building_a', 'kk.dungeon.wall_corner', 'kk.forest.rock_1_a.color2', 'kk.forest.tree_1_a.color1']);
+    expect(cat.query({ kind: 'prop' }).map(([id]) => id)).toEqual(['kk.city.building_a', 'kk.dungeon.wall_corner', 'kk.forest.rock_1_a.color2', 'kk.forest.tree_1_a.color1', 'kk.platformer.bomb_a.red']);
     expect(cat.query({ tags: ['pack:forest', 'variant:color1'] }).map(([id]) => id)).toEqual(['kk.forest.tree_1_a.color1']);
     expect(cat.query({ anyTags: ['rig:medium', 'variant:color2'] }).map(([id]) => id)).toEqual(['kk.adv.knight', 'kk.forest.rock_1_a.color2']);
     expect(cat.query({ idPrefix: 'kk.adv.' }).map(([id]) => id)).toEqual(['kk.adv.knight']);
@@ -84,8 +84,13 @@ describe('AssetCatalogue', () => {
   });
 
   it('reads the tile summary from the catalogue', async () => {
-    const { fn } = fakeFetch({ 'catalogue-7.json': CATALOGUE });
+    const { fn } = fakeFetch({ 'catalogue-7.json': CATALOGUE, 'kk.platformer.bomb_a.red-3.json': fixture('kk.platformer.bomb_a.red-3.json') });
     const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
     expect(cat.get('kk.dungeon.wall_corner').tile).toEqual({ slot: 'vertex', covers: ['-x', '+z'] });
+    expect(cat.get('kk.platformer.bomb_a.red').weapon).toEqual({ hand: 'main', family: 'thrown' });
+    expect(cat.get('kk.forest.rock_1_a.color2').variant_of).toBe('kk.forest.rock_1_a.color1');
+    expect(cat.get('kk.forest.rock_1_a.color2').variant_uv_offset).toEqual([0.125, 0]);
+    const bomb = await cat.descriptor('kk.platformer.bomb_a.red');
+    expect(bomb.weapon).toEqual({ hand: 'main', family: 'thrown', grip: { pos: [0, 0, 0], rot: [0, 0, 0, 1] }, grip_verified: false, for_rig: 'medium', hand_scale: 0.35, sheath: 'hip.r' });
   });
 });

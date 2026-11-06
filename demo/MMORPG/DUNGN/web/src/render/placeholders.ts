@@ -2,7 +2,7 @@
 // Boxes come from the bundle's asset table (ph.* entries carry their boxes). MeshBuilder boxes are wound correctly
 // for a right-handed scene by Babylon itself (D12: no hand-built triangles here).
 
-import { Color3, Matrix, Mesh, MeshBuilder, Quaternion, type Scene, StandardMaterial, Vector3 } from '@babylonjs/core';
+import { Color3, Matrix, Mesh, MeshBuilder, Quaternion, type Scene, StandardMaterial, Vector3, VertexBuffer, VertexData } from '@babylonjs/core';
 import type { Manifest } from '../api';
 import { type GridPiece, slotAnchor, type TilesBin } from '../bundle/codec';
 import type { KitLibrary } from './kit';
@@ -56,21 +56,25 @@ export class PlaceholderRenderer {
   }
 
   private generation = 0;
+  /** Kit only: grid structure baked into one static mesh per level (default, M5); false = thin instances (`?merge=0`). */
+  merge = true;
 
   /**
    * Builds the bundle's meshes: placeholder assets from their boxes, kit assets from KitLibrary templates (cloned, so
-   * geometry and the shared material are reused). A newer call supersedes an older one still loading GLBs.
+   * geometry and the shared material are reused). A newer call supersedes an older one still loading GLBs; returns false
+   * when superseded (nothing built for this call).
    */
-  async setBundle(m: Manifest, pieces: GridPiece[], free: TilesBin['free'] = [], kit: KitLibrary | null = null): Promise<void> {
+  async setBundle(m: Manifest, pieces: GridPiece[], free: TilesBin['free'] = [], kit: KitLibrary | null = null): Promise<boolean> {
     const gen = ++this.generation;
     if (kit && m.catalogue_version > 0) await kit.use(m.catalogue_version);
-    if (gen !== this.generation) return;
+    if (gen !== this.generation) return false;
     this.dispose();
     // Grid pieces at their slot anchor; free pieces (dressing, wall mounts) at their stored position. Both: yaw = rot·90°.
     type Placed = { pos: [number, number, number]; rot: number };
     const byKey = new Map<string, Placed[]>();
-    const push = (asset: number, level: number, p: Placed) => {
-      const key = `${asset}/${level}`;
+    // Keys: grid (structure) pieces 'g', free pieces (props, mounts) 'f'; `merge` bakes only the structure.
+    const push = (asset: number, level: number, p: Placed, kind: 'g' | 'f' = 'g') => {
+      const key = `${asset}/${level}/${kind}`;
       let list = byKey.get(key);
       if (!list) byKey.set(key, (list = []));
       list.push(p);
@@ -87,22 +91,31 @@ export class PlaceholderRenderer {
     for (const f of free) {
       // The room's level, never guessed from height (a torch 2 m up would round to the level above).
       const level = m.rooms[f.room - 1]?.level ?? 0;
-      push(f.asset, level, { pos: [o[0]! + f.x, o[1]! + f.y, o[2]! + f.z], rot: f.rot });
+      push(f.asset, level, { pos: [o[0]! + f.x, o[1]! + f.y, o[2]! + f.z], rot: f.rot }, 'f');
     }
 
     const stats: RenderStats = { meshes: 0, instances: 0, triangles: 0, gpuBytes: 0 };
+    const merged = new MergedStructure();
     const up = Vector3.Up();
     const one = Vector3.One();
     for (const [key, list] of byKey) {
-      const [assetIdx, level] = key.split('/').map(Number) as [number, number];
+      const [a, l, kind] = key.split('/');
+      const assetIdx = Number(a);
+      const level = Number(l);
       const asset = m.assets[assetIdx];
       if (!asset) continue;
+      if (this.merge && kind === 'g' && kit && asset.boxes.length === 0) {
+        const template = await kit.template(asset.id);
+        if (gen !== this.generation) return false;
+        if (template) merged.add(level, template, list);
+        continue;
+      }
       let mesh: Mesh;
       if (asset.boxes.length > 0) {
         mesh = this.buildMesh(asset, `${asset.id}@L${level}`);
       } else {
         const template = kit ? await kit.template(asset.id) : null;
-        if (gen !== this.generation) return; // superseded while loading
+        if (gen !== this.generation) return false; // superseded while loading
         if (!template) continue;
         mesh = template.clone(`${asset.id}@L${level}`, null, true, false) as Mesh;
         // Own geometry per clone: thin-instance matrices live on the geometry, so clones sharing it would all draw with
@@ -128,7 +141,15 @@ export class PlaceholderRenderer {
       stats.triangles += tris;
       stats.gpuBytes += mesh.getTotalVertices() * 32 + mesh.getTotalIndices() * 4 + matrices.byteLength; // pos + normal + uv
     }
+    for (const { level, mesh, instances } of merged.build(this.scene)) {
+      this.meshes.push({ mesh, level });
+      stats.meshes++;
+      stats.instances += instances;
+      stats.triangles += mesh.getTotalIndices() / 3;
+      stats.gpuBytes += mesh.getTotalVertices() * 32 + mesh.getTotalIndices() * 4;
+    }
     this.stats = stats;
+    return true;
   }
 
   /** Level cut-away for the orbit view: hides the levels above (shallower than) the selected one. */
@@ -170,5 +191,81 @@ export class PlaceholderRenderer {
   private dispose(): void {
     for (const { mesh } of this.meshes) mesh.dispose();
     this.meshes = [];
+  }
+}
+
+
+/** Structure pieces baked per level into one static mesh (the D21 "merged" arm): template geometry × instance matrix. */
+class MergedStructure {
+  private readonly levels = new Map<number, { parts: { data: VertexData; m: Matrix[] }[]; material: Mesh['material']; side: number; instances: number }>();
+  private readonly cache = new Map<Mesh, VertexData>();
+
+  add(level: number, template: Mesh, list: { pos: [number, number, number]; rot: number }[]): void {
+    let data = this.cache.get(template);
+    if (!data) {
+      data = VertexData.ExtractFromMesh(template, true, true);
+      this.cache.set(template, data);
+    }
+    let lv = this.levels.get(level);
+    // Side orientation travels with the template (the glTF loader sets CCW in a right-handed scene); a new Mesh defaults
+    // to the other winding, which culls every front face.
+    if (!lv) this.levels.set(level, (lv = { parts: [], material: template.material, side: template.sideOrientation, instances: 0 }));
+    const up = Vector3.Up();
+    lv.parts.push({ data, m: list.map((p) => Matrix.Compose(Vector3.One(), Quaternion.RotationAxis(up, (p.rot * Math.PI) / 2), new Vector3(...p.pos))) });
+    lv.instances += list.length;
+  }
+
+  build(scene: Scene): { level: number; mesh: Mesh; instances: number }[] {
+    const out: { level: number; mesh: Mesh; instances: number }[] = [];
+    for (const [level, lv] of this.levels) {
+      let nv = 0;
+      let ni = 0;
+      for (const p of lv.parts) {
+        nv += (p.data.positions!.length / 3) * p.m.length;
+        ni += p.data.indices!.length * p.m.length;
+      }
+      const pos = new Float32Array(nv * 3);
+      const nrm = new Float32Array(nv * 3);
+      const uv = new Float32Array(nv * 2);
+      const idx = new Uint32Array(ni);
+      const t = new Vector3();
+      let v = 0;
+      let i = 0;
+      for (const p of lv.parts) {
+        const sp = p.data.positions!;
+        const sn = p.data.normals!;
+        const su = p.data.uvs ?? null; // a template without UVs merges with zero UVs, never a crash
+        const si = p.data.indices!;
+        const count = sp.length / 3;
+        for (const m of p.m) {
+          for (let k = 0; k < count; k++) {
+            Vector3.TransformCoordinatesFromFloatsToRef(sp[k * 3]!, sp[k * 3 + 1]!, sp[k * 3 + 2]!, m, t);
+            pos[(v + k) * 3] = t.x;
+            pos[(v + k) * 3 + 1] = t.y;
+            pos[(v + k) * 3 + 2] = t.z;
+            Vector3.TransformNormalFromFloatsToRef(sn[k * 3]!, sn[k * 3 + 1]!, sn[k * 3 + 2]!, m, t);
+            nrm[(v + k) * 3] = t.x;
+            nrm[(v + k) * 3 + 1] = t.y;
+            nrm[(v + k) * 3 + 2] = t.z;
+            uv[(v + k) * 2] = su ? su[k * 2]! : 0;
+            uv[(v + k) * 2 + 1] = su ? su[k * 2 + 1]! : 0;
+          }
+          for (let k = 0; k < si.length; k++) idx[i + k] = si[k]! + v;
+          v += count;
+          i += si.length;
+        }
+      }
+      const mesh = new Mesh(`merged@L${level}`, scene);
+      mesh.setVerticesData(VertexBuffer.PositionKind, pos);
+      mesh.setVerticesData(VertexBuffer.NormalKind, nrm);
+      mesh.setVerticesData(VertexBuffer.UVKind, uv);
+      mesh.setIndices(idx);
+      mesh.sideOrientation = lv.side;
+      mesh.material = lv.material;
+      mesh.isPickable = false;
+      mesh.freezeWorldMatrix();
+      out.push({ level, mesh, instances: lv.instances });
+    }
+    return out;
   }
 }

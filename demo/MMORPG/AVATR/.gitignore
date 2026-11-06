@@ -3,3 +3,4 @@ dist/
 generated/
 *.log
 .vite/
+public/region-proposals.json

@@ -30,6 +30,11 @@ export interface WorldManifest {
   map_layers: string[];
   pois: { id: number; type: 'town' | 'fortress' | 'lair' | 'ruin'; x: number; z: number; radius: number; pad_height: number }[];
   roads: { points: number[]; height: number[]; bridge: boolean[]; from: number; to: number; spur: boolean }[];
+  zones: { id: number; name: string }[];
+  /** placeholder-1 | catalogue-N: part of the bundle id. */
+  prop_source: string;
+  /** Global asset table: instances store the index. Footprint radius and height in metres at scale 1. */
+  assets: { index: number; id: string; class: 'tree' | 'rock' | 'log' | 'bush' | 'waterplant' | 'flower' | 'mushroom' | 'grass'; footprint: number; height: number }[];
 }
 
 export interface ParamField {

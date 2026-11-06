@@ -87,6 +87,48 @@ The 20 characters with 2-3 materials, by what the merge has to do (texture sizes
     one 1024² layer (open, see below).
 - Region cells (§2) are segmented on the **merged, published** atlases, after this step.
 
+### 1.1.1 Built (catalogue 17, format revision 11)
+
+32 medieval-fantasy characters (`curation/characters.json`), `charlod.py` (revision 17: + the 7 kept by D19, 39):
+
+| | lod0 | lod1 | lod2 |
+|---|---|---|---|
+| Triangles, median | 6 302 | 2 240 (×0.34; 0.28–0.64) | 1 373 (×0.22; 0.12–0.45) |
+| Vertices, median / max | — | 2 732 / 9 775 | 1 913 / 6 583 |
+| Draws | parts (6–12) | 1 | 1 |
+
+GLB median 172 KB, max 434 KB (textures apart). 4 painted atlases (`witch`, `cleric`, `lorekeeper`, the 6 skeletons).
+
+![lod0 | lod1 | lod2, idle clip](img/char-lods.jpg)
+![same, `_FLAGS` as colours: paladin metallic (green), others none](img/char-lods-flags.jpg)
+
+Found while building, each now checked or handled by the pipeline:
+- **gltfpack drops `_FLAGS`** (any application attribute): the flags travel as `COLOR_0` through every gltfpack pass
+  and are renamed back (exact: 8-bit re-quantization of u8 values). The build fails if a merged primitive lacks
+  `_FLAGS` or it is not normalized u8 VEC4.
+- **gltfpack merges mesh nodes only under one parent with no transform**: paladin's authored cape had both. Skinned
+  mesh nodes are cleared of transform and re-parented (readers ignore both, glTF §3.7.3.3).
+- **Flat-shaded parts defeat the seam-preserving simplifier** (`frostgolem`: 1.7 vertices per triangle, lod1 at 87 %):
+  a level above 60 % of lod0 is redone permissive (`-sp`). frostgolem lod1: 64 %, bounded by `-se`.
+- **Babylon moves skinned meshes out of their LOD group**: `KHR_node_visibility` hid empty stand-ins and every level
+  drew at once. Fixed in the TS reader (`hideSkinnedStandIns`, `lodLevels`), pinned by a reader test.
+- `_FLAGS` G = the authored metallic factor (mmo-main): unset on an emissive part → 0 (the 6 skeletons' `Glow`, was
+  glTF's default 1), unset otherwise → 1 (`paladin_metallic`, the only other unset one: metallic as intended). Revision
+  12, catalogue 18.
+- Viewer: `ASSET/viewer/chars.html` (`?ids=`, `?flags=1`, `?solo=lodN` orthographic single level), `window.__chars`.
+- **"lod1 renders brighter" (AVATR, 2026-11-06): not in the data.** Through the reference reader path, rogue and
+  knight lod1 differ from lod0 on 16–17 % of pixels at 300 px and 25 % at 45 px (AVATR's 20–28 %), but the mean
+  luminance shift is +0.5 to +1.6 / 255: the differing pixels are **edges and facets** (eye shapes, contours,
+  simplified silhouettes), whose share grows as the character shrinks. Material parameters are identical (glTF and
+  Babylon PBR: metallic 0, roughness 0.5, doubleSided, same texture and sampler); normals of matching vertices agree
+  within 5° on 100 % of vertices. A brightness offset seen elsewhere comes from that render path, not from the GLB.
+  ![rogue lod0 | lod1 | pixels > 8/255, 300 px](img/rogue-lod01-diff.png)
+  - Guard: the build validates every merged level against lod0 (`charlod.validate_levels`: material-parameter diff
+    against the textured source material; normal-angle histogram, ≥ 99 % within 5°; recorded in the build report)
+    and fails otherwise. All 32: 0 diffs, 100 % within 5°. Render-level check: `viewer/scripts/lod-pair.cjs`.
+  - lod1's error (0.05 × extent ≈ 0.13 m on a 2.5 m character) flattens eyes into slits: correct for its switch
+    distance (error < 1 px), wrong at 420 px. The LOD band thresholds must come from `error_m`, not from a size.
+
 ## 1.2 D19 applied to characters (proposal; Loïc confirms, ambiguous ones are his call)
 
 Classified by name, props and textures (not a render review): **32 medieval-fantasy, 2 rig, 13 ambiguous, 10 modern,
@@ -192,7 +234,14 @@ grip corrections, §5).
 |---|---:|---:|---|---:|
 | Medieval-fantasy + rig | 20 | **3** (`barbarian`, `paladin`, `cleric`) | 28 / 5 | **11.2 MB** |
 | + all ambiguous | 27 | 6 (+ `protagonist`, `hoarder`, `magical_girl`) | 37 / 9 | 17.8 MB |
+| **D19 final** (Loïc 2026-11-06: 32 + 7 kept, + rig) | **24** (+ `engineer`, `ninja`, `caveman`, `clanker`; `werewolf_man` shares `werewolf_A`) | **5** (+ `hoarder` 6.9/255, `magical_girl` 8.9/255) | 33 / 7 | **15.4 MB** |
 | Everything (before D19) | 32 | 13 | 44 / 19 | 29.4 MB |
+
+D19 final: kept `engineer`, `ninja`, `werewolf_man`, `caveman`, `clanker`, `hoarder`, `magicalgirl`; dropped
+`monster`, `helper_a`, `helper_b`, `protagonist_a`, `protagonist_b`, `toysoldier` (`curation/characters.json`
+`dropped`; the toy soldier's rifle stays, a `style:fantasy` gun). Kit props on atlases outside these arrays (revision
+17 build report): `style:fantasy` ones `toysoldier_rifle` (toy soldier texture) and the platformer bombs (platformer
+texture), +2 layers if they enter default content; the rest are `style:modern`/`scifi`/`toy`.
 
 `marksman` is modern, so it leaves with D19 and its packing question disappears; `actionfigure` too. Of the 20
 multi-material characters, 11 stay (paladin ×2, clanker if kept, 6 skeletons, witch, cleric, lorekeeper,
@@ -209,6 +258,30 @@ labelled with a region: `skin`, `hair`, `shirt`, `pants`, `accent`, `metal`, `fi
   every used UV labelled).
 - Published as a cell table in the descriptor: `regions: {atlas, cells: [{rect: [u0, v0, u1, v1], region}]}` (small,
   readable by the shader setup, no extra texture). An R8 mask texture can be derived from it later if the shader wants one.
+
+### 2.1 Segmentation and palette-layout check (32 kept characters, catalogue 19)
+
+`ASSET/scripts/regions.py` → `ASSET/build/regions/region-cells.json` (generated, not in git):
+- Each character's atlas (the `.merged` one where painted, same UV space as lod0) is cut by a recursive guillotine
+  cut on colour breaks, then **fitted to its swatch grid** (the coarsest unit in which each unit is mostly one
+  swatch): the cut alone merges identical neighbours and splits thin highlight strips off. 30 of 32 sit on
+  **128 × 256 px** (barbarian's 128 × 128 swatches fit it as halves; frostgolem's 256² texture too), monstrosity on
+  64 × 256, `proto.dummy` (Prototype Bits texture) has no grid.
+- Per cell: rect (UV and px), `kind` (`swatch` = vertical gradient; `swatch+strips` = gradient plus ≤ 3 highlight
+  strips, listed in `sub` with their colours; `decal` = emblem / face / text), top and bottom colour, the parts whose
+  source UVs sample it and how many UV vertices, and the painted reserved cells (`painted`: material name).
+- 1 566 cells, **385 used**; 36 used `decal` cells (orc raider, paladin and cleric emblems, lorekeeper, skeletons).
+- **Palette layout:** the grid is shared, the **swatches mostly are not**. Over the 20 distinct 128 × 256 textures,
+  the most common swatch at a grid position recurs in 10–95 % of them (median ~50 %); only 1 of 32 positions (the
+  black at column 2, row 0) holds one swatch in ≥ 80 %. Row 0 (skin, hair, dark, greys, browns) and row 3 (grey
+  ramps) recur most (55–75 %). So AVATR's labels transfer **per swatch**, not per position.
+- **Proposals** (a start for AVATR's review, never a label): `reviewed` (AVATR's 3 characters, 29 cells), `transfer`
+  (same rect and same swatch colours as a reviewed cell, donors agreeing: 118), `rule` (AVATR's heuristic: 229),
+  `painted` → `fixed` (9). Leave-one-out on the reviewed three: transfer right 11 / 14, rule 8 / 15.
+- **Hand-back proposed** (`curation/regions.json`): labels per SOURCE TEXTURE (characters sharing one, the 6
+  skeletons, label it once), `{"<texture id>": {"<x0>,<y0>": "<region>"}}` keyed by the cell's top-left px; sub-strips
+  inherit their cell's region; a per-character override only if two users of one texture need different labels.
+  Validated at publish: every used cell labelled.
 
 ## 3. Part slots
 

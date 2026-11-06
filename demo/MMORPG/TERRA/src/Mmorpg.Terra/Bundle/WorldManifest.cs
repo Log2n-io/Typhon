@@ -26,6 +26,12 @@ public sealed record ChunkIndexEntry(int Cx, int Cz, int Bytes, float MinHeight,
 /// <summary>Per-stage timing, milliseconds.</summary>
 public sealed record StageTiming(string Stage, double Ms);
 
+/// <summary>A zone id (layer 7), as chunks never store it: it drives scatter and the ground colour.</summary>
+public sealed record ZoneInfo(int Id, string Name);
+
+/// <summary>An entry of the global asset table: instances store its index.</summary>
+public sealed record AssetInfo(int Index, string Id, string Class, double Footprint, double Height);
+
 /// <summary><c>world.json</c> (README §4.1). Snake-case on the wire.</summary>
 public sealed record WorldManifest
 {
@@ -61,6 +67,14 @@ public sealed record WorldManifest
     public double SeaLevelM { get; init; }
 
     public SurfaceInfo[] Surfaces { get; init; } = [];
+
+    public ZoneInfo[] Zones { get; init; } = [];
+
+    /// <summary>Prop source identity (<c>placeholder-1</c>, <c>catalogue-23</c>): part of the bundle id.</summary>
+    public string PropSource { get; init; }
+
+    /// <summary>Global asset table: index → asset (README §4.1).</summary>
+    public AssetInfo[] Assets { get; init; } = [];
 
     public StageTiming[] Stats { get; init; } = [];
 
@@ -117,6 +131,9 @@ public sealed record WorldManifest
         OriginM = plan.Grid.OriginM,
         SeaLevelM = 0,
         Surfaces = [.. Bake.Surfaces.Table],
+        Zones = [.. Enum.GetValues<Bake.Zone>().Select(z => new ZoneInfo((int)z, z.ToString().ToLowerInvariant()))],
+        PropSource = plan.PropSource,
+        Assets = [.. plan.AssetInfo().Select((a, k) => new AssetInfo(k, a.Id, a.Class, a.FootprintM, a.HeightM))],
         Stats = [.. plan.Timings.Select(t => new StageTiming(t.Stage, t.Ms))],
         Rivers = [.. plan.Water.Rivers.Select(r => new RiverInfo(Interleave(r.X, r.Z), r.Width, r.S, r.End.ToString().ToLowerInvariant()))],
         Lakes = [.. plan.Water.Lakes.Select(l => new LakeInfo(l.Id, l.LevelM, l.Cells, l.MaxDepthM))],

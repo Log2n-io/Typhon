@@ -2,7 +2,7 @@
 
 **Owner:** `mmo-avatr` — [session](https://claude.ai/code/session_01UCUestHmC75DWuUB3FNKFi), coordinated by `mmo-main`
 **Date:** 2026-11-06
-**Status:** Approved by `mmo-main` (2026-11-06); M0 done; revised for Loïc's priorities (mixing, SWG baseline, LOD, IK scope, variety) — awaiting `mmo-main` review before M1
+**Status:** Approved by `mmo-main` (2026-11-06). M0 ✅ · M1 ✅ · M2 🔄 (foot slide ⏸️ Loïc) · M3 🔄 (LOD rule, per-instance LOD, arrays, multi-draw default) · M4, M5 not started; detail in §10
 **Depends on:** ASSET (catalogue + `@mmorpg/asset` TS reader). **Consumed by (later):** CLINT, through the AVATR package
 (RENDR underneath once it exists).
 
@@ -341,16 +341,32 @@ curves (CPU, GPU) with shadows on/off; atlas + texture-array memory.
 - **Measured per tier:** CPU µs per character (whole path: sampling, mixing, procedural, node writes, skeleton/world
   matrices, bone upload), GPU cost, and the **visual threshold**: the distance where the simplification becomes
   invisible, found by rendering the same scripted scenario at tier T and T+1 side by side at increasing distances and
-  measuring the per-pixel difference on the character's screen footprint (threshold: < 1 % of its pixels change by more
-  than 8/255; recordings for Loïc's eye). That curve is a first-class result in the report.
+  measuring the per-pixel difference on the character's screen footprint (interior and edge pixels separately, §6.3;
+  recordings for Loïc's eye). That curve is a first-class result in the report.
 - On the VAT tier, decimation is not re-implemented (SWG found it buys nothing); only mesh LOD + crossfade, re-checked
   once by measurement.
 
 ### 6.3 Mesh LOD
 
-Character LODs do not exist yet (`render.lods` empty): raised to the top of the A4 list. Selection by projected height
-with hysteresis (SWG's method, thresholds as parameters). Until ASSET ships them, M3 measures with LOD0 and reports the
-triangle cost as the gap LODs must close.
+Character LODs: ASSET rev 11 (lod0/1/2, each with `error_m`). **Switch distances derive from `error_m`** (reader
+`lodSwitchDistances`): level k from `d_k = error_m(k) × f / t`, with f = pixels per metre at 1 m (935 at 1080 p,
+60° vFOV) and t the allowed error in pixels, **a per-hardware-class parameter (D23)**. Hysteresis 15 % on top. This
+replaces the fixed projected-height bands (agreed with ASSET via `mmo-main`).
+
+Catalogue (64 characters): lod1 `error_m` 0.107 / **0.121** / 0.292 (min / median / max), lod2 0.32 / **0.362** /
+0.875. Visual check (`img/m1-lod-bands-rogue.png`, `web/scripts/lod-sheet.mjs`): lod1 is indistinguishable from lod0
+at 150 px; lod2 loses the face at 80 px and holds from ~40 px. `error_m` is a worst-case deviation (eye shapes,
+silhouettes), so t = 1 px is far too conservative (lod1 only below 19 px tall). **Desktop class: t = 6 px**,
+which puts the median lod1 at 19 m (~113 px tall) and lod2 at 56 m (~38 px tall), matching the visual check. Weaker
+classes raise t. **Accepted by `mmo-main`**: t is ONE per-class parameter, shared with props and TERRA's impostors.
+Vertex budget (D23), catalogue 28: rev 22 keeps faces, at a cost: median triangles lod1 = 51 % of lod0 (was 34 %), lod2 = 37 % (was
+22 %); max lod1 8 165 (hoarder). The window #3 GPU slopes predate it and are re-measured in the next window.
+
+Comparison metric (`web/scripts/lod-threshold.mjs`, exact magenta key `?key=1`): pixels split into edge (one level only,
+or ≤ 2 px from either silhouette) and interior. Geometry loss reads on edges; a shading offset reads as an interior
+luminance shift. Rogue lod0 → lod1 interior shift: +0.09/255 at 420 and 150 px, +0.6/255 at 40 px. It is identical
+on the instanced and direct paths: there is **no brightness offset** (the earlier "lod1 brighter" was the old metric's
+background mask).
 
 ### 6.4 Rendering paths
 
@@ -437,6 +453,13 @@ time through `EXT_disjoint_timer_query_webgl2` where Chrome exposes it (otherwis
   textures + buffers + atlases), JS heap, pose-core µs per tier, character counts per tier.
 - **Recording**: in-page capture (`MediaRecorder` on the canvas) for the blend/layer/IK videos; screenshots via a hotkey.
 
+**Character texture arrays (agreed with ASSET, built after TERRA's variants revision):** `loadCharacterArrays(scene, catalogue)`
+returns per class (`char512` / `char1024`) a mipmapped sRGB 2D-array texture (BC7 → ASTC 4×4 → ETC2 → RGBA8; `format`, `gpuBytes`),
+with the sampler's max LOD clamped to the manifest's `max_mip` (cell bleed below ~2 texels). `characterLayer(id)` gives
+`{array, layer}`; one layer per source atlas, shared by characters that share it. UVs keep their per-material
+KHR_texture_transform (`textureTransformOf(material)`). AVATR: DynSkin samples `sampler2DArray` with a per-instance layer, one material per
+class; watch for shimmer at the clamped mip on far instanced characters.
+
 ## 8. What AVATR needs from ASSET (A4 request, through `mmo-main`)
 
 **Character LODs — first in A4** (Loïc: LOD is very important): 2–3 levels per character (target ~1.5 k and ~400
@@ -496,8 +519,8 @@ At refactor time: `core/` + `babylon/` + `crowd/` → `client/packages/avatr`; `
 Each milestone ends with a short report to `mmo-main` (AC evidence, numbers, open points). Times on Loïc's 7950X, fps on
 his GPU.
 
-| # | Deliverable | Acceptance criteria (measurable) |
-|---|---|---|
+**Status legend:** ✅ done · 🔄 in progress · ⏸️ blocked (reason given). Kept current in the same change as the work.
+
 "Pop rule" below = the max joint angular velocity during any entry, exit or fade ≤ 1.5× the max of the clips involved.
 
 **Every perf AC is a scaling series** (Loïc), measured with `tools/perf-trace` (D17, D21): 1, 10, 50, 100 characters,
@@ -518,10 +541,10 @@ overhead)**, never one absolute number. Bench rules:
 
 | # | Deliverable | Acceptance criteria (measurable) |
 |---|---|---|
-| **M0** Skeleton ✅ | App on 5331, scene setup (RH + large world), perf panel, URL state, catalogue load, one character playing one clip by name through the pose core | `npm run build` + `vitest` clean; perf panel shows every §7 field; a shared URL restores character, clip and camera; `useRightHandedSystem` asserted before the first load |
-| **M1** Assembly, clip validation, customisation (hero) | Rotation-only retarget, gallery, parts by slot (lab table), weapons in handslots, region-colour remap + uniform scale on the hero path, variant options compared | **All 64 characters load**, draw calls/triangles/textures tabulated. **Clip check (automated, T2):** every character × every clip of its rig at 30 Hz ⇒ 0 NaN/Inf, 0 joints with \|det\| < 1e-4 or bone length off rest > 1 %, skinned-vertex AABB within 2× bind AABB; pose clips reported, not failed. **Head pop:** head–chest distance == character rest ± 1 mm during every clip on all 10 Large characters (before/after). **Facing** +Z (asymmetric check). §4.5 precondition measured. **Perf baseline series** (D17): near path 1/10/50/100 mixed characters, single clip each, slope + intercept. **Customisation:** 4 regions recoloured on 3 hand-masked characters, gradient kept (screenshots), scale 0.85–1.15 with feet on the ground (≤ 1 cm); remap vs texture variants: GPU memory and shader ms compared |
-| **M2** Mixing | Locomotion blend space + sync + orientation warp; request table, layers, masks, additives, hit impulse, interrupt/stacking rules; **look-at + point-at**; clip analysis table (stopgap file); Medium→Large retarget trial | Locomotion: foot slide ≤ 2 cm per planted contact at 6 speeds × 8 directions. **Scripted scenarios, recorded:** (1) walk/run + hit from 4 directions, (2) run + upper attack + hit during the attack, (3) attack interrupted by a heavy hit, (4) hit spam 10/s for 3 s, (5) cast while strafing + look-at, (6) death interrupting everything, (7) point-at while walking. **Per scenario:** locomotion contacts unchanged ± 1 frame; pop rule on every entry/exit; additives return within 1° of base; no accumulation in (4) (summed delta ≤ cap, back to base ≤ 1° after); CPU µs per character with N concurrent requests (N = 1…6), every scenario run with **1, 10 and 50 characters mixing simultaneously**. **Gate:** near-path series 1/10/50/100 (slope + intercept); hero + 50 near ≤ 1 ms CPU, whole path, and the N where it breaks. Look-at/point-at: no flip over a 360° orbit, aim error ≤ 2 cm. Retarget grade per borrowed Large clip |
-| **M3** LOD + crowd | Animation tiers (near/mid/far/VAT, parameters), mesh LOD (when ASSET LODs land), VAT path with region colours + scale, texture array (compressed) vs vertex-colour bake, crowd weapons, VAT mixing decision | **Series** per path (A skinned, B VAT, tiered): 1/10/50/100/500/1 000/2 048 and on to the 4 ms limit, slope + intercept. **SWG baseline:** 2 048 crowd + 1 hero at 60 fps, character frame time ≤ 4 ms (CPU and GPU separately), draws ≤ 60 + shadows; N pushed to 4 ms reported (stretch 5 000 @ 1.48 ms). **Curves:** ms vs N (CPU, GPU), shadows on/off. **Per tier:** cost per character and visual threshold distance (§6.2). **Variety:** ≥ 500 distinct customised characters (colours + scale, any mix of Medium characters) in one crowd batch with **no extra draw calls** vs uniform ones. Mixing on VAT: (a)/(b)/(c) measured, visual cost stated. Memory: atlas, texture array, buffers. No jitter at 10 km. **Variety ladder at N = 100** (same model ×100, 10×10, 50×2, 100 distinct per rig) on the direct and instanced paths: draws, state changes, CPU, GPU-pass; instanced draws ∝ distinct (mesh × LOD), never characters. **Part swaps**: N characters with randomised part combinations under designs (a) and (b), draws and CPU reported. One perspective street scenario |
+| **M0** Skeleton ✅<br>Lab, perf panel, URL state, D17 tool `perf-trace` | App on 5331, scene setup (RH + large world), perf panel, URL state, catalogue load, one character playing one clip by name through the pose core | `npm run build` + `vitest` clean; perf panel shows every §7 field; a shared URL restores character, clip and camera; `useRightHandedSystem` asserted before the first load |
+| **M1** Assembly, clip validation, customisation (hero) ✅<br>39 characters (D19), 7 418 bindings clean, head pop 115 mm → 0.00025 mm, regions published (39) + remap, instanced path 0 extra draws for variety; gate 8/8 series (near-direct re-run in window #3) | Rotation-only retarget, gallery, parts by slot (lab table), weapons in handslots, region-colour remap + uniform scale on the hero path, variant options compared | **All 64 characters load**, draw calls/triangles/textures tabulated. **Clip check (automated, T2):** every character × every clip of its rig at 30 Hz ⇒ 0 NaN/Inf, 0 joints with \|det\| < 1e-4 or bone length off rest > 1 %, skinned-vertex AABB within 2× bind AABB; pose clips reported, not failed. **Head pop:** head–chest distance == character rest ± 1 mm during every clip on all 10 Large characters (before/after). **Facing** +Z (asymmetric check). §4.5 precondition measured. **Perf baseline series** (D17): near path 1/10/50/100 mixed characters, single clip each, slope + intercept. **Customisation:** 4 regions recoloured on 3 hand-masked characters, gradient kept (screenshots), scale 0.85–1.15 with feet on the ground (≤ 1 cm); remap vs texture variants: GPU memory and shader ms compared |
+| **M2** Mixing 🔄<br>✅ request table, layers, masks, additives, hit impulse, interrupt/lock rules, phase-synced locomotion + strafe + orientation warp, look-at + point-at; 7 scenarios pass at 1/10/50 chars, k = 1/2/4, recorded. ⏸️ foot-slide AC (≤ 2 cm): measured, FAILS: Medium forward 2–5 cm at matched speeds, sideways 12–18 cm, backwards above walk 0.5–1 m, Large 12–20 cm; playback-rate matching with measured natural speeds is not enough. It needs foot IK (M4 spike) or clip-limited speeds (no walk-strafe, no run-back in KayKit), so Loïc decides. Left: CPU vs N concurrent requests (1…6), Large retarget grade, gate CPU series (next gate window) | Locomotion blend space + sync + orientation warp; request table, layers, masks, additives, hit impulse, interrupt/stacking rules; **look-at + point-at**; clip analysis table (stopgap file); Medium→Large retarget trial | Locomotion: foot slide ≤ 2 cm per planted contact at 6 speeds × 8 directions. **Scripted scenarios, recorded:** (1) walk/run + hit from 4 directions, (2) run + upper attack + hit during the attack, (3) attack interrupted by a heavy hit, (4) hit spam 10/s for 3 s, (5) cast while strafing + look-at, (6) death interrupting everything, (7) point-at while walking. **Per scenario:** locomotion contacts unchanged ± 1 frame; pop rule on every entry/exit; additives return within 1° of base; no accumulation in (4) (summed delta ≤ cap, back to base ≤ 1° after); CPU µs per character with N concurrent requests (N = 1…6), every scenario run with **1, 10 and 50 characters mixing simultaneously**. **Gate (revised with mmo-main on the M1 gate evidence):** near tier = **15 characters within 1 ms CPU**, whole path (M1 measured 0.024–0.030 ms/char + 0.4–0.6 ms intercept: ~15–20 fit; at 150 px only ~80 characters fit on screen at all); everything else on mid/far tiers. The binding budget is SWG's in M3: 2 048 + hero ≤ 4 ms CPU, ≤ 60 draws + shadows. M2 adds the far tiers' update-every-k-frames lever and measures it. Look-at/point-at: no flip over a 360° orbit, aim error ≤ 2 cm. Retarget grade per borrowed Large clip |
+| **M3** LOD + crowd 🔄<br>✅ mesh LOD switch rule (error_m, t = 6 px desktop, 15 % hysteresis); ✅ per-instance mesh LOD on the instanced path (`?lodt=6`, `core/lod.ts`, tested); ✅ texture arrays (`?arrays=1`: program switches 35 → 10, texture binds 78 → 3, draws unchanged); ✅ multi-draw (53 → 3 calls, 101 → 6 with shadows; GPU 0.008 → 0.002 ms/char, CPU neutral, window #7): **arrays + multi-draw are the instanced default** when WEBGL_multi_draw exists, per-template is the fallback, `?arrays=0` / `?multidraw=0` force the older paths; ✅ animation tiers (`?tiers=`, decimation k by tier, procedural near/mid only); ✅ VAT far tier (`?vat=`, exact per-character bake, parity 0.18 % pixels, crossfade-only); **Allocation AC** (guard: `bash scripts/gate-m3.sh near-heap && node scripts/alloc-check.mjs`): near tier, 100 CPU-mixer characters, steady state ≤ **10 MB/s** including Babylon, panel and harness garbage (measured 7.7, from 22); the far/VAT path stays below it by construction; ✅ crowd series, window #8: **SWG baseline met** (2 048 on VAT: CPU 2.53 ms, GPU 3.28 ms with shadows, 6 draws); p95 spikes to investigate; left: crowd series, part swaps, street scenario | Animation tiers (near/mid/far/VAT, parameters), mesh LOD (when ASSET LODs land), VAT path with region colours + scale, texture array (compressed) vs vertex-colour bake, crowd weapons, VAT mixing decision | **Series** per path (A skinned, B VAT, tiered): 1/10/50/100/500/1 000/2 048 and on to the 4 ms limit, slope + intercept. **SWG baseline:** 2 048 crowd + 1 hero at 60 fps, character frame time ≤ 4 ms (CPU and GPU separately), draws ≤ 60 + shadows; N pushed to 4 ms reported (stretch 5 000 @ 1.48 ms). **Curves:** ms vs N (CPU, GPU), shadows on/off. **Per tier:** cost per character and visual threshold distance (§6.2). **Variety:** ≥ 500 distinct customised characters (colours + scale, any mix of Medium characters) in one crowd batch with **no extra draw calls** vs uniform ones. Mixing on VAT: (a)/(b)/(c) measured, visual cost stated. Memory: atlas, texture array, buffers. No jitter at 10 km. **Variety ladder at N = 100** (same model ×100, 10×10, 50×2, 100 distinct per rig) on the direct and instanced paths: draws, state changes, CPU, GPU-pass; instanced draws ∝ distinct (mesh × LOD), never characters. **Part swaps**: N characters with randomised part combinations under designs (a) and (b), draws and CPU reported. One perspective street scenario |
 | **M4** Bench + optional IK | Test terrain, throwaway mover, play scene; **foot IK spike** (dev cost estimate + runtime cost + recording) → Loïc decides; 2H hand IK if cheap | Play scene drives all of M2's vocabulary from the keyboard; spike report delivered; if Loïc adopts foot IK: foot error ≤ 2 cm, pelvis jitter ≤ 1 cm/frame, pop rule |
 | **M5** Report | `report.md` + `img/` | All of [prototypes.md §4](../0MAIN/prototypes.md) acceptance + the priorities above: gallery, clip check, mixing recordings with artefact notes, LOD cost/threshold curves, crowd vs SWG, fidelity verdict, gaps (missing clips per rig, rig limits, retargeting needs if packs are mixed), A4 finalised, request vocabulary as AVATR's contract |
 
@@ -542,7 +565,9 @@ and the tier rules know what mixing costs; the bench and foot IK last, as nice-t
    differently per weapon, forearms candy-wrap on large twists. Reported as rig limits; no faked twist bones.
 
 7. **Region masks before A4.** M1 needs masks for 3 characters to measure the remap; the lab hand-authors them as a
-   second declared STOPGAP file (same one-source rule as §4.7), delivered to ASSET as a curation input. OK?
+   second declared STOPGAP file (same one-source rule as §4.7), delivered to ASSET as a curation input. **Closed:**
+   ASSET format revision 14 publishes `regions` on all 32 curated characters (AVATR's labels); the lab reads them and the
+   stopgap file is deleted.
 8. **Customised-crowd AC lands in M3, not M1/M2:** it needs the VAT batch. M1 proves the remap and scale on the hero
    path with the same material plugin.
 

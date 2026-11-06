@@ -352,9 +352,12 @@ public static class Dresser
                     pieces.Add(new FreePiece(assets.Intern(c), (byte)FreeFlags.Mount, (byte)rot, (float)cx, (float)cy, (float)cz, checked((ushort)_room.Id)));
                     if (c.Geometry.LightRadiusM > 0)
                     {
-                        // Light offset is in the piece frame: local +Z = front, local X along the wall.
-                        double lx = cx + fx * c.Geometry.LightZ;
-                        double lz = cz + fz * c.Geometry.LightZ;
+                        // Light offset is in the piece frame (local +Z = front, local X along the wall), rotated by rot·90°
+                        // about +Y with +Z → +X: world = (x·cos + z·sin, −x·sin + z·cos). Local +Z lands on (fx, fz).
+                        double cr = (rot & 3) switch { 0 => 1, 2 => -1, _ => 0 };
+                        double sr = (rot & 3) switch { 1 => 1, 3 => -1, _ => 0 };
+                        double lx = cx + c.Geometry.LightX * cr + c.Geometry.LightZ * sr;
+                        double lz = cz - c.Geometry.LightX * sr + c.Geometry.LightZ * cr;
                         lights.Add(new LightPoint(lx, cy + c.Geometry.LightY, lz, c.Geometry.LightRadiusM, 0, _room.Level));
                     }
                 }

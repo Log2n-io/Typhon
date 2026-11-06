@@ -49,3 +49,11 @@ test('preflight names the external culprit when not idle; falls back to the tota
   assert.match(f.gpuSource, /nvidia-smi total/);
   assert.equal(f.idle, false);
 });
+
+const { parseTopIdle } = await import('../machine.mjs');
+
+test('darwin CPU from the last top sample', () => {
+  const text = 'CPU usage: 3.10% user, 5.20% sys, 91.70% idle\nSharedLibs: x\nCPU usage: 10.0% user, 6.0% sys, 84.0% idle\n';
+  assert.equal(parseTopIdle(text), 16);
+  assert.equal(parseTopIdle('garbage'), null);
+});

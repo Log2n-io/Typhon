@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Mmorpg.Terra.Bundle;
 using Mmorpg.Terra.Params;
 using Mmorpg.Terra.Plan;
+using Mmorpg.Terra.Props;
 
 namespace Mmorpg.Terra.Host;
 
@@ -21,12 +22,39 @@ public sealed class PlanCache
     private readonly ConcurrentDictionary<string, Lazy<Entry>> _plans = new();
     private readonly object _evictLock = new();
     private readonly long _chunkBudgetBytes;
-    private long _chunkBytes;
 
-    public PlanCache(long chunkBudgetBytes = 512L << 20) => _chunkBudgetBytes = chunkBudgetBytes;
+    private readonly IPropSource _props;
+
+    public PlanCache(long chunkBudgetBytes = 512L << 20, IPropSource props = null)
+    {
+        _chunkBudgetBytes = chunkBudgetBytes;
+        _props = props ?? PlaceholderPropSource.Instance;
+    }
+
+    /// <summary>Where this host's plans get their scatter props.</summary>
+    public string PropSource => _props.Identity;
 
     /// <summary>Bytes of baked chunks currently cached (tests, diagnostics).</summary>
-    public long ChunkBytes => Interlocked.Read(ref _chunkBytes);
+    /// <remarks>
+    /// Summed over the live plans (≤ MaxPlans) instead of a global counter: a bake still in flight when its plan is evicted
+    /// or trimmed adds to that plan's own tally only, so nothing drifts for ever (review 2026-11-06).
+    /// </remarks>
+    public long ChunkBytes
+    {
+        get
+        {
+            long sum = 0;
+            foreach (Lazy<Entry> l in _plans.Values)
+            {
+                if (l.IsValueCreated)
+                {
+                    sum += Interlocked.Read(ref l.Value.Bytes);
+                }
+            }
+
+            return sum;
+        }
+    }
 
     public int PlanCount => _plans.Count;
 
@@ -34,7 +62,8 @@ public sealed class PlanCache
     public WorldPlan GetOrCreate(ulong seed, WorldParams p)
     {
         // Lazy: GetOrAdd's factory is not atomic, and a 16 km plan takes a second or more (review B3).
-        Lazy<Entry> lazy = _plans.GetOrAdd(WorldGenerator.BundleId(seed, p), _ => new Lazy<Entry>(() => new Entry(WorldGenerator.Plan(seed, p))));
+        string id = WorldGenerator.BundleId(seed, p, _props);
+        Lazy<Entry> lazy = _plans.GetOrAdd(id, _ => new Lazy<Entry>(() => new Entry(WorldGenerator.Plan(seed, p, _props))));
         Entry e;
         try
         {
@@ -42,7 +71,7 @@ public sealed class PlanCache
         }
         catch
         {
-            _plans.TryRemove(new KeyValuePair<string, Lazy<Entry>>(WorldGenerator.BundleId(seed, p), lazy));
+            _plans.TryRemove(new KeyValuePair<string, Lazy<Entry>>(id, lazy));
             throw;
         }
 
@@ -84,7 +113,6 @@ public sealed class PlanCache
             long t0 = Stopwatch.GetTimestamp();
             byte[] bytes = ChunkCodec.Encode(WorldGenerator.BakeChunk(e.Plan, k.Item1, k.Item2));
             // Counted inside the factory: a Lazy runs it once, and a failed bake counts nothing.
-            Interlocked.Add(ref _chunkBytes, bytes.Length);
             Interlocked.Add(ref e.Bytes, bytes.Length);
             return new BakedChunk(bytes, Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
         }));
@@ -100,7 +128,7 @@ public sealed class PlanCache
             throw;
         }
 
-        if (Interlocked.Read(ref _chunkBytes) > _chunkBudgetBytes)
+        if (ChunkBytes > _chunkBudgetBytes)
         {
             TrimChunks(e);
         }
@@ -114,7 +142,7 @@ public sealed class PlanCache
         {
             foreach (Entry victim in _plans.Values.Where(l => l.IsValueCreated).Select(l => l.Value).OrderBy(x => x.LastUse))
             {
-                if (Interlocked.Read(ref _chunkBytes) <= _chunkBudgetBytes / 2)
+                if (ChunkBytes <= _chunkBudgetBytes / 2)
                 {
                     return;
                 }
@@ -125,7 +153,7 @@ public sealed class PlanCache
                 }
 
                 victim.Chunks.Clear();
-                Interlocked.Add(ref _chunkBytes, -Interlocked.Exchange(ref victim.Bytes, 0));
+                Interlocked.Exchange(ref victim.Bytes, 0);
             }
         }
     }
@@ -148,8 +176,6 @@ public sealed class PlanCache
                 {
                     return;
                 }
-
-                Interlocked.Add(ref _chunkBytes, -Interlocked.Exchange(ref removed.Value.Bytes, 0));
             }
         }
     }

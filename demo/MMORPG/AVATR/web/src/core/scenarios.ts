@@ -13,7 +13,13 @@ export interface Scenario {
   readonly period: number;
   /** Forward speed (m/s) at loop time t. */
   speed(t: number): number;
+  /** Lateral speed (m/s, + = left) at loop time t; absent = 0. */
+  lateral?(t: number): number;
   readonly events: readonly ScenarioEvent[];
+  /** Look-at target (character frame) at loop time t, or null. */
+  lookAt?(t: number): readonly [number, number, number] | null;
+  /** Point-at target and arm at loop time t, or null. */
+  pointAt?(t: number): { readonly target: readonly [number, number, number]; readonly side: 'l' | 'r' } | null;
 }
 
 const hit = (at: number, push: [number, number], strength: 'light' | 'heavy' = 'light'): ScenarioEvent => ({ at, name: 'hit', params: { strength, push } });
@@ -47,12 +53,23 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
     speed: () => 1.4,
     events: Array.from({ length: 30 }, (_, k) => hit(k * 0.1, [Math.cos(k), Math.sin(k)])),
   },
-  /** (5) cast while moving (strafe + look-at land with the blend space and IK work; walking forward meanwhile). */
+  /** (5) cast while STRAFING + look-at: the velocity circles forward → left → back → right; casts and the look keep going. */
   'cast-move': {
     name: 'cast-move',
-    period: 4,
+    period: 8,
+    speed: (t) => 2.6 * Math.cos((t / 8) * 2 * Math.PI),
+    lateral: (t) => 2.6 * Math.sin((t / 8) * 2 * Math.PI),
+    events: [{ at: 0.4, name: 'cast' }, { at: 2.2, name: 'cast' }, { at: 4.4, name: 'cast' }, { at: 6.2, name: 'cast' }],
+    lookAt: (t) => [4 * Math.sin((t / 4) * 2 * Math.PI), 1.8, 3],
+  },
+  /** (7) point-at while walking: the right arm tracks a target circling in front. */
+  'point-walk': {
+    name: 'point-walk',
+    period: 6,
     speed: () => 1.4,
-    events: [{ at: 0.4, name: 'cast' }, { at: 2.2, name: 'cast' }],
+    events: [],
+    lookAt: (t) => [-2 + 4 * Math.sin((t / 6) * 2 * Math.PI), 1.6, 2.5],
+    pointAt: (t) => ({ target: [-2 + 4 * Math.sin((t / 6) * 2 * Math.PI), 1.6, 2.5], side: 'r' }),
   },
   /** (6) death interrupting everything (attack + hit in flight), revive after. */
   'death': {
@@ -64,8 +81,11 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
 };
 
 /** Events of `s` whose loop time falls in (t0, t1], for a character whose clock is offset by `offset`. */
-export function eventsBetween(s: Scenario, t0: number, t1: number, offset: number): ScenarioEvent[] {
-  const out: ScenarioEvent[] = [];
+const NO_EVENTS: readonly ScenarioEvent[] = Object.freeze([]);
+
+/** Events in (t0, t1]; the shared empty array on the (common) frame without one: no per-character allocation. */
+export function eventsBetween(s: Scenario, t0: number, t1: number, offset: number): readonly ScenarioEvent[] {
+  let out: ScenarioEvent[] | null = null;
   const a = t0 + offset;
   const b = t1 + offset;
   const k0 = Math.floor(a / s.period);
@@ -74,11 +94,20 @@ export function eventsBetween(s: Scenario, t0: number, t1: number, offset: numbe
     for (const e of s.events) {
       const at = k * s.period + e.at;
       if (at > a && at <= b) {
-        out.push(e);
+        (out ??= []).push(e);
       }
     }
   }
-  return out;
+  return out ?? NO_EVENTS;
+}
+
+export function loopTime(s: Scenario, t: number, offset: number): number {
+  const x = (t + offset) % s.period;
+  return x < 0 ? x + s.period : x;
+}
+
+export function lateralAt(s: Scenario, t: number, offset: number): number {
+  return s.lateral ? s.lateral(loopTime(s, t, offset)) : 0;
 }
 
 export function speedAt(s: Scenario, t: number, offset: number): number {

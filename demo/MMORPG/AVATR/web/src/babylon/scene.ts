@@ -51,8 +51,15 @@ export function createLabScene(canvas: HTMLCanvasElement): LabScene {
   const sun = new DirectionalLight('sun', new Vector3(-0.4, -1, -0.6).normalize(), scene);
   sun.position = new Vector3(8, 16, 12);
   sun.intensity = 1.6;
-  const shadows = new ShadowGenerator(2048, sun);
+  // `?smap=1024` / `?pcf=low|medium|high` (M3 GPU margin experiments): shadow map size and PCF quality
+  const q = new URLSearchParams(location.search);
+  const smap = Number(q.get('smap') ?? 2048) || 2048;
+  const shadows = new ShadowGenerator(smap, sun);
   shadows.usePercentageCloserFiltering = true;
+  const pcf = q.get('pcf');
+  if (pcf) {
+    shadows.filteringQuality = pcf === 'low' ? ShadowGenerator.QUALITY_LOW : pcf === 'medium' ? ShadowGenerator.QUALITY_MEDIUM : ShadowGenerator.QUALITY_HIGH;
+  }
   shadows.bias = 0.0005;
 
   // CreateGround is built on XZ facing +Y in either handedness (a rotated disc was back-face culled in the RH scene).

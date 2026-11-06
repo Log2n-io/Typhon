@@ -24,10 +24,10 @@ public class ReviewRegressionTests
         c.Water = new float[c.Heights.Length];
         c.WetBits = new byte[c.DiagonalBits.Length];
         byte[] b = ChunkCodec.Encode(c);
-                Assert.Multiple(() =>
+        Assert.Multiple(() =>
         {
             Assert.That(b.AsSpan()[..4].ToArray(), Is.EqualTo("TRCH"u8.ToArray()));
-            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan()[4..]), Is.EqualTo(1), "schema");
+            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan()[4..]), Is.EqualTo(2), "schema");
             Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan()[6..]), Is.EqualTo(1), "flags: water");
             Assert.That(BinaryPrimitives.ReadInt32LittleEndian(b.AsSpan()[8..]), Is.EqualTo(-3));
             Assert.That(BinaryPrimitives.ReadInt32LittleEndian(b.AsSpan()[12..]), Is.EqualTo(5));
@@ -39,8 +39,8 @@ public class ReviewRegressionTests
             Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan()[50..]), Is.EqualTo(1));
             Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan()[52..]), Is.EqualTo(1u));
             Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan()[56..]), Is.EqualTo((uint)b.Length));
-            // heights 81×4 + diag 8 + holes 8 + surface 64 + water 81×4 + wet 8 + asset 2 → pad to 4 + instance 20
-            Assert.That(b.Length, Is.EqualTo(((64 + 324 + 8 + 8 + 64 + 324 + 8 + 2 + 3) & ~3) + 20));
+            // heights 81×4 + diag 8 + holes 8 + surface 64 + ground 81×2 + water 81×4 + wet 8 + asset 2 → pad to 4 + instance 20
+            Assert.That(b.Length, Is.EqualTo(((64 + 324 + 8 + 8 + 64 + 162 + 324 + 8 + 2 + 3) & ~3) + 20));
         });
     }
 
@@ -83,10 +83,15 @@ public class ReviewRegressionTests
     [Test]
     public void Codec_GoldenChunk_MatchesTheCommittedParityVector()
     {
-        var c = new ChunkData(-2, 7, -2048.0, 1792.0, 4.0, 8) { Assets = [5, 3, 11], Instances = [new PropInstance(2, 200, 1, 1.5f, -3.25f, 30.75f, 65535, 1000), new PropInstance(1, 7, 0, 0.125f, 9f, 2f, 3, 4)] };
+        var c = new ChunkData(-2, 7, -2048.0, 1792.0, 4.0, 8)
+        {
+            Assets = [5, 3, 11],
+            Instances = [new PropInstance(2, 200, 1, 1.5f, -3.25f, 30.75f, 65535, 1000), new PropInstance(1, 7, 0, 0.125f, 9f, 2f, 3, 4)],
+        };
         for (int k = 0; k < c.Heights.Length; k++)
         {
             c.Heights[k] = (k * 37 % 101) * 0.25f - 7.5f;
+            c.Ground[k] = (ushort)(k * 2654435761u >> 16);
         }
 
         c.Water = new float[c.Heights.Length];
@@ -107,16 +112,23 @@ public class ReviewRegressionTests
         byte[] bytes = ChunkCodec.Encode(c);
         string dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "web", "test", "golden"));
         string bin = Path.Combine(dir, "chunk-c8.bin");
-        if (Environment.GetEnvironmentVariable("TERRA_WRITE_GOLDEN") == "1" || !File.Exists(bin))
+        bool write = Environment.GetEnvironmentVariable("TERRA_WRITE_GOLDEN") == "1";
+        // A missing vector is a failure, not a silent rewrite: a clean checkout must compare, never pass vacuously (review 2026-11-07).
+        Assert.That(write || File.Exists(bin), Is.True, $"{bin} is missing: run with TERRA_WRITE_GOLDEN=1 and commit it");
+        if (write)
         {
             Directory.CreateDirectory(dir);
             File.WriteAllBytes(bin, bytes);
             var dump = new
             {
                 cx = c.Cx, cz = c.Cz, originX = c.OriginX, originY = c.OriginY, originZ = c.OriginZ, spacing = c.SpacingM, cells = c.CellsPerChunk,
-                heights = c.Heights, diagonal = c.DiagonalBits, holes = c.HoleBits, surface = c.Surface, water = c.Water, wet = c.WetBits,
+                heights = c.Heights, diagonal = c.DiagonalBits, holes = c.HoleBits, surface = c.Surface, ground = c.Ground, water = c.Water, wet = c.WetBits,
                 assets = c.Assets,
-                instances = c.Instances.Select(i => new { asset = i.Asset, keepRank = i.KeepRank, flags = i.Flags, x = i.X, y = i.Y, z = i.Z, yaw = i.Yaw, scale = i.Scale }),
+                classes = Mmorpg.Terra.Props.ScatterClasses.AllCount, // the client's CLASS_NAMES must have one entry per class
+                instances = c.Instances.Select(i => new
+                {
+                    asset = i.Asset, keepRank = i.KeepRank, flags = i.Flags, x = i.X, y = i.Y, z = i.Z, yaw = i.Yaw, scale = i.Scale,
+                }),
             };
             File.WriteAllText(Path.Combine(dir, "chunk-c8.json"), JsonSerializer.Serialize(dump, new JsonSerializerOptions { WriteIndented = false }));
             Assert.Warn("golden chunk written: commit web/test/golden/chunk-c8.{bin,json}");
@@ -177,7 +189,7 @@ public class ReviewRegressionTests
     /// <see cref="WorldPlan.GeneratorVersion"/> in the same commit and update this constant. Catches a silent change and
     /// x64/arm64 drift.
     /// </summary>
-    private const string GoldenSmallWorldSha256 = "8bbe6766c5d6de0d95afe60dbb7bdb108cb5b4e89a41836d398c79119c9212ed";
+    private const string GoldenSmallWorldSha256 = "ca2e2cbb067e818f00e13f7afaf89ffe85c0cc1d3d980f82a6ea90040632902c";
 
     [Test]
     public void GoldenBytes_SmallWorld()

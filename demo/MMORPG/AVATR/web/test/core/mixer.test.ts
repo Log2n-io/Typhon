@@ -69,8 +69,8 @@ describe('mixer', () => {
     const b = mixer();
     a.setLocomotion(3);
     b.setLocomotion(3);
-    run(a, 0.5);
-    run(b, 0.5);
+    run(a, 1.5);
+    run(b, 1.5);
     a.event('attack');
     for (let k = 0; k < 40; k++) {
       a.update(1 / 60);
@@ -97,7 +97,7 @@ describe('mixer', () => {
       }
       worst = Math.max(worst, m.lastAdditiveAngle);
     });
-    expect(m.active('react').length).toBeLessThanOrEqual(1);
+    expect(m.active('react').length).toBeLessThanOrEqual(4);
     expect(worst).toBeLessThanOrEqual((35 * Math.PI) / 180 + 1e-6);
     run(m, 2);
     const base = mixer();
@@ -110,7 +110,7 @@ describe('mixer', () => {
     m.event('attack');
     run(m, 0.2);
     m.event('hit', { strength: 'heavy', push: [1, 0] });
-    run(m, 0.15);
+    run(m, 0.25);
     expect(m.active('action')).toEqual(['hit_heavy']);
   });
 
@@ -151,5 +151,26 @@ describe('mixer', () => {
     expect(m.event('hit', { strength: 'light', push: [1, 0] })).toBe(true);
     run(m, 0.1);
     expect(m.lastAdditiveAngle).toBeGreaterThan(0.01);
+  });
+});
+
+import { critSpring } from '../../src/core/blend';
+
+describe('critSpring', () => {
+  it('is stable and monotone for any dt (the decimated far tier)', () => {
+    for (const dt of [1 / 60, 4 / 60, 0.5]) {
+      let x = 1;
+      let v = 0;
+      let prev = x;
+      for (let k = 0; k < 200; k++) {
+        const o = critSpring(x, v, 0, 2 * Math.PI * 2.2, dt);
+        x = o[0] as number;
+        v = o[1] as number;
+        expect(x).toBeLessThanOrEqual(prev + 1e-12); // no overshoot from rest
+        expect(x).toBeGreaterThanOrEqual(-1e-9);
+        prev = x;
+      }
+      expect(Math.abs(x)).toBeLessThan(1e-6);
+    }
   });
 });

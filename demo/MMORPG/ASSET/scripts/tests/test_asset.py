@@ -1,6 +1,7 @@
 """Unit tests of the asset pipeline: python -m unittest discover -s scripts/tests (from demo/MMORPG/ASSET)."""
 
 import json
+import math
 import os
 import struct
 import sys
@@ -140,6 +141,15 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(asset.curate("kk.forest.rock_1_mesh", props), {})
         self.assertEqual(asset.curate("kk.forest.rock_1_a.color1", props)["class"], "rock")
 
+    def test_batching_groups_kit_classes_and_per_drop_packs_by_texture(self):
+        curated = [("kk.mm5.mushroom", "mm5", 1, ["witch.png"], "mushroom"),
+                   ("kk.mm5.campfire_logs", "mm5", 1, ["caveman.png"], "clutter"),  # per-drop pack: no pack atlas
+                   ("kk.adv.shotgun", "adv", 1, ["engineer.png"], "weapon"),
+                   ("kk.adv.chest", "adv", 1, ["adv.png"], "clutter")]  # kit prop on another atlas: fine
+        self.assertEqual(asset.check_batchable(curated), [])
+        curated.append(("kk.adv.barrel", "adv", 1, ["other.png"], "clutter"))
+        self.assertEqual(len(asset.check_batchable(curated)), 1)  # a pack atlas pack still has one texture set
+
     def test_batching_invariant_one_material_one_texture_set_per_pack(self):
         ok = [("kk.f.a", "f", 1, ["t-1.png"]), ("kk.f.b", "f", 1, ["t-1.png"]), ("kk.h.a", "h", 1, ["u-1.png"])]
         self.assertEqual(asset.check_batchable(ok), [])
@@ -255,6 +265,20 @@ class PublishTests(unittest.TestCase):
         with open(os.path.join(self.tmp.name, "a-1.glb"), "rb") as f:
             self.assertEqual(f.read(), b"one")
 
+    def test_an_unpublished_leftover_is_overwritten_but_any_catalogued_name_is_immutable(self):
+        with open(os.path.join(self.tmp.name, "orphan-1.png"), "wb") as f:
+            f.write(b"failed run")  # written by an index run that failed its final checks: no catalogue names it
+        with open(os.path.join(self.tmp.name, "catalogue-1.json"), "w") as f:
+            json.dump({"sha256": {"old-1.glb": asset.sha256(b"v1")}}, f)  # published once, dropped since
+        with open(os.path.join(self.tmp.name, "catalogue-2.json"), "w") as f:
+            json.dump({"sha256": {}}, f)
+        pub = asset.Publisher({"sha256": {}}, asset.published_names())
+        pub.put("orphan-1.png", b"good")
+        pub.put("old-1.glb", b"v2")
+        self.assertEqual(pub.unbumped, ["old-1.glb"])
+        with open(os.path.join(self.tmp.name, "orphan-1.png"), "rb") as f:
+            self.assertEqual(f.read(), b"good")
+
     def test_format_revision_needs_its_changelog_entry_before_publishing(self):
         saved = asset.FORMAT_DOC
         asset.FORMAT_DOC = os.path.join(self.tmp.name, "ASSET_FORMAT.md")
@@ -280,6 +304,638 @@ class PublishTests(unittest.TestCase):
             json.dump({"schema": 1, "version": 1, "catalogue": "catalogue-1.json"}, f)
         asset.bump(["t", "a"])
         self.assertEqual(asset.load_revisions(), {"assets": {"a": 2, "b": 4, "c": 1}, "textures": {"t": 2}})
+
+
+class CharLodTests(unittest.TestCase):
+    """gltfpack drops application attributes: _FLAGS crosses every pass as COLOR_0 (08-characters.md 1.1.1)."""
+
+    def test_flags_travel_as_color0_and_come_back(self):
+        import charlod
+        doc = {"meshes": [{"primitives": [{"attributes": {"POSITION": 0, "_FLAGS": 3}}, {"attributes": {"POSITION": 1}}]}]}
+        charlod.carry_flags(doc, True)
+        self.assertEqual(doc["meshes"][0]["primitives"][0]["attributes"], {"POSITION": 0, "COLOR_0": 3})
+        self.assertEqual(doc["meshes"][0]["primitives"][1]["attributes"], {"POSITION": 1})
+        charlod.carry_flags(doc, False)
+        self.assertEqual(doc["meshes"][0]["primitives"][0]["attributes"], {"POSITION": 0, "_FLAGS": 3})
+
+    def test_metallic_flag_is_the_authored_value_and_unset_glow_is_not_metallic(self):
+        import charlod
+        f = charlod.material_flags
+        self.assertEqual(f({"emissiveFactor": [1, 1, 1]}), (255, 0, 0, 255))  # skeleton Glow: unset -> 0
+        self.assertEqual(f({"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}), (0, 255, 0, 255))  # paladin
+        self.assertEqual(f({"emissiveFactor": [1, 0, 0], "pbrMetallicRoughness": {"metallicFactor": 0.5}}), (255, 128, 0, 255))
+        self.assertEqual(f({"alphaMode": "BLEND", "pbrMetallicRoughness": {"metallicFactor": 0,
+                                                                     "baseColorFactor": [1, 1, 1, 0.2]}}), (0, 0, 0, 51))
+
+    def test_lod0_glow_gets_metallic_0_so_it_matches_the_merged_flags(self):
+        import charlod
+        doc = {"materials": [{"name": "Glow", "emissiveFactor": [1, 1, 1]},
+                             {"name": "paladin_metallic", "pbrMetallicRoughness": {}},
+                             {"name": "set", "emissiveFactor": [1, 0, 0], "pbrMetallicRoughness": {"metallicFactor": 0.4}}]}
+        self.assertEqual(charlod.author_glow_metallic(doc), ["Glow"])
+        self.assertEqual([charlod.material_flags(m)[1] for m in doc["materials"]], [0, 255, 102])
+        self.assertNotIn("metallicFactor", doc["materials"][1]["pbrMetallicRoughness"])
+
+    @staticmethod
+    def two_levels(lod1_normal=(0.0, 0.0, 1.0), lod1_roughness=0.5):
+        import charlod
+        doc = {"accessors": [], "bufferViews": [], "materials": [
+            {"name": "m", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0,
+                                                    "roughnessFactor": 0.5}, "doubleSided": True},
+            {"name": "m_merged", "pbrMetallicRoughness": {"baseColorTexture": {"index": 1}, "metallicFactor": 0,
+                                                           "roughnessFactor": lod1_roughness}, "doubleSided": True}]}
+        binary = bytearray()
+        pos = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]
+        uv = [(0.1, 0.1), (0.2, 0.1), (0.1, 0.2)]
+
+        def prim(normal, material):
+            return {"attributes": {"POSITION": charlod.append_accessor(doc, binary, pos, 5126, "VEC3"),
+                                   "NORMAL": charlod.append_accessor(doc, binary, [normal] * 3, 5126, "VEC3"),
+                                   "TEXCOORD_0": charlod.append_accessor(doc, binary, uv, 5126, "VEC2")},
+                    "material": material}
+        doc["meshes"] = [{"primitives": [prim((0.0, 0.0, 1.0), 0)]}, {"primitives": [prim(lod1_normal, 1)]},
+                         {"primitives": [prim(lod1_normal, 1)]}]
+        doc["nodes"] = [{"name": "a", "mesh": 0}, {"name": "b", "mesh": 1}, {"name": "c", "mesh": 2},
+                        {"name": "lod0", "children": [0]}, {"name": "lod1", "children": [1]}, {"name": "lod2", "children": [2]}]
+        return doc, bytes(binary)
+
+    def test_merged_levels_validate_against_lod0(self):
+        import charlod
+        doc, binary = self.two_levels()
+        report = charlod.validate_levels(doc, binary)
+        self.assertEqual(report["lod1"]["within_5_deg"], 1.0)
+        self.assertEqual(report["lod1"]["material_diff"], [])
+        with self.assertRaisesRegex(charlod.CharLodError, "normals drift"):
+            charlod.validate_levels(*self.two_levels(lod1_normal=(0.0, 1.0, 0.0)))
+        with self.assertRaisesRegex(charlod.CharLodError, "roughnessFactor"):
+            charlod.validate_levels(*self.two_levels(lod1_roughness=0.9))
+        charlod.validate_levels(*self.two_levels(lod1_roughness=0.500000001))  # gltfpack's float printing
+
+    def test_a_source_color0_is_refused_not_mistaken_for_flags(self):
+        import charlod
+        doc = {"meshes": [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 2, "_FLAGS": 3}}]}]}
+        with self.assertRaises(charlod.CharLodError):
+            charlod.carry_flags(doc, True)
+
+
+class RegionTests(unittest.TestCase):
+    """Region cells (08-characters.md §2): the swatch grid is fitted, not read off the cuts."""
+
+    @staticmethod
+    def atlas(columns, w=256, h=256):
+        """columns: [(x0, x1, top_rgb, bottom_rgb)] vertical gradients over the full height."""
+        rows = []
+        for y in range(h):
+            row = bytearray(w * 3)
+            for x0, x1, top, bottom in columns:
+                c = bytes(round(t + (b - t) * y / (h - 1)) for t, b in zip(top, bottom))
+                for x in range(x0, x1):
+                    row[x * 3: x * 3 + 3] = c
+            rows.append(row)
+        import regions
+        return regions.Img(w=w, h=h, n=3, rows=rows)
+
+    def test_identical_neighbours_and_highlight_strips_still_give_the_128_grid(self):
+        import regions
+        grey, red, strip = ((180, 180, 180), (80, 80, 80)), ((240, 60, 60), (120, 0, 40)), ((200, 200, 200), (100, 100, 100))
+        blue = ((90, 160, 240), (20, 30, 120))
+        # cells: grey | grey + highlight strip | red | blue (a grid is only fitted where distinct swatches show it)
+        img = self.atlas([(0, 128, *grey), (128, 236, *grey), (236, 256, *strip), (256, 384, *red), (384, 512, *blue)],
+                         w=512)
+        leaves = regions.segment(img)
+        self.assertIn((0, 0, 236, 256), leaves)  # the cut merged the identical neighbours
+        self.assertIn((236, 0, 256, 256), leaves)  # and split the strip off
+        units, unit = regions.fit_grid(leaves, (512, 256))
+        self.assertEqual(unit, (128, 256))
+        self.assertEqual(units, [(0, 0, 128, 256), (128, 0, 256, 256), (256, 0, 384, 256), (384, 0, 512, 256)])
+        img2 = self.atlas([(0, 128, *grey), (128, 256, *red)])
+        self.assertEqual(regions.fit_grid(regions.segment(img2), (256, 256))[1], (128, 256))
+
+    def test_a_swatch_is_a_vertical_gradient(self):
+        import regions
+        img = self.atlas([(0, 256, (250, 200, 170), (240, 160, 120))])
+        self.assertTrue(regions.uniform(img, (0, 0, 256, 256)))
+        img = self.atlas([(0, 100, (0, 0, 0), (0, 0, 0)), (100, 256, (255, 255, 255), (255, 255, 255))])
+        self.assertFalse(regions.uniform(img, (0, 0, 256, 256)))
+        self.assertTrue(regions.uniform(img, (0, 0, 256, 256), masked=[(0, 0, 100, 256)]))
+
+
+class RegionLabelTests(unittest.TestCase):
+    """Publishing `regions` (revision 14): every sampled cell labelled, painted cells fixed, rects normalised."""
+    CELLS = {"size": [256, 256], "grid_px": [128, 256],
+             "cells": [{"key": "0,0", "px": [0, 0, 128, 256], "used": 12}, {"key": "128,0", "px": [128, 0, 256, 256], "used": 0}],
+             "painted": [{"material": "Glow", "px": [240, 240, 256, 256]}]}
+
+    def test_labelled_cells_and_painted_cells(self):
+        import regions
+        block, missing = regions.labelled(self.CELLS, {"0,0": "skin"}, has_atlas=True)
+        self.assertEqual(missing, [])
+        self.assertEqual(block["cells"], [{"rect": [0.0, 0.0, 0.5, 1.0], "region": "skin"},
+                                          {"rect": [0.9375, 0.9375, 1.0, 1.0], "region": "fixed", "painted": "Glow"}])
+        self.assertEqual(regions.labelled(self.CELLS, {"0,0": "skin"}, has_atlas=False)[0]["cells"],
+                         [{"rect": [0.0, 0.0, 0.5, 1.0], "region": "skin"}])
+
+    def test_cells_carry_linear_luminance_and_gradient_ends(self):
+        import regions
+        rows = [bytearray([255, 255, 255] * 128 + [0, 0, 0] * 128) if y < 128 else bytearray([188, 188, 188] * 128 + [0, 0, 0] * 128)
+                for y in range(256)]
+        img = regions.Img(w=256, h=256, n=3, rows=rows)
+        block, _ = regions.labelled(self.CELLS, {"0,0": "skin"}, has_atlas=False, atlas=img)
+        c = block["cells"][0]
+        self.assertAlmostEqual(c["base_lum"], (1.0 + regions._linear(188.0)) / 2, places=3)  # ~0.75, not sRGB 0.87
+        self.assertEqual(c["top"], [1.0, 1.0, 1.0])
+        self.assertEqual(c["bottom"], [round(regions._linear(188.0), 4)] * 3)
+
+    def test_an_unlabelled_sampled_cell_is_reported_and_an_unknown_region_refused(self):
+        import regions
+        self.assertEqual(regions.labelled(self.CELLS, {"128,0": "hair"}, has_atlas=False)[1], ["0,0"])
+        with self.assertRaises(ValueError):
+            regions.labelled(self.CELLS, {"0,0": "cape"}, has_atlas=False)
+
+    def test_label_keys_drop_the_published_revision(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "curation"))
+            with open(os.path.join(d, "curation", "regions.json"), "w") as f:
+                json.dump({"kk.adv.knight_texture-1.png": {"0,0": "skin"}, "kk.x.t": {"0,0": "hair"}}, f)
+            old, asset.ROOT = asset.ROOT, d
+            try:
+                self.assertEqual(asset.load_region_labels(), {"kk.adv.knight_texture": {"0,0": "skin"}, "kk.x.t": {"0,0": "hair"}})
+            finally:
+                asset.ROOT = old
+
+
+class SlotTests(unittest.TestCase):
+    """Part slots, sockets and sheaths (revision 20, 08-characters.md §3-5)."""
+    RULES = [{"suffix": "Body|Chest", "slot": "body"}, {"suffix": "Head|Skull|Eyes|Jaw", "slot": "head"},
+             {"suffix": "HelmetVisor", "slot": "headwear", "requires": ["headwear"]},
+             {"suffix": "Helmet|Hat", "slot": "headwear"}, {"suffix": "Shoulderpad", "slot": "shoulder"}]
+
+    @staticmethod
+    def doc(nodes):
+        import charlod
+        doc, binary = {"accessors": [], "bufferViews": [], "meshes": [], "nodes": []}, bytearray()
+        for name, pts in nodes:
+            acc = charlod.append_accessor(doc, binary, pts, 5126, "VEC3")
+            doc["meshes"].append({"primitives": [{"attributes": {"POSITION": acc}}]})
+            doc["nodes"].append({"name": name, "mesh": len(doc["meshes"]) - 1})
+        return doc, bytes(binary)
+
+    def test_suffix_rules_replaces_requires_unsided_shoulder_and_fallback(self):
+        import slots
+        rules = slots.compile_rules(self.RULES)
+        doc, b = self.doc([("Ninja_Chest", [(0, 1, 0)]), ("Paladin_Helmet", [(0, 2, 0)]), ("Knight_HelmetVisor", [(0, 2, 0)]),
+                           ("OrcBrute_Shoulderpad", [(0.4, 1.5, 0), (0.5, 1.5, 0)]), ("Clanker_Antenna", [(0, 3, 0)])])
+        parts, unmatched = slots.part_slots(doc, b, rules)
+        self.assertEqual(parts, [{"node": "Ninja_Chest", "slot": "body"},
+                                 {"node": "Paladin_Helmet", "slot": "headwear", "replaces": ["head"]},
+                                 {"node": "Knight_HelmetVisor", "slot": "headwear", "requires": ["headwear"], "replaces": ["head"]},
+                                 {"node": "OrcBrute_Shoulderpad", "slot": "shoulder.l"},  # +X = the character's left
+                                 {"node": "Clanker_Antenna", "slot": "extra"}])
+        self.assertEqual(unmatched, ["Clanker_Antenna"])
+        doc, b = self.doc([("Mage_Skull", [(0, 2, 0)]), ("Mage_Hat", [(0, 3, 0)])])
+        self.assertNotIn("replaces", slots.part_slots(doc, b, rules)[0][1])  # a skull is a head: the hat replaces nothing
+
+    def test_rest_rotation_premise_only_on_offset_joints(self):
+        import slots
+        ident = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+        flipped = [[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, -1, 0], [0, 0, 0, 1]]
+        world = {"chest": ident, "hips": ident, "head": ident, "handslot.l": flipped}
+        self.assertEqual(slots.rest_rotation_error(world), 0)  # a rotated hand slot is fine: its sockets are its own frame
+        self.assertEqual(slots.rotated_joints(world), ["handslot.l"])
+        world["chest"] = flipped
+        self.assertEqual(slots.rest_rotation_error(world), 2)
+
+    def test_sheath_by_family_and_hand(self):
+        import slots
+        self.assertEqual([slots.sheath(h, f) for h, f in [("both", "2h"), ("both", "rifle"), ("main", "crossbow"), ("both", "crossbow"),
+                                                           ("off", "shield"), ("main", "1h"), ("off", "1h"), ("main", "wand"), ("main", "thrown")]],
+                         ["back", "back", "hip.r", "back", "back", "hip.r", "hip.l", "hip.r", "hip.r"])
+
+
+class VariantTests(unittest.TestCase):
+    """Colour variants collapse onto their base only when nothing but the texture-transform offset moved (revision 24)."""
+
+    @staticmethod
+    def glb(offset, extra_bin=b"", scale=1.0):
+        doc = {"asset": {"version": "2.0", "generator": "x"}, "buffers": [{"byteLength": 4 + len(extra_bin)}],
+               "materials": [{"name": "m", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0, "extensions": {
+                   "KHR_texture_transform": {"offset": offset, "scale": [scale, 1.0]}}}}}]}
+        return gltfio.write_glb(doc, b"\x01\x02\x03\x04" + extra_bin)
+
+    def test_offset_only_collapses_float_noise_tolerated_anything_else_refused(self):
+        base = self.glb([0.0, 0.0])
+        self.assertEqual(asset.variant_offset(base, self.glb([0.125, 0.0])), [0.125, 0.0])
+        self.assertEqual(asset.variant_offset(base, self.glb([0.5, 0.25], scale=1.0 + 1.5e-5)), [0.5, 0.25])  # gltfpack noise
+        self.assertIsNone(asset.variant_offset(base, self.glb([0.125, 0.0], extra_bin=b"\0\0\0\0")))  # geometry differs
+        self.assertIsNone(asset.variant_offset(base, self.glb([0.125, 0.0], scale=1.01)))  # a real transform change
+
+    @staticmethod
+    def raw(uvs, pos=((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))):
+        import charlod
+        doc, b = {"asset": {"version": "2.0"}, "accessors": [], "bufferViews": []}, bytearray()
+        doc["meshes"] = [{"primitives": [{"attributes": {"POSITION": charlod.append_accessor(doc, b, list(pos), 5126, "VEC3"),
+                                                         "TEXCOORD_0": charlod.append_accessor(doc, b, uvs, 5126, "VEC2")}}]}]
+        return gltfio.write_glb(doc, bytes(b))
+
+    def test_baked_uv_variants_collapse_only_on_a_constant_shift(self):
+        base = self.raw([(0.0625, 0.1), (0.1, 0.1), (0.0625, 0.2)])
+        self.assertEqual(asset.variant_offset(base, self.raw([(0.1875, 0.1), (0.225, 0.1), (0.1875, 0.2)])), [0.125, 0.0])
+        self.assertIsNone(asset.variant_offset(base, self.raw([(0.1875, 0.1), (0.1, 0.1), (0.0625, 0.2)])))  # partial shift
+        self.assertIsNone(asset.variant_offset(base, self.raw([(0.1875, 0.1), (0.225, 0.1), (0.1875, 0.2)],
+                                                              pos=((0, 0, 0), (2, 0, 0), (0, 1, 0)))))  # geometry differs
+
+
+class ClipMetadataTests(unittest.TestCase):
+    """Clip metadata (revision 26): speeds on locomotion clips only, an unknown speed absent (never 0)."""
+
+    def test_locomotion_only_drift_dropped_unknown_absent_and_validated(self):
+        e = {"id": "kk.anim.rig_medium_x", "source": "none"}
+        clips = [{"name": n, "duration_s": 1.0, "channels": 3} for n in ("Walking_A", "Melee_Kick", "Walking_C", "Idle")]
+        meta = {"kk.anim.rig_medium_x": {
+            "Walking_A": {"duration_s": 1.0, "loop": True, "natural_speed_mps": 0.85, "direction": [0, 1], "gait": "gait",
+                          "contacts": {"l": [[0, 0.5]], "r": [[0.5, 1]]}},
+            "Melee_Kick": {"duration_s": 1.0, "loop": True, "natural_speed_mps": 0.23, "direction": [0, -1], "gait": "gait", "contacts": None},
+            "Walking_C": {"duration_s": 1.0, "loop": False, "natural_speed_mps": 0, "direction": None, "gait": "not a loop", "contacts": None}}}
+        out = {c["name"]: c for c in asset.clip_metadata(e, clips, meta, "", [])}
+        self.assertEqual(out["Walking_A"]["natural_speed_mps"], 0.85)
+        self.assertEqual(out["Walking_A"]["speed_source"], "contacts")
+        self.assertEqual(out["Walking_A"]["contacts"]["l"], [[0, 0.5]])
+        self.assertNotIn("natural_speed_mps", out["Melee_Kick"])  # attack foot shuffle: drift
+        self.assertNotIn("locomotion", out["Walking_C"])  # not a loop
+        self.assertEqual(out["Idle"], clips[3])  # no metadata: untouched
+        meta["kk.anim.rig_medium_x"]["Ghost"] = meta["kk.anim.rig_medium_x"]["Walking_A"]
+        with self.assertRaises(asset.IndexError_):
+            asset.clip_metadata(e, clips, meta, "", [])
+
+
+class ReleaseTests(unittest.TestCase):
+    """A5: release zip of one catalogue + lock; fetch verifies and never overwrites a published name."""
+
+    def test_release_then_fetch_round_trip(self):
+        import release
+        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst, tempfile.TemporaryDirectory() as rel:
+            files = {"a-1.glb": b"glb", "t-1.png": b"png"}
+            for n, b in files.items():
+                open(os.path.join(src, n), "wb").write(b)
+            open(os.path.join(src, "old-1.glb"), "wb").write(b"history")  # an older revision: not in the release
+            cat = {"schema": 1, "version": 3, "format_revision": 28, "sha256": {n: release.sha256(b) for n, b in files.items()}}
+            json.dump(cat, open(os.path.join(src, "catalogue-3.json"), "w"))
+            json.dump({"schema": 1, "version": 3, "catalogue": "catalogue-3.json"}, open(os.path.join(src, "catalogue.json"), "w"))
+            lock_path = os.path.join(rel, "assets.lock.json")
+            lock = release.make_release(src, rel, lock_path)
+            self.assertEqual((lock["catalogue_version"], lock["files"]), (3, 4))
+            zip_path = os.path.join(rel, lock["zip"])
+            self.assertEqual(release.fetch(dst, lock_path, zip_path), (4, 0))
+            self.assertFalse(os.path.exists(os.path.join(dst, "old-1.glb")))
+            self.assertEqual(release.fetch(dst, lock_path, zip_path), (0, 4))  # idempotent
+            open(os.path.join(dst, "a-1.glb"), "wb").write(b"tampered")
+            with self.assertRaises(RuntimeError):
+                release.fetch(dst, lock_path, zip_path)  # a published name with other bytes is refused
+            json.dump({**lock, "sha256": "0" * 64}, open(lock_path, "w"))
+            with self.assertRaises(RuntimeError):
+                release.fetch(dst, lock_path, zip_path)  # the zip does not match the lock
+
+
+class ColliderTests(unittest.TestCase):
+    """A2 colliders (revision 29): measured primitives at their true extent, walk-through props explicitly non-blocking."""
+
+    @staticmethod
+    def tree(trunk_r=0.2, trunk_h=2.0, canopy_r=1.5):
+        pts = [(trunk_r * math.cos(a), y, trunk_r * math.sin(a)) for y in (-0.1, trunk_h) for a in [k * math.pi / 3 for k in range(6)]]
+        pts += [(canopy_r * math.cos(a), trunk_h + dy, canopy_r * math.sin(a)) for dy in (0.0, 1.5) for a in [k * math.pi / 4 for k in range(8)]]
+        return pts
+
+    def test_tree_trunk_cylinder_to_the_first_branching_canopy_never_collides(self):
+        import colliders
+        col, pick, blocking = colliders.prop_colliders({"class": "tree", "use": "scatter"}, self.tree())
+        self.assertTrue(blocking)
+        c = col[0]
+        self.assertEqual((c["role"], c["shape"]), ("obstacle", "cylinder"))
+        self.assertAlmostEqual(c["radius"], 0.2, places=2)
+        self.assertAlmostEqual(c["height"], 2.1, places=2)  # buried base to the canopy, its true height
+        self.assertAlmostEqual(pick[0]["size"][0], 3.0, places=2)  # pick = the whole visual volume
+
+    def test_walk_through_props_are_explicitly_non_blocking_and_boxes_keep_their_true_height(self):
+        import colliders
+        grass = [(0, 0, 0), (0.3, 0.6, 0.2)]
+        self.assertEqual(colliders.prop_colliders({"class": "grass"}, grass)[0::2], ([], False))
+        self.assertEqual(colliders.prop_colliders({"class": "bush"}, grass)[2], False)  # small bush: walk through
+        rock = [(-1, 0, -1), (1, 3.2, 1)]
+        col, _, blocking = colliders.prop_colliders({"class": "rock"}, rock)
+        self.assertEqual(col[0]["size"], [2, 3.2, 2])
+        self.assertTrue(blocking)
+        self.assertIsNone(colliders.prop_colliders({"class": "building"}, rock))  # buildings: next phase
+
+    def test_hip_sheath_tilts_long_blades_backwards_until_the_tip_clears_the_ground(self):
+        import slots
+        w = {"sheath": "hip.r", "for_rig": "medium", "hand_scale_by_rig": {"large": 2.41}}
+        _, katana = slots.sheath_pose(dict(w), (0, 1.55, 0))
+        _, grenade = slots.sheath_pose(dict(w), (0, 0.38, 0))
+        def down_y(q):  # world y of the prop's +Y axis after socket [1, 0, 0, 0] then sheath_rot
+            x, y, z, w = slots._qmul([1, 0, 0, 0], q)
+            return 2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)
+        k, g = down_y(katana), down_y(grenade)
+        self.assertLess(k[1], 0)  # blade down
+        self.assertLess(k[2], 0)  # and backwards
+        self.assertGreater(k[1], g[1])  # the long katana lies flatter than the short grenade
+        self.assertEqual(slots.sheath_pose({**w, "sheath": "back"}, (0, 1, 0)), ("back", None))
+        self.assertEqual(slots.sheath_pose(dict(w), (0, 5.0, 0))[0], "back")  # nothing up to 80 deg clears: back
+
+
+def box_points(lo, hi, step=0.1):
+    """A filled grid of points in an axis-aligned box (a stand-in for dense_points of a solid)."""
+    n = [max(1, round((hi[k] - lo[k]) / step)) for k in range(3)]
+    return [tuple(lo[k] + (hi[k] - lo[k]) * (i, j, m)[k] / n[k] for k in range(3))
+            for i in range(n[0] + 1) for j in range(n[1] + 1) for m in range(n[2] + 1)]
+
+
+class TownColliderTests(unittest.TestCase):
+    """Revision 34: gates keep their opening; bridges get a stepped deck."""
+
+    def test_open_gate_is_two_posts_and_a_lintel(self):
+        import colliders
+        pts = box_points((0, 0, 0), (0.4, 3, 0.4)) + box_points((3.6, 0, 0), (4, 3, 0.4)) + box_points((0, 2.6, 0), (4, 3, 0.4))
+        out = colliders.gate_colliders(pts)
+        self.assertEqual([c["role"] for c in out], ["wall", "wall", "wall"])
+        lintel = out[1]
+        self.assertAlmostEqual(lintel["center"][1] - lintel["size"][1] / 2, 2.6, places=2)  # walk under it
+        self.assertAlmostEqual(out[0]["size"][1], 3.0, places=2)  # posts at true height
+
+    def test_closed_gate_is_one_obstacle(self):
+        import colliders
+        out = colliders.gate_colliders(box_points((0, 0, 0), (4, 2, 0.3)))
+        self.assertEqual([c["role"] for c in out], ["obstacle"])
+
+    def test_bridge_deck_floor_parapets_and_pier(self):
+        import colliders
+        pts = (box_points((0, 1.7, -2), (10, 2.0, 2), 0.25)  # deck, top at 2.0, width 4
+               + box_points((0, 2.0, -2), (10, 2.8, -1.7), 0.25) + box_points((0, 2.0, 1.7), (10, 2.8, 2), 0.25)  # parapets
+               + box_points((4, -3, -2), (6, 1.7, 2), 0.25))  # pier
+        out = colliders.bridge_colliders(pts)
+        floors = [c for c in out if c["role"] == "floor"]
+        self.assertEqual(len(floors), 1)  # a flat deck: one slab
+        self.assertTrue(all(abs(c["center"][1] + c["size"][1] / 2 - 2.0) < 1e-6 for c in floors))
+        self.assertTrue(all(3.0 < c["size"][2] < 3.7 for c in floors))  # between the parapets (0.25 m test grid)
+        self.assertAlmostEqual(floors[0]["size"][0], 10.0, places=2)  # the whole span
+        walls = [c for c in out if c["role"] == "wall"]
+        tops = sorted(round(c["center"][1] + c["size"][1] / 2, 2) for c in walls)
+        self.assertEqual(tops[-1], 2.8)  # parapets at true height
+        bottoms = [round(c["center"][1] - c["size"][1] / 2, 2) for c in walls]
+        self.assertIn(-3.0, bottoms)  # the pier reaches its foot
+
+    def test_humped_deck_is_two_ramps_and_a_slab(self):
+        import colliders
+        pts = []
+        for i in range(101):  # a deck ramping 2 m up over 3 m (34 deg), flat for 4 m, ramping down over 3 m
+            x = i * 0.1
+            y = min(x, 10 - x, 3) * 2 / 3
+            pts += [(x, y, z * 0.1) for z in range(-15, 16)] + [(x, yy * 0.25, 0) for yy in range(-8, int(y * 4))]
+        floors = [c for c in colliders.bridge_colliders(pts) if c["role"] == "floor"]
+        ramps = [c for c in floors if c["shape"] == "ramp"]
+        self.assertEqual((len(ramps), len(floors)), (2, 3))
+        up = min(ramps, key=lambda c: c["from"][0])
+        self.assertAlmostEqual(up["from"][1], 0.0, delta=0.1)
+        self.assertAlmostEqual(up["to"][1], 2.0, delta=0.1)
+        slab = next(c for c in floors if c["shape"] == "box")
+        self.assertAlmostEqual(slab["center"][1] + slab["size"][1] / 2, 2.0, places=2)
+        # joins: a ramp's high end meets the slab top within the 0.2 m step guarantee
+        self.assertLessEqual(abs(up["to"][1] - (slab["center"][1] + slab["size"][1] / 2)), 0.2)
+
+    def test_fit_profile_within_residual_and_continuous(self):
+        import colliders
+        prof = [(i * 0.1, (i * 0.1) ** 2 / 4) for i in range(41)]  # a curve: several segments
+        segs = colliders.fit_profile(prof)
+        self.assertGreater(len(segs), 1)
+        for (a0, a1, h0, h1), (b0, _, g0, _) in zip(segs, segs[1:]):
+            self.assertEqual((a1, h1), (b0, g0))  # shared end sample: no step
+        for s, h in prof:
+            s0, s1, h0, h1 = next(g for g in segs if g[0] <= s <= g[1])
+            self.assertLessEqual(abs(h - (h0 + (h1 - h0) * (s - s0) / (s1 - s0))), colliders.RAMP_RESIDUAL + 1e-9)
+
+    def test_skewed_bridge_gets_no_colliders(self):
+        import colliders
+        import math as m
+        c, s_ = m.cos(m.radians(30)), m.sin(m.radians(30))
+        straight = box_points((0, 1.7, -2), (10, 2.0, 2), 0.25) + box_points((4, -3, -2), (6, 1.7, 2), 0.25)
+        skewed = [(x * c - z * s_, y, x * s_ + z * c) for x, y, z in straight]
+        self.assertIsNone(colliders.bridge_colliders(skewed))
+        self.assertTrue(colliders.bridge_colliders(straight))
+
+    def test_style_from_pack_default_and_characters(self):
+        props = {"style_by_pack": {"hex": "fantasy"}, "style_character": "fantasy"}
+        self.assertEqual(asset.asset_style({"id": "kk.hex.fence", "kind": "prop"}, props), "fantasy")
+        self.assertEqual(asset.asset_style({"id": "kk.proto.dummy", "kind": "character"}, props), "fantasy")
+        with self.assertRaises(asset.IndexError_):
+            asset.asset_style({"id": "kk.city.car", "kind": "prop"}, props)
+
+
+class SwatchTests(unittest.TestCase):
+    """Colour semantics (revision 31): one measured hue per colour column, lightness per asset."""
+
+    def test_buckets_and_column_mean(self):
+        import swatches
+        self.assertEqual(swatches.bucket((20, 117, 56), False), "green")
+        self.assertEqual(swatches.bucket((241, 91, 111), False), "pink")
+        self.assertEqual(swatches.bucket((99, 107, 112), True), "grey")
+        self.assertEqual(swatches.bucket((62, 85, 100), True), "blue_grey")
+        measured = {"a.color5": ("forest", "color5", False, (205, 107, 29)),  # hue 27: orange on its own
+                    "b.color5": ("forest", "color5", False, (227, 157, 51)),  # hue 36: yellow
+                    "c.color5": ("forest", "color5", False, (234, 172, 58)),  # hue 39: yellow
+                    "h.blue": ("hex", "blue", False, (90, 90, 90))}  # named variants get no hue tag
+        tags = swatches.column_semantics(measured)
+        self.assertEqual({t[0] for k, t in tags.items()}, {"hue:autumn_yellow"})  # one meaning per column
+        self.assertNotIn("h.blue", tags)
+        self.assertEqual(tags["c.color5"][1], "lightness:light")
+
+
+class DerivedTests(unittest.TestCase):
+    """Revision 32: derived assets (curation/derived.json)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.makedirs(os.path.join(self.tmp.name, "curation"))
+        rules = {"rules": [
+            {"match": r"^kk\.forest\.tree_1_a\.color\d$", "suffix": "ancient", "scale": 2.6, "tags": ["size:ancient"],
+             "curate": {"scatter": "tree_ancient"}},
+            {"match": r"^kk\.mixed1\.flax_flower_a$", "suffix": "red", "uv_remap": {"rect": [0.5, 0.5, 1, 1], "offset": [-0.5, 0]}},
+            {"match": r"^kk\.resource\.wood_log_a$", "suffix": "fallen", "scale": 1.6, "sink": 0.15}]}
+        with open(os.path.join(self.tmp.name, "curation", "derived.json"), "w", encoding="utf-8") as f:
+            json.dump(rules, f)
+        self.root, asset.ROOT = asset.ROOT, self.tmp.name
+        asset.DERIVED.clear()
+
+    def tearDown(self):
+        asset.ROOT = self.root
+        asset.DERIVED.clear()
+        self.tmp.cleanup()
+
+    def test_ids_tags_and_derive_block(self):
+        src = [{"id": "kk.forest.tree_1_a.color2", "pack": "forest", "tags": ["variant:color2"]},
+               {"id": "kk.mixed1.flax_flower_a", "pack": "mixed1", "tags": []},
+               {"id": "kk.resource.wood_log_a", "pack": "resource", "tags": []},
+               {"id": "kk.forest.tree_1_b.color2", "pack": "forest", "tags": []}]
+        out = {e["id"]: e for e in asset.derived_entries(src)}
+        self.assertEqual(sorted(out), ["mm.forest.tree_1_a_ancient.color2", "mm.mixed1.flax_flower_a_red", "mm.resource.wood_log_a_fallen"])
+        tree = out["mm.forest.tree_1_a_ancient.color2"]
+        self.assertEqual(tree["derived_from"], "kk.forest.tree_1_a.color2")
+        self.assertEqual(tree["derive"], {"scale": 2.6})
+        self.assertIn("size:ancient", tree["tags"])
+        self.assertEqual(out["mm.resource.wood_log_a_fallen"]["derive"], {"scale": 1.6, "sink": 0.15})
+        self.assertNotIn("size:ancient", src[0]["tags"])  # the source entry is not mutated
+
+    def test_curation_is_the_sources_overridden_by_the_rule(self):
+        asset.derived_entries([{"id": "kk.forest.tree_1_a.color1", "pack": "forest", "tags": []}])
+        props = {"rules": [{"match": r"^kk\.forest\.tree_", "class": "tree", "scatter": "tree"}]}
+        import re
+        props["rules"][0]["_re"] = re.compile(props["rules"][0]["match"])
+        self.assertEqual(asset.curate("mm.forest.tree_1_a_ancient.color1", props).get("scatter"), "tree_ancient")
+        self.assertEqual(asset.curate("mm.forest.tree_1_a_ancient.color1", props).get("class"), "tree")
+
+    def test_uv_remap_moves_only_vertices_inside_the_rect(self):
+        import charlod
+        doc, binary = tiny_gltf()
+        binary = bytearray(binary)
+        doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = charlod.append_accessor(
+            doc, binary, [(0.1, 0.1), (0.6, 0.7), (0.9, 0.99)], 5126, "VEC2")
+        doc, binary = asset.apply_uv_remap(doc, bytes(binary), {"rect": [0.5, 0.5, 1, 1], "offset": [-0.5, 0]})
+        uv = gltfio.read_accessor(doc, binary, doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"])
+        self.assertEqual([tuple(round(c, 4) for c in t) for t in uv], [(0.1, 0.1), (0.1, 0.7), (0.4, 0.99)])
+        with self.assertRaises(asset.IndexError_):
+            asset.apply_uv_remap(doc, binary, {"rect": [0.95, 0.0, 1, 0.05], "offset": [0, 0]})
+
+    def test_uv_remap_list_moves_each_vertex_once_by_its_source_rect(self):
+        import charlod
+        doc, binary = tiny_gltf()
+        binary = bytearray(binary)
+        doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = charlod.append_accessor(
+            doc, binary, [(0.8, 0.1), (0.9, 0.1), (0.1, 0.9)], 5126, "VEC2")
+        # the first remap lands inside the second's rect: no chaining
+        remaps = [{"rect": [0.75, 0, 0.875, 0.25], "offset": [0.125, 0]}, {"rect": [0.875, 0, 1, 0.25], "offset": [-0.75, 0.5]}]
+        doc, binary = asset.apply_uv_remap(doc, bytes(binary), remaps)
+        uv = gltfio.read_accessor(doc, binary, doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"])
+        self.assertEqual([tuple(round(c, 4) for c in t) for t in uv], [(0.925, 0.1), (0.15, 0.6), (0.1, 0.9)])
+
+    def test_merge_rule_one_entry_per_variant_every_part_has(self):
+        rule = {"merge": "pebbles_a", "pack": "forest", "sink": 0.2,
+                "parts": [{"model": "rock_5_a", "pos": [0.1, 0, 0]}, {"model": "rock_2_a", "yaw": 90, "scale": 0.8}]}
+        src = [{"id": f"kk.forest.rock_5_a.color{i}", "pack": "forest", "tags": [], "source": f"r5a{i}.gltf"} for i in (1, 2)]
+        src += [{"id": "kk.forest.rock_2_a.color1", "pack": "forest", "tags": [], "source": "r2a1.gltf"}]
+        out = asset._merged_entries(rule, src, {e["id"]: e for e in src})
+        self.assertEqual([e["id"] for e in out], ["mm.forest.pebbles_a.color1"])  # color2 lacks rock_2_a
+        parts = out[0]["derive"]["merge"]
+        self.assertEqual([(p["id"], p["source"], p["yaw"], p["scale"]) for p in parts],
+                         [("kk.forest.rock_5_a.color1", "r5a1.gltf", 0, 1.0), ("kk.forest.rock_2_a.color1", "r2a1.gltf", 90, 0.8)])
+        self.assertEqual(out[0]["derive"]["sink"], 0.2)
+
+    def test_merge_parts_places_each_part(self):
+        doc, binary = tiny_gltf()
+        path = os.path.join(self.tmp.name, "t.glb")
+        with open(path, "wb") as f:
+            f.write(gltfio.write_glb(doc, binary))
+        parts = [{"id": "a", "source": "t.glb", "pos": [0, 0, 0], "yaw": 0, "scale": 1.0},
+                 {"id": "b", "source": "t.glb", "pos": [5, 0, 0], "yaw": 90, "scale": 2.0}]
+        merged, mbin, images = asset.merge_parts(self.tmp.name, parts)
+        self.assertEqual(images, {})
+        lo, hi = gltfio.stats(merged)["bounds"]
+        # part b: x' = 5 + 2 * (rotated x): yaw +90 maps +x to -z, so the triangle spans x 5..5 and z -2..0, y 0..4
+        self.assertAlmostEqual(hi[0], 5.0, places=5)
+        self.assertAlmostEqual(hi[1], 4.0, places=5)
+        self.assertAlmostEqual(lo[2], -2.0, places=5)
+
+    def test_sink_rests_the_lowest_point_below_ground(self):
+        doc, _ = tiny_gltf(translation=(0.0, -1.0, 0.0))  # y spans -1 .. 1 (a centred origin)
+        doc = asset.rest_on_ground(doc, 0.25, False)
+        lo, hi = gltfio.stats(doc)["bounds"]
+        self.assertAlmostEqual(lo[1], -0.5)
+        self.assertAlmostEqual(hi[1], 1.5)
+
+
+class ServeTests(unittest.TestCase):
+    """`asset serve` under the parallel load of a 100-character scene: no reset, no refusal (Bad Gateway behind Vite)."""
+    N = 64
+    IDLE = 0.5  # seconds; production is 120
+
+    def setUp(self):
+        import threading
+        self.tmp = tempfile.TemporaryDirectory()
+        self.files = {}
+        for i in range(self.N):
+            data = bytes([i]) * (4096 + 997 * i)
+            self.files[f"kk.t.a{i}-1.glb"] = data
+            with open(os.path.join(self.tmp.name, f"kk.t.a{i}-1.glb"), "wb") as f:
+                f.write(data)
+        self.server = asset.AssetServer(("127.0.0.1", 0), root=self.tmp.name, idle_timeout=self.IDLE)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def _burst(self, fetch):
+        import threading
+        results, gate = {}, threading.Barrier(self.N)
+
+        def run(name):
+            gate.wait()  # all N connect at the same instant
+            try:
+                results[name] = fetch(name)
+            except Exception as e:  # noqa: BLE001 - the failure IS the assertion
+                results[name] = e
+        ts = [threading.Thread(target=run, args=(n,)) for n in self.files]
+        [t.start() for t in ts]
+        [t.join(30) for t in ts]
+        bad = {n: r for n, r in results.items() if r != (200, self.files[n])}
+        self.assertEqual(len(results), self.N)
+        self.assertEqual(bad, {}, f"{len(bad)}/{self.N} failed")
+
+    def _get(self, conn, name):
+        conn.request("GET", "/" + name)
+        r = conn.getresponse()
+        return r.status, r.read()
+
+    def test_concurrent_gets_one_connection_each(self):
+        import http.client
+        def fetch(name):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+            try:
+                return self._get(c, name)
+            finally:
+                c.close()
+        self._burst(fetch)
+
+    def test_keep_alive_reuses_connections_under_parallel_load(self):
+        import http.client
+
+        def fetch(name):  # 3 requests on one persistent connection, the last one is the checked one
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+            self._get(c, name)
+            self.assertEqual(self._get(c, "missing.glb")[0], 404)  # an error response must not break keep-alive
+            out = self._get(c, name)
+            c.close()
+            return out
+        self._burst(fetch)
+
+    def test_idle_keep_alive_connections_are_closed_and_their_threads_released(self):
+        import http.client
+        import threading
+        import time
+        base = threading.active_count()
+        conns = []
+        for name in list(self.files)[:16]:
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            self.assertEqual(self._get(c, name), (200, self.files[name]))  # connection stays open (keep-alive)
+            conns.append(c)
+        self.assertGreaterEqual(threading.active_count(), base + 16)  # one handler thread per idle connection
+        deadline = time.monotonic() + 10 * self.IDLE + 5
+        while threading.active_count() > base and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(threading.active_count(), base, "idle handler threads not released")
+        for c in conns:  # the server closed its end: the client sees EOF
+            c.sock.settimeout(5)
+            self.assertEqual(c.sock.recv(1), b"")
+            c.close()
 
 
 if __name__ == "__main__":

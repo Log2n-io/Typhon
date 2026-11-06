@@ -1,0 +1,28 @@
+{
+ "kk.adv.engineer_texture-1.png": {
+  "128,0": "hair"
+ },
+ "kk.mm4.ninja_texture_a-1.png": {
+  "0,0": "skin",
+  "128,0": "hair",
+  "512,0": "shirt"
+ },
+ "kk.mm4.werewolf_a-1.png": {
+  "128,0": "hair"
+ },
+ "kk.mm5.caveman_texture-1.png": {
+  "0,0": "skin",
+  "640,0": "pants"
+ },
+ "kk.mm5.clanker_texture-1.png": {
+  "0,0": "metal",
+  "256,0": "accent",
+  "768,0": "metal"
+ },
+ "kk.mm6.hoarder_texture-1.png": {
+  "128,0": "hair"
+ },
+ "kk.mm6.magical_girl_texture_a-1.png": {
+  "128,0": "hair"
+ }
+}

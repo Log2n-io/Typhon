@@ -109,14 +109,22 @@ resamples clips through a Blender round trip).
 
 ## 7. Milestones
 
-| # | Deliverable | Unblocks |
-|---|---|---|
-| A0 | `ASSET_FORMAT.md` rev 1 (catalogue + descriptor kinds §3 + tags), `asset index` v0 catalogue over raw KayKit, `asset serve`, TS reader v0 | TERRA, DUNGN, AVATR start |
-| A1 | Asset browser | everyone sees what exists |
-| A2 | Curated pipeline for props + nature (meshopt, LODs, footprints, scatter hints, colliders with roles) | TERRA beauty/perf measurements |
-| A3 | Dungeon tiles: grid + connectors validated on the whole Dungeon Pack | DUNGN |
-| A4 | Characters + animsets: joint-name binding, parts, sockets, clip metadata | AVATR |
-| A5 | Release/fetch + lock; S3 upload path drafted for INFRA | fresh clone works |
+Status (kept current with the work, Loïc's rule): ✅ done · 🔄 in progress · ⏸️ blocked (reason) · no mark = not started.
+Revision numbers are `ASSET_FORMAT.md` format revisions; the catalogue version is the current one.
+
+| # | Deliverable | Unblocks | Status |
+|---|---|---|---|
+| A0 | `ASSET_FORMAT.md` rev 1 (catalogue + descriptor kinds §3 + tags), `asset index` v0 catalogue over raw KayKit, `asset serve`, TS reader v0 | TERRA, DUNGN, AVATR start | ✅ rev 1; C# reader too (`Mmorpg.Asset`, shared fixtures); `asset serve` concurrent + keep-alive (64-GET test) |
+| A1 | Asset browser | everyone sees what exists | ✅ `viewer/` (filters, preview, clip player, scale check); review pages `chars.html`, `d19.html`, `guns.html` |
+| A2 | Curated pipeline for props + nature (meshopt, LODs, footprints, scatter hints, colliders with roles) | TERRA beauty/perf measurements | 🔄 meshopt, LODs (+ vertices, rev 9), footprints, scatter hints ✅ rev 3–4; Hex buildings ✅ rev 8 (D20); colour variants as base + `variant_uv_offset` ✅ rev 24; nature set widened for TERRA ✅ rev 28 (flowers, mushroom, stumps, water plants, tree_6/7, autumn and dead trees); derived assets batch 1 ✅ rev 32 (ancient trees, saplings, fallen logs, ground-cover patches, flax recolours; `curation/derived.json`); derived batch 2 ✅ rev 33 (pebble patches, driftwood, white flax, `biome:shore` beach rocks; ferns need a B item); town curation ✅ rev 34 (Halloween fences, gates, signposts, bench, lanterns; road bridge + footbridge); `style` on every curated asset ✅ rev 34; 🔄 colliders with roles: props + trees ✅ rev 29, gates + bridges ✅ rev 34, dungeon tiles and other buildings next |
+| A2b | Impostors for curated trees (05-impostors.md) | TERRA far field | ✅ rev 5; perf series done in D22 window #1 |
+| A3 | Dungeon tiles: grid + connectors validated on the whole Dungeon Pack | DUNGN | ✅ rev 6 (`tile`, `mount`, `light`) |
+| A4 | Characters + animsets: joint-name binding, parts, sockets, clip metadata | AVATR | 🔄 joint-name binding + `parts` ✅ rev 1–2; **part slots + sockets ✅ rev 20** (39 characters, `weapon.sheath`; sockets await AVATR's visual check); **clip metadata ✅ rev 26** (loop, contacts, locomotion speeds: contacts or stride estimate); mannequin stripping not started |
+| A4a | Character LODs: lod0 parts, lod1/lod2 merged (one draw), `_FLAGS`, reader hooks, lod0 validation (08-characters.md §1) | AVATR crowds | ✅ rev 11–13, 39 characters after D19 (rev 17) |
+| A4b | Region cells: segmentation, AVATR labels, `regions` + linear colours, metal rule (§2) | AVATR remap | ✅ rev 14–18, all 39 characters |
+| A4c | Held props: guns + kit, `style:` tags, `weapon` block, grips, `hand_scale` (§5) | AVATR, game content | ✅ rev 17, 19, 20: 52 props, all 34 held grips verified (bombs at `hand_scale` 0.35), `sheath` |
+| A4d | Character textures as KTX2 arrays (512² / 1024², D14) | RENDR memory | ✅ rev 21 + 27: 22 × 512² + 7 × 1024² layers (worst 3.7/255), manifest + `max_mip`; reader `loadCharacterArrays` (BC7/ASTC sRGB, 17.5 MB, checked in `viewer/arrays.html`) |
+| A5 | Release/fetch + lock; S3 upload path drafted for INFRA | fresh clone works | 🔄 `asset.py release` / `fetch` + `assets.lock.json` built and round-trip tested (catalogue 35: 167 MB, 9 529 files); ⏸️ upload to a GitHub Release needs Loïc's go; S3 path not started |
 
 Acceptance for A0: a prototype loads any KayKit model by id through the TS reader from `asset serve`, with no path
 to `C:\media` in its code.
@@ -126,5 +134,12 @@ to `C:\media` in its code.
 - Merge clips per rig vs separate animset files (measure).
 - KTX2 vs PNG for KayKit's tiny atlases (measure bytes and GPU memory).
 - How LODs are cut for already-low-poly KayKit models (maybe LOD1 only, or impostors for trees at distance).
+- **Walkable slopes are stepped floors (contract assumption, mmo-main 2026-11-07).** Colliders are axis-aligned
+  boxes only, so a sloped walk surface (bridge decks today, dungeon stairs/ramps next) is a run of `floor` slabs; the
+  pipeline guarantees no step between consecutive slabs exceeds 0.2 m (bridges measured 0.17 m), i.e. walkable for a
+  mover with step-up ≥ 0.25 m. MOTOR does not exist yet: when it defines its step-up, check this bound; a sloped
+  `ramp` shape (an oriented box or a plane) may replace the steps later and cut the box count (155 per road bridge).
+  Correction: mmo-main's estimate of ~0.25 m steps was off; catalogue 42's 1 m slabs stepped up to 0.75 m on the
+  ~37° ramps, fixed in catalogue 43.
 - Frames: right-handed everywhere (D12) — descriptors are read verbatim; `ASSET_FORMAT.md` states the frame and the
   heading convention once.
