@@ -59,6 +59,8 @@ node perf-trace.mjs --url "http://127.0.0.1:5311/" --ready "window.terra?.idle" 
 | `--record <expr>` | none | JS expression evaluated after each step's window; its JSON value is stored as `step.record` (e.g. the camera) |
 | `--label <name>` | `pid N` | Session name written into the lock and the report |
 | `--idle-gpu <%>` / `--idle-cpu <%>` | 10 / 15 | Pre-flight thresholds: above them the run warns and records `preflight.idle: false` |
+| `--angle <backend\|default>` | per platform | ANGLE backend: win32 `d3d11`, darwin `metal`, others `default` (no flag). Recorded as `angle` with `platform` |
+| `--allow-software` | off | Without it, a run whose WebGL renderer is software (SwiftShader, llvmpipe, "Software") **fails** right after load: a wrong backend silently falls back to software (macOS with `d3d11`) |
 | `--headless` | off | Smoke runs only: D17 forbids headless numbers as evidence |
 | `--out <file>` | none | Also write the JSON there (always printed on stdout; per-step one-liners on stderr) |
 
@@ -145,6 +147,7 @@ heap aggregation).
 
 ## Changelog
 
+- **0.6.3** (2026-11-06): ANGLE backend per platform (`--angle`), software-renderer guard (`--allow-software`), `platform` / `angle` recorded.
 - **0.6.2** (2026-11-06): `--visible-expect`.
 - **0.6.1** (2026-11-06): pre-flight GPU attributed per process (own tree excluded, top 5 recorded, idle on the
   external sum); waits for exiting browsers before the pre-flight and after each pass. Fixes "not idle" verdicts caused

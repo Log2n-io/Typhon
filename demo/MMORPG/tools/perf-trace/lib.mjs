@@ -143,3 +143,16 @@ export function topSelfTime(profile, n) {
     top: top.map((e) => ({ ...e, selfMs: +(e.samples * msPerSample).toFixed(2), share: busy > 0 ? +(e.samples / busy).toFixed(3) : 0 })),
   };
 }
+
+/** ANGLE backend for a platform: win32 → d3d11, darwin → metal, others → default (no flag); `override` wins. */
+export function angleBackend(platform, override) {
+  if (override) {
+    return override;
+  }
+  return platform === 'win32' ? 'd3d11' : platform === 'darwin' ? 'metal' : 'default';
+}
+
+/** True for software WebGL renderers (SwiftShader, llvmpipe, "Software"): never evidence. */
+export function isSoftwareRenderer(renderer) {
+  return /swiftshader|llvmpipe|software/i.test(String(renderer ?? ''));
+}

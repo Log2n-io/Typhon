@@ -67,3 +67,19 @@ test('topSelfTime counts samples per function, skipping idle', () => {
   assert.equal(t.top[0].selfMs, 3);
   assert.equal(t.busyShare, 0.667);
 });
+
+import { angleBackend, isSoftwareRenderer } from '../lib.mjs';
+
+test('ANGLE backend per platform, overridable', () => {
+  assert.equal(angleBackend('win32'), 'd3d11');
+  assert.equal(angleBackend('darwin'), 'metal');
+  assert.equal(angleBackend('linux'), 'default');
+  assert.equal(angleBackend('darwin', 'gl'), 'gl');
+});
+
+test('software renderers are detected', () => {
+  assert.equal(isSoftwareRenderer('ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)'), true);
+  assert.equal(isSoftwareRenderer('llvmpipe (LLVM 15.0.7, 256 bits)'), true);
+  assert.equal(isSoftwareRenderer('ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)'), false);
+  assert.equal(isSoftwareRenderer('ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)'), false);
+});

@@ -3,14 +3,15 @@
 import { chromium } from 'playwright-core';
 import { writeFileSync } from 'node:fs';
 import { acquireLock, LOCK_PATH, preflight, waitForBrowsersGone } from './machine.mjs';
+import { angleBackend, isSoftwareRenderer } from './lib.mjs';
 import { gpuReliability, linearFit, round3, roundAll, substitute, summary, topAllocations, topSelfTime } from './lib.mjs';
 
 const HELP = `usage: perf-trace --url <url> [--ready <expr>] [--probe <expr>] [--setup <expr> --series a,b,c]
                   [--duration 10] [--warmup 3] [--vsync on|off] [--heap [bytes]] [--heap-top 20] [--cpu-profile [µs]]
-                  [--gpu-pass] [--state-pass] [--size 1920x1080] [--canvas sel] [--visible-key k] [--visible-expect n] [--record expr] [--label <session>] [--idle-gpu 10] [--idle-cpu 15] [--headless] [--out report.json]`;
+                  [--gpu-pass] [--state-pass] [--size 1920x1080] [--canvas sel] [--visible-key k] [--visible-expect n] [--record expr] [--angle <backend|default>] [--allow-software] [--label <session>] [--idle-gpu 10] [--idle-cpu 15] [--headless] [--out report.json]`;
 
 function parseArgs(argv) {
-  const o = { duration: 10, warmup: 3, vsync: 'on', headless: false, ready: 'true', probe: null, setup: null, series: null, url: null, out: null, heap: 0, heapTop: 20, cpuProfile: 0, gpuPass: false, statePass: false, size: [1920, 1080], canvas: 'canvas', visibleKey: null, visibleExpect: null, record: null, label: null, idleGpu: 10, idleCpu: 15 };
+  const o = { duration: 10, warmup: 3, vsync: 'on', headless: false, ready: 'true', probe: null, setup: null, series: null, url: null, out: null, heap: 0, heapTop: 20, cpuProfile: 0, gpuPass: false, statePass: false, size: [1920, 1080], canvas: 'canvas', visibleKey: null, visibleExpect: null, record: null, label: null, idleGpu: 10, idleCpu: 15, angle: null, allowSoftware: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -29,6 +30,8 @@ function parseArgs(argv) {
       case '--warmup': o.warmup = Number(next()); break;
       case '--vsync': o.vsync = next(); break;
       case '--headless': o.headless = true; break;
+      case '--angle': o.angle = next(); break;
+      case '--allow-software': o.allowSoftware = true; break;
       case '--heap': {
         const v = argv[i + 1];
         o.heap = v !== undefined && /^\d+$/.test(v) ? Number(argv[++i]) : 32768;
@@ -92,11 +95,15 @@ let cdp = null;
 let gl = null;
 let render = null;
 
+// ANGLE backend per platform (win32 d3d11, darwin metal, linux default), overridable: a wrong one makes Chrome fall back
+// to software rendering silently (seen on macOS with d3d11).
+const angle = angleBackend(process.platform, opts.angle);
+
 async function openPass(vsync, perfGpu, perfState = false) {
   browser = await chromium.launch({
     headless: opts.headless,
     args: [
-      '--use-angle=d3d11',
+      ...(angle === 'default' ? [] : [`--use-angle=${angle}`]),
       '--enable-gpu',
       '--ignore-gpu-blocklist',
       `--window-size=${opts.size[0] + 40},${opts.size[1] + 160}`,
@@ -123,6 +130,12 @@ async function openPass(vsync, perfGpu, perfState = false) {
     const e = c?.getExtension('WEBGL_debug_renderer_info');
     return { renderer: e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : '?', timerQuery: !!c?.getExtension('EXT_disjoint_timer_query_webgl2') };
   });
+  if (isSoftwareRenderer(gl.renderer) && !opts.allowSoftware) {
+    throw new Error(
+      `software WebGL renderer '${gl.renderer}' (ANGLE backend '${angle}', platform ${process.platform}): the numbers would not be ` +
+        'evidence. Fix the backend with --angle, or pass --allow-software for a smoke run.',
+    );
+  }
   cdp = await page.context().newCDPSession(page);
 }
 
@@ -341,7 +354,7 @@ const fit = (pick) => {
 };
 const extraKeys = [...new Set(steps.flatMap((s) => Object.keys(s.extras)))];
 const report = {
-  tool: 'perf-trace 0.6.2 (D17, D21)',
+  tool: 'perf-trace 0.6.3 (D17, D21)',
   size: { requested: opts.size, ...render },
   label,
   url: opts.url,
@@ -350,6 +363,9 @@ const report = {
   headless: opts.headless,
   vsync: opts.vsync,
   gl,
+  platform: process.platform,
+  angle,
+  allowSoftware: opts.allowSoftware,
   duration: opts.duration,
   warmup: opts.warmup,
   setup: opts.setup,
