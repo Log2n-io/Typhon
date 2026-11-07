@@ -19,7 +19,8 @@ import { type AssetCatalogue } from '@mmorpg/asset';
 import { loadAssetContainer } from '@mmorpg/asset/babylon';
 import type { WorldManifest } from '../api';
 import type { GroundInfo } from '../stream/streamer';
-import { boxVisible, plugVariantUv, type PropSourceChunk } from './prop-layer';
+import { KitDraw, type KitTemplate } from './kit-draw';
+import { boxVisible, type PropSourceChunk } from './prop-layer';
 import { PROP_STRIDE } from './prop-layer-stride';
 
 /** Grid cell of the grass lattice, metres. */
@@ -161,12 +162,11 @@ interface Tile {
   used: number; // last rebuild that drew it (LRU)
 }
 
+/** One model: its KitDraw template (RENDR multi-draw, item 1) and draw radius. */
 interface Batch {
-  mesh: Mesh;
-  buf: Float32Array;
-  tint: Float32Array;
-  uv: Float32Array | null;
-  count: number;
+  t: KitTemplate;
+  /** Carries per-instance colour-variant UV offsets (ferns). */
+  uv: boolean;
   /** Draw radius, metres. */
   radiusM: number;
 }
@@ -208,6 +208,8 @@ export class GrassLayer {
   private readonly scene: Scene;
   private readonly tiles = new Map<number, Tile>();
   private batches: (Batch | null)[] = [null, null, null, null, null];
+  /** The five models on RENDR's multi-draw: one draw per atlas. */
+  readonly kit: KitDraw;
   private loading = false;
   /** Road segments (ax, az, bx, bz) bucketed on a ROAD_BUCKET_M grid, built once per world. */
   private roadBuckets = new Map<number, Float64Array[]>();
@@ -235,6 +237,7 @@ export class GrassLayer {
 
   constructor(scene: Scene) {
     this.scene = scene;
+    this.kit = new KitDraw(scene, 'grass');
   }
 
   setWorld(world: WorldManifest, roadWidthM: number): void {
@@ -308,23 +311,9 @@ export class GrassLayer {
     own.rotation.setAll(0);
     own.scaling.setAll(1);
     own.bakeTransformIntoVertices(world);
-    own.isPickable = false;
-    own.alwaysSelectAsActiveMesh = true;
-    own.doNotSyncBoundingInfo = true;
     for (const m of container.meshes) m.dispose(false, false);
     for (const n of container.transformNodes) n.dispose(false, false);
-    const buf = new Float32Array(16 * 1024), tint = new Float32Array(4 * 1024);
-    own.thinInstanceSetBuffer('matrix', buf, 16, false);
-    own.thinInstanceSetBuffer('color', tint, 4, false);
-    let uv: Float32Array | null = null;
-    if (withUv) {
-      uv = new Float32Array(2 * 1024);
-      own.thinInstanceSetBuffer('kitUvOffset', uv, 2, false);
-      plugVariantUv(own.material);
-    }
-    own.thinInstanceCount = 0;
-    own.setEnabled(false);
-    return { mesh: own, buf, tint, uv, count: 0, radiusM: radiusFlag === 0 ? this.radiusM : this.accentRadiusM };
+    return { t: this.kit.add(own), uv: withUv, radiusM: radiusFlag === 0 ? this.radiusM : this.accentRadiusM };
   }
 
   /** Forces a rebuild of every tile (e.g. after a density or table change). */
@@ -338,7 +327,8 @@ export class GrassLayer {
     this.frameMs = 0;
     if (!this.batches[Kind.GrassNear] || !this.batches[Kind.GrassFar]) return;
     if (!this.enabled) {
-      for (const b of this.batches) if (b) b.mesh.setEnabled(false);
+      this.kit.begin();
+      this.kit.flush(this.groupX, this.groupZ);
       this.drawn = this.draws = 0;
       return;
     }
@@ -376,7 +366,7 @@ export class GrassLayer {
       this.groupX = Math.round(camX);
       this.groupZ = Math.round(camZ);
     }
-    for (const b of bs) if (b) b.count = 0;
+    this.kit.begin();
     const R = this.radiusM, R2 = R * R, nearM = this.nearM;
     const planes = this.scene.frustumPlanes;
     const t0x = Math.floor((camX - R - this.origin) / TILE_M), t1x = Math.floor((camX + R - this.origin) / TILE_M);
@@ -450,11 +440,10 @@ export class GrassLayer {
     let drawn = 0, draws = 0;
     for (let k = 0; k < bs.length; k++) {
       const b = bs[k];
-      this.drawnByKind[k] = b ? b.count : 0;
-      if (!b) continue;
-      drawn += b.count;
-      draws += flush(b, this.groupX, this.groupZ);
+      this.drawnByKind[k] = b ? b.t.count : 0;
+      if (b) drawn += b.t.count;
     }
+    draws = this.kit.flush(this.groupX, this.groupZ);
     this.drawn = drawn;
     this.draws = draws;
     // LRU: drop tiles not drawn for a while (memory stays bounded while walking).
@@ -570,37 +559,9 @@ export class GrassLayer {
   }
 
   private put(b: Batch, wx: number, wy: number, wz: number, yaw: number, s: number, tint: Float32Array, uv: Float32Array, k: number): void {
-    if ((b.count + 1) * 16 > b.buf.length) {
-      const grown = new Float32Array(b.buf.length * 2);
-      grown.set(b.buf);
-      b.buf = grown;
-      b.mesh.thinInstanceSetBuffer('matrix', grown, 16, false);
-      const g4 = new Float32Array(b.tint.length * 2);
-      g4.set(b.tint);
-      b.tint = g4;
-      b.mesh.thinInstanceSetBuffer('color', g4, 4, false);
-      if (b.uv) {
-        const g2 = new Float32Array(b.uv.length * 2);
-        g2.set(b.uv);
-        b.uv = g2;
-        b.mesh.thinInstanceSetBuffer('kitUvOffset', g2, 2, false);
-      }
-    }
-    const at = b.count * 16, cy = Math.cos(yaw) * s, sn = Math.sin(yaw) * s, buf = b.buf;
-    buf[at] = cy; buf[at + 1] = 0; buf[at + 2] = -sn; buf[at + 3] = 0;
-    buf[at + 4] = 0; buf[at + 5] = s; buf[at + 6] = 0; buf[at + 7] = 0;
-    buf[at + 8] = sn; buf[at + 9] = 0; buf[at + 10] = cy; buf[at + 11] = 0;
-    buf[at + 12] = wx - this.groupX; buf[at + 13] = wy; buf[at + 14] = wz - this.groupZ; buf[at + 15] = 1;
-    const o = b.count * 4, to = k * 4;
-    b.tint[o] = tint[to]!;
-    b.tint[o + 1] = tint[to + 1]!;
-    b.tint[o + 2] = tint[to + 2]!;
-    b.tint[o + 3] = 1;
-    if (b.uv) {
-      b.uv[b.count * 2] = uv[k * 2]!;
-      b.uv[b.count * 2 + 1] = uv[k * 2 + 1]!;
-    }
-    b.count++;
+    const to = k * 4;
+    this.kit.put(b.t, wx - this.groupX, wy, wz - this.groupZ, Math.cos(yaw), Math.sin(yaw), s, b.uv ? uv[k * 2]! : 0, b.uv ? uv[k * 2 + 1]! : 0,
+      tint[to]!, tint[to + 1]!, tint[to + 2]!);
   }
 }
 
@@ -659,19 +620,6 @@ function onRoad(segs: Float64Array[], x: number, z: number, half: number): boole
     if (dx * dx + dz * dz < h2) return true;
   }
   return false;
-}
-
-function flush(b: Batch, gx: number, gz: number): number {
-  const m = b.mesh;
-  m.position.set(gx, 0, gz);
-  m.thinInstanceCount = b.count; // count first: the update uploads thinInstanceCount matrices (prop-layer review)
-  if (b.count > 0) {
-    m.thinInstanceBufferUpdated('matrix');
-    m.thinInstancePartialBufferUpdate('color', b.tint.subarray(0, b.count * 4), 0);
-    if (b.uv) m.thinInstancePartialBufferUpdate('kitUvOffset', b.uv.subarray(0, b.count * 2), 0);
-  }
-  m.setEnabled(b.count > 0);
-  return b.count > 0 ? 1 : 0;
 }
 
 /** Rebuild after this much camera motion, metres (tiles are cached: a rebuild is the assembly only). */

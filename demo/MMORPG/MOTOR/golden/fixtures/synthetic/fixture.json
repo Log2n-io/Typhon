@@ -1,0 +1,12 @@
+{
+  "originX": -256,
+  "originZ": -128,
+  "spacing": 4,
+  "cells": 64,
+  "chunksX": 2,
+  "chunksZ": 1,
+  "chunks": [
+    "0_0",
+    "1_0"
+  ]
+}

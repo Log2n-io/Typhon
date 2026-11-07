@@ -506,7 +506,19 @@
     ],
     "flame": {
      "graft": "kk.dungeon.torch_lit",
-     "anchor": "top"
+     "anchor": "top",
+     "drop_box": [
+      [
+       -0.25,
+       0.35,
+       0.05
+      ],
+      [
+       0.25,
+       0.6,
+       0.55
+      ]
+     ]
     }
    },
    "tags": [

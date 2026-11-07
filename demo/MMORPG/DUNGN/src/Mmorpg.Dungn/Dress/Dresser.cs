@@ -584,7 +584,7 @@ public static class Dresser
                 for (int lx = 0; lx < _bw; lx++)
                 {
                     int n = (lz + _bz0) * _w.Width + lx + _bx0;
-                    if (_in[lz * _bw + lx] && !_used[n] && (_w.Flags[n] & WalkFlags.Walkable) != 0)
+                    if (_in[lz * _bw + lx] && Body(n))
                     {
                         free++;
                     }
@@ -603,12 +603,15 @@ public static class Dresser
 
             int local = (nz - _bz0) * _bw + nx - _bx0;
             int n = nz * _w.Width + nx;
-            if (_seen[local] != _stamp && !_used[n] && (_w.Flags[n] & WalkFlags.Walkable) != 0)
+            if (_seen[local] != _stamp && Body(n))
             {
                 _seen[local] = _stamp;
                 reachedCount++;
                 _queue.Enqueue((nx, nz));
             }
         }
+
+        /// <summary>A free cell a body can stand on (BodyClearance with the props placed so far): the flood never squeezes through a sub-body gap.</summary>
+        private bool Body(int n) => BodyClearance.Covered(_w.Flags, _used, _w.Width, _w.Depth, n % _w.Width, n / _w.Width);
     }
 }

@@ -26,7 +26,7 @@ COMMON=(--ready 'window.__avatr?.ready === true' --probe 'window.__avatr.probe()
 
 crowd() { # name, px, vat mode, shadows (true|false), steps, extra perf-trace flags
   # the URL carries every option the setup applies (inst, custom, models, shadows): --fresh-check then loads the same scene
-  node perf-trace.mjs --url "$URL&px=$2&vat=$3&inst=1&custom=1&models=0&sh=$([ "$4" = true ] && echo 1 || echo 0)" "${COMMON[@]}" ${6:-} \
+  node perf-trace.mjs --url "$URL&px=$2&vat=$3&vathit=0&inst=1&custom=1&models=0&sh=$([ "$4" = true ] && echo 1 || echo 0)" "${COMMON[@]}" ${6:-} \
     --setup "window.__avatr.setOptions({inst:true,shadows:$4,custom:true,models:0}).then(() => window.__avatr.setCount(\$v))" \
     --series "$5" --out "$OUT/gate-m3-$1.json" > /dev/null
 }
@@ -43,9 +43,9 @@ declare -A SERIES=(
   [far]="crowd far 40 far true 1,100,500,1000,2048 --gpu-pass"
   [far-noshadow]="crowd far-noshadow 40 far false 1,100,500,1000,2048"
   [near]="crowd near 150 far true 1,10,50,100 --gpu-pass"
-  [street-A]="street street-A &vat=mid 500,1000,2048"
+  [street-A]="street street-A &vat=mid&vathit=0 500,1000,2048"
   [street-C]="street street-C &vat=mid&vathit=1 500,1000,2048"
-  [street-A-slod]="street street-A-slod &vat=mid&shadowd=40&pcf=low&charrecv=0 500,1000,2048"
+  [street-A-slod]="street street-A-slod &vat=mid&vathit=0&shadowd=40&pcf=low&charrecv=0 500,1000,2048"
   [street-C-slod]="street street-C-slod &vat=mid&vathit=1&shadowd=40&pcf=low&charrecv=0 500,1000,2048"
 )
 ORDER=(profile far far-noshadow near)

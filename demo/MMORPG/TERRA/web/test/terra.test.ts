@@ -1,6 +1,8 @@
 // TERRA web unit tests (vitest, Node): the logic that does not need a browser. Added by the pre-M3 review.
 
 import { readFileSync } from 'node:fs';
+import { NullEngine, Scene, Texture, Vector3 } from '@babylonjs/core';
+import { packTint } from '@mmorpg/rendr';
 import { describe, expect, it } from 'vitest';
 import { type ChunkData, decodeChunk, getBit } from '../src/bundle/chunk-codec';
 import { clampField, getPath, mergeParams, setPath } from '../src/editor/panel';
@@ -10,9 +12,13 @@ import { buildTerrainArrays } from '../src/dev/reference-mesh';
 import { buildPatchPositions, packCellFlags } from '../src/render/patch-layout';
 import { downsample, fullTile, NO_SHORE, NOT_DRAWN } from '../src/render/patch-tile';
 import { CLASS_NAMES, packProps, PROP_STRIDE, selectLevels } from '../src/render/prop-layer-stride';
-import { buildRibbons } from '../src/render/roads';
+import { buildRoadField, ROAD_RES_M, roadEdgeDistance } from '../src/render/road-layer';
 import { rampAt, SKY_FOG_GLSL, sunDirection } from '../src/render/sky';
 import { candidate, clump, GRID_M, grassTint, SURFACE_CLUMP, SURFACE_DENSITY, SURFACE_HEIGHT_M } from '../src/render/grass-layer';
+import { bakeUvArray, TINT_MAX } from '../src/render/kit-draw';
+import { derivePoolShaders, fitsPool } from '../src/render/impostor-pool';
+import { ShaderStore } from '@babylonjs/core';
+import '@mmorpg/asset/babylon';
 import { patchSurfaceHeight, patchVertex } from './patch-twin';
 import { distToChunk, sampleGround } from '../src/stream/streamer';
 import { buildWaterPositions } from '../src/dev/reference-mesh';
@@ -415,16 +421,30 @@ describe('reference water rules (the oracle the water shader is checked against)
   });
 });
 
-describe('road ribbons stop under bridge decks', () => {
-  it('emits no quad with an end under a deck, and keeps the rest', () => {
-    const road = { points: [0, 0, 10, 0, 20, 0, 30, 0, 40, 0], height: [0, 0, 0, 0, 0] };
-    const open = buildRibbons([road], 2.5)!;
-    const decked = buildRibbons([road], 2.5, [{ x: 20, z: 0, dx: 1, dz: 0, half_length: 6, half_width: 3 }])!;
-    expect(open.indices.length).toBe(4 * 6); // 4 quads
-    expect(decked.indices.length).toBe(2 * 6); // the two quads touching x = 20 are gone
+describe('roads as a terrain layer (item 6, D25)', () => {
+  const field = (decks: { x: number; z: number; dx: number; dz: number; half_length: number; half_width: number }[] = []) =>
+    buildRoadField([{ points: [0, 18, 64, 18] }], 2.5, decks, 0, 16);
+  const at = (f: Uint8Array, x: number, z: number) => roadEdgeDistance(f[Math.floor(z / ROAD_RES_M) * 16 + Math.floor(x / ROAD_RES_M)]!);
+
+  it('stores the distance to the road edge per texel (negative on the road, saturating far away)', () => {
+    const f = field();
+    expect(at(f, 30, 18)).toBeCloseTo(-2.5, 1); // texel centre (30, 18) on the centreline, half width 2.5
+    expect(at(f, 30, 26)).toBeCloseTo(8 - 2.5, 1); // texel centre z 26: 8 m away → 5.5 m from the edge
+    expect(at(f, 30, 62)).toBe(15.875); // saturated (byte 254)
+  });
+
+  it('merges overlapping lines (min) and keeps the half width of each lane', () => {
+    const f = buildRoadField([{ points: [0, 18, 64, 18] }, { points: [30, 0, 30, 64], half: 1 }], 2.5, [], 0, 16);
+    expect(at(f, 30, 18)).toBeLessThan(0);
+    expect(at(f, 30, 50)).toBeCloseTo(-1, 1); // on the lane (centre x 30), half 1
+  });
+
+  it('leaves the field empty under a bridge deck', () => {
+    const f = field([{ x: 30, z: 18, dx: 1, dz: 0, half_length: 6, half_width: 3 }]);
+    expect(at(f, 30, 18)).toBeGreaterThan(15);
+    expect(at(f, 50, 18)).toBeLessThan(0);
   });
 });
-
 
 describe('ground + AO packing in the heights atlas (schema 3)', () => {
   it('G + A·65536 is an exact float32 for every AO byte and the extreme colours', () => {
@@ -551,5 +571,62 @@ describe('near-camera grass (item 4b)', () => {
     expect(t[1]).toBeGreaterThan(lin);
     expect(t[0]).toBeLessThan(lin);
     expect(t[3]).toBe(1);
+  });
+});
+
+describe('kit draw (item 1: RENDR multi-draw, one draw per atlas)', () => {
+  it('bakes the texture matrix into UVs exactly as Babylon applies it (scale, offset, rotation)', () => {
+    const scene = new Scene(new NullEngine());
+    const tex = new Texture(null, scene);
+    tex.uScale = 14.6455269;
+    tex.vScale = 3.50573111;
+    tex.uOffset = 0.0311792493;
+    tex.vOffset = 0.262984514;
+    const uv = [0, 0, 1, 0, 0, 1, 0.25, 0.75, 0.031, 0.042];
+    const m = tex.getTextureMatrix();
+    const out = bakeUvArray(uv, m.asArray());
+    for (let i = 0; i < uv.length; i += 2) {
+      // KHR_texture_transform without rotation: uv × scale + offset
+      expect(out[i]).toBeCloseTo(uv[i]! * tex.uScale + tex.uOffset, 5);
+      expect(out[i + 1]).toBeCloseTo(uv[i + 1]! * tex.vScale + tex.vOffset, 5);
+    }
+    tex.wAng = 0.7; // a rotation too (none in today's catalogue, but the bake must not assume it)
+    const mr = tex.getTextureMatrix();
+    const outR = bakeUvArray(uv, mr.asArray());
+    const v = Vector3.TransformNormal(new Vector3(0.25, 0.75, 1), mr); // the shader's vec2(M * vec4(uv, 1, 0))
+    expect(outR[6]).toBeCloseTo(v.x, 5);
+    expect(outR[7]).toBeCloseTo(v.y, 5);
+    scene.getEngine().dispose();
+  });
+
+  it('packs tints above 1 within one step of TINT_MAX / 255 (props reach 1.144, accents 1.10)', () => {
+    const decode = (t: number) => [(t >> 16) & 255, (t >> 8) & 255, t & 255].map((q) => (q * TINT_MAX) / 255);
+    for (const [r, g, b] of [[1.144, 1.1, 0.864], [0.85, 0.85, 0.85], [1, 1, 1], [0, 0.5, 1.99]] as const) {
+      const d = decode(packTint(r, g, b, TINT_MAX));
+      expect(Math.abs(d[0]! - r)).toBeLessThanOrEqual(TINT_MAX / 255 / 2 + 1e-9);
+      expect(Math.abs(d[1]! - g)).toBeLessThanOrEqual(TINT_MAX / 255 / 2 + 1e-9);
+      expect(Math.abs(d[2]! - b)).toBeLessThanOrEqual(TINT_MAX / 255 / 2 + 1e-9);
+    }
+  });
+});
+
+describe('impostor pool (item 2: every impostor in one draw)', () => {
+  it('derives the pooled shader from ASSET\'s impostor shader (per-asset table, arrays, single sRGB decode, fog)', () => {
+    const vs = ShaderStore.ShadersStore['mmorpgImpostorVertexShader'];
+    const fs = ShaderStore.ShadersStore['mmorpgImpostorFragmentShader'];
+    expect(vs).toBeTruthy();
+    const { v, f } = derivePoolShaders(vs!, fs!);
+    expect(v).not.toMatch(/uniform vec3 center;|uniform float radius;/);
+    expect(v).toContain('attribute float impLayer;');
+    expect(f).toContain('vec3 c = a.rgb *'); // sRGB arrays: no second decode
+    expect(f).not.toContain('uniform float fadeStart;');
+    expect(f).toContain('texture(normalTex, vec3(vUv1, vLayers.y))');
+  });
+
+  it('accepts only the catalogue-71 impostor layout', () => {
+    const ok = { grid: [8, 3], yaws: 8, elevations_deg: [0, 40], top: true } as never;
+    expect(fitsPool(ok)).toBe(true);
+    expect(fitsPool({ grid: [8, 4], yaws: 8, elevations_deg: [0, 40], top: true } as never)).toBe(false);
+    expect(fitsPool({ grid: [8, 3], yaws: 8, elevations_deg: [0, 30], top: true } as never)).toBe(false);
   });
 });

@@ -1,0 +1,4 @@
+{
+  "what": "sha256 of DetMath.YawU16(0..65535) as LE doubles (cos, sin)",
+  "sha256": "cd31fc053d9c734d171a38f5ee04347d57c320c962705b569fa30048715594e7"
+}

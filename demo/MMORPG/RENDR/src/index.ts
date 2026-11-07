@@ -28,4 +28,4 @@ export {
   type MultiDrawOptions,
   type Part,
 } from './multidraw';
-export { STATIC_LAYOUT, StaticInstancePlugin, TINT_WHITE, packTint, writeStatic, writeStaticYaw } from './static-plugin';
+export { STATIC_LAYOUT, StaticInstancePlugin, TINT_WHITE, packTint, writeStatic, writeStaticYaw, type StaticPluginOptions } from './static-plugin';

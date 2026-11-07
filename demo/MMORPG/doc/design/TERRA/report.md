@@ -4,6 +4,68 @@
 
 ---
 
+## M4 step 10, item 2: every impostor in one draw (2026-11-07)
+
+`render/impostor-pool.ts` replaces the per-family impostors (one draw per colour family, 56–57 per view after item 1).
+
+- **One layout:** catalogue 72 guarantees one impostor layout (`impostor_layout`, ASSET revision 57): grid 8×3, 8 yaws,
+  elevations 0/40 + top, 512×192 atlases; only centre and radius differ. The pool's shader is ASSET's with those as
+  constants (TERRA checks the catalogue's layout and throws on a mismatch).
+- **Arrays filled on demand** (ASSET reader `createImpostorAtlases`, asked of mmo-asset): seed 1 uses 742 albedo and 112
+  normal atlases (~112 MB at once, over WebGL2's guaranteed 256 layers). TERRA opens blocks of 256 albedo / 128 normal
+  layers as variants are seen: one draw per block, 48 MB per block; 1 block in a view, 2 after touring two areas.
+- **Per instance** the matrix and the albedo layer (17 floats, as the family path). **Per asset**, indexed by its albedo
+  layer (one per colour variant), a small table texture: centre, radius, normal layer, impostor error. The fade band is
+  [error × perErr, ×1.15], as before.
+- **Draws (seed 1, settled):** vista 72 → 17, low hilltop 75 → 20, over town 2 at 110 / 150 m 18 / 19, street 20, over forest
+  20. With item 1: 127–143 → 17–20. Item 1's AC (town ≤ 40, forest ≤ 70) holds.
+- **Colour fix (visible):** the albedo arrays are sRGB internal formats (the GPU decodes on sampling), and ASSET's shader,
+  written for a plain still-encoded Texture, decoded again. Every family impostor has been drawn too dark since TERRA's
+  array variant: forced to impostors (200 px threshold), the forest view averaged 79 / 110 / 58 against 86 / 128 / 73 for the
+  meshes; now 86 / 129 / 73 (`m4-impostor-colour-before-after.png`). The dark blue-grey far forests and the brightness pop
+  at the switch go with it. The single-asset impostors (plain textures before) are unchanged.
+- **Alpha-to-coverage for all** (mmo-main's pick; ASSET's revision-40 rebuild cut shimmer 10/9/27 % at 100/300/800 m). The
+  family path had alpha test only. Pixel diff vs the family path: 8.2 % (vista) / 1.2 % (low view) of pixels > 8/255, all
+  on distant trees: the colour fix plus coverage edges. Cost on the merged path: GPU number at the window.
+- **CPU:** props rebuild while moving p50 1.9 / max 7.6 ms (family path 2.1 / 6.0) for ~12–21 k impostor instances.
+- **Found while measuring:** the first build accumulated instances across rebuilds (the pool's `begin` was not called:
+  762 k instances, a 0 m fade band); fixed before any number above.
+- Tests: TS 52/52 (pool shader derived from ASSET's text: per-asset table, arrays, a single sRGB decode, fog; layout check).
+  `impostor-array.ts` (the per-family path) is deleted.
+
+## M4 step 10, item 1: kit meshes and grass on RENDR (2026-11-07)
+
+Kit meshes (props, every LOD level) and the grass layer now draw through RENDR's static multi-draw core
+(`@mmorpg/rendr` 0.1.2, `render/kit-draw.ts`). Impostors and placeholders keep their own path.
+
+- **One draw per atlas, not per material.** ASSET gives every asset its own KHR_texture_transform into a shared atlas: the
+  87 kit materials of the default view resolve to 5 atlases, identical but for that transform (roughness, metallic, colour,
+  culling, alpha, plugins checked). MultiDraw groups by material, so KitDraw bakes each template's texture matrix into its
+  UVs (`uv' = M·(u, v, 1, 0)`, pinned against Babylon's matrix by test), gives the template one shared material per atlas at
+  identity transform, and groups by atlas. Variant offsets still apply after the transform (ASSET's rule). Agreed with
+  mmo-avatr as TERRA-side; RENDR's README now notes it.
+- **Tints above 1:** props reach 1.144, grass accents 1.10. RENDR 0.1.2 added `tintMax` on mmo-avatr's side; TERRA uses 2.
+- **Lazy templates:** a group's MultiDraw is rebuilt when an asset of its atlas arrives. A base draws as its placeholder
+  until its templates are merged, and the layer rebuilds once more after a merge. Forest group (183 templates, 46k vertices):
+  1.5 ms median per rebuild with RENDR 0.1.2's typed-array merge (11 ms with 0.1.1's, an ask to mmo-avatr).
+- **Parity:** paused frames against the thin-instance path, 0.000 % of pixels differ by more than 8/255 at both the vista
+  and the low hilltop view, with grass drawn (`m4-rendr-parity-ground.png`). `lastDropped` 0, no placeholders once settled.
+- **Draws (seed 1, settled, old thin-instance path → now):**
+
+  | View | Old | Now | Kit batches | Grass | Impostors |
+  |---|---|---|---|---|---|
+  | vista 300 m | 127 | 72 | 60 → 5 | 0 | 56 |
+  | low hilltop (origin) | 133 | 75 | 62 → 5 | 3 → 2 | 56 |
+  | over town 2, 110 m / 150 m | 131 / 140 | 74 / 75 | 62 / 71 → 5 / 6 | 0 | 57 |
+  | street level near town 2 | 130 | 76 | 58 → 5 | 2 → 1 | 57 |
+
+  Kit draws now follow atlases (5–6), not models. Impostor families (56–57) were ~75 % of what was left: item 2 merges
+  them, and the item-1 AC (town ≤ 40) holds with it.
+- **CPU:** kit flush 0.1–0.4 ms while moving (packing + one instance-texture upload per atlas); props rebuild ≤ 6.2 ms
+  while moving (the instance loop, unchanged). One 20 ms rebuild at cold start (first merges).
+- **No fallback** without `WEBGL_multi_draw` (logged as an error; every current target has it).
+- Tests: TS 50/50 (UV bake vs Babylon's texture matrix incl. rotation; tint round trip at TINT_MAX).
+
 ## M4 step 10, item 4b: near-camera grass and accents (2026-11-07)
 
 - A client layer (render/grass-layer.ts), not baked: one candidate per 0.7 m world grid cell (position, rank, yaw, scale and

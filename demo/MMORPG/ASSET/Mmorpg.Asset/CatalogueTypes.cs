@@ -83,7 +83,12 @@ public sealed record TileInfo
 public sealed record MountInfo(string Anchor, double HeightM, double DepthM);
 
 /// <summary>A light emitter in the asset frame (ASSET_FORMAT §5.4).</summary>
-public sealed record LightInfo(double X, double Y, double Z, double RadiusM, double R, double G, double B, bool Estimated);
+public sealed record LightInfo(double X, double Y, double Z, double RadiusM, double R, double G, double B, bool Estimated)
+{
+    /// <summary>Revision 56: <c>"flags"</c> when the flame's vertices carry <c>_FLAGS</c> R = 1 (shade them emissive; the
+    /// position is then the flame's centre, <see cref="Estimated"/> false); null otherwise.</summary>
+    public string Emissive { get; init; }
+}
 
 /// <summary>Placement hints of a <c>use:scatter</c> prop (03-prop-curation.md). Absent on every other asset.</summary>
 public sealed record ScatterHints(double SpacingM, double SlopeMaxDeg, bool AlignNormal, double YawMinDeg, double YawMaxDeg,

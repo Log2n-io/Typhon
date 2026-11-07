@@ -144,3 +144,29 @@ free; BUILD can read wear to suggest city plazas or market sites.
 4. ~~Sinking~~ — **decided (Loïc, 2026-11-07): appearance-only.** Geometry posts are 4 m apart, so a 2 m path cannot dip.
    Roads are texturing too, never extra geometry (D25).
 5. **Decided (Loïc, 2026-11-07): `mmo-dungn` prototypes §5** (stamp tool + wear simulator), with the open parameters exposed.
+
+## 7. Future feature: player cities and player roads (Loïc, 2026-11-07; not scheduled)
+
+The DYNTR prototype proved both mechanisms, and Loïc keeps both. The game feature built on them, to do later:
+
+1. **Declare a city.** A player marks an area as a city. A flatten stamp levels the ground (§2) and its inner area clears
+   the scatter (trees, rocks, bushes).
+2. **Connect it by road.** Player roads join the existing road graph: new segments, plus crossroads where they meet
+   generated or player roads. A road segment is a shape overlay, like a stamp. It drives the D25 road surface layer
+   (texturing, never geometry), an optional gentle grading of the bed (a stamp kind), and the exclusion of instances
+   inside its corridor.
+3. **Ignore, never delete.** Baked chunks stay immutable (§1). An instance inside a city or road shape is ignored: not
+   drawn, no collision. The rule is a pure function of the shape and the instance's stored position, so it needs no
+   instance ids and survives re-bakes. Removing the city or road restores everything.
+4. **Every system acts on the same rule:**
+   - render: the client hides instances through TERRA's per-instance visibility hook and draws the road layer;
+   - collision: MOTOR applies the same exclusion identically on client and server (D7);
+   - pathfinding: PATHS uses the new walkable ground, with roads cheaper (§3.5);
+   - gameplay: BUILD owns the rules (who, where, limits, cost, abandonment), SHARD replicates the overlay revisions.
+5. **One-off changes are separate.** Felling one tree or mining one rock is not a region. That needs **stable instance
+   ids** (derived from the scatter candidate, so a re-bake that doesn't move a tree keeps its id) and a sparse
+   server-side removal overlay (Typhon entities for modified instances only, with optional regrowth). The ids are the one
+   piece worth adding early: changing the chunk format later costs more.
+
+Owners when it starts: TERRA (overlay math, road layer, stable ids, visibility hook), BUILD (rules), MOTOR (collision
+exclusion), PATHS (costs), SHARD (replication).

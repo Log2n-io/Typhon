@@ -337,7 +337,7 @@ async function main(): Promise<void> {
       if (o.exposure !== undefined) mood.walkExposure = o.exposure;
       if (o.ambient !== undefined) mood.walkAmbient = o.ambient;
       setMood(view === 'fp' || view === 'tp');
-      lights.update(lightAt.set(walker.x, walker.floorY(), walker.z), true, lights.roomAt(walker.level, walker.x, walker.z));
+      lights.update(lightAt.set(walker.x, walker.floorY(), walker.z), true, lights.roomAt(walker.level, walker.x, walker.z), Math.sin(walker.yaw), -Math.cos(walker.yaw));
     },
     /** Debug / checks: put the walker somewhere and drive it with a fixed command (null = keyboard). */
     teleport: (x: number, z: number, level: number, yaw: number, pitch = 0) => {
@@ -382,7 +382,7 @@ async function main(): Promise<void> {
       }
       // page work: inside the bracket
       if (view === 'orbit') lights.update(cam.target);
-      else lights.update(lightAt.set(walker.x, walker.floorY(), walker.z), false, lights.roomAt(walker.level, walker.x, walker.z));
+      else lights.update(lightAt.set(walker.x, walker.floorY(), walker.z), false, lights.roomAt(walker.level, walker.x, walker.z), Math.sin(walker.yaw), -Math.cos(walker.yaw));
       const tSec = performance.now() / 1000;
       lights.flicker(tSec);
       flames.update(tSec);

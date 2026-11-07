@@ -16,7 +16,7 @@ import { AssetCatalogue } from '@mmorpg/asset';
 import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
 
 const ASSET_SERVE = new URLSearchParams(location.search).get('assets') ?? 'http://127.0.0.1:5300/';
-import { RoadRibbons } from './render/roads';
+import { RoadLayer } from './render/road-layer';
 import { Sky } from './render/sky';
 import { TerrainPatches } from './render/terrain-patch';
 import { ChunkStreamer } from './stream/streamer';
@@ -92,7 +92,8 @@ async function main(): Promise<void> {
     props.setCatalogue(c);
     grass.setCatalogue(c);
   }, (e) => console.warn(`[TERRA] no asset catalogue: ${String(e)}`));
-  const roads = new RoadRibbons(scene);
+  // Item 6 (D25): roads are a terrain layer (a distance field read by the terrain material), no road geometry.
+  const roads = new RoadLayer(scene, terrainMat);
   roads.setWorld(world, roadWidth(params));
 
   // Right-handed Babylon camera: yaw 0 faces −Z (north, D16); negative pitch looks down (measured, recorded in D12).

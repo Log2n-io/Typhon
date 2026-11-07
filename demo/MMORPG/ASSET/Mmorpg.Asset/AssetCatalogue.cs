@@ -447,7 +447,10 @@ public sealed class AssetCatalogue
         var c = NumArray(l, "color");
         return new LightInfo(p.Length > 0 ? p[0] : 0, p.Length > 1 ? p[1] : 0, p.Length > 2 ? p[2] : 0, Num(l, "radius_m"),
             c.Length > 0 ? c[0] : 1, c.Length > 1 ? c[1] : 1, c.Length > 2 ? c[2] : 1,
-            l.TryGetProperty("estimated", out var es) && es.ValueKind == JsonValueKind.True);
+            l.TryGetProperty("estimated", out var es) && es.ValueKind == JsonValueKind.True)
+        {
+            Emissive = l.TryGetProperty("emissive", out var em) && em.ValueKind == JsonValueKind.String ? em.GetString() : null,
+        };
     }
 
     private static List<ColliderInfo> ReadShapes(JsonElement r, string field, string what)

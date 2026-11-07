@@ -2,8 +2,8 @@
 
 **Owner:** `mmo-avatr` — [session](https://claude.ai/code/session_01UCUestHmC75DWuUB3FNKFi), coordinated by `mmo-main`
 **Date:** 2026-11-06 → 2026-11-07
-**Status:** M0–M4 done (foot IK spike ⏸️ Loïc) · M5 this summary · decisions with Loïc: tier option A vs C (mmo-main recommends
-C + shadow LOD + tier reception), weak-GPU t (after a MacBook Air run), foot IK spike.
+**Status:** ⏸️ paused 2026-11-07 (resume list: README) · M0–M4 done · M5 this summary · decided 2026-11-07: street tier policy = option C +
+shadow LOD + tier reception (lab default); foot slide accepted, foot IK later (spike ⏸️ later, Loïc); `vskin=skip` default · with Loïc: weak-GPU t.
 
 > Evidence for [README.md](README.md) §10. Every number names how it was measured. Perf numbers taken outside a D22
 > window are same-condition comparisons only, labelled as such.
@@ -48,7 +48,7 @@ gameplay speed limits per direction.
 
 | Gap | Kind | Consequence / way forward |
 |---|---|---|
-| Foot slide: Medium forward 20–48 mm p95 near run speed, 60–150 mm below walk speed; sideways 120–180 mm; backwards 0.5–1 m above ~1.2 m/s; Large forward 120–200 mm | clip set (run-only strafes, no run-back, flight-phase Large run) | foot IK spike (⏸️ Loïc) or per-direction speed limits in MOTOR |
+| Foot slide: Medium forward 20–48 mm p95 near run speed, 60–150 mm below walk speed; sideways 120–180 mm; backwards 0.5–1 m above ~1.2 m/s; Large forward 120–200 mm | clip set (run-only strafes, no run-back, flight-phase Large run) | ✅ accepted by Loïc 2026-11-07, foot IK later (speed limits not adopted; viewer `?loco=1` keeps the toggle) |
 | No directional hit clips (Hit_A / B face front) | clip set | procedural hit impulse by direction (done) |
 | `emote flex`: no Medium clip | clip set | refused cleanly on Medium; any missing role is refused, never substituted |
 | Large rig: head pop at rest (9 characters), Running_A speed unmeasurable (±13 % stride estimate), Mannequin_Large IBMs differ | rig | translation-delta retarget (done); Large part swaps among the 9 only |
@@ -56,7 +56,8 @@ gameplay speed limits per direction.
 | Material state differs by pack (glTF doubleSided, roughness 0.2 / 0.4 / 0.5) | assets | class meshes per (array, roughness, culling) (done) |
 | Mixing packs later (non-KayKit) | retargeting | the retarget handles same-joint-name rigs with different rest poses; another skeleton topology needs a name map and its own IBM check (not needed for KayKit) |
 | 2H hand IK, foot IK | not built | spike pending Loïc |
-| Weak-GPU t, tier option A vs C | decisions | with Loïc (decision list) |
+| Tier option A vs C | decision | ✅ C + shadow LOD + tier reception, Loïc 2026-11-07 (lab default with `?tiers=`) |
+| Weak-GPU t | decision | with Loïc (decision list) |
 
 ### What the real module needs (L4 AVATR on RENDR)
 
@@ -116,6 +117,11 @@ The far crowd at 2 048 (40 px): 57.9 ms, 39.9 with `msaa=0` + `scale=0.5`. Safar
   Chromium, 1282 × 985) gave street GPU p50 4.6–7.8 ms in every mode: full 4.65 → 5.74 ms from N = 750 to 2 048 (0.8 µs per
   character), `off` 6.67 → 7.79. The modes are not ordered and differences stay under ±1 ms: this desktop GPU is not
   vertex-limited at 2 048, so it cannot attribute a cost that is 25× larger on the M4. The plan runs on the Mac as is.
+- **Mac attribution** (`remote-results/2026-11-07T08-55-52-399Z-weak-gpu-attrib.json`, Edge, M4, 1282 × 985, 0 warnings), street t6
+  GPU p50 at N = 750 / 2 048: full 20.6 / 46.5 · skip 13.0 / 32.7 · one 12.0 / 21.3 · off 11.8 / 15.4 · nolerp 12.2 / 22.4 ·
+  `multidraw=0` (no VAT, 16.2 M tris, CPU 7.2 ms) 13.7 / 22.5; far crowd full 24.2 / 57.6, skip 14.5 / 47.2. Bone work is ~31 of the
+  46.5 ms; the VAT frame lerp (+ crossfade / hit tracks) is ~24 of it: nolerp ≈ classic, so each fetch costs the same and the lerp
+  doubles them. **`skip` is now the default** (image parity above; `?vskin=full` restores). Fix order: README "Resume here".
 - **Fixed on the way**: the per-template path (`multidraw=0`, the fallback without `WEBGL_multi_draw`) failed to compile with
   ASSET's flags buffer, 17 vertex attributes > 16. The bone row now rides in `dynTint.a`; `multidraw-check` unchanged at 0.076 %.
 - **Provisional weak-class default**: t = 16, N in view ≈ 750 (14.6 ms GPU, 60 Hz in both browsers), MSAA off optional (−7 %).
@@ -304,7 +310,8 @@ Large: Walking_A 2.30 m/s on the 4 m mannequin. Running_A on both rigs (except M
 have contacts ≤ 3 % of the cycle (flight-phase runs): unmeasurable this way, so they keep the tuned fallback.
 The old tuned speeds (walk 1.5, run 4.0 m/s × height/2.3) were about 2× too fast for walks.
 
-**Foot slide** (`web/scripts/foot-slide.mjs`, 10 models, 6 speeds × 8 directions, planted-ankle drift per contact; AC ≤ 20 mm): **fails**.
+**Foot slide** (`web/scripts/foot-slide.mjs`, 10 models, 6 speeds × 8 directions, planted-ankle drift per contact; AC ≤ 20 mm): **fails;
+accepted by Loïc 2026-11-07, foot IK later.**
 Split by rig (`m2-foot-slide-{medium,large}.json`), p95: **Medium forward** 20 mm at 0.8× run speed (at the AC), 28–48 mm at 0.6–1.0×,
 60–150 mm below walk speed (rate clamp); **Medium sideways** 120–180 mm (KayKit has only RUN strafes); **backwards** above ~1.2 m/s
 0.5–1 m (no run-back clip). **Large**: 120–200 mm forward at every speed: its Running_A is unmeasurable (flight phase), so walk→run

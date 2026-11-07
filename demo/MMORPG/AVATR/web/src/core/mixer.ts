@@ -497,6 +497,44 @@ export class Mixer {
     this.latTarget = lateralSpeed;
   }
 
+  /**
+   * Per-direction speed limit (foot-slide option, lab `?loco=1`): clamps a locomotion input's magnitude to the natural speed
+   * of the clips that carry its direction, weighted like the blend space's sectors (forward: run, sideways: the run strafe,
+   * backwards: walk-back; a rig without strafes uses forward / backward). Above it the playback rate no longer matches the
+   * ground speed and the feet slide. Writes [forward, lateral] into `out`.
+   */
+  clampToClips(forward: number, lateral: number, out: Float64Array | number[]): void {
+    const a = Math.hypot(forward, lateral);
+    const { walk, run, back, strafeL, strafeR } = this.loco;
+    const th = a > 0.05 ? Math.atan2(lateral, forward) : 0;
+    const ath = Math.abs(th);
+    const deg = Math.PI / 180;
+    const side = th >= 0 ? strafeL : strafeR;
+    let wFwd = 1 - smoothBand(ath, 50 * deg, 70 * deg);
+    let wBack = back ? smoothBand(ath, 110 * deg, 130 * deg) : 0;
+    let wSide = side ? Math.max(0, 1 - wFwd - wBack) : 0;
+    if (!side) {
+      wFwd = ath <= 90 * deg ? 1 : 0;
+      wBack = 1 - wFwd;
+    }
+    const sum = wFwd + wBack + wSide || 1;
+    const runV = run?.naturalSpeed || this.tuning.runSpeed;
+    const walkV = walk?.naturalSpeed || this.tuning.walkSpeed;
+    const backV = back?.naturalSpeed || walkV;
+    const sideV = side?.naturalSpeed || this.tuning.runSpeed;
+    const limit = (wFwd * runV + wBack * backV + wSide * sideV) / sum;
+    const k = a > limit ? limit / a : 1;
+    out[0] = forward * k;
+    out[1] = lateral * k;
+  }
+
+  /** Natural speeds (m/s) of the locomotion clips (tuning fallbacks when unmeasured); `side` = 0 without strafe clips. */
+  clipSpeeds(): { walk: number; run: number; back: number; side: number } {
+    const { walk, run, back, strafeL } = this.loco;
+    const w = walk?.naturalSpeed || this.tuning.walkSpeed;
+    return { walk: w, run: run?.naturalSpeed || this.tuning.runSpeed, back: back?.naturalSpeed || w, side: strafeL ? strafeL.naturalSpeed || this.tuning.runSpeed : 0 };
+  }
+
   get moving(): boolean {
     return Math.sqrt(this.speedTarget * this.speedTarget + this.latTarget * this.latTarget) > 0.2;
   }

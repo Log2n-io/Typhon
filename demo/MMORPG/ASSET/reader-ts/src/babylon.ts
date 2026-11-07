@@ -300,5 +300,5 @@ export function bindClipsByName(
 export { createImpostor, enableAlphaToCoverage, type Impostor } from './impostor';
 
 export { FlagsMaterialPlugin, applyFlagsShading } from './flags-material';
-export { loadCharacterArrays, loadImpostorArray, characterLayer, textureTransformOf, srgbFormat } from './arrays';
-export type { CharacterArray, ArrayKey, ImpostorArray } from './arrays';
+export { loadCharacterArrays, loadImpostorArray, characterLayer, textureTransformOf, srgbFormat, linearFormat, createTextureArray, createImpostorAtlases } from './arrays';
+export type { CharacterArray, ArrayKey, ImpostorArray, LayeredArray, ImpostorAtlases } from './arrays';

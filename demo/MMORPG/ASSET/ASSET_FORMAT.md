@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 55** (2026-11-07). Every change to what is published gets a revision and an entry in the
+**Format revision 58** (2026-11-07). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -223,7 +223,7 @@ the glTF right-handed frame. One quarter turn maps +Z → +X and +X → −Z. Ev
 | Field (any piece) | Content |
 |---|---|
 | `mount` | `{anchor, height_m, depth_m}`. `anchor` `wall_face` (origin on the wall's room face) · `edge_mid` (origin on the wall's centre line) · `vertex`; local +Z points into the room; `height_m` = suggested height of the origin above the floor; `depth_m` informative (max local z) |
-| `light` | `{pos, radius_m, color, estimated}`: emitter in the asset frame; `estimated: true` when taken as the top centre of the bounds, not from an emissive part |
+| `light` | `{pos, radius_m, color, estimated, emissive?}`: emitter in the asset frame; `estimated: true` when taken as the top centre of the bounds, not from an emissive part. Revision 56: `emissive: "flags"` = the flame's vertices carry `_FLAGS` (§6 layout) R = 1, every other vertex R = 0 (one mesh, one material: D21); shade R emissive (the vertex's albedo glows; the TS reader's `FlagsMaterialPlugin` does it); `pos` is then the centre of the flame vertices (several flames: all of them), `estimated: false` |
 
 Tags (§7): `use:` structure · floor · wall · joint · stair · ceiling · dressing_wall · dressing_floor · dressing_table ·
 clutter · loot · light; `theme:` keep · mine · quarters; `class:` floor_stone · floor_wood · floor_dirt · floor_grate ·
@@ -273,7 +273,8 @@ intervals from a vertical ray (an up-facing face starts solid, a down-facing fac
 bottoms, so solid continues to the piece's lowest point), merged into boxes. A solid whose top is within 0.3 m of
 level 0 is `floor`; others are `wall`, with true vertical extent: a lintel or cornice starts at its underside (≥ 2 m:
 the space under it is free); a wall starting lower than 2 m reaches the floor (nothing lower than a passage is
-passable: the wall under a window sill). Pieces whose `walk` is `none` (dressing, ceilings) carry no colliders yet.
+passable: the wall under a window sill). Pieces whose `walk` is `none` (dressing) carry no colliders yet; ceilings
+(revision 58) carry one `wall` box over the slab's whole footprint, a broken ceiling's hole included.
 `joint_overlap_m` stands: wall colliders reach the same 0.5 m into the vertex as the mesh.
 
 **Limits (revision 37, code review).** A rise steeper than 45° in a measured walk profile is a `wall` riser, never a
@@ -401,6 +402,44 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
 
+### Revision 58: 2026-11-07 (colliders, MOTOR's dungeon soak via mmo-main)
+- **Ceilings block**: `kk.dungeon.ceiling_tile`, `mm.dungeon.ceiling_tile_broken_a/b` carry one `wall` box, the slab's
+  AABB (asset frame y -0.25..0.1: 3.75..4.1 m once anchored at the cell top), the hole included: bodies chaining
+  jumps onto 4 m wall tops can no longer walk over the ceiling. `blocking: true`; `walk` stays `none`.
+- **Wall torches never block**: `kk.dungeon.torch_mounted` (class torch with `mount.anchor: wall_face`) carries no
+  colliders, `blocking: false` (its 0.62 m deep box at 1.62-2.77 m blocked a 0.35 m body in narrow passages).
+
+### Revision 57: 2026-11-07 (additive)
+- Catalogue **`impostor_layout`** `{grid, view_px, yaws, elevations_deg, top, width, height}`: the ONE atlas layout
+  every impostor of the catalogue shares (today grid 8 x 3, view_px 64, 8 yaws, elevations 0/40 + top: 512 x 192, the
+  albedo and normal atlases alike). The build refuses a second layout, so a consumer may put every impostor in one
+  array; a layout change is a new format revision. Absent when the catalogue has no impostors.
+- TS reader (TERRA: every impostor in one draw): `createTextureArray(scene, catalogue, {width, height, capacity,
+  colour: 'srgb' | 'linear', name, maxMip?})`: a fixed-capacity 2D array, storage allocated at the first decoded layer
+  (format from transcoding, its mip count), later layers uploaded as they arrive (`add(file)` resolves to the layer;
+  the same file, the same layer; rejects when full or on a size / format / mip-count mismatch). `createImpostorAtlases(
+  scene, catalogue, {albedoLayers, normalLayers})` = an sRGB albedo array + a LINEAR normal array at the layout's size.
+  `linearFormat` (the linear storage of a transcode target). `catalogue.impostorLayout`. C#: not read (render side).
+  A capacity over the GPU's `MAX_ARRAY_TEXTURE_LAYERS` throws (WebGL2 guarantees 256; the whole catalogue is 854
+  albedo + 126 normal layers, 122.6 MB in BC7: checked in `viewer/impostor-atlas.html`).
+
+### Revision 56: 2026-11-07 (additive + curation)
+- **Emissive flames** (mmo-dungn via mmo-main): `light.emissive: "flags"` (§5.4) on the 11 lit props; their lod0
+  primitive carries `_FLAGS` (VEC4 u8 normalized, the §6 layout: R emissive, G metallic = the material's, B 0, A 1),
+  R = 1 on the flame. `light.pos` = the flame's centre, `estimated: false`. Props keep one mesh and one material (D21).
+  Load through the TS reader (its loader extension reads `_FLAGS`; Babylon drops `_` attributes otherwise) and
+  shade with `applyFlagsShading` or the consumer's own R-emissive shader.
+  - `kk.dungeon.torch_lit`, `candle_lit`, `candle_thin_lit`: their own flame (54 triangles, the atlas's saturated
+    warm texels) marked.
+  - `kk.dungeon.torch_mounted` (no flame in KayKit): `torch_lit`'s flame set on the basket's top. The 7 Halloween
+    candles (`candle`, `candle_melted`, `candle_thin`, `candle_triple`, `plaque_candles`, `shrine_candles`,
+    `skull_candle`: wicks only): `candle_lit`'s flame on every wick (measured: small dark islands nothing stands
+    over), UVs shifted onto the same flame gradient strip of the Halloween atlas.
+- `kk.dungeon.scaffold_pillar_wall_torch` / `scaffold_pillars_connected_torch`: **no `light`** and no `use:light`
+  (a bracket without a torch head or flame); place `kk.dungeon.torch_lit` on them.
+- `kk.dungeon.rocks_small`: + `theme:keep`, `theme:quarters` (broken-ceiling debris in every theme).
+- Readers: TS `light.emissive`; C# `LightInfo.Emissive`.
+
 ### Revision 55: 2026-11-07 (additive)
 - Collider shape **`obb`** (upright oriented box, `doc/design/ASSET/11-obb-colliders.md`): `{role, shape: "obb", center,
   half: [hx, hy, hz], axis_x: [x, z]}`. `half` is along the box's own axes (x along, y up, z across); `axis_x` is its
@@ -439,7 +478,10 @@ Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning o
   with fog derives its own shader (TERRA's `terraFogMix`) or applies fog after. Because it writes coverage into
   alpha for alpha-to-coverage, **create the Babylon `Engine` with `alpha: false`**: on the default alpha canvas the
   browser composites the soft edges over the page (light halos that `readPixels` does not see). The ASSET viewers
-  all do.
+  all do. **Arrays are sRGB-stored** (`loadImpostorArray`, `createImpostorAtlases`, the character arrays: `SRGB8_ALPHA8_*`):
+  sampling returns linear colour, so a shader derived from `createImpostor` for an array must drop its `toLinear`
+  (the plain KTX2 texture comes back encoded; the array does not). Decoding twice darkened TERRA's impostors to
+  79/110/58 against 86/128/73 for the meshes (mmo-terra, 2026-11-07); without it 86/129/73.
 
 ### Revision 52: 2026-11-07 (additive)
 - Broken ceilings `mm.dungeon.ceiling_tile_broken_{a,b}` (DUNGN B item): the dungeon `ceiling_tile` with a ragged

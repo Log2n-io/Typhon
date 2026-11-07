@@ -93,6 +93,8 @@ varying vec2 vUv1;
 varying float vBlend;
 varying float vDist;
 // The KTX2 albedo is sRGB-encoded and comes back encoded (Babylon keeps it in gamma space): decode before lighting.
+// A shader derived for the ARRAY paths (loadImpostorArray, createImpostorAtlases) must NOT: those store SRGB8_ALPHA8_*,
+// so the GPU already returns linear (decoding twice darkened TERRA's impostors ~10-20 %, mmo-terra 2026-11-07).
 vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
 void main(void) {
   vec4 a = mix(texture2D(albedoTex, vUv0), texture2D(albedoTex, vUv1), vBlend);

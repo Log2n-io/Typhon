@@ -123,7 +123,7 @@ export class LightPool {
    * Every 10th frame: assign the pool to the emitters nearest `p` on the visible levels. `room` (walk height: the walker's
    * room, 0 = overview) ranks emitters elsewhere `otherRoomPenalty` times farther.
    */
-  update(p: Vector3, force = false, room = 0): void {
+  update(p: Vector3, force = false, room = 0, fx = 0, fz = 0): void {
     if (this.pool.length === 0) return;
     if (this.frame++ % 10 !== 0 && !force) return;
     // The k nearest emitters by insertion into a k-slot list (k = pool size ≤ 16): O(E·k), no allocation, no sort.
@@ -139,7 +139,9 @@ export class LightPool {
       const em = this.emitters[e]!;
       if (em.level < this.minLevel) continue;
       const pen = room !== 0 && em.room !== room ? this.otherRoomPenalty * this.otherRoomPenalty : 1;
-      const d = Vector3.DistanceSquared(em.pos, p) * pen;
+      // Behind the viewer (walk height: facing (fx, fz)) ranks 2× farther: the lights you look at win the budget.
+      const behind = (fx !== 0 || fz !== 0) && (em.pos.x - p.x) * fx + (em.pos.z - p.z) * fz < 0 ? 4 : 1;
+      const d = Vector3.DistanceSquared(em.pos, p) * pen * behind;
       if (em.colour === 2) {
         if (d < shaftD) {
           shaftD = d;

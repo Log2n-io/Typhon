@@ -78,7 +78,7 @@ public sealed class GenerationResult
 public static class DungeonGenerator
 {
     /// <summary>Joins the bundle identity; bump it with every output-changing edit (0.2.0: M3 kit, arches, windows, layout rounds).</summary>
-    public const string Version = "0.6.2"; // 0.6.2: broken-ceiling rubble = low rocks, pushed to a cell corner (V1); 0.6.1: wall-mount lights stand 0.6 m off their flame (V1); 0.6.0: chamfered corners, pits, ceilings (broken: rubble, shaft / cap), obb colliders, wall_secret; 0.5.0: walk.bin from colliders (S2); 0.4.0: stair landings; 0.3.0: door colliders
+    public const string Version = "0.6.3"; // 0.6.3: dressing scales with room area, per-piece variants, clutter, tableware on tables, torch coverage (V1); 0.6.2: broken-ceiling rubble = low rocks, pushed to a cell corner (V1); 0.6.1: wall-mount lights stand 0.6 m off their flame (V1); 0.6.0: chamfered corners, pits, ceilings (broken: rubble, shaft / cap), obb colliders, wall_secret; 0.5.0: walk.bin from colliders (S2); 0.4.0: stair landings; 0.3.0: door colliders
 
     /// <summary>
     /// S2: walk.bin from the collider raster (true) or the layout raster (false: the pre-S2 behaviour). Flipping it changes
@@ -156,6 +156,7 @@ public static class DungeonGenerator
         DressResult dressed = Dresser.Dress(seed, p.Theme, layout, grids, walk, tiles, placement.Assets, floorM, placement.BrokenCeilings);
         issues.AddRange(DressingChecks.Run(layout, walk, dressed.Pieces, placement.Assets));
         WalkGridBuilder.BlockProps(walk, dressed.Pieces, placement.Assets, layout);
+        walk = BodyClearance.Apply(walk); // MOTOR body (r 0.35 m): sub-body passages and slivers close
         Lap(stats, sw, "dress");
 
         List<MarkerInfo> markers = MarkerPlacer.Place(seed, graph, layout, grids, walk, dressed.Reserved, dressed.Pieces, floorM);

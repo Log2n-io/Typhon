@@ -123,8 +123,8 @@ def atlas_offset(donor, dpng, png, step=8, max_err=1200.0):
     ref = [(x, y, texel(dpng, (x + 0.5) / dw, (y + 0.5) / dh)) for x, y in samples]
     xs, ys = [x for x, _, _ in ref], [y for _, y, _ in ref]
     best = None
-    for oy in range(-min(ys), h - max(ys), step):
-        for ox in range(-min(xs), w - max(xs), step):
+    for oy in range(-(min(ys) // step) * step, h - max(ys), step):  # multiples of step: the palette cells
+        for ox in range(-(min(xs) // step) * step, w - max(xs), step):
             e = 0
             for x, y, c in ref:
                 q = rows[y + oy][(x + ox) * n:(x + ox) * n + 3]
@@ -195,10 +195,11 @@ def donor_flame(doc, binary, png, mode):
     return out
 
 
-def graft(doc, binary, png, donor, mode, same_atlas, dpng=None):
+def graft(doc, binary, png, donor, mode, same_atlas, dpng=None, drop_box=None):
     """`donor` (donor_flame) added on every receptacle of the piece (anchors `mode`) to its one primitive, marked
     `_FLAGS` R = 1. UVs kept when the atlases are the same file, else shifted by atlas_offset. Returns (doc, binary,
-    receptacle count)."""
+    receptacle count). `drop_box` [[x, y, z], [x, y, z]]: body islands lying wholly inside it are removed first (the
+    unlit torch head inside torch_mounted's basket cut through the flame, mmo-main)."""
     node_i = _mesh_node(doc, "flame graft")
     binary = bytearray(binary)
     parts = classify(doc, binary, png)
@@ -210,6 +211,14 @@ def graft(doc, binary, png, donor, mode, same_atlas, dpng=None):
     where = anchors(vs, rest, png, mode)
     if not where:
         raise ValueError(f"flame graft: no receptacle ({mode})")
+    if drop_box:
+        lo, hi = drop_box
+        gone = [isl for isl in _islands(vs, rest)
+                if all(lo[k] <= vs[i]["POSITION"][k] <= hi[k] for t in isl for i in t for k in range(3))]
+        if not gone:
+            raise ValueError(f"flame graft: nothing inside drop_box {drop_box}")
+        drop = {tuple(t) for isl in gone for t in isl}
+        rest = [t for t in rest if tuple(t) not in drop]
     du, dv = (0.0, 0.0) if same_atlas else atlas_offset(donor, dpng, png)
     extra = []
     for ax, ay, az in where:

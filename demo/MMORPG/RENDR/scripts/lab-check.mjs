@@ -57,6 +57,22 @@ console.log('grow      ', JSON.stringify(gr.probe));
 check(gr.probe.grows >= 1 && gr.probe.dropped === 0 && gdiff < 1e-4, `growth path (16 initial slots): ${gr.probe.grows} grow(s) to ${gr.probe.slots} slots, nothing dropped, frame identical (${(gdiff * 100).toFixed(3)} %)`);
 const tn = await load('&tint=1');
 console.log('tint      ', JSON.stringify(tn.probe));
+const t2 = await load('&tint=1&tintmax=2');
+const tdiff = await p.evaluate(async ([a, c]) => {
+  const ld = async (s) => createImageBitmap(await (await fetch('data:image/png;base64,' + s)).blob());
+  const [ia, ic] = await Promise.all([ld(a), ld(c)]);
+  const cv = new OffscreenCanvas(ia.width, ia.height); const x = cv.getContext('2d');
+  const rd = (i) => { x.drawImage(i, 0, 0); return x.getImageData(0, 0, ia.width, ia.height).data; };
+  const A = rd(ia), C = rd(ic); let n8 = 0, n0 = 0;
+  for (let i = 0; i < A.length; i += 4) {
+    const d = Math.max(Math.abs(A[i] - C[i]), Math.abs(A[i + 1] - C[i + 1]), Math.abs(A[i + 2] - C[i + 2]));
+    if (d > 8) n8++;
+    if (d > 0) n0++;
+  }
+  return [n8 / (A.length / 4), n0 / (A.length / 4)];
+}, [tn.png, t2.png]);
+// tintMax 2 halves the precision (one step = 2/255): same image within quantisation, and the decode must actually run
+check(tdiff[0] < 0.005 && tdiff[1] > 0 && t2.probe.dropped === 0, `tintMax 2 vs 1, same tints: ${(tdiff[0] * 100).toFixed(3)} % differ > 8/255 (${(tdiff[1] * 100).toFixed(1)} % differ at all: the coarser step is live)`);
 await p.setViewportSize({ width: 1280, height: 720 });
 await p.goto(`http://127.0.0.1:5351/?n=${n}&paused=1&tint=1`);
 await p.waitForFunction('window.__rendr?.ready === true', null, { timeout: 240000 });

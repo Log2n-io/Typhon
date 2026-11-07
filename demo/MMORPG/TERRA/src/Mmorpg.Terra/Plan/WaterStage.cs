@@ -310,6 +310,7 @@ internal static class WaterStage
             }
         }
 
+        SnapJunctions(rivers, height.CellM);
         Array.Copy(h, filledGrid.Values, count);
         double maxReach = w.RiverMaxWidthM / 2 + w.BankWidthM;
         return new WaterResult
@@ -399,7 +400,138 @@ internal static class WaterStage
             (x, z, s, wd, dp) = (Chaikin(x), Chaikin(z), Chaikin(s), Chaikin(wd), Chaikin(dp));
         }
 
+        (x, z, s, wd, dp) = Meander(x, z, s, wd, dp, pts[0], g.CellM);
+        (x, z, s, wd, dp) = (Chaikin(x), Chaikin(z), Chaikin(s), Chaikin(wd), Chaikin(dp));
         return new River(x, z, s, wd, dp, end);
+    }
+
+    /// <summary>Resample step of the meander, metres.</summary>
+    internal const double MeanderStepM = 10;
+
+    /// <summary>Length over which the meander fades in and out at a river's ends, metres (under the 60 m straight-run limit).</summary>
+    internal const double TaperM = 40;
+
+    /// <summary>
+    /// Item 5 (mmo-main: grid-straight creeks are a world-quality bug): D8 on the coarse grid makes long runs along one axis
+    /// (300 m dead straight by town 1) that Chaikin only rounds at the corners. The smoothed course is resampled every
+    /// <see cref="MeanderStepM"/> and displaced sideways by three incommensurate sines with per-river phases: amplitude 0.6 × width + 4 m,
+    /// capped at 0.45 coarse cell (the river stays inside its D8 cell corridor), wavelength 10 × width in [90, 200] m,
+    /// tapered to zero over <see cref="TaperM"/> at both ends (mouths, lake inlets and junction ends stay put). Surface, width and
+    /// depth are interpolated along the path, so the surface stays non-increasing downstream.
+    /// </summary>
+    internal static (double[] X, double[] Z, double[] S, double[] W, double[] D) Meander(double[] x, double[] z, double[] s, double[] wd, double[] dp,
+        int seed, double cellM)
+    {
+        int m = x.Length;
+        if (m < 2)
+        {
+            return (x, z, s, wd, dp);
+        }
+
+        var cum = new double[m];
+        for (int k = 1; k < m; k++)
+        {
+            cum[k] = cum[k - 1] + Math.Sqrt(((x[k] - x[k - 1]) * (x[k] - x[k - 1])) + ((z[k] - z[k - 1]) * (z[k] - z[k - 1])));
+        }
+
+        double len = cum[^1];
+        int count = Math.Max(2, (int)Math.Ceiling(len / MeanderStepM) + 1);
+        var rx = new double[count];
+        var rz = new double[count];
+        var rs = new double[count];
+        var rw = new double[count];
+        var rd = new double[count];
+        int seg = 0;
+        for (int i = 0; i < count; i++)
+        {
+            double t = len * i / (count - 1);
+            while (seg < m - 2 && cum[seg + 1] < t)
+            {
+                seg++;
+            }
+
+            double span = cum[seg + 1] - cum[seg];
+            double f = span > 0 ? Math.Clamp((t - cum[seg]) / span, 0, 1) : 0;
+            rx[i] = x[seg] + ((x[seg + 1] - x[seg]) * f);
+            rz[i] = z[seg] + ((z[seg + 1] - z[seg]) * f);
+            rs[i] = s[seg] + ((s[seg + 1] - s[seg]) * f);
+            rw[i] = wd[seg] + ((wd[seg + 1] - wd[seg]) * f);
+            rd[i] = dp[seg] + ((dp[seg + 1] - dp[seg]) * f);
+        }
+
+        uint h = (uint)seed * 2654435761u;
+        double phi1 = (h & 0xFFFF) / 65536.0 * 2 * Math.PI;
+        double phi2 = ((h >> 16) & 0xFFFF) / 65536.0 * 2 * Math.PI;
+        var ox = new double[count];
+        var oz = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            int a = Math.Max(0, i - 1), b = Math.Min(count - 1, i + 1);
+            double tx = rx[b] - rx[a], tz = rz[b] - rz[a];
+            double tl = Math.Sqrt((tx * tx) + (tz * tz));
+            if (tl <= 0)
+            {
+                ox[i] = rx[i];
+                oz[i] = rz[i];
+                continue;
+            }
+
+            double t = len * i / (count - 1);
+            double lambda = Math.Clamp(10 * rw[i], 90, 200);
+            double amp = Math.Min((0.6 * rw[i]) + 4, 0.45 * cellM);
+            double taper = Math.Clamp(Math.Min(t, len - t) / TaperM, 0, 1);
+            double n = (0.6 * Math.Sin((2 * Math.PI * t / lambda) + phi1)) + (0.25 * Math.Sin((2 * Math.PI * t / (0.43 * lambda)) + phi2))
+                + (0.25 * Math.Sin((2 * Math.PI * t / (1.73 * lambda)) + phi1 + phi2));
+            double off = amp * taper * n;
+            ox[i] = rx[i] - (tz / tl * off);
+            oz[i] = rz[i] + (tx / tl * off);
+        }
+
+        return (ox, oz, rs, rw, rd);
+    }
+
+    /// <summary>
+    /// A junction river ends on its target's RAW course; after both meander, the end is moved onto the nearest point of any
+    /// other river's final polyline (within one coarse cell), so tributaries still join.
+    /// </summary>
+    internal static void SnapJunctions(List<River> rivers, double reachM)
+    {
+        for (int r = 0; r < rivers.Count; r++)
+        {
+            River t = rivers[r];
+            if (t.End != RiverEnd.Junction)
+            {
+                continue;
+            }
+
+            double ex = t.X[^1], ez = t.Z[^1];
+            double best = reachM * reachM, bx = ex, bz = ez;
+            for (int o = 0; o < rivers.Count; o++)
+            {
+                if (o == r)
+                {
+                    continue;
+                }
+
+                River q = rivers[o];
+                for (int k = 0; k + 1 < q.X.Length; k++)
+                {
+                    double vx = q.X[k + 1] - q.X[k], vz = q.Z[k + 1] - q.Z[k], l2 = (vx * vx) + (vz * vz);
+                    double f = l2 > 0 ? Math.Clamp((((ex - q.X[k]) * vx) + ((ez - q.Z[k]) * vz)) / l2, 0, 1) : 0;
+                    double px = q.X[k] + (vx * f), pz = q.Z[k] + (vz * f);
+                    double d2 = ((px - ex) * (px - ex)) + ((pz - ez) * (pz - ez));
+                    if (d2 < best)
+                    {
+                        best = d2;
+                        bx = px;
+                        bz = pz;
+                    }
+                }
+            }
+
+            t.X[^1] = bx;
+            t.Z[^1] = bz;
+        }
     }
 
     private static double[] Chaikin(double[] a)

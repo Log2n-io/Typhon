@@ -283,54 +283,78 @@ export class MultiDraw<T extends DrawTemplate> {
     this.rangeCounts = Int32Array.from(this.templateList.map((t) => this.templateRanges.get(t) ?? 0));
     for (const [key, { mat: first, parts }] of groups) {
       const kinds = [...o.attributes, ...(o.groupAttributes?.(key) ?? [])];
-      const data = new Map<string, number[]>(kinds.map(([k]) => [k, []]));
-      const indices: number[] = [];
+      // typed-array merge: size everything first, then fill preallocated buffers (number[] pushes per float cost TERRA
+      // 11 ms per rebuild of a 183-template, 46k-vertex group)
+      let totalV = 0;
+      let totalI = 0;
+      const idxOf: (Uint32Array | Uint16Array | Int32Array | number[])[] = [];
+      for (const part of parts) {
+        totalV += part.mesh.getTotalVertices();
+        const idx = part.mesh.getIndices() ?? [];
+        idxOf.push(idx as Uint32Array | number[]);
+        totalI += part.sub ? part.sub.indexCount : idx.length;
+      }
+      const data = kinds.map(([, size]) => new Float32Array(totalV * size));
+      const indices = new Uint32Array(totalI);
       const ranges: PackRange<T>[] = [];
       const vertsAt = new Map<number, number>();
       let vbase = 0;
-      for (const part of parts) {
+      let ibase = 0;
+      let seen = new Uint8Array(0);
+      for (let pi = 0; pi < parts.length; pi++) {
+        const part = parts[pi] as Part<T>;
         const { t, mesh, sub } = part;
         const nv = mesh.getTotalVertices();
-        for (const [k, size] of kinds) {
+        for (let ki = 0; ki < kinds.length; ki++) {
+          const [k, size] = kinds[ki] as [string, number];
+          const dst = data[ki] as Float32Array;
           const src = mesh.getVerticesData(k);
-          const dst = data.get(k) as number[];
           if (src) {
-            for (let i = 0; i < nv * size; i++) {
-              dst.push(src[i] ?? 0);
+            const n = nv * size;
+            if (src.length >= n) {
+              dst.set(src.length === n ? src : ArrayBuffer.isView(src) ? (src as Float32Array).subarray(0, n) : (src as number[]).slice(0, n), vbase * size);
+            } else {
+              dst.set(src, vbase * size); // short source: the rest stays 0 (as before)
             }
           } else {
-            const def = o.fallback?.(k, part) ?? new Array<number>(size).fill(0);
-            for (let i = 0; i < nv; i++) {
-              for (let c = 0; c < size; c++) {
-                dst.push(def[c] ?? 0);
+            const def = o.fallback?.(k, part);
+            if (def) {
+              for (let i = 0, d = vbase * size; i < nv; i++, d += size) {
+                for (let c = 0; c < size; c++) {
+                  dst[d + c] = def[c] ?? 0;
+                }
               }
             }
           }
         }
-        const idx = mesh.getIndices() ?? [];
-        const start = sub ? sub.indexStart : 0;
+        const idx = idxOf[pi] as ArrayLike<number>;
+        const istart = sub ? sub.indexStart : 0;
         const count = sub ? sub.indexCount : idx.length;
-        ranges.push({ template: t, indexStart: indices.length, indexCount: count });
-        const seen = new Uint8Array(nv);
+        ranges.push({ template: t, indexStart: ibase, indexCount: count });
+        if (seen.length < nv) {
+          seen = new Uint8Array(nv);
+        } else {
+          seen.fill(0, 0, nv);
+        }
         let distinct = 0;
-        for (let i = start; i < start + count; i++) {
+        for (let i = istart, d = ibase; i < istart + count; i++, d++) {
           const v = idx[i] ?? 0;
           if (seen[v] === 0) {
             seen[v] = 1;
             distinct++;
           }
+          indices[d] = v + vbase;
         }
-        vertsAt.set(indices.length * 4, distinct);
-        for (let i = start; i < start + count; i++) {
-          indices.push((idx[i] ?? 0) + vbase);
-        }
+        vertsAt.set(ibase * 4, distinct);
+        ibase += count;
         vbase += nv;
       }
       const merged = new Mesh(`multidraw:${key}`, scene);
-      for (const [k, size] of kinds) {
-        merged.setVerticesData(k, new Float32Array(data.get(k) as number[]), false, size);
+      for (let ki = 0; ki < kinds.length; ki++) {
+        const [k, size] = kinds[ki] as [string, number];
+        merged.setVerticesData(k, data[ki] as Float32Array, false, size);
       }
-      merged.setIndices(new Uint32Array(indices));
+      merged.setIndices(indices);
       // the multi-draw call reads 32-bit indices at byte offsets × 4 (pack.ts)
       if (merged.geometry?.getIndexBuffer()?.is32Bits === false) {
         throw new Error(`multidraw group ${key}: index buffer stored as 16-bit`);

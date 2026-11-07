@@ -45,7 +45,11 @@ md.update({ frame: (t) => view.get(t) ?? null, write: (t, i, dst, o) => writeSta
 - **Static layout** (`STATIC_LAYOUT`, 5 texels): placement 4 + texel 4 = (uOffset, vOffset, packed RGB tint, flags). The UV
   offset applies AFTER the material's texture transform, to the albedo UV only (ASSET `variant_uv_offset`). The tint is
   r × 65536 + g × 256 + b (24 bits, exact in float32), decoded with `int(v)` (never `int(v + 0.5)`: above 2^23 it rounds to
-  even).
+  even). Tints above 1: `{ tintMax }` on the plugin and the same value to `packTint` / `writeStatic` (step = tintMax / 255;
+  lab-check renders tintMax 2 against 1).
+- **ASSET atlases** (TERRA's finding): every ASSET material carries its own KHR_texture_transform into a shared atlas, so grouping
+  by material makes one class per asset and saves nothing. Bake the transform into each template's UVs (uv' = M·(u, v, 1)), give
+  the templates one shared identity-transform material per atlas, and group by atlas; `variant_uv_offset` still applies after.
 - **Counters** (per frame): `lastCalls`, `lastSubDraws`, `lastShadowInstances`, `lastDropped` (must stay 0), what was drawn per
   pass (`lastTriangles`, `lastVertices`, `lastInstances`, `lastShadowTriangles`, `lastShadowVertices`: Babylon's
   `getActiveIndices()` counts a class mesh's merged index buffer once whatever the instances), `grows`,
@@ -86,10 +90,16 @@ RENDR/
   test/                  vitest: packing, layout, writers, Babylon pin
 ```
 
-`npm test` (14 tests) · `npm run typecheck` · `npm run dev` then `node scripts/lab-check.mjs`.
+`npm test` (15 tests) · `npm run typecheck` · `npm run dev` then `node scripts/lab-check.mjs`.
 
 ## Changelog
 
+- **0.1.2** (2026-11-07): tints above 1 (TERRA: props to 1.14, grass accents 1.10): `new StaticInstancePlugin(mat, layout, { tintMax })` +
+  `packTint(r, g, b, tintMax)` / `writeStatic(…, flags, tintMax)`, q = round(x / tintMax × 255), decoded × tintMax / 255; the same
+  value on both sides. Default 1 = the 0.1.1 encoding and shader byte for byte.
+  Class-mesh merge on typed arrays (sized first, then filled; was number[] pushes per float): 183 templates, 59k vertices,
+  NullEngine, median 28 → 9 ms (min 14 → 2.6 ms). TERRA rebuilds a group when a lazily loaded asset arrives: forest group 11 → 1.5 ms per rebuild (TERRA-measured), so no
+  incremental `addTemplates`.
 - **0.1.1** (2026-11-07): drawn-geometry counters per pass (triangles = indexCount / 3 × instances per sub-draw, vertices = the range's distinct vertices × instances). The weak-GPU analysis found AVATR's probe reporting 2.2 M triangles at every N from `getActiveIndices()`.
 - **0.1.0** (2026-11-07): extracted from AVATR M3 (`AVATR/web/src/babylon/multidraw.ts`); fixes found while extracting:
   deferred render states, side orientation, shadow depth wrapper, per-frame counters; static plugin with TERRA's layout;

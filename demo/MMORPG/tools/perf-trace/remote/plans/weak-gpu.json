@@ -24,7 +24,7 @@
     }
   },
   "runs": [
-    { "name": "avatr-crowd-far", "app": "avatr", "query": "char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&n={n}", "steps": [500, 1000, 2048] },
+    { "name": "avatr-crowd-far", "app": "avatr", "query": "char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&vathit=0&n={n}", "steps": [500, 1000, 2048] },
     { "name": "avatr-street-t6", "app": "avatr", "query": "char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&n={n}", "steps": [500, 1000, 2048] },
     { "name": "avatr-street-t16", "app": "avatr", "query": "char=kk.adv.knight&scenario=walk-hit-4&lodt=16&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&n={n}", "steps": [500, 1000, 2048] },
     { "name": "terra-vista", "app": "terra", "query": "markers=0&seed=1&cam=0.0%2C320.0%2C3200.0%2C-0.3500%2C0.0000&assets=/assets/&vd={n}", "steps": [2000, 1500, 1000], "warmupMs": 4500 },

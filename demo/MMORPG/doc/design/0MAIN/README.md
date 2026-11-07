@@ -129,7 +129,7 @@ write in wave 0):
 | ASSET | KERNL (C# reader); TS reader standalone |
 | TERRA | KERNL, CODEX (biome/POI tables), ASSET (catalogue: footprints, scatter sets) |
 | DUNGN | KERNL, CODEX, ASSET (tile catalogue: sockets, footprints) |
-| MOTOR | KERNL (+ reads TERRA heightfield and ASSET colliders through interfaces it owns) |
+| MOTOR | KERNL (+ reads TERRA heightfield and ASSET colliders through interfaces it owns). Exception (2026-11-07): the adapter project `Mmorpg.Motor.Sources` alone references the TERRA, ASSET and DUNGN readers; the core stays dependency-free |
 | PATHS | KERNL, MOTOR (walkability), interfaces over TERRA/DUNGN bundles |
 | SKILL | KERNL, CODEX |
 | COMBT | KERNL, CODEX, `ISkillQuery` (SKILL) , `IEquipmentQuery` (ITEMS) |
@@ -248,6 +248,11 @@ Still open:
    Deferred: too soon.
 2. **Module granularity:** 29 modules is the target map; waves 2–4 can merge small ones (SOCIL+TRADE, SPAWN into QUEST)
    if you prefer fewer folders. Keep as is?
+3. **Third-person camera in dungeons (Loïc, 2026-11-07, to test):** the kit gives 4 m levels (walls ~4 m, doorways
+   2.94 m, one-cell corridors 4 m wide) for a 2.20 m character. A third-person camera may collide or squeeze in
+   corridors, doorways and under ceilings. Test once a camera with collision exists (DUNGN's `tp` view, AVATR's play
+   scene, later CLINT). Levers if it fails: double-height rooms, wider corridors, ceiling fade or cut-away in third person,
+   camera zoom-in on collision.
 
 ## 10. Session registry
 
@@ -259,6 +264,7 @@ full history (a module can have several owning sessions over its life). Links op
 | `0MAIN` | `mmo-main` | [session](https://claude.ai/code/session_01UCUest3i6T5SsjKASQzsuF) | 2026-11-06 | Conductor: module map, decisions, contracts, coordination |
 | `ASSET` | `mmo-asset` | [session](https://claude.ai/code/session_01UCUesuR1Hj7eNCNHrUVj6y) | 2026-11-06 | Asset pipeline (real module) |
 | `TERRA` | `mmo-terra` | [session](https://claude.ai/code/session_01UCUesuC6QN1teD8sESJsNM) | 2026-11-06 | World generator prototype; first consumer of `RENDR` static multi-draw |
-| `DUNGN` | `mmo-dungn` | [session](https://claude.ai/code/session_01UCUesvRrAUdaERQwoKWDFo) | 2026-11-06 | Dungeon generator prototype; also owns `DYNTR` (dynamic terrain prototype: flatten stamps + worn paths, `demo/MMORPG/DYNTR/`, from 2026-11-07) |
-| `AVATR` | `mmo-avatr` | [session](https://claude.ai/code/session_01UCUestHmC75DWuUB3FNKFi) | 2026-11-06 | Character prototype; **steward of `RENDR`** (`@mmorpg/rendr`, static multi-draw core) until RENDR gets its own session (2026-11-07) |
+| `DUNGN` | `mmo-dungn` | [session](https://claude.ai/code/session_01UCUesvRrAUdaERQwoKWDFo) | 2026-11-06 | Dungeon generator prototype (⏸️ paused by Loïc 2026-11-07); also owns `DYNTR` (dynamic terrain prototype: flatten stamps + worn paths, `demo/MMORPG/DYNTR/`, from 2026-11-07) |
+| `AVATR` | `mmo-avatr` | [session](https://claude.ai/code/session_01UCUestHmC75DWuUB3FNKFi) | 2026-11-06 | Character prototype (⏸️ paused by Loïc 2026-11-07); **steward of `RENDR`** (`@mmorpg/rendr`, static multi-draw core) until RENDR gets its own session (2026-11-07) |
+| `MOTOR` | `mmo-motor` | — | 2026-11-07 | Movement & collision (wave 2): kinematic controller + collision queries, C#/TS twin pinned by golden vectors; brief [motor-brief.md](motor-brief.md) |
 

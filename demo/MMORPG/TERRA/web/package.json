@@ -2,7 +2,7 @@
   "name": "terra-editor",
   "version": "0.0.0",
   "private": true,
-  "description": "TERRA prototype editor: renders world bundles from the TERRA dev host, edits parameters, measures (doc/design/TERRA/README.md \u00a75.2).",
+  "description": "TERRA prototype editor: renders world bundles from the TERRA dev host, edits parameters, measures (doc/design/TERRA/README.md §5.2).",
   "type": "module",
   "engines": {
     "node": ">=22.12"
@@ -17,7 +17,8 @@
   "dependencies": {
     "@babylonjs/core": "9.26.2",
     "@babylonjs/loaders": "9.26.2",
-    "@mmorpg/asset": "file:../../ASSET/reader-ts"
+    "@mmorpg/asset": "file:../../ASSET/reader-ts",
+    "@mmorpg/rendr": "file:../../RENDR"
   },
   "devDependencies": {
     "@types/node": "22.20.3",

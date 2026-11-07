@@ -1605,5 +1605,109 @@ class BuilderTests(unittest.TestCase):
             asset.DERIVED.clear()
 
 
+class FlameTests(unittest.TestCase):
+    """Revision 56: flames marked emissive in `_FLAGS` (flames.py)."""
+    WARM, BODY, WICK = (250, 165, 58), (200, 200, 205), (90, 80, 70)
+
+    @staticmethod
+    def _png(cells):
+        """A 4 x 1 px atlas: one colour per texel (u = (i + 0.5) / 4)."""
+        return (4, 1, 3, [bytearray(b for c in cells for b in c)])
+
+    @staticmethod
+    def _doc(tris):
+        """A one-primitive glTF from [(three positions, texel index)]."""
+        import charlod
+        doc = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 0}], "materials": [
+            {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0}}]}
+        binary = bytearray()
+        pos = [p for t, _ in tris for p in t]
+        uv = [((u + 0.5) / 4, 0.5) for _, u in tris for _ in range(3)]
+        prim = {"attributes": {"POSITION": charlod.append_accessor(doc, binary, pos, 5126, "VEC3"),
+                               "TEXCOORD_0": charlod.append_accessor(doc, binary, uv, 5126, "VEC2")},
+                "indices": charlod.append_accessor(doc, binary, list(range(len(pos))), 5125, "SCALAR"), "material": 0}
+        doc["meshes"] = [{"primitives": [prim]}]
+        doc["nodes"] = [{"mesh": 0}]
+        doc["buffers"] = [{"byteLength": len(binary)}]
+        return doc, bytes(binary)
+
+    def test_warm_takes_flame_texels_not_bone_or_wood(self):
+        import flames
+        self.assertTrue(flames.warm((248, 154, 57)))
+        self.assertFalse(flames.warm((232, 206, 181)))  # skull bone, saturation 0.53
+        self.assertFalse(flames.warm((172, 106, 78)))  # scaffold wood
+
+    def test_split_marks_only_the_flame_vertices(self):
+        import flames
+        body = ((0, 0, 0), (1, 0, 0), (0, 1, 0))
+        flame = ((0, 1, 0), (0.1, 1.3, 0), (0.05, 1.2, 0.05))
+        doc, binary = self._doc([(body, 1), (flame, 0)])
+        png = self._png([self.WARM, self.BODY, self.BODY, self.BODY])
+        doc, binary, n = flames.split(doc, binary, png)
+        self.assertEqual(n, 1)
+        p = doc["meshes"][0]["primitives"][0]
+        fl = gltfio.read_accessor(doc, binary, p["attributes"]["_FLAGS"])
+        pos = gltfio.read_accessor(doc, binary, p["attributes"]["POSITION"])
+        lit = {tuple(round(c, 3) for c in q) for q, f in zip(pos, fl) if f[0] > 0.99}
+        self.assertEqual(lit, {tuple(round(float(c), 3) for c in v) for v in flame})
+        self.assertTrue(all(f[1] < 0.01 and f[3] > 0.99 for f in fl))  # G = metallic 0, A = opaque
+        b = flames.flame_bounds(doc, binary)
+        self.assertAlmostEqual(b[1][1], 1.3, places=5)
+        self.assertEqual(len(doc["materials"]), 1)  # D21: still one material
+
+    def test_split_refuses_a_piece_without_flame(self):
+        import flames
+        doc, binary = self._doc([(((0, 0, 0), (1, 0, 0), (0, 1, 0)), 1)])
+        with self.assertRaises(ValueError):
+            flames.split(doc, binary, self._png([self.WARM, self.BODY, self.BODY, self.BODY]))
+
+    def test_wick_anchors_skip_dark_parts_under_something(self):
+        import flames
+        png = self._png([self.WARM, self.BODY, self.WICK, self.BODY])
+        wick = [((0, 1, 0), (0.02, 1, 0), (0.01, 1.05, 0.01))]
+        buried = [((1, 0.5, 0), (1.02, 0.5, 0), (1.01, 0.55, 0.01))]  # a dark sliver under a lid
+        lid = [((0.99, 0.8, -0.01), (1.03, 0.8, -0.01), (1.01, 0.8, 0.03))]
+        doc, binary = self._doc([(t, 2) for t in wick + buried] + [(t, 1) for t in lid])
+        (p, vs, fl, rest), = flames.classify(doc, binary, png)
+        (x, y, z), = flames.anchors(vs, rest, png, "wicks")
+        self.assertAlmostEqual(x, 0.01, places=5)
+        self.assertAlmostEqual(y, 1.05, places=5)
+
+    def test_atlas_offset_finds_the_shifted_gradient_or_refuses(self):
+        import flames
+        grad = [(250, 200 - 10 * i, 60) for i in range(8)]
+        dpng = (16, 8, 3, [bytearray(b for x in range(16) for b in (grad[y] if x < 8 else (0, 0, 0))) for y in range(8)])
+        tpng = (16, 8, 3, [bytearray(b for x in range(16) for b in (grad[y] if x >= 8 else (10, 10, 10))) for y in range(8)])
+        donor = [{"TEXCOORD_0": ((x + 0.5) / 16, (y + 0.5) / 8)} for x, y in ((1, 1), (2, 5), (3, 7))]
+        self.assertEqual(flames.atlas_offset(donor, dpng, tpng, step=8), (0.5, 0.0))
+        brown = (16, 8, 3, [bytearray([120, 80, 50] * 16) for _ in range(8)])
+        with self.assertRaises(ValueError):
+            flames.atlas_offset(donor, dpng, brown, step=8)
+
+
+class ImpostorLayoutTests(unittest.TestCase):
+    """Revision 57: one impostor atlas layout per catalogue (TERRA: every impostor in one draw)."""
+
+    def test_one_layout_gives_its_atlas_size_and_a_second_fails_the_build(self):
+        lay = {"grid": [8, 3], "view_px": 64, "yaws": 8, "elevations_deg": [0, 40], "top": True}
+        out = asset.catalogue_impostor_layout({json.dumps(lay): ["a", "b"]})
+        self.assertEqual((out["width"], out["height"]), (512, 192))
+        self.assertIsNone(asset.catalogue_impostor_layout({}))
+        other = {**lay, "view_px": 128}
+        with self.assertRaises(asset.IndexError_):
+            asset.catalogue_impostor_layout({json.dumps(lay): ["a"], json.dumps(other): ["c"]})
+
+
+class MotorSoakColliderTests(unittest.TestCase):
+    """Revision 58: findings of MOTOR's dungeon soak."""
+
+    def test_a_wall_torch_never_blocks_a_floor_torch_still_may(self):
+        import colliders
+        pts = [(-0.275, -0.38, 0.0), (0.275, 0.77, 0.62)]
+        self.assertEqual(colliders.prop_colliders({"class": "torch", "mount": "wall_face"}, pts)[0], [])
+        self.assertFalse(colliders.prop_colliders({"class": "torch", "mount": "wall_face"}, pts)[2])
+        self.assertTrue(colliders.prop_colliders({"class": "torch"}, pts)[2])  # 0.62 m footprint: an obstacle box
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -179,15 +179,16 @@ export function setCharacterArrays(catalogue: AssetCatalogue, arrays: readonly C
 }
 
 /**
- * Skinning-cost toggles (`?vskin=`, same binary; weak-GPU attribution, report "Weak GPU"): 0 `full` (4 influences, the
- * default), 1 `skip` (zero-weight influences skipped), 2 `one` (first influence only), 3 `off` (no bone fetch: bind pose),
- * 4 `nolerp` (VAT: frame A0 only, no frame lerp, crossfade or hit). 2-4 are measurement modes, not shippable looks.
+ * Skinning-cost toggles (`?vskin=`, same binary; weak-GPU attribution, report "Weak GPU"): 0 `full` (4 influences), 1 `skip`
+ * (zero-weight influences skipped: the DEFAULT since the M4 attribution run, street 2 048 GPU 46.5 → 32.7 ms), 2 `one` (first
+ * influence only), 3 `off` (no bone fetch: bind pose), 4 `nolerp` (VAT: frame A0 only, no frame lerp, crossfade or hit).
+ * 2-4 are measurement modes, not shippable looks.
  */
 export const VSKIN_MODES = ['full', 'skip', 'one', 'off', 'nolerp'] as const;
 const VSKIN: number = (() => {
   const v = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('vskin');
-  const i = VSKIN_MODES.indexOf((v ?? 'full') as (typeof VSKIN_MODES)[number]);
-  return i < 0 ? 0 : i;
+  const i = VSKIN_MODES.indexOf((v ?? 'skip') as (typeof VSKIN_MODES)[number]);
+  return i < 0 ? 1 : i;
 })();
 
 export class DynSkinPlugin extends MaterialPluginBase {

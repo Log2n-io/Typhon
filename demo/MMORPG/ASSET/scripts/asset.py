@@ -1506,6 +1506,23 @@ def publish_impostor(e, built, spec, lods, revs, pub, imp_textures):
     return block, level
 
 
+IMPOSTOR_LAYOUT_KEYS = ("grid", "view_px", "yaws", "elevations_deg", "top")
+
+
+def catalogue_impostor_layout(layouts):
+    """Revision 57 (TERRA: every impostor in one draw): the ONE atlas layout all impostors of a catalogue share,
+    `{grid, view_px, yaws, elevations_deg, top, width, height}` (width/height = grid x view_px, the albedo and normal
+    atlases alike), or None without impostors. A second layout fails the build: changing it is a format revision.
+    layouts: {json of the layout keys: [ids]}."""
+    if not layouts:
+        return None
+    if len(layouts) > 1:
+        raise IndexError_("impostor layouts differ (revision 57: one per catalogue): " + "; ".join(
+            f"{k} ({len(v)}, e.g. {v[0]})" for k, v in sorted(layouts.items(), key=lambda kv: -len(kv[1]))))
+    lay = json.loads(next(iter(layouts)))
+    return {**lay, "width": lay["grid"][0] * lay["view_px"], "height": lay["grid"][1] * lay["view_px"]}
+
+
 def build_impostors(blender, ktx, jobs=8):
     """Builds every pending impostor: one headless Blender batch for the views, then colour dilation, coverage-
     preserving mips and KTX2 encoding in parallel processes, into the cache that 'index' publishes from."""
@@ -1719,7 +1736,8 @@ def flame_node(e, doc, binary, images, spec, source, entries):
             dpng = charlod._png_rows(ddata)
             mode = spec["anchor"]
             flame = flames.donor_flame(ddoc, dbin, dpng, mode)
-            doc, binary, _ = flames.graft(doc, binary, png, flame, mode, sha256(ddata) == sha256(data), dpng)
+            doc, binary, _ = flames.graft(doc, binary, png, flame, mode, sha256(ddata) == sha256(data), dpng,
+                                          spec.get("drop_box"))
     except ValueError as err:
         raise IndexError_(f"{e['id']}: {err}") from err
     return doc, binary
@@ -2607,6 +2625,7 @@ def index(source, gltfpack=None, ktx=None):
 
     hue_tags = colour_semantics(loaded, props, tex_files)
     assets = {}
+    impostor_layouts = {}  # revision 57: one atlas layout for every impostor of a catalogue (impostor_layout)
     pending_impostors = []
     curated = []  # (id, pack, materials, textures) of every curated asset: the D21 batching invariant
     imp_textures = {}  # texture id -> catalogue texture entry (impostor atlases)
@@ -2792,10 +2811,19 @@ def index(source, gltfpack=None, ktx=None):
         # and grid pieces with walk `none` (wall mounts, free scaffolds) are bodies too: both take the prop class rules
         tile_class = next((t.split(":", 1)[1] for t in (tile_cur or {}).get("tags", []) if t.startswith("class:")), None)
         walk_none = tile_extra.get("tile") and tile_extra["tile"].get("walk", {}).get("kind") == "none"
-        if not cur and tile_class and e["kind"] == "prop" and (not tile_extra.get("tile") or (walk_none and tile_class != "ceiling")):
+        if not cur and tile_class == "ceiling" and walk_none:
+            # revision 58 (MOTOR soak: bodies chained jumps onto wall tops and walked over the ceiling): one `wall` box
+            # over the slab's whole footprint, hole included (a broken ceiling's hole must not be a way up either)
             import colliders
             cdoc, cbin = gltfio.read_glb(raw_glb)
-            col = colliders.prop_colliders({"class": tile_class}, colliders.world_points(cdoc, cbin),
+            slab = colliders.aabb_box(colliders.world_points(cdoc, cbin))
+            col = ([{"role": "wall", **slab}], [slab], True)
+            desc["colliders"], desc["pick"], desc["blocking"] = col
+        elif not cur and tile_class and e["kind"] == "prop" and (not tile_extra.get("tile") or (walk_none and tile_class != "ceiling")):
+            import colliders
+            cdoc, cbin = gltfio.read_glb(raw_glb)
+            col = colliders.prop_colliders({"class": tile_class, "mount": (tile_extra.get("mount") or {}).get("anchor")},
+                                           colliders.world_points(cdoc, cbin),
                                            colliders.world_triangles(cdoc, cbin) if tile_class == "scaffold" else None)
             if not col:
                 raise IndexError_(f"{e['id']}: dungeon class {tile_class!r} has no collider rule (colliders.py); "
@@ -2873,6 +2901,7 @@ def index(source, gltfpack=None, ktx=None):
             assets[e["id"]]["scatter"] = scatter_hints(cur, props, e["footprint"])
         if impostor:
             assets[e["id"]]["impostor"] = {"albedo": impostor["albedo"], "normal": impostor["normal"]}
+            impostor_layouts.setdefault(json.dumps({k: impostor[k] for k in IMPOSTOR_LAYOUT_KEYS}), []).append(e["id"])
         if "tile" in tile_extra:
             t = tile_extra["tile"]
             assets[e["id"]]["tile"] = {k: t[k] for k in ("slot", "covers", "opening") if k in t}
@@ -2938,9 +2967,11 @@ def index(source, gltfpack=None, ktx=None):
     }
     tex_table.update(imp_textures)
     tex_table = dict(sorted(tex_table.items()))
+    impostor_layout = catalogue_impostor_layout(impostor_layouts)
     body = {"format_revision": fmt_rev, "assets": dict(sorted(assets.items())), "textures": tex_table,
             **({"texture_arrays": texture_arrays} if texture_arrays else {}),
-            **({"impostor_arrays": impostor_arrays} if impostor_arrays else {}), "sha256": dict(sorted(pub.sha.items()))}
+            **({"impostor_arrays": impostor_arrays} if impostor_arrays else {}),
+            **({"impostor_layout": impostor_layout} if impostor_layout else {}), "sha256": dict(sorted(pub.sha.items()))}
     if previous and {k: previous.get(k) for k in body} == body:
         print(f"unchanged: catalogue {previous['version']} ({len(assets)} assets, {len(textures)} textures)")
         return 0

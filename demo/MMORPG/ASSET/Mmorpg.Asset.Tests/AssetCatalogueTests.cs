@@ -172,6 +172,7 @@ public class AssetCatalogueTests
         Assert.That(d.Mount, Is.EqualTo(new MountInfo("wall_face", 2.0, 0.62)));
         Assert.That(d.Light.RadiusM, Is.EqualTo(8));
         Assert.That(d.Light.Estimated, Is.True);
+        Assert.That(d.Light.Emissive, Is.Null);
         Assert.That(cat.Get("kk.adv.knight").Tile, Is.Null);
     }
 
@@ -227,6 +228,22 @@ public class AssetCatalogueTests
         var ramps = bridge.Colliders.Where(c => c.Shape == "ramp").ToList();
         Assert.That(ramps, Is.Not.Empty);
         Assert.That(ramps.All(r => r.Role == "floor" && r.From.Count == 3 && r.To.Count == 3 && r.Width > 0 && r.Center.Count == 0), Is.True);
+
+        // Revision 58: ceilings block (one wall box over the slab), wall torches do not.
+        var ceiling = await cat.DescriptorAsync("mm.dungeon.ceiling_tile_broken_a");
+        Assert.That(ceiling.Colliders.Single().Role, Is.EqualTo("wall"));
+        Assert.That((await cat.DescriptorAsync("kk.dungeon.torch_mounted")).Colliders, Is.Empty);
+
+        // Revision 56: flames marked emissive (_FLAGS R), the light on the flame; the scaffold brackets carry none.
+        foreach (var lit in new[] { "kk.dungeon.torch_lit", "kk.dungeon.torch_mounted", "kk.halloween.candle_triple" })
+        {
+            var ld = await cat.DescriptorAsync(lit);
+            Assert.That(ld.Light.Emissive, Is.EqualTo("flags"), lit);
+            Assert.That(ld.Light.Estimated, Is.False, lit);
+        }
+
+        Assert.That((await cat.DescriptorAsync("kk.dungeon.scaffold_pillar_wall_torch")).Light, Is.Null);
+        Assert.That(cat.Get("kk.dungeon.rocks_small").Tags, Does.Contain("theme:keep").And.Contain("theme:quarters"));
 
         // Revision 55: the diagonal wall's oriented boxes, the raster kept as the fallback.
         var diagonal = await cat.DescriptorAsync("mm.dungeon.wall_diagonal");

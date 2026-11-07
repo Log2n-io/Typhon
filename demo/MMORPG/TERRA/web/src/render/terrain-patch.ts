@@ -106,7 +106,8 @@ class PatchPlugin extends MaterialPluginBase {
   override getUniforms() {
     return {
       ubo: [{ name: 'terraSpacing', size: 1, type: 'float' }, { name: 'terraCells', size: 1, type: 'float' }, { name: 'terraSeaLevel', size: 1, type: 'float' },
-        { name: 'terraSun', size: 3, type: 'vec3' }, { name: 'terraSunShare', size: 1, type: 'float' }, { name: 'terraShade', size: 3, type: 'vec3' }],
+        { name: 'terraSun', size: 3, type: 'vec3' }, { name: 'terraSunShare', size: 1, type: 'float' }, { name: 'terraShade', size: 3, type: 'vec3' },
+        { name: 'terraTime', size: 1, type: 'float' }],
       fragment: 'uniform vec3 terraShade;\n',
       vertex: 'uniform float terraSpacing;\nuniform float terraCells;\nuniform float terraSeaLevel;\nuniform vec3 terraSun;\nuniform float terraSunShare;\n',
     };
@@ -123,6 +124,7 @@ class PatchPlugin extends MaterialPluginBase {
     // The horizon shadow takes at most the sun's share of the light: none of it once the sun has faded (dusk, night).
     ubo.updateFloat('terraSunShare', SUN_SHARE * Math.min(1, (sun?.intensity ?? 0) / 0.95));
     ubo.updateFloat3('terraShade', SHADE_COLOR[0], SHADE_COLOR[1], SHADE_COLOR[2]);
+    ubo.updateFloat('terraTime', (performance.now() / 1000) % 3600);
   }
 
   // Textures depend on the mesh (each patch mesh is one LOD and reads that LOD's atlas), and consecutive draws share the
@@ -142,7 +144,7 @@ class PatchPlugin extends MaterialPluginBase {
       // Terrain only: the baked AO (interpolated between posts, so contact shadows stay round) times the horizon shadow
       // (constant per facet, keeping the faceted look) scales the lit colour, tending to the sky's shade colour, not black.
       return this.water
-        ? null
+        ? { CUSTOM_FRAGMENT_DEFINITIONS: WATER_FRAGMENT_DEFINITIONS, CUSTOM_FRAGMENT_BEFORE_FOG: WATER_FRAGMENT_MAIN }
         : { CUSTOM_FRAGMENT_DEFINITIONS: 'varying float vTerraLight;\n', CUSTOM_FRAGMENT_BEFORE_FOG: 'color.rgb *= mix(terraShade, vec3(1.0), vTerraLight);\n' };
     }
     if (shaderType !== 'vertex') return null;
@@ -284,6 +286,7 @@ export const MAIN = /* glsl */ `
 
 export const WATER_DEFINITIONS = /* glsl */ `
 uniform highp sampler2D terraWater;
+varying float vTerraDepth;
 float terraW(int i, int j) { return texelFetch(terraWater, terraOrgW + ivec2(i, j), 0).r; }
 `;
 
@@ -297,12 +300,68 @@ export const WATER_MAIN = /* glsl */ `
   float block = terraW(tA, r + 1 + tB);
   float wmax = max(max(terraW(tA, tB), terraW(tA + 1, tB)), max(terraW(tA, tB + 1), terraW(tA + 1, tB + 1)));
   float hmax = max(max(terraH(tA, tB), terraH(tA + 1, tB)), max(terraH(tA, tB + 1), terraH(tA + 1, tB + 1)));
-  ivec2 c = k == 0 || k == 3 ? ivec2(0, 0) : (k == 1 || k == 5 ? ivec2(1, 1) : (k == 2 ? ivec2(0, 1) : ivec2(1, 0)));
+  float wh00 = terraH(tA, tB), wh10 = terraH(tA + 1, tB), wh01 = terraH(tA, tB + 1), wh11 = terraH(tA + 1, tB + 1);
+  bool wflip = tLod == 0 ? (terraS(tA, tB) & 128) != 0 : abs(wh10 - wh01) < abs(wh00 - wh11);
+  ivec2 c = !wflip
+    ? (k == 0 || k == 3 ? ivec2(0, 0) : (k == 1 || k == 5 ? ivec2(1, 1) : (k == 2 ? ivec2(0, 1) : ivec2(1, 0))))
+    : (k == 0 ? ivec2(0, 0) : (k == 1 || k == 3 ? ivec2(1, 0) : (k == 2 || k == 4 ? ivec2(0, 1) : ivec2(1, 1))));
   int ci = tA + c.x, cj = tB + c.y;
   float w = terraW(ci, cj);
-  float y = w != terraH(ci, cj) ? w : (block > -1e29 ? block : w - 0.3);
+  float y = w;
+  if (w == terraH(ci, cj)) {
+    float lvl = -1e30;
+    for (int dj = -1; dj <= 1; dj++) {
+      for (int di = -1; di <= 1; di++) {
+        int ni = clamp(ci + di, 0, r), nj = clamp(cj + dj, 0, r);
+        float nw = terraW(ni, nj);
+        if (nw != terraH(ni, nj)) lvl = max(lvl, nw);
+      }
+    }
+    y = lvl > -1e29 ? lvl : w - 0.3;
+  }
   bool drawn = block < 1e29 && wmax > terraSeaLevel + 0.05 && hmax > terraSeaLevel;
   positionUpdated = drawn ? vec3(terraChunk.x + float(ci) * cs, y, terraChunk.y + float(cj) * cs) : vec3(terraChunk.x, -10000.0, terraChunk.y);
+  vTerraDepth = y - terraH(ci, cj);
+}
+`;
+
+/**
+ * Item 5 water shading (fragment): depth interpolated from the posts (water level − ground, negative at a dry corner), so
+ * the shoreline falls inside the cell instead of on its edge; shallow → deep tint, an animated foam band under 0.25 m,
+ * alpha fading to zero at the shore, the sky reflected with a Fresnel term (terraSky: the dome's and the fog's function).
+ */
+export const WATER_FRAGMENT_DEFINITIONS = /* glsl */ `
+varying float vTerraDepth;
+float terraWHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float terraWNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(terraWHash(i), terraWHash(i + vec2(1.0, 0.0)), f.x), mix(terraWHash(i + vec2(0.0, 1.0)), terraWHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+`;
+
+export const WATER_FRAGMENT_MAIN = /* glsl */ `
+{
+  float d = vTerraDepth;
+  if (d <= 0.0) discard;
+  float lum = max(vEmissiveColor.r, max(vEmissiveColor.g, vEmissiveColor.b)) / 0.7;
+  float dk = 1.0 - exp(-d / 1.8);
+  vec3 wc = mix(vec3(0.30, 0.56, 0.60), vec3(0.10, 0.27, 0.45), dk) * lum;
+  vec3 vdir = normalize(vPositionW - vEyePosition.xyz);
+  float n1 = terraWNoise(vPositionW.xz * 0.35 + vec2(terraTime * 0.25, terraTime * 0.17)) - 0.5;
+  float n2 = terraWNoise(vPositionW.zx * 0.31 - vec2(terraTime * 0.21)) - 0.5;
+  vec3 nrm = normalize(vec3(n1 * 0.08, 1.0, n2 * 0.08));
+  float fres = 0.04 + 0.96 * pow(1.0 - max(dot(-vdir, nrm), 0.0), 5.0);
+#ifdef TERRA_SKYFOG
+  vec3 refl = reflect(vdir, nrm);
+  refl.y = abs(refl.y);
+  wc = mix(wc, terraSky(normalize(refl)), clamp(fres, 0.0, 0.85));
+#endif
+  float foamN = terraWNoise(vPositionW.xz * 1.3 + vec2(terraTime * 0.6, -terraTime * 0.45));
+  float foam = (1.0 - smoothstep(0.05, 0.25, d)) * smoothstep(0.35, 0.65, foamN);
+  wc = mix(wc, vec3(0.92, 0.95, 0.96) * lum, foam * 0.8);
+  color.rgb = wc;
+  color.a = clamp(mix(0.55, 0.92, dk) * smoothstep(0.0, 0.12, d) + foam * 0.15, 0.0, 1.0);
 }
 `;
 

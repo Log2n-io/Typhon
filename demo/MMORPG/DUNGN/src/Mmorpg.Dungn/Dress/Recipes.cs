@@ -57,7 +57,7 @@ public static class Recipes
     public const double TorchMinGapM = 3.0;
 
     /// <summary>Every wall edge has a torch within this distance (m): long walls never go dark.</summary>
-    public const double TorchCoverM = 7.0;
+    public const double TorchCoverM = 8.0;
 
     /// <summary>Roles that get a banner or a shield on a wall.</summary>
     public static bool HasBanners(RoomRole role) => role is RoomRole.Guard or RoomRole.Boss or RoomRole.Entrance;

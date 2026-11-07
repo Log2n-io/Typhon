@@ -18,6 +18,7 @@ import { BoneRows, InstanceBatches, buildTemplate, resetSharedMaterials, setChar
 import { loadCharacterArrays } from '@mmorpg/asset/babylon';
 import { MultiDraw } from './babylon/multidraw';
 import { instanceParts, isMultiDrawMesh } from '@mmorpg/rendr';
+import { LocoController } from './bench/loco';
 import { PLAY_KEYS, PlayController } from './bench/play';
 import { VatAtlas, type VatRole } from './babylon/vat';
 import { VatPlayer, type VatClip, type VatSample } from './core/vat-player';
@@ -228,6 +229,9 @@ const CONCURRENT_BUILD = new URLSearchParams(location.search).get('concurrent') 
  */
 const SOCKET_MARKS = (new URLSearchParams(location.search).get('socketmarks') ?? '').split(',').filter((x) => x.length > 0);
 let play: PlayController | null = null;
+/** `?loco=1`: locomotion viewer (bench/loco.ts): pad, speed limits, rig switch, floor grid, foot-slide meter. */
+const LOCO = new URLSearchParams(location.search).get('loco') === '1';
+let loco: LocoController | null = null;
 /** Wall time of the last actor build (ms), for the probe. */
 let lastBuildMs = 0;
 const playLocal: [number, number, number] = [0, 0, 0];
@@ -262,14 +266,18 @@ const tierCounts = [0, 0, 0, 0];
 /**
  * `?vat=` (M3 VAT tier, babylon/vat.ts; needs multi-draw): `mid` = mid and beyond, `far` = far + farthest tiers, `farthest` = farthest only,
  * `all` = every instanced character (parity checks). The CPU path keeps the near/mid tiers.
+ * Default with tiers on: `mid` (street tier policy option C, Loïc 2026-11-07); `?vat=` (empty) turns VAT off.
  */
-const VAT_MODE = new URLSearchParams(location.search).get('vat') ?? '';
+const VAT_MODE = new URLSearchParams(location.search).get('vat') ?? (TIERS ? 'mid' : '');
 const VAT_FROM_TIER = VAT_MODE === 'mid' ? 1 : VAT_MODE === 'far' ? 2 : VAT_MODE === 'farthest' ? 3 : VAT_MODE === 'all' ? 0 : 99;
 let vatAtlas: VatAtlas | null = null;
 let vatCount = 0;
 const VAT_ROLES = ['idle', 'walk', 'run', 'hit', 'death'] as const;
-/** `?vathit=1`: VAT mixing option (b), hits as an additive slot over the base clip (masked like the CPU 'react' layer). */
-const VAT_HIT = new URLSearchParams(location.search).get('vathit') === '1';
+/**
+ * VAT mixing option (b), hits as an additive slot over the base clip (masked like the CPU 'react' layer). Default on (option C =
+ * VAT from mid + this slot, Loïc 2026-11-07); `?vathit=0` = option A (crossfade only).
+ */
+const VAT_HIT = new URLSearchParams(location.search).get('vathit') !== '0';
 /** `?shadowd=<m>` (shadow LOD, multi-draw path): characters beyond this LOD distance are drawn but cast no shadow. */
 // default 40 m (mmo-main, window #5 candidate); `?shadowd=0` turns shadow LOD off
 const SHADOW_DIST = Math.max(0, Number(new URLSearchParams(location.search).get('shadowd') ?? 40) || 0);
@@ -822,6 +830,11 @@ function stepActor(a: Actor, dt: number, scen: Scenario | undefined, lodView: ((
         a.mixer.event(e.name, e.params);
       }
     }
+  } else if (loco && a.mixer && a.inst && a === actors[0]) {
+    loco.frame(adt, a.mixer, a.inst.root);
+    const p = a.mixer.update(adt);
+    loco.measure(p, adt);
+    a.pose.copyFrom(p);
   } else if (play && a.mixer && a.inst && a === actors[0]) {
     // play scene: keys → events and locomotion, the mover places the root; then the same mixer + procedural stage
     play.frame(dt, a.mixer, a.inst.root);
@@ -1503,7 +1516,7 @@ async function rebuild(): Promise<void> {
   const spacing = bench?.spacing ?? SPACING_M;
   setStatus(`loading ${String(n)} characters…`);
   const rowsTex = boneRows;
-  if (SCENARIOS[state.scenario] || PLAY) {
+  if (SCENARIOS[state.scenario] || PLAY || LOCO) {
     await preloadRoles(l);
   }
   const buildOne = async (id: string, i: number): Promise<Actor> => {
@@ -1578,7 +1591,7 @@ async function rebuild(): Promise<void> {
           }
         }
       }
-      if (SCENARIOS[state.scenario] || (PLAY && i === 0)) {
+      if (SCENARIOS[state.scenario] || ((PLAY || LOCO) && i === 0)) {
         a.mixer = makeMixer(a.model);
         a.aim = new Aim(a.model.topology, undefined, a.model.rest);
         return a;
@@ -1675,10 +1688,14 @@ async function rebuild(): Promise<void> {
     play = new PlayController(lab.scene, lab.camera, state.shadows ? lab.shadows : null, resolve('walk')?.naturalSpeed || 1.5 * k, resolve('run')?.naturalSpeed || 4.0 * k);
     setStatus(PLAY_KEYS);
   }
+  if (LOCO && !loco && actors[0]?.inst && actors[0].mixer) {
+    const h = actors[0];
+    loco = new LocoController(lab.scene, lab.camera, h.model.topology, h.model.height, h.model.rig, actors[0].mixer.clipSpeeds());
+  }
   const hero = actors[0];
   if (hero) {
     buildClipList(hero.model);
-    if (!state.cam && !bench && STREET === 0) {
+    if (!state.cam && !bench && STREET === 0 && !LOCO) {
       const extent = Math.max(hero.model.height * 2.4, side * SPACING_M * 1.1);
       lab.camera.target = new Vector3(0, hero.model.height * 0.5, 0);
       lab.camera.radius = extent;

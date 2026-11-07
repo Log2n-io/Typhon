@@ -57,6 +57,21 @@ describe('static instance writers', () => {
       expect([(t >> 16) & 255, (t >> 8) & 255, t & 255]).toEqual([r, g, bl]);
     }
   });
+
+  it('tintMax: channels up to tintMax round-trip within one step (tintMax / 255); default 1 is the 0.1.1 encoding', () => {
+    expect(packTint(0.2, 0.5, 1)).toBe(packTint(0.2, 0.5, 1, 1));
+    expect(packTint(1, 1, 1, 2)).toBe(128 * 65536 + 128 * 256 + 128);
+    for (const x of [1.14, 1.1, 0.9, 2, 0]) {
+      const t = packTint(x, x, x, 2);
+      for (const c of [(t >> 16) & 255, (t >> 8) & 255, t & 255]) {
+        expect(Math.abs((c * 2) / 255 - x)).toBeLessThanOrEqual(1 / 255 + 1e-9);
+      }
+    }
+    expect(packTint(3, 3, 3, 2)).toBe(TINT_WHITE); // clamped at tintMax
+    const s = new Float32Array(20);
+    writeStatic(s, 0, Array.from({ length: 16 }, () => 0), 0, 0, 1.14, 1, 0.5, 0, 2);
+    expect(s[18]).toBe(packTint(1.14, 1, 0.5, 2));
+  });
 });
 
 // The core replaces a merged mesh's `_draw`, relying on Babylon having bound effect, uniforms and geometry before it runs

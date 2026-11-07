@@ -37,6 +37,8 @@ const REF = q.get('ref') === '1';
 const SHADOWS = q.get('shadows') !== '0';
 const PAUSED = q.get('paused') === '1';
 const TINT = q.get('tint') === '1';
+/** `?tintmax=2`: the plugin's tint range (0.1.2); the same tints packed at the coarser step must render alike. */
+const TINT_MAX = Number(q.get('tintmax') ?? 1) || 1;
 /** `?slots=` initial instance slots (default: enough); a small value exercises the growth path. */
 const SLOTS = Number(q.get('slots') ?? 0) || 0;
 const hud = document.getElementById('hud') as HTMLDivElement;
@@ -148,7 +150,7 @@ async function main(): Promise<void> {
     yaw: rnd(i * 11) * Math.PI * 2,
     s: 0.8 + rnd(i * 13) * 0.4,
     // `?tint=1`: per-instance palette tints (TERRA's biome tints), packed RGB
-    tint: TINT ? packTint(0.75 + rnd(i * 17) * 0.25, 0.75 + rnd(i * 19) * 0.25, 0.6 + rnd(i * 23) * 0.4) : TINT_WHITE,
+    tint: TINT ? packTint(0.75 + rnd(i * 17) * 0.25, 0.75 + rnd(i * 19) * 0.25, 0.6 + rnd(i * 23) * 0.4, TINT_MAX) : TINT_WHITE,
   }));
   const half = (side * spacing) / 2 + 10;
   const ground = MeshBuilder.CreateGround('ground', { width: half * 2, height: half * 2 }, scene);
@@ -191,7 +193,7 @@ async function main(): Promise<void> {
       for (const m of k.meshes) {
         const mat = m.material;
         if (mat && !plugged.has(mat)) {
-          new StaticInstancePlugin(mat, STATIC_LAYOUT);
+          new StaticInstancePlugin(mat, STATIC_LAYOUT, { tintMax: TINT_MAX });
           plugged.add(mat);
         }
       }

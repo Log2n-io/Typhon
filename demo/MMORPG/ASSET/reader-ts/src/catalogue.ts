@@ -325,6 +325,18 @@ export interface ImpostorArrayManifest {
   readonly normal: string;
 }
 
+/** Revision 57: the one atlas layout every impostor of the catalogue shares (the build refuses a second one; a change
+ *  is a format revision). width = grid[0] x view_px, height = grid[1] x view_px, for the albedo and normal atlases. */
+export interface ImpostorLayout {
+  readonly grid: readonly [number, number];
+  readonly view_px: number;
+  readonly yaws: number;
+  readonly elevations_deg: readonly number[];
+  readonly top: boolean;
+  readonly width: number;
+  readonly height: number;
+}
+
 interface RawCatalogue {
   schema: number;
   version: number;
@@ -333,6 +345,7 @@ interface RawCatalogue {
   textures: Record<string, CatalogueTexture>;
   texture_arrays?: Record<string, TextureArrayManifest>;
   impostor_arrays?: Record<string, ImpostorArrayManifest>;
+  impostor_layout?: ImpostorLayout;
   sha256: Record<string, string>;
 }
 
@@ -371,6 +384,8 @@ export class AssetCatalogue {
   readonly textureArrays: ReadonlyMap<string, TextureArrayManifest>;
   /** Revision 30: impostor arrays by base id. */
   readonly impostorArrays: ReadonlyMap<string, ImpostorArrayManifest>;
+  /** Revision 57: the impostor atlas layout, null when the catalogue has no impostors (or predates revision 57). */
+  readonly impostorLayout: ImpostorLayout | null;
   private readonly fetchFn: Fetch;
 
   // Explicit fields, no parameter properties: the reader stays `erasableSyntaxOnly` clean (DUNGN, consumers with the flag).
@@ -384,6 +399,7 @@ export class AssetCatalogue {
     fetchFn: Fetch,
     textureArrays: ReadonlyMap<string, TextureArrayManifest> = new Map(),
     impostorArrays: ReadonlyMap<string, ImpostorArrayManifest> = new Map(),
+    impostorLayout: ImpostorLayout | null = null,
   ) {
     this.baseUrl = baseUrl;
     this.version = version;
@@ -394,6 +410,7 @@ export class AssetCatalogue {
     this.fetchFn = fetchFn;
     this.textureArrays = textureArrays;
     this.impostorArrays = impostorArrays;
+    this.impostorLayout = impostorLayout;
   }
 
   /** Loads the catalogue from `baseUrl` (e.g. `http://127.0.0.1:5300/`). */
@@ -435,6 +452,7 @@ export class AssetCatalogue {
       fetchFn,
       new Map(Object.entries(cat.texture_arrays ?? {})),
       new Map(Object.entries(cat.impostor_arrays ?? {})),
+      cat.impostor_layout ?? null,
     );
   }
 

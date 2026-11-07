@@ -287,6 +287,32 @@ describe('mixer', () => {
 
 import { critSpring } from '../../src/core/blend';
 
+describe('clampToClips', () => {
+  const withSpeeds = (role: string): ClipRef | null => {
+    const r = resolver(role === 'walk_back' ? 'walk' : role === 'strafe_l' || role === 'strafe_r' ? 'run' : role);
+    const v: Record<string, number> = { walk: 1.5, run: 4, walk_back: 1.2, strafe_l: 3, strafe_r: 3 };
+    return r && v[role] !== undefined ? { ...r, naturalSpeed: v[role] } : r;
+  };
+  const m = new Mixer(joints, rest, withSpeeds, { walkSpeed: 1.5, runSpeed: 4 });
+  const out = [0, 0];
+  it('clamps each direction to its clip natural speed, keeps the direction, leaves slower inputs alone', () => {
+    m.clampToClips(6, 0, out);
+    expect(out).toEqual([4, 0]); // forward: run
+    m.clampToClips(0, -5, out);
+    expect(out[0]).toBeCloseTo(0, 9);
+    expect(out[1]).toBeCloseTo(-3, 9); // sideways: strafe
+    m.clampToClips(-2, 0, out);
+    expect(out[0]).toBeCloseTo(-1.2, 9); // backwards: walk-back
+    m.clampToClips(1, 0.5, out);
+    expect(out).toEqual([1, 0.5]); // under the limit: unchanged
+  });
+  it('without strafe clips, sideways falls to the forward / backward set', () => {
+    const noSide = new Mixer(joints, rest, (r) => (r.startsWith('strafe') ? null : withSpeeds(r)), { walkSpeed: 1.5, runSpeed: 4 });
+    noSide.clampToClips(-3, -3, out);
+    expect(Math.hypot(out[0] ?? 0, out[1] ?? 0)).toBeCloseTo(1.2, 9);
+  });
+});
+
 describe('critSpring', () => {
   it('is stable and monotone for any dt (the decimated far tier)', () => {
     for (const dt of [1 / 60, 4 / 60, 0.5]) {

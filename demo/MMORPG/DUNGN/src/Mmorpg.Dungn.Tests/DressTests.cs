@@ -166,27 +166,37 @@ public class DressTests
                 onTop++;
             }
 
-            // Every wall edge of a dressed room has a torch within TorchCoverM (corridors and stairs included).
-            var torches = free.Where(p => r.Manifest.Assets[p.Asset].Id == "ph.torch_mounted").ToList();
-            foreach (RoomInfo room in r.Manifest.Rooms)
+            // Every wall edge has a torch within TorchCoverM (the torch stands 0.5 m in front of the edge's midpoint).
+            MissionGraph graph = GraphGenerator.Generate(seed, GraphPreset.Medium);
+            DungeonLayout layout = LayoutGenerator.Generate(seed, graph).Layout;
+            LevelGrid[] grids = Rasterizer.Rasterize(layout);
+            WalkGrid walk = WalkGridBuilder.Build(grids, layout.Stairs, 0.05);
+            var assets = new AssetTable();
+            DressResult d = Dresser.Dress(seed, "keep", layout, grids, walk, new PlaceholderTileSource(), assets, 0.05);
+            var torches = d.Pieces.Where(p => assets.Entries[p.Asset].Id == "ph.torch_mounted").ToList();
+            int walls = 0;
+            var holes = layout.Stairs.SelectMany(s => new[] { s.TopRoom, s.BottomRoom }).ToHashSet(); // stair rooms: undressed by design
+            foreach (Room room in layout.Rooms.Where(r => !holes.Contains(r.Id)))
             {
-                var cells = room.Rows.SelectMany(row => Enumerable.Range(row[1], row[2] - row[1] + 1).Select(i => (I: i, J: row[0]))).ToHashSet();
-                foreach ((int i, int j) in cells)
+                foreach ((int i, int j) in room.Cells)
                 {
-                    foreach ((int di, int dj) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+                    foreach (Dir side in Dirs.All)
                     {
-                        if (cells.Contains((i + di, j + dj)))
+                        if (grids[room.Level].EdgeAt(LevelGrid.EdgeOfCell(i, j, side)) != EdgeKind.Wall)
                         {
                             continue;
                         }
 
-                        double mx = (i + 0.5) * 4 + di * 2, mz = (j + 0.5) * 4 + dj * 2;
-                        bool lit = torches.Any(t => t.Room == room.Id && Math.Abs(t.X - mx) + Math.Abs(t.Z - mz) < Recipes.TorchCoverM + 1.5);
-                        bool open = !torches.Any(t => t.Room == room.Id) && cells.Count < 3; // tiny rooms ringed by openings
-                        Assert.That(lit || open, Is.True, $"seed {seed}: room {room.Id} edge ({i}, {j}) {di},{dj} has no torch near");
+                        (int ex, int ez) = Dirs.Step(side);
+                        double mx = (i + 0.5) * 4 + ex * 2, mz = (j + 0.5) * 4 + ez * 2;
+                        walls++;
+                        Assert.That(torches.Any(t => t.Room == room.Id && Math.Sqrt((t.X - mx) * (t.X - mx) + (t.Z - mz) * (t.Z - mz)) < Recipes.TorchCoverM + 0.6),
+                            Is.True, $"seed {seed}: room {room.Id} wall ({i}, {j}) {side} has no torch within {Recipes.TorchCoverM} m");
                     }
                 }
             }
+
+            Assert.That(walls, Is.GreaterThan(0));
         }
 
         Assert.That(onTop, Is.GreaterThan(0), "tables carry tableware");

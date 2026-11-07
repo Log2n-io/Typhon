@@ -1,10 +1,11 @@
-// Scatter rendering (M4, D21): thin instances over the whole visible set, never per chunk.
-//  - KayKit props: ONE thin-instanced mesh per (BASE model, LOD level), loaded lazily through the ASSET reader
+// Scatter rendering (M4, D21): instances over the whole visible set, never per chunk.
+//  - KayKit props: drawn by RENDR's multi-draw core (item 1, kit-draw.ts): one draw per texture atlas whatever the models,
+//    LOD levels and variants; each (BASE model, LOD level) mesh is a template, loaded lazily through the ASSET reader
 //    (@mmorpg/asset: loadAssetContainer + lodLevels). Colour variants collapse onto their base (ASSET revision 24:
 //    `variant_of` + `variant_uv_offset`, verified identical geometry): each instance carries its UV offset, applied after
 //    the base texture transform by a material plugin (uv = transform(uv) + offset, ASSET's consumer rule).
-//  - The far level of curated trees is the reader's impostor, per VARIANT asset (each variant has its own impostor
-//    atlas), after the last mesh level.
+//  - The far level of curated trees is the impostor, per VARIANT asset (each variant has its own impostor atlas), after
+//    the last mesh level: every impostor in one draw per atlas block (item 2, impostor-pool.ts).
 //  - Each instance picks its level by distance with the reader's rule: level k from errorM × pixels-per-metre / t, t =
 //    `thresholdPx` (D23: per hardware class; 6 px on desktop after the 1/3/6/10 px comparison).
 //  - Placeholders: one mesh per scatter class for assets not loaded yet (or without a catalogue), sized from the asset's
@@ -18,8 +19,9 @@
 
 import { Color3, type Material, MaterialPluginBase, type Mesh, MeshBuilder, type Plane, type Scene, StandardMaterial, Vector3 } from '@babylonjs/core';
 import { type AssetCatalogue } from '@mmorpg/asset';
-import { loadAssetContainer, loadImpostorArray, lodLevels, pixelsPerMetreAtOneMetre } from '@mmorpg/asset/babylon';
-import { createArrayImpostor, createFoggedImpostor } from './impostor-array';
+import { loadAssetContainer, lodLevels, pixelsPerMetreAtOneMetre } from '@mmorpg/asset/babylon';
+import { ImpostorPools, type PooledImpostor } from './impostor-pool';
+import { KitDraw, type KitTemplate } from './kit-draw';
 import type { WorldManifest } from '../api';
 import { CLASSES, CLASS_NAMES, PROP_STRIDE } from './prop-layer-stride';
 
@@ -90,26 +92,23 @@ vMainUV1 += kitUvOffset;
 const PLUGGED = new WeakSet<Material>();
 
 /** Attaches the variant-UV plugin once per material (twice would add the offset twice). */
-export function plugVariantUv(m: Material | null): void {
+function plugVariantUv(m: Material | null): void {
   if (m && !PLUGGED.has(m)) {
     new VariantUvPlugin(m);
     PLUGGED.add(m);
   }
 }
 
-/** A growable thin-instance buffer set bound to one mesh (matrices, and UV offsets for kit meshes). */
+/** A growable thin-instance matrix buffer bound to one mesh (placeholders). */
 interface Batch {
   mesh: Mesh;
   buf: Float32Array;
-  uv: Float32Array | null;
-  tint: Float32Array | null; // per-instance RGBA multiplier (kit meshes)
-  layer: Float32Array | null; // per-instance impostor-array layer (family impostors)
   count: number;
 }
 
 interface KitLevel {
   errorM: number; // the level's worst-case error, metres (ASSET render.lods)
-  batches: Batch[]; // one per mesh of the level (KayKit props: one)
+  templates: KitTemplate[]; // one per mesh of the level (KayKit props: one), drawn by KitDraw
 }
 
 interface KitBase {
@@ -117,13 +116,12 @@ interface KitBase {
   levels: KitLevel[];
   errors: number[]; // levels[k].errorM, for selectLevels without a per-instance map
   failedAt: number;
+  live: boolean; // every template merged into KitDraw (until then: the placeholder)
 }
 
 interface KitImpostor {
   state: 'loading' | 'ready' | 'none';
-  errorM: number;
-  batch: Batch | null;
-  impostor: { setFadeBand(startM: number, endM: number): void } | null;
+  pooled: PooledImpostor | null; // ready when pooled.state is
 }
 
 export class PropLayer {
@@ -152,12 +150,17 @@ export class PropLayer {
   maxRebuildMs = 0;
   private readonly scene: Scene;
   private readonly placeholders: Batch[] = [];
+  /** Kit meshes (RENDR multi-draw, one draw per atlas). */
+  readonly kit: KitDraw;
   private readonly bases = new Map<string, KitBase>();
   /**
    * Keyed by the colour family's impostor array (ASSET revision 30: one instanced impostor per family, a per-instance
    * layer), or by the variant id for assets without one. World-independent: kept across worlds.
    */
   private readonly imps = new Map<string, KitImpostor>();
+  /** Every impostor, one draw per atlas block (item 2); created at the first impostor (needs the catalogue). */
+  private pools: ImpostorPools | null = null;
+  private poolsFailed = false;
   private catalogue: AssetCatalogue | null = null;
   private assetIds: string[] = [];
   private baseOf: string[] = []; // per asset index: the base model id its mesh levels come from
@@ -179,13 +182,13 @@ export class PropLayer {
   private resolvedStamp = new Int32Array(0);
   private resolvedBase: (KitBase | null)[] = [];
   private stamp = 0;
-  private putLayer = 0; // impostor-array layer for the next put() into a family impostor batch
   private groupX = 0;
   private groupZ = 0;
   private chunkM = 256;
 
   constructor(scene: Scene) {
     this.scene = scene;
+    this.kit = new KitDraw(scene, 'props');
     if (COLORS.length !== CLASSES || this.drawDistanceM.length !== CLASSES) throw new Error('per-class tables disagree with CLASS_NAMES');
     for (let k = 0; k < CLASSES; k++) {
       const m = this.unitMesh(scene, k);
@@ -193,7 +196,7 @@ export class PropLayer {
       mat.diffuseColor = Color3.FromHexString(COLORS[k]!);
       mat.specularColor = Color3.Black();
       m.material = mat;
-      this.placeholders.push(this.batch(m, false));
+      this.placeholders.push(this.batch(m));
     }
   }
 
@@ -316,8 +319,7 @@ export class PropLayer {
     }
 
     for (const b of this.placeholders) b.count = 0;
-    for (const b of this.bases.values()) for (const l of b.levels) for (const x of l.batches) x.count = 0;
-    for (const i of this.imps.values()) if (i.batch) i.batch.count = 0;
+    this.kit.begin();
     const counts = this.counts;
     counts.fill(0);
     let maxD = 0;
@@ -330,6 +332,7 @@ export class PropLayer {
     const sizes = this.sizes, uvOff = this.uvOff;
     // Level k replaces k−1 from distance errorM × pixels-per-metre / t (reader lodSwitchDistances), re-derived each rebuild.
     const perErr = pf / this.thresholdPx;
+    this.pools?.begin(perErr); // no impostor instances yet; the fade band [errorM × perErr, ×1.15] at this threshold
     if (this.resolvedStamp.length !== this.assetIds.length) {
       this.resolvedStamp = new Int32Array(this.assetIds.length);
       this.resolvedBase = new Array<KitBase | null>(this.assetIds.length).fill(null);
@@ -364,8 +367,9 @@ export class PropLayer {
           this.resolvedBase[a] = base;
           this.resolvedStamp[a] = stamp;
         }
-        if (!base || base.state !== 'ready' || base.levels.length === 0) {
-          this.put(this.placeholders[k]!, wx, wy, wz, co, sn, sizes[a * 2]! * s, sizes[a * 2 + 1]! * s, 0, 0, p, o);
+        if (base && !base.live && base.state === 'ready') base.live = base.levels.every((l) => l.templates.every((t) => t.live));
+        if (!base || base.state !== 'ready' || base.levels.length === 0 || !base.live) {
+          this.put(this.placeholders[k]!, wx, wy, wz, co, sn, sizes[a * 2]! * s, sizes[a * 2 + 1]! * s);
           continue;
         }
         const ey = camY - wy;
@@ -375,25 +379,23 @@ export class PropLayer {
         const errs = base.errors;
         const lastSw = errs[errs.length - 1]! * perErr;
         const imp = d >= lastSw ? this.impostorFor(a, base, d, perErr) : null;
-        const sw = imp && imp.batch ? imp.errorM * perErr : Infinity;
-        if (d >= sw) {
-          this.putLayer = this.impLayer[a]!;
-          this.put(imp!.batch!, wx, wy, wz, co, sn, s, s, 0, 0, p, o);
-        }
+        const sw = imp ? imp.errorM * perErr : Infinity;
+        if (d >= sw) this.pools!.put(imp!, wx - this.groupX, wy, wz - this.groupZ, co, sn, s);
         if (d < sw * 1.15) {
           let lv = 0;
           for (let i = 1; i < errs.length; i++) if (errs[i]! * perErr <= d) lv = i;
-          for (const b of base.levels[lv]!.batches) this.put(b, wx, wy, wz, co, sn, s, s, uvOff[a * 2]!, uvOff[a * 2 + 1]!, p, o);
+          for (const t of base.levels[lv]!.templates) {
+            this.kit.put(t, wx - this.groupX, wy, wz - this.groupZ, co, sn, s, uvOff[a * 2]!, uvOff[a * 2 + 1]!, p[o + 10]!, p[o + 11]!, p[o + 12]!);
+          }
         }
         }
       }
     });
-    // The impostor fades in over [switch, switch × 1.15] (dithered, reader default band), at the current threshold.
-    for (const i of this.imps.values()) i.impostor?.setFadeBand(i.errorM * perErr, i.errorM * perErr * 1.15);
     let kitDraws = 0, impDraws = 0, phDraws = 0;
     for (const b of this.placeholders) phDraws += this.flush(b);
-    for (const b of this.bases.values()) for (const l of b.levels) for (const x of l.batches) kitDraws += this.flush(x);
-    for (const i of this.imps.values()) if (i.batch) impDraws += this.flush(i.batch);
+    kitDraws += this.kit.flush(this.groupX, this.groupZ);
+    if (this.kit.merged) this.dirty = true; // templates just merged: rebuild once more (debounced) to draw them, not placeholders
+    if (this.pools) impDraws = this.pools.flush(this.groupX, this.groupZ);
     this.kitDraws = kitDraws;
     this.impostorDraws = impDraws;
     this.placeholderDraws = phDraws;
@@ -408,7 +410,7 @@ export class PropLayer {
     if (hit && !(hit.state === 'failed' && performance.now() - hit.failedAt > RETRY_MS)) return hit;
     const cat = this.catalogue;
     if (!cat || !cat.has(id) || this.loads >= MAX_LOADS) return null;
-    const entry: KitBase = { state: 'loading', levels: [], errors: [], failedAt: 0 };
+    const entry: KitBase = { state: 'loading', levels: [], errors: [], failedAt: 0, live: false };
     this.bases.set(id, entry);
     this.track(this.loadBase(cat, id, entry), () => (entry.state = 'ready'), (e) => {
       entry.state = 'failed';
@@ -422,47 +424,49 @@ export class PropLayer {
    * The variant's impostor, loaded once its base is ready and an instance is beyond the base's last mesh level switch
    * (no point fetching a far atlas for a prop only ever seen close).
    */
-  private impostorFor(a: number, base: KitBase, d: number, perErr: number): KitImpostor | null {
+  private impostorFor(a: number, base: KitBase, d: number, perErr: number): PooledImpostor | null {
     const cat = this.catalogue, id = this.assetIds[a], key = this.impKey[a];
     if (!id || !key) return null;
-    const hit = this.imps.get(key);
-    if (hit) return hit.state === 'ready' ? hit : null;
+    const hit = this.imps.get(id);
+    if (hit) return hit.pooled?.state === 'ready' ? hit.pooled : null;
     const last = base.levels[base.levels.length - 1]!;
-    if (!cat || d < last.errorM * perErr || this.loads >= MAX_LOADS) return null;
-    const entry: KitImpostor = { state: 'loading', errorM: Infinity, batch: null, impostor: null };
-    this.imps.set(key, entry);
+    if (!cat || d < last.errorM * perErr || this.loads >= MAX_LOADS || this.poolsFailed) return null;
+    if (!this.pools) {
+      try {
+        this.pools = new ImpostorPools(this.scene, cat);
+        this.pools.onReady = () => (this.dirty = true);
+      } catch (e) {
+        this.poolsFailed = true; // e.g. a catalogue without impostor_layout (revision 57): meshes only, said once
+        console.error(`[TERRA] impostors off: ${String(e)}`);
+        return null;
+      }
+    }
+    const pools = this.pools;
+    const entry: KitImpostor = { state: 'loading', pooled: null };
+    this.imps.set(id, entry);
     const family = key !== id || cat.impostorArrays.has(key);
     this.track((async () => {
+      // The family base's descriptor gives the shape (variants share geometry); the variant's own albedo layer file.
       const desc = await cat.descriptor(family ? key : id);
-      const level = desc.render.lods.find((l) => l.kind === 'impostor');
-      if (!level) {
+      const imp = desc.impostor;
+      if (!imp || !desc.render.lods.some((l) => l.kind === 'impostor')) {
         entry.state = 'none';
         return;
       }
-      if (family) {
-        // One instanced impostor for every colour variant of the family: albedo array + per-instance layer.
-        const arr = await loadImpostorArray(this.scene, cat, key);
-        const imp = createArrayImpostor(this.scene, cat, desc, arr.albedo, arr.normal);
-        if (!imp) {
-          entry.state = 'none';
-          return;
-        }
-        entry.impostor = imp;
-        entry.batch = this.batch(imp.mesh, false, true);
-      } else {
-        // TERRA's fogged copy of the reader's impostor (the reader's has no fog: opaque trees on melted hill crests).
-        const imp = createFoggedImpostor(this.scene, cat, desc);
-        if (!imp) {
-          entry.state = 'none';
-          return;
-        }
-        entry.impostor = imp;
-        entry.batch = this.batch(imp.mesh, false);
+      const arr = family ? cat.impostorArrays.get(key) : undefined;
+      const albedo = arr ? arr.albedo[this.impLayer[a]!] : imp.albedo;
+      const normal = arr ? arr.normal : imp.normal;
+      if (!albedo || !normal) {
+        entry.state = 'none';
+        return;
       }
-      entry.errorM = level.error_m;
+      entry.pooled = pools.load(desc, albedo, normal); // 'ready' (and a rebuild) once both layers are uploaded
     })(), () => {
       if (entry.state === 'loading') entry.state = 'ready';
-    }, () => (entry.state = 'none'));
+    }, (e) => {
+      entry.state = 'none';
+      console.warn(`[TERRA] impostor ${id}: ${String(e)}`);
+    });
     return null;
   }
 
@@ -480,8 +484,8 @@ export class PropLayer {
     const src = levels.length > 0 ? levels : [{ node: 'lod0', meshes: container.meshes.filter((m) => m.getTotalVertices() > 0) as Mesh[], errorM: 0, switchM: 0 }];
     entry.levels = src.map((l, k) => ({
       errorM: l.errorM,
-      batches: l.meshes.map((m) => {
-        // A mesh of its own (never shared geometry: thin-instance buffers live on the geometry, DUNGN pitfall), with its
+      templates: l.meshes.map((m) => {
+        // A mesh of its own (never shared geometry: KitDraw bakes the texture transform into its UVs), with its
         // glTF node chain (including KHR_mesh_quantization's dequantisation scale) baked into the vertices, so the
         // instance matrix is the only transform left.
         m.computeWorldMatrix(true);
@@ -495,9 +499,7 @@ export class PropLayer {
         own.scaling.setAll(1);
         own.bakeTransformIntoVertices(world);
         own.isVisible = true;
-        own.setEnabled(true);
-        plugVariantUv(own.material);
-        return this.batch(own, true);
+        return this.kit.add(own);
       }),
     }));
     entry.errors = entry.levels.map((l) => l.errorM);
@@ -514,26 +516,19 @@ export class PropLayer {
     return pixelsPerMetreAtOneMetre(cam ? cam.fov : 0.8, h);
   }
 
-  private batch(m: Mesh, withUv: boolean, withLayer = false): Batch {
+  private batch(m: Mesh): Batch {
     m.isPickable = false;
     m.alwaysSelectAsActiveMesh = true; // range-limited on the CPU; one box over the whole set would cull nothing useful
     m.doNotSyncBoundingInfo = true;
     const buf = new Float32Array(16 * 64);
     m.thinInstanceSetBuffer('matrix', buf, 16, false);
-    const uv = withUv ? new Float32Array(2 * 64) : null;
-    if (uv) m.thinInstanceSetBuffer('kitUvOffset', uv, 2, false);
-    const tint = withUv ? new Float32Array(4 * 64) : null;
-    if (tint) m.thinInstanceSetBuffer('color', tint, 4, false);
-    const layer = withLayer ? new Float32Array(64) : null;
-    if (layer) m.thinInstanceSetBuffer('impLayer', layer, 1, false);
     m.thinInstanceCount = 0;
     m.setEnabled(false);
-    return { mesh: m, buf, uv, tint, layer, count: 0 };
+    return { mesh: m, buf, count: 0 };
   }
 
   /** Appends one instance: row-major S · R_y · T (Babylon row vectors), translation relative to the group origin. */
-  private put(b: Batch, wx: number, wy: number, wz: number, cy: number, sn: number, sxz: number, sy: number, du: number, dv: number,
-    p: Float32Array, o: number): void {
+  private put(b: Batch, wx: number, wy: number, wz: number, cy: number, sn: number, sxz: number, sy: number): void {
     let buf = b.buf;
     const at = b.count * 16;
     if (at + 16 > buf.length) {
@@ -541,41 +536,11 @@ export class PropLayer {
       grown.set(buf);
       buf = b.buf = grown;
       b.mesh.thinInstanceSetBuffer('matrix', buf, 16, false);
-      if (b.uv) {
-        const g2 = new Float32Array(b.uv.length * 2);
-        g2.set(b.uv);
-        b.uv = g2;
-        b.mesh.thinInstanceSetBuffer('kitUvOffset', g2, 2, false);
-      }
-      if (b.tint) {
-        const g4 = new Float32Array(b.tint.length * 2);
-        g4.set(b.tint);
-        b.tint = g4;
-        b.mesh.thinInstanceSetBuffer('color', g4, 4, false);
-      }
-      if (b.layer) {
-        const g1 = new Float32Array(b.layer.length * 2);
-        g1.set(b.layer);
-        b.layer = g1;
-        b.mesh.thinInstanceSetBuffer('impLayer', g1, 1, false);
-      }
     }
     buf[at] = sxz * cy; buf[at + 1] = 0; buf[at + 2] = -sxz * sn; buf[at + 3] = 0;
     buf[at + 4] = 0; buf[at + 5] = sy; buf[at + 6] = 0; buf[at + 7] = 0;
     buf[at + 8] = sxz * sn; buf[at + 9] = 0; buf[at + 10] = sxz * cy; buf[at + 11] = 0;
     buf[at + 12] = wx - this.groupX; buf[at + 13] = wy; buf[at + 14] = wz - this.groupZ; buf[at + 15] = 1;
-    if (b.uv) {
-      b.uv[b.count * 2] = du;
-      b.uv[b.count * 2 + 1] = dv;
-    }
-    if (b.layer) b.layer[b.count] = this.putLayer;
-    if (b.tint) {
-      const t = b.count * 4;
-      b.tint[t] = p[o + 10]!;
-      b.tint[t + 1] = p[o + 11]!;
-      b.tint[t + 2] = p[o + 12]!;
-      b.tint[t + 3] = 1;
-    }
     b.count++;
   }
 
@@ -588,9 +553,6 @@ export class PropLayer {
     m.thinInstanceCount = b.count;
     if (b.count > 0) {
       m.thinInstanceBufferUpdated('matrix');
-      if (b.uv) m.thinInstancePartialBufferUpdate('kitUvOffset', b.uv.subarray(0, b.count * 2), 0);
-      if (b.tint) m.thinInstancePartialBufferUpdate('color', b.tint.subarray(0, b.count * 4), 0);
-      if (b.layer) m.thinInstancePartialBufferUpdate('impLayer', b.layer.subarray(0, b.count), 0);
     }
     m.setEnabled(b.count > 0);
     return b.count > 0 ? 1 : 0;

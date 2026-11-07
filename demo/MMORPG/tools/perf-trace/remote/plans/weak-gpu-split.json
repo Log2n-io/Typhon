@@ -48,7 +48,7 @@
     {
       "name": "crowd-far-2048",
       "app": "avatr",
-      "query": "char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&perfGpu=1&n=2048&{n}",
+      "query": "char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&vathit=0&perfGpu=1&n=2048&{n}",
       "steps": [
         "msaa=1",
         "scale=0.5",

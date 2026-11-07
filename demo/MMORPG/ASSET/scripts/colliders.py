@@ -704,6 +704,8 @@ def prop_colliders(cur, pts, tris=None):
     footprint = max(pick[0]["size"][0], pick[0]["size"][2])
     if cls in WALK_THROUGH or (cls in SMALL_WALK and footprint < SMALL_M):
         return [], pick, False
+    if cls == "torch" and cur.get("mount") == "wall_face":  # revision 58 (MOTOR): a wall torch never blocks movement
+        return [], pick, False
     if cls == "tree" and cur.get("use") in ("scatter", "dressing"):
         return [{"role": "obstacle", **trunk_cylinder(pts)}], pick, True
     if cls == "log" and pick[0]["size"][1] > footprint:  # upright stump: a cylinder

@@ -18,8 +18,8 @@ for (const m of gate.matchAll(/\[(street[^\]]*)\]="street \S+ (\S*) ([\d,]+)"/g)
   const steps = m[3].split(',').map(Number);
   configs.push({ name: m[1], query: `${GATE_STREET}${m[2]}`, n: Math.max(...steps) });
 }
-configs.push({ name: 'crowd-far', query: `${GATE_CROWD}&px=40&vat=far`, n: 2048 });
-configs.push({ name: 'crowd-near', query: `${GATE_CROWD}&px=150&vat=far`, n: 100 });
+configs.push({ name: 'crowd-far', query: `${GATE_CROWD}&px=40&vat=far&vathit=0`, n: 2048 });
+configs.push({ name: 'crowd-near', query: `${GATE_CROWD}&px=150&vat=far&vathit=0`, n: 100 });
 const only = process.argv.slice(2);
 const run = only.length ? configs.filter((c) => only.includes(c.name)) : configs;
 
