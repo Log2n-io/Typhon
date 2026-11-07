@@ -222,6 +222,11 @@ internal sealed class Scatter
             return default;
         }
 
+        if (_plan.Overlay != null && _plan.Overlay.ClearsScatter(x, z))
+        {
+            return default; // DYNTR's overlay (ask A), a mask like pads and roads
+        }
+
         // Higher-priority classes: farther than the larger footprint from each of their kept candidates.
         int priority = ScatterClasses.Rank[k];
         for (int hk = 0; hk < _classes.Length; hk++)

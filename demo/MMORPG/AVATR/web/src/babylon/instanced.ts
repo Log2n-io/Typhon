@@ -33,7 +33,7 @@ import {
 } from '@babylonjs/core';
 import { applyFlagsShading, characterLayer, type CharacterArray } from '@mmorpg/asset/babylon';
 import type { AssetCatalogue } from '@mmorpg/asset';
-import type { BaseTexture } from '@babylonjs/core';
+import type { BaseTexture, Effect } from '@babylonjs/core';
 import { MD_SAMPLERS, MD_VERTEX_DEFINITIONS, MD_VERTEX_MAIN_BEGIN, bindMultiDraw, isMultiDrawMesh, multiDrawDefines } from '@mmorpg/rendr';
 import { mul, type Topology } from '../core/skeleton';
 import type { Pose, JointSet } from '../core/pose';
@@ -192,6 +192,18 @@ export class DynSkinPlugin extends MaterialPluginBase {
 
   override getClassName(): string {
     return 'DynSkinPlugin';
+  }
+
+  /**
+   * Every texture this plugin samples, on `effect`: called by RENDR in the patched draw (lit and shadow passes), because
+   * Babylon skips `bindForSubMesh` when material and effect repeat and the units then hold an earlier draw's textures.
+   */
+  bindTextures(effect: Effect): void {
+    effect.setTexture('dynRowsTex', this.rows.texture);
+    if (this.array) {
+      effect.setTexture('dynArray', this.array);
+    }
+    effect.setTexture('dynVatTex', vatState.texture ?? this.rows.texture);
   }
 
   override prepareDefines(defines: Record<string, unknown>, _scene: Scene, mesh: AbstractMesh): void {

@@ -15,7 +15,7 @@ import math
 
 import gltfio
 
-WALK_THROUGH = {"flower", "grass", "mushroom", "water_plant", "weapon", "effect", "sapling", "ground_cover", "pebbles",
+WALK_THROUGH = {"flower", "grass", "mushroom", "water_plant", "weapon", "effect", "sapling", "ground_cover", "litter", "pebbles",
                 "banner", "tableware", "candle", "key", "chain"}  # banners hang on walls; tableware, candles, keys sit on tables
 SMALL_WALK = {"bush", "mushroom", "mine", "torch", "debris"}  # walk-through under SMALL_M, an obstacle box above
 SMALL_M = 0.5  # footprint (largest horizontal side) under which a bush/mushroom is walk-through

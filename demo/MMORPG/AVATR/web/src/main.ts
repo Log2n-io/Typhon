@@ -55,9 +55,21 @@ interface BenchFrame {
  * wherever it is (projected size cannot drift with N, so the LOD band of the series is fixed), and the grid spacing
  * fitted so all N stand inside the frustum. `fits` is false when N cannot fit at that size without spacing < 0.8 m.
  */
+/**
+ * Framing and LOD measure pixels at render scale 1 (CSS pixels): `?scale=` changes how many pixels are shaded, never which
+ * LOD a character gets or how the bench frames it, so a scale step isolates fill from geometry.
+ */
+function layoutHeight(): number {
+  return lab.engine.getRenderHeight() * lab.engine.getHardwareScalingLevel();
+}
+
+function layoutWidth(): number {
+  return lab.engine.getRenderWidth() * lab.engine.getHardwareScalingLevel();
+}
+
 function benchFrame(n: number, px: number): BenchFrame {
-  const H = lab.engine.getRenderHeight();
-  const W = lab.engine.getRenderWidth();
+  const H = layoutHeight();
+  const W = layoutWidth();
   const cosE = Math.cos(BENCH_ELEVATION);
   const sinE = Math.sin(BENCH_ELEVATION);
   const viewHeightM = (BENCH_REF_HEIGHT_M * cosE * H) / px;
@@ -94,7 +106,11 @@ const panel = document.getElementById('panel') as HTMLElement;
 const status = document.getElementById('status') as HTMLElement;
 
 const state: LabState = parseState(location.search);
-const lab = createLabScene(canvas);
+// `?scale=0.5` renders a quarter of the pixels, `?msaa=0` drops the context's MSAA: the fill vs geometry split (weak GPU)
+const lab = createLabScene(canvas, {
+  antialias: new URLSearchParams(location.search).get('msaa') !== '0',
+  renderScale: Number(new URLSearchParams(location.search).get('scale') ?? 1) || 1,
+});
 // `?key=1` (image-diff tools): the camera skips sky and ground and clears to pure magenta, so a character's footprint is
 // exact. The reflection probe still renders them (its own render list), so lighting is unchanged.
 if (new URLSearchParams(location.search).get('key') === '1') {
@@ -204,6 +220,8 @@ const USE_ARRAYS = new URLSearchParams(location.search).get('arrays') !== '0';
 const PARTS = new URLSearchParams(location.search).get('parts') === '1';
 /** `?play=1` (M4 play scene): character 0 driven from the keyboard on the throwaway bench terrain (bench/play.ts). */
 const PLAY = new URLSearchParams(location.search).get('play') === '1';
+/** `?concurrent=1`: the old concurrent actor build (determinism checks). Read at load, like every URL flag. */
+const CONCURRENT_BUILD = new URLSearchParams(location.search).get('concurrent') === '1';
 /**
  * `?socketmarks=a,b` (socket check, ASSET catalogue 48): a marker on each named published socket (sphere + local axes,
  * x red, y green, z blue, drawn over the mesh). Skinned path (`inst=0`).
@@ -478,8 +496,23 @@ const hooks = {
       }
       return h >>> 0;
     };
-    const per = actors.map((a) => `${a.model.id}|r${String(a.row)}|t${a.time.toFixed(6)}|${a.clip}|${boneRows && a.row >= 0 ? String(fnv(boneRows.data, a.row * 384, a.row * 384 + 384)) : '-'}`);
-    return { rows: boneRows ? fnv(boneRows.data) : 0, per };
+    const per = actors.map((a) => `${a.model.id}|r${String(a.row)}|t${a.time.toFixed(6)}|tier${String(a.tier)}|vat${a.vatOn ? 1 : 0}|v7=${String(a.vatArr[7])}|lod${String(a.lodCur)}|${a.clip}|${boneRows && a.row >= 0 ? String(fnv(boneRows.data, a.row * 384, a.row * 384 + 384)) : '-'}`);
+    // what the GPU receives per frame: each template's instance buffers (count, placement, VAT words, cast / receive flags)
+    const inst: string[] = [];
+    for (const t of allTemplates()) {
+      const f = batches.frameData(t);
+      if (f && f.count > 0) {
+        const c = f.count;
+        const cr = new Float32Array(c * 2);
+        for (let i = 0; i < c; i++) {
+          cr[i * 2] = f.casts[i] ?? 0;
+          cr[i * 2 + 1] = f.recv[i] ?? 0;
+        }
+        inst.push(`${t.id}:${t.meshes[0]?.name ?? ''}:${String(c)}:${String(fnv(f.matrices, 0, c * 16))}:${String(fnv(f.vat, 0, c * 12))}:${String(fnv(cr))}`);
+      }
+    }
+    const bakes = vatAtlas ? [...(vatAtlas as unknown as { baked: Map<string, unknown> }).baked.keys()] : [];
+    return { rows: boneRows ? fnv(boneRows.data) : 0, per, inst, bakes };
   },
   sceneState(): Record<string, number> {
     const meshes = lab.scene.meshes;
@@ -551,7 +584,7 @@ const hooks = {
       beta: c.beta,
       radius: c.radius,
       target: [c.target.x, c.target.y, c.target.z],
-      render: [lab.engine.getRenderWidth(), lab.engine.getRenderHeight()],
+      render: [lab.engine.getRenderWidth(), lab.engine.getRenderHeight()], // the backbuffer (`?scale=`)
       characters: actors.length,
       models: new Set(actors.map((x) => x.model.id)).size,
       lod: state.lod,
@@ -586,7 +619,7 @@ function pushUrl(): void {
     state.cam = [c.alpha, c.beta, c.radius, c.target.x, c.target.y, c.target.z];
   }
   clearTimeout(urlTimer);
-  urlTimer = window.setTimeout(() => history.replaceState(null, '', serializeState(state)), 200);
+  urlTimer = window.setTimeout(() => history.replaceState(null, '', serializeState(state, location.search)), 200);
 }
 lab.camera.onViewMatrixChangedObservable.add(pushUrl);
 
@@ -1074,7 +1107,7 @@ function allTemplates(): Set<ModelTemplate> {
 
 /** Pixels-per-metre-at-1-m of the current view (the factor the switch distances are built with). */
 function lodFactor(): number {
-  return pixelsPerMetreAtOneMetre(lab.camera.fov, lab.engine.getRenderHeight());
+  return pixelsPerMetreAtOneMetre(lab.camera.fov, layoutHeight());
 }
 
 /** Level switch distances (m) for a model at the lab's threshold t: `error_m × f / t` (ASSET `render.lods`). */
@@ -1092,7 +1125,7 @@ function lodViewNow(): (a: Actor) => number {
   const cam = lab.camera;
   if (cam.mode === Camera.ORTHOGRAPHIC_CAMERA) {
     const span = (cam.orthoTop ?? 1) - (cam.orthoBottom ?? -1);
-    const d = orthographicLodDistance(lodFactor(), lab.engine.getRenderHeight() / span);
+    const d = orthographicLodDistance(lodFactor(), layoutHeight() / span);
     return () => d;
   }
   const p = cam.globalPosition;
@@ -1105,10 +1138,10 @@ function projectedHeightPx(): number {
   const cam = lab.camera;
   if (cam.mode === Camera.ORTHOGRAPHIC_CAMERA) {
     const span = (cam.orthoTop ?? 1) - (cam.orthoBottom ?? -1);
-    return ((h * Math.cos(BENCH_ELEVATION)) / span) * lab.engine.getRenderHeight();
+    return ((h * Math.cos(BENCH_ELEVATION)) / span) * layoutHeight();
   }
   const dist = Math.max(0.01, cam.radius);
-  const viewH = lab.engine.getRenderHeight();
+  const viewH = layoutHeight();
   return (h / (2 * dist * Math.tan(cam.fov / 2))) * viewH;
 }
 
@@ -1543,7 +1576,7 @@ async function rebuild(): Promise<void> {
   // `?concurrent=1` restores the old concurrent build (determinism checks: it must differ only in load time).
   const t0 = performance.now();
   const built: Actor[] = [];
-  if (new URLSearchParams(location.search).get('concurrent') === '1') {
+  if (CONCURRENT_BUILD) {
     built.push(...(await Promise.all(ids.map((id, i) => buildOne(id, i)))));
   } else {
     const distinct = [...new Set(ids)];

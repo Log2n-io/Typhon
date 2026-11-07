@@ -32,6 +32,23 @@ public class KitTests
     }
 
     /// <summary>
+    /// Pinned catalogue 50 (the perf series' catalogue): its wall_cracked has no door collider, only one wall box from
+    /// z −0.38 to +0.62, so the secret opening is split from it. The opening must stay walkable from both rooms.
+    /// </summary>
+    [Test]
+    public void SecretDoor_OnPinnedCatalogue50_LeadsIntoTheSecretRoom()
+    {
+        Kit();
+        CatalogueTileSource kit50 = CatalogueTileSource.LoadAsync(new DirectoryAssetSource(Published), 50).GetAwaiter().GetResult();
+        for (ulong seed = 1; seed <= 3; seed++)
+        {
+            GenerationResult r = DungeonGenerator.Generate(seed, new DungeonParams { Preset = "medium", Tiles = "kit" }, kit50);
+            Assert.That(r.Manifest.Doors.Any(d => d.Kind == "secret"), Is.True, $"seed {seed}: no secret door");
+            Assert.That(r.Issues, Is.Empty, $"seed {seed}: {string.Join("; ", r.Issues.Select(i => $"{i.Code} {i.Detail}"))}");
+        }
+    }
+
+    /// <summary>
     /// One truth for covers (A3 addition 7): the placeholder geometry DUNGN tested M0–M4 on declares the same half-edges
     /// as the catalogue's geometry-derived covers, piece by piece.
     /// </summary>

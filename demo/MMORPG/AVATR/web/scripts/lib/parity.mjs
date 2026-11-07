@@ -20,16 +20,17 @@ async function diff(page, a, c) {
 }
 
 /**
- * @param {{ base: string, modes: [string, string][], img: (k: string) => string, probe: (r: object) => object, maxDiff: number }} o
- *   base: URL up to the mode query; modes: [key, query]; img: screenshot path per key; probe: fields to print;
- *   maxDiff: largest allowed fraction of pixels over 8/255 between the two modes.
+ * @param {{ base: string, modes: ([string, string] | [string, string, number])[], img: (k: string) => string, probe: (r: object) => object, maxDiff: number }} o
+ *   base: URL up to the mode query; modes: [key, query, growTo?] — with growTo the page loads as given, then the lab grows the
+ *   crowd to growTo through setOptions + setCount (the perf gate's setup path); img: screenshot path per key; probe: fields to
+ *   print; maxDiff: largest allowed fraction of pixels over 8/255 between the two modes (0 = byte-identical frames).
  * @returns {Promise<boolean>} true when every assertion holds.
  */
 export async function parityCheck(o) {
   const b = await chromium.launch({ headless: false, args: ['--use-angle=d3d11'] });
   let ok = true;
   const shots = {};
-  for (const [k, q] of o.modes) {
+  for (const [k, q, growTo] of o.modes) {
     const frames = [];
     const ctx = await b.newContext({ viewport: { width: 1280, height: 720 } }); // cold: an empty cache per mode
     const p = await ctx.newPage();
@@ -41,6 +42,10 @@ export async function parityCheck(o) {
         console.log(k, pass, 'TIMEOUT');
         ok = false;
         break;
+      }
+      if (growTo) {
+        await p.evaluate((n) => window.__avatr.setOptions({ inst: true, shadows: true, custom: true, models: 0 }).then(() => window.__avatr.setCount(n)), growTo);
+        await p.waitForFunction('window.__avatr?.ready === true', null, { timeout: 240000 });
       }
       await p.waitForTimeout(2000);
       const r = await p.evaluate(() => window.__avatr.probe());
@@ -68,7 +73,7 @@ export async function parityCheck(o) {
     const p = await ctx.newPage();
     const d = await diff(p, shots[ka], shots[kb]);
     const frac = d.pixelsOver8 / d.total;
-    const pass = frac <= o.maxDiff;
+    const pass = o.maxDiff === 0 ? shots[ka] === shots[kb] : frac <= o.maxDiff;
     console.log('diff', JSON.stringify(d));
     console.log(`${pass ? 'ok  ' : 'FAIL'} ${ka} vs ${kb}: ${(frac * 100).toFixed(3)} % pixels over 8/255 (tolerance ${(o.maxDiff * 100).toFixed(3)} %)`);
     ok &&= pass;

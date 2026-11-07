@@ -53,7 +53,7 @@ internal static class Dressing
     private const int StreetKitModels = 8;
 
     /// <summary>No water within this many metres of a footprint (bank setback).</summary>
-    private const double BankSetback = 4;
+    internal const double BankSetback = 4;
 
     /// <summary>A street of a POI: a main street (a road clipped to the pad) or a side lane. Polyline with cumulative length.</summary>
     internal sealed class Street

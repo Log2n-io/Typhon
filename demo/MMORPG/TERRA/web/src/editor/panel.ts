@@ -6,6 +6,7 @@ import type { ParamSchema, ParamValue, WorldParams } from '../api';
 export interface PanelCallbacks {
   regenerate(seed: string, params: WorldParams): Promise<void>;
   viewDistance(m: number): void;
+  timeOfDay(hours: number): void;
 }
 
 export function getPath(o: WorldParams, path: string): ParamValue | undefined {
@@ -54,6 +55,7 @@ export function buildPanel(
   seed: string,
   params: WorldParams,
   viewDistanceM: number,
+  timeOfDay: number,
   cb: PanelCallbacks,
 ): void {
   root.replaceChildren();
@@ -153,6 +155,24 @@ export function buildPanel(
   };
   row(root, 'Distance', vd);
   root.append(vdLabel);
+
+  const tod = document.createElement('input');
+  tod.type = 'range';
+  tod.min = '0';
+  tod.max = '24';
+  tod.step = '0.1';
+  tod.value = String(timeOfDay);
+  const hhmm = (v: number) => {
+    const m = Math.round(v * 60);
+    return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  };
+  const todLabel = h('span', hhmm(timeOfDay));
+  tod.oninput = () => {
+    todLabel.textContent = hhmm(Number(tod.value));
+    cb.timeOfDay(Number(tod.value));
+  };
+  row(root, 'Time', tod);
+  root.append(todLabel);
 
   const copy = h('button', 'Copy link') as HTMLButtonElement;
   copy.onclick = () => void navigator.clipboard.writeText(location.href);

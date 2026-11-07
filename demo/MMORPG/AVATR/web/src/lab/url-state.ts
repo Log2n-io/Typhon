@@ -118,8 +118,21 @@ export function parseState(search: string): LabState {
   };
 }
 
-export function serializeState(s: LabState): string {
+/** The parameters LabState owns; every other parameter of the page URL is an experiment flag and is kept as is. */
+const OWNED = new Set(['char', 'clip', 'speed', 'paused', 'n', 'rt', 'sh', 'merge', 'direct', 'freeze', 'px', 'inst', 'custom', 'models', 'weapons', 'scenario', 'lod', 'lodt', 'twin', 'regions', 'weapon', 'sheath', 'cam']);
+
+/**
+ * The URL query of a state. `keep` (the current query) contributes every parameter LabState does not own: experiment flags
+ * (`charrecv`, `shadowd`, `vat`, `street`…) must survive the rewrite, or a shared URL no longer reproduces the view (R5) and
+ * flags read later see a different page (window #8 / #9: the grow path silently dropped `charrecv=0`).
+ */
+export function serializeState(s: LabState, keep = ''): string {
   const q = new URLSearchParams();
+  for (const [k, v] of new URLSearchParams(keep)) {
+    if (!OWNED.has(k)) {
+      q.append(k, v);
+    }
+  }
   q.set('char', s.character);
   q.set('clip', s.clip);
   if (s.speed !== 1) {

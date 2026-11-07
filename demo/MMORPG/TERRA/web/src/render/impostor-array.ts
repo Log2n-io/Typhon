@@ -11,6 +11,7 @@ import {
 } from '@babylonjs/core';
 import type { AssetCatalogue, Descriptor } from '@mmorpg/asset';
 import { createImpostor } from '@mmorpg/asset/babylon';
+import { bindSky, SKY_FOG_GLSL, SKY_FOG_ON, SKY_UNIFORM_DECL, SKY_UNIFORMS } from './sky';
 
 const BASE = 'mmorpgImpostor';
 const NAME = 'terraImpostorArray';
@@ -23,11 +24,18 @@ function registerShaders(): void {
   if (!vs || !fs) throw new Error('the ASSET reader impostor shader is not registered');
   const v = vs
     .replace('attribute vec2 uv;', 'attribute vec2 uv;\nattribute float impLayer;\nvarying float vLayer;')
-    .replace('void main(void) {', 'void main(void) {\n  vLayer = impLayer;');
+    .replace('void main(void) {', 'varying vec3 vTerraRelW;\nvoid main(void) {\n  vLayer = impLayer;')
+    // Item 4 (sky fog): the eye → fragment vector in world axes (the view matrix is rigid: its transpose undoes the rotation).
+    .replace('vDist = length(cv);', 'vDist = length(cv);\n  vTerraRelW = transpose(mat3(view)) * (cv + vec3(uv * radius * s, 0.0));');
   const f = fs
     .replace('uniform sampler2D albedoTex;', 'uniform highp sampler2DArray albedoTex;\nvarying float vLayer;')
-    .replace(/texture2D\(albedoTex, (vUv[01])\)/g, 'texture(albedoTex, vec3($1, vLayer))');
-  if (v === vs || f === fs || !f.includes('sampler2DArray') || !f.includes('vec3(vUv0, vLayer)')) {
+    .replace(/texture2D\(albedoTex, (vUv[01])\)/g, 'texture(albedoTex, vec3($1, vLayer))')
+    .replace('varying float vDist;', `varying float vDist;\nvarying vec3 vTerraRelW;\n${SKY_UNIFORM_DECL}${SKY_FOG_GLSL}`)
+    .replace('gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), clamp(cov, 0.0, 1.0));',
+      SKY_FOG_ON ? 'gl_FragColor = vec4(terraFogMix(pow(c, vec3(1.0 / 2.2)), vTerraRelW), clamp(cov, 0.0, 1.0));'
+        : 'gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), clamp(cov, 0.0, 1.0));');
+  if (v === vs || f === fs || !f.includes('sampler2DArray') || !f.includes('vec3(vUv0, vLayer)') || !v.includes('vTerraRelW =')
+    || (SKY_FOG_ON && !f.includes('terraFogMix(pow('))) {
     throw new Error('the ASSET reader impostor shader changed: the array variant could not be derived');
   }
   ShaderStore.ShadersStore[`${NAME}VertexShader`] = v;
@@ -60,7 +68,7 @@ export function createArrayImpostor(scene: Scene, catalogue: AssetCatalogue, bas
   const material = new ShaderMaterial(`${base.id}:impostor_array`, scene, NAME, {
     attributes: ['position', 'uv', 'impLayer'],
     uniforms: ['world', 'view', 'projection', 'center', 'radius', 'grid', 'yaws', 'elevSplit', 'sunDirV', 'sunColor', 'upV', 'skyColor',
-      'groundColor', 'fadeStart', 'fadeEnd', 'gain'],
+      'groundColor', 'fadeStart', 'fadeEnd', 'gain', ...SKY_UNIFORMS],
     samplers: ['albedoTex', 'normalTex'],
     needAlphaTesting: true,
   });
@@ -90,6 +98,7 @@ export function createArrayImpostor(scene: Scene, catalogue: AssetCatalogue, bas
     effect.setFloat('fadeStart', fade[0]!);
     effect.setFloat('fadeEnd', fade[1]!);
     effect.setFloat('gain', GAIN);
+    bindSky(effect);
   });
   mesh.material = material;
   return {

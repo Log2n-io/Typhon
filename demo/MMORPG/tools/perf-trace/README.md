@@ -143,6 +143,71 @@ period: never gate on such a series; `fit.gpuP50` is not computed when any step 
 overlapped them and the longest renderer-main and GPU-process tasks: a slow frame with an idle main thread and a long
 `Present` is presentation pacing, not page cost.
 
+## Remote kit: measuring another machine's browser over the LAN
+
+Runs a measurement plan in a browser on **another machine** (Loïc's MacBook Air M5, a phone, a weak laptop) with nothing installed
+there. This PC serves the built apps, `asset serve`, TERRA's host and a runner page on one origin. The remote browser opens one URL,
+the runner loads each app in a same-origin iframe, drives it through its page contract (ready predicate, probe), samples frames per
+step and POSTs the results back here.
+
+**On this PC (one command, from `tools/perf-trace`):**
+
+```bash
+# prerequisites, already running for daily work: asset serve on 5300; TERRA's host for the TERRA views:
+#   (demo/MMORPG/TERRA) dotnet run --project src/Mmorpg.Terra.Host -c Release      → 5310
+node remote/kit.mjs --plan remote/plans/weak-gpu.json   # builds the plan's apps with their base paths into remote/.build/, serves on :5399
+```
+
+It prints the plan's label and step count first: check it. Call `node` directly, not `npm run kit -- --plan …`: under
+PowerShell npm drops `--plan` (the 2026-11-07 split run collected the default plan that way). The kit now takes the plan as
+`--plan <file>` or as its one positional argument, and exits on any other argument. `npm run kit` (no arguments) is the
+default plan.
+
+It prints the LAN URLs, e.g. `http://192.168.1.65:5399/`. The Windows Firewall rule "MMORPG dev (LAN)" already allows inbound TCP 5399 (mmo-main, 2026-11-07). Options: `--plan <file>`, `--port`,
+`--host 127.0.0.1` (local dry run, nothing exposed), `--no-build` (reuse `remote/.build/`).
+
+**On the Mac:** open the URL in **Safari** (the browser players will use; no GPU timer, so it reports CPU and frame interval) and then
+in **Chrome** (GPU timer available: the plan's `-gpu` runs report GPU ms). Press **Start**. `quick` runs one step per run (a check
+that everything loads, ~1 min). The full plan takes about 5 minutes. Keep the window in front: a background tab is throttled.
+Plug in the charger, close other apps, and use the same window size for both browsers (the viewport is recorded).
+
+**Plan** `remote/plans/weak-gpu.json` (TERRA's views agreed with mmo-terra 2026-11-07):
+
+| Run | Steps | What it answers |
+|---|---|---|
+| `avatr-crowd-far` | N = 500 / 1 000 / 2 048 | the VAT crowd on a weak GPU (SWG baseline: 2 048 ≤ 4 ms CPU and GPU) |
+| `avatr-street-t6`, `avatr-street-t16` | N = 500 / 1 000 / 2 048 | the street at the default (C + shadow LOD 40 m + tier reception + PCF low) at LOD t = 6 vs 16: **the weak-GPU t decision** |
+| `terra-vista`, `terra-town`, `terra-forest` | view distance 2 000 / 1 500 / 1 000 m (forest 1 500 / 1 000) | TERRA's window #6/#7 cameras: the weak class's view distance |
+| `avatr-street-t6-gpu`, `terra-vista-gpu` | 2 048 / vd 2 000 | GPU ms (Chrome only, timer query on: its CPU numbers are not comparable) |
+
+Reading TERRA's results: until TERRA renders its props through RENDR's multi-draw (after its grass item), its draw counts are a
+worst case for props, not the target (mmo-terra).
+
+Each step loads the app fresh with the step in the URL (`{n}`), waits for ready, warms up (3 s, TERRA 4.5 s after its streaming is
+idle), then samples 240 frames: p50 / p95 / max of every probe field plus the rAF frame interval and missed frames (> 1.5 display
+periods).
+
+**Results** come back to `tools/perf-trace/remote-results/<time>-<label>.json`:
+- client: user agent, refresh rate, viewport and DPR, cores, cross-origin isolation, WebGL renderer and vendor, timer-query and
+  multi-draw availability;
+- per run and step: the summary, or the error.
+
+If the POST fails, the runner's log on screen is the fallback (copy it).
+
+Each step also records the app's **canvas as measured**: drawing-buffer size, CSS size and MSAA samples (`canvas`, and the first
+one in `client.canvas`), so the resolution is read from the run, not from the app's code. If the canvas's CSS size changes between steps (window
+resized or moved to another display), the runner logs a warning, turns its bar red, marks the step `resizedFrom` and lists it in
+the results' `warnings`: steps on either side are not comparable. A `scale=` step changes the buffer only, never the CSS size.
+
+**Split plan** `remote/plans/weak-gpu-split.json` (`node remote/kit.mjs --plan remote/plans/weak-gpu-split.json`, AVATR only, ~4 min):
+the street and the far crowd at N = 2 048, each step changing one thing against the default: `scale=0.5` (a quarter of the
+pixels, same LOD and framing), `msaa=0`, `sh=0` (no shadow pass), `lodt=16`: fill vs geometry on the weak GPU. Plus the street
+at N = 750 / 1 000, t = 6 and 16: the weak class's N in view. A step's
+value can be any query fragment, not only a number (`{n}` is replaced by it).
+
+**Dry run on this box** (2026-11-07, `--host 127.0.0.1`, quick, Playwright Chromium): all 8 runs loaded, sampled and posted. GPU
+timer reported in the `-gpu` runs, CPU-only elsewhere, page cross-origin isolated. The numbers are not evidence (not a perf window).
+
 ## Tests
 
 `npm test`: the pure helpers in `lib.mjs` (percentiles, least-squares fit, `$v` substitution, GPU reliability rule,
@@ -154,6 +219,9 @@ heap aggregation).
 - **0.6.10** (2026-11-07): the Windows GPU pre-flight keeps the valid counter samples when a GPU engine instance vanishes mid-sample, where it used to fail with "data in one of the performance counter samples is not valid" (AVATR window #5).
 - **0.6.9** (2026-11-07): `--fresh-check <param>` (with `--gpu-pass`): each step is reloaded fresh at `url&<param>=<value>` without the setup expression, and its GPU p50 is compared with the setup path's; a gap above 2× warns and lands in `step.freshCheck` (AVATR window #4: a setup path diverged 5× from a fresh load).
 - **0.6.8** (2026-11-06): the report's `tool` field reads the version from package.json (it said 0.6.5 since 0.6.6).
+- **0.6.15** (2026-11-07): kit fails fast on unknown or extra arguments, takes the plan positionally, prints the plan label at start-up; runner warns when the canvas's CSS size changes between steps. README calls `node remote/kit.mjs --plan …`.
+- **0.6.14** (2026-11-07): runner records the canvas drawing buffer, CSS size and MSAA samples per step; split plan `remote/plans/weak-gpu-split.json`.
+- **0.6.13** (2026-11-07): remote kit (`remote/kit.mjs`, `remote/runner.html`, `remote/plans/weak-gpu.json`, `npm run kit`): run a plan in another machine's browser over the LAN, results posted back.
 - **0.6.12** (2026-11-07): `heap.bytesPerFrame` (sampled bytes / frames in the measured window): the load-independent allocation metric (AVATR's AC).
 - **0.6.7** (2026-11-06): the GPU and state passes no longer record the CDP trace (nor heap / CPU profiles); only the gating pass reads it. A traced vsync-off step cost 45–60 s (DUNGN); untraced it costs about warm-up + duration.
 - **0.6.6** (2026-11-06): `--fast` = `--duration 4 --warmup 2` (D22 windows are capped at 10 min). Browsers are already launched once per pass; they cannot be shared across passes because vsync and the timers are launch flags.

@@ -87,7 +87,7 @@ public class BakeInvariantTests
         Assert.That(land, Is.EqualTo(0.4).Within(0.03)); // threshold is exact on the coast field; the height ramp blurs it slightly
     }
 
-    private static void AssertSeams(WorldPlan plan)
+    internal static void AssertSeams(WorldPlan plan)
     {
         Dictionary<(int, int), byte[]> all = BakeAll(plan, parallel: true);
         int side = plan.Grid.ChunksPerSide;
@@ -246,7 +246,7 @@ public class BakeInvariantTests
         }
     }
 
-    private static Dictionary<(int, int), byte[]> BakeAll(WorldPlan plan, bool parallel)
+    internal static Dictionary<(int, int), byte[]> BakeAll(WorldPlan plan, bool parallel)
     {
         int side = plan.Grid.ChunksPerSide;
         var result = new ConcurrentDictionary<(int, int), byte[]>();

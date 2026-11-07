@@ -56,4 +56,53 @@ public static class WorldGenerator
         => WorldPlan.ComputeBundleId(seed, p, (props ?? PlaceholderPropSource.Instance).Identity);
 
     public static ChunkData BakeChunk(WorldPlan plan, int cx, int cz) => ChunkBaker.Bake(plan, cx, cz);
+
+    /// <summary>
+    /// A chunk with <paramref name="overlay"/> folded in (ask A; null bakes today's bytes). Convenience for one chunk: it builds
+    /// a <see cref="WorldPlan.WithOverlay"/> view per call, so bake many chunks of one overlay from one view instead.
+    /// </summary>
+    public static ChunkData BakeChunk(WorldPlan plan, int cx, int cz, ITerrainOverlay overlay) => ChunkBaker.Bake(plan.WithOverlay(overlay), cx, cz);
+
+    /// <summary>
+    /// The chunks whose bytes an overlay change inside the world rectangle [minX, maxX] × [minZ, maxZ] can alter: the rectangle
+    /// grown by <see cref="WorldPlan.OverlayReachM"/>, plus every chunk of a POI whose dressing reads posts in it (a town's
+    /// layout checks its pad posts, so a stamp anywhere on the pad can re-lay the whole town). Sorted (cz, then cx).
+    /// </summary>
+    public static IReadOnlyList<(int Cx, int Cz)> OverlayDirtyChunks(WorldPlan plan, double minX, double minZ, double maxX, double maxZ)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        WorldGrid g = plan.Grid;
+        var dirty = new SortedSet<(int Cz, int Cx)>();
+        void AddRect(double x0, double z0, double x1, double z1)
+        {
+            int last = g.ChunksPerSide - 1;
+            int Chunk(double v) => (int)Math.Floor((v - g.OriginM) / g.ChunkSizeM);
+            int cx0 = Math.Max(0, Chunk(x0)), cx1 = Math.Min(last, Chunk(x1));
+            int cz0 = Math.Max(0, Chunk(z0)), cz1 = Math.Min(last, Chunk(z1));
+            for (int cz = cz0; cz <= cz1; cz++)
+            {
+                for (int cx = cx0; cx <= cx1; cx++)
+                {
+                    dirty.Add((cz, cx));
+                }
+            }
+        }
+
+        double r = plan.OverlayReachM;
+        AddRect(minX - r, minZ - r, maxX + r, maxZ + r);
+        double dressReach = plan.Props.DressingFootprintM * Dressing.MaxScale;
+        foreach (Poi q in plan.Pois)
+        {
+            // Posts a layout reads: under items (inside the radius) out to footprint + one spacing + the bank setback.
+            double read = q.RadiusM + dressReach + g.SpacingM + Dressing.BankSetback;
+            double nx = Math.Clamp(q.X, minX, maxX), nz = Math.Clamp(q.Z, minZ, maxZ);
+            if ((nx - q.X) * (nx - q.X) + (nz - q.Z) * (nz - q.Z) <= read * read)
+            {
+                double d = q.RadiusM + dressReach + plan.ContactMarginM;
+                AddRect(q.X - d, q.Z - d, q.X + d, q.Z + d);
+            }
+        }
+
+        return [.. dirty.Select(c => (c.Cx, c.Cz))];
+    }
 }

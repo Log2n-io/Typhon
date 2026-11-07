@@ -24,8 +24,18 @@ export interface LabScene {
   readonly shadows: ShadowGenerator;
 }
 
-export function createLabScene(canvas: HTMLCanvasElement): LabScene {
-  const engine = new Engine(canvas, true, {
+/**
+ * Backbuffer knobs for the weak-GPU split (perf-trace plan `weak-gpu-split`). `renderScale` multiplies the canvas's CSS
+ * size (1 = one backbuffer pixel per CSS pixel, Babylon's default without `adaptToDeviceRatio`; 0.5 = a quarter of the
+ * pixels); `antialias` is the context's MSAA, fixed at creation.
+ */
+export interface LabSceneOptions {
+  readonly antialias?: boolean;
+  readonly renderScale?: number;
+}
+
+export function createLabScene(canvas: HTMLCanvasElement, options: LabSceneOptions = {}): LabScene {
+  const engine = new Engine(canvas, options.antialias ?? true, {
     useLargeWorldRendering: true,
     preserveDrawingBuffer: true, // screenshots for the report
     stencil: false,
@@ -33,6 +43,10 @@ export function createLabScene(canvas: HTMLCanvasElement): LabScene {
   });
   if (engine.webGLVersion < 2) {
     throw new Error('AVATR needs WebGL2');
+  }
+  const renderScale = options.renderScale ?? 1;
+  if (renderScale > 0 && renderScale !== 1) {
+    engine.setHardwareScalingLevel(1 / renderScale);
   }
   const scene = new Scene(engine);
   scene.useRightHandedSystem = true; // D12: before anything is created or loaded

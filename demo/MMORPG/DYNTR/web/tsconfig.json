@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "WebWorker"],
+    "strict": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["vite/client", "node"],
+    "paths": {
+      "@terra/*": ["./../../TERRA/web/src/*"],
+      "@babylonjs/core": ["./node_modules/@babylonjs/core"],
+      "@babylonjs/core/*": ["./node_modules/@babylonjs/core/*"],
+      "@babylonjs/loaders/*": ["./node_modules/@babylonjs/loaders/*"],
+      "@mmorpg/asset": ["./node_modules/@mmorpg/asset"],
+      "@mmorpg/asset/*": ["./node_modules/@mmorpg/asset/*"]
+    }
+  },
+  "include": ["src", "test", "vite.config.ts"]
+}

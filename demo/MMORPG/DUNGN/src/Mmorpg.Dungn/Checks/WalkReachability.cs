@@ -30,7 +30,8 @@ public static class WalkReachability
         DungeonLayout layout,
         IReadOnlyList<LevelGrid> grids,
         WalkGrid walk,
-        IReadOnlyList<MarkerInfo> markers = null)
+        IReadOnlyList<MarkerInfo> markers = null,
+        double bodyRadiusM = BodyRadiusM)
     {
         var issues = new List<CheckIssue>();
         if (layout.Rooms.Count == 0)
@@ -211,6 +212,7 @@ public static class WalkReachability
             }
         }
 
+        var inPocketScan = new HashSet<int>();
         var holes = new HashSet<int>();
         foreach (StairLink s in layout.Stairs)
         {
@@ -231,7 +233,8 @@ public static class WalkReachability
                 continue;
             }
 
-            // No pockets: every walkable cell of a reached room is reached.
+            // No pockets: every unreached walkable component of a reached room that could hold a body is an issue. A sliver
+            // no body fits in (a 0.5 m cell between rocks and a wall) is not a place anyone can stand, so it is not a pocket.
             WalkLevel w = walk.Levels[room.Level];
             int pockets = 0;
             (int pi, int pj) = (0, 0);
@@ -240,16 +243,25 @@ public static class WalkReachability
                 for (int s = 0; s < R * R; s++)
                 {
                     int k = (j * R + s / R) * w.Width + i * R + s % R;
-                    if ((w.Flags[k] & WalkFlags.Walkable) != 0 && !reached[room.Level][k])
+                    if ((w.Flags[k] & WalkFlags.Walkable) == 0 || reached[room.Level][k] || inPocketScan.Contains(k))
                     {
-                        if (pockets++ == 0)
+                        continue;
+                    }
+
+                    List<int> component = PocketComponent(w, reached[room.Level], k, inPocketScan);
+                    if (HoldsBody(w, component, bodyRadiusM))
+                    {
+                        if (pockets == 0)
                         {
                             (pi, pj) = (i, j);
                         }
+
+                        pockets += component.Count;
                     }
                 }
             }
 
+            inPocketScan.Clear();
             if (pockets > 0)
             {
                 issues.Add(new CheckIssue("walk-pocket", room.Level, pi, pj, $"{room.Role} room {room.Id}: {pockets} walkable cells cut off"));
@@ -327,6 +339,12 @@ public static class WalkReachability
     /// <summary>Step-up between neighbouring walk cells (ASSET §5.6 walk contract; until MOTOR defines its own).</summary>
     public const int StepMm = 250;
 
+    /// <summary>
+    /// Body radius for the pocket rule (contract assumption beside <see cref="StepMm"/>, to align with MOTOR): an unreached
+    /// walk component is a pocket only if it contains a disc of this radius.
+    /// </summary>
+    public const double BodyRadiusM = 0.35;
+
     /// <summary>Door and gate sills may step up to 0.4 m (ASSET §5.6 exception, catalogue 49).</summary>
     public const int SillMm = 400;
 
@@ -338,6 +356,88 @@ public static class WalkReachability
     /// <see cref="SillMm"/> when either cell is a door opening (sill), ≤ <see cref="RampStepMm"/> when both are ramp cells
     /// (a continuous surface sampled every 0.5 m: a 45° ramp differs by 0.5 m per cell).
     /// </summary>
+    /// <summary>The unreached walkable component holding <paramref name="start"/> on one level (4-neighbours, step rule).</summary>
+    private static List<int> PocketComponent(WalkLevel w, bool[] reached, int start, HashSet<int> seen)
+    {
+        var component = new List<int> { start };
+        seen.Add(start);
+        for (int n = 0; n < component.Count; n++)
+        {
+            int k = component[n];
+            int x = k % w.Width;
+            int z = k / w.Width;
+            Visit(x > 0, k - 1);
+            Visit(x < w.Width - 1, k + 1);
+            Visit(z > 0, k - w.Width);
+            Visit(z < w.Depth - 1, k + w.Width);
+
+            void Visit(bool inside, int o)
+            {
+                if (inside && !reached[o] && (w.Flags[o] & WalkFlags.Walkable) != 0 && !seen.Contains(o) && StepOk(w, k, o))
+                {
+                    seen.Add(o);
+                    component.Add(o);
+                }
+            }
+        }
+
+        return component;
+    }
+
+    /// <summary>
+    /// Whether a disc of radius <paramref name="r"/> fits inside the union of the component's walk cells. Candidate centres
+    /// on an eighth-of-a-cell lattice (corners and centres included); a centre fits when every cell the open disc touches
+    /// belongs to the component.
+    /// </summary>
+    internal static bool HoldsBody(WalkLevel w, List<int> component, double r)
+    {
+        const double Cell = 4.0 / R; // 4 m grid cells, R walk cells per side
+        const int Sub = 4;
+        var set = new HashSet<int>(component);
+        int reach = (int)Math.Ceiling(r / Cell);
+        foreach (int k in component)
+        {
+            int cx = k % w.Width;
+            int cz = k / w.Width;
+            for (int s = 0; s < Sub * Sub; s++)
+            {
+                double px = (cx + (double)(s % Sub) / Sub) * Cell;
+                double pz = (cz + (double)(s / Sub) / Sub) * Cell;
+                if (DiscFits(px, pz))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+
+        bool DiscFits(double px, double pz)
+        {
+            int x0 = (int)Math.Floor(px / Cell);
+            int z0 = (int)Math.Floor(pz / Cell);
+            for (int z = z0 - reach; z <= z0 + reach; z++)
+            {
+                for (int x = x0 - reach; x <= x0 + reach; x++)
+                {
+                    double dx = Math.Max(Math.Max(x * Cell - px, px - (x + 1) * Cell), 0);
+                    double dz = Math.Max(Math.Max(z * Cell - pz, pz - (z + 1) * Cell), 0);
+                    if (dx * dx + dz * dz >= r * r)
+                    {
+                        continue; // the open disc does not enter this cell
+                    }
+
+                    if (x < 0 || z < 0 || x >= w.Width || z >= w.Depth || !set.Contains(z * w.Width + x))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+    }
+
     private static bool StepOk(WalkLevel w, int a, int b)
     {
         int dh = Math.Abs(w.HeightMm[a] - w.HeightMm[b]);

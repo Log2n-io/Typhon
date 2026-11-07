@@ -168,6 +168,20 @@
     0.8,
     1.25
    ]
+  },
+  "litter": {
+   "spacing_m": 2.5,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 30,
+   "align_normal": true,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.8,
+    1.2
+   ]
   }
  },
  "rules": [
@@ -1228,6 +1242,10 @@
   "chain": [
    0.05,
    3
+  ],
+  "litter": [
+   0.005,
+   0.3
   ]
  }
 }

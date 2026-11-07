@@ -4,6 +4,35 @@
 
 ---
 
+## M4 step 10, lighting item 4: sky, fog, day-night (2026-11-07)
+
+- **One sky function.** `terraSky(dir)` (render/sky.ts): zenith → horizon gradient with zero slope at the horizon (a
+  `sqrt` there left a Mach band where the dome clamps below the horizon), a sunset glow hugging the horizon and a tight
+  halo. The dome draws it on the far plane (`z = w`, so draw order does not matter); below the horizon it shows the
+  horizon's own colour, as fully fogged terrain does.
+- **Fog = the sky behind the surface.** Babylon's fog is one flat colour, so its `fogFragment` include is replaced: a
+  material carrying the `TerraSkyFog` plugin (registered for every Standard and PBR material) mixes towards
+  `terraSky(view direction)`. Aerial perspective (1/4000 per m at sea level, falling by e every 400 m of height) plus
+  the 0.6–1.0 view-distance band, so nothing is left unfogged at the far plane. PBR mixes in gamma space like
+  StandardMaterial. The impostors (ASSET's shader, derived at runtime) get the same call: they had no fog before and
+  showed as dark specks against the sky at the far edge.
+- **Day ramp.** 7 keys by sun elevation (−18° … 60°): sky colours, sun colour/intensity, a moon light below the
+  horizon, hemisphere colour/intensity/ground, the terrain's `SHADE_COLOR`, and the emissive water. The 30° and 60° keys
+  keep the pre-item-4 look (m4-sky-*-day against m4-ao-after-*). The sun rises at 6:00 in the east and sets at 18:00 in
+  the west, 62° at noon in the south; default 11:00. Time slider in the panel, `tod` in the URL.
+- **Dusk fix.** The terrain's horizon-shadow term now takes at most the sun's share of the light
+  (`SUN_SHARE × sun intensity / 0.95`): at 18:00 it had darkened all terrain to mud while props stayed bright.
+- **Cost.** +1 draw. GPU indicative only (no perf window; the timer gave 14–15 ms outliers in both arms): vista 1.88 ms
+  on vs 1.74–1.77 ms with `?skyfog=0`, i.e. ~+0.1 ms against the +0.2 ms budget. Formal number at the next window.
+- **Left for later.** Water still has no sky reflection (item 5); stars at night not done.
+
+| Day (11:00) | Dusk | Night (22:00) |
+|---|---|---|
+| ![](img/m4-sky-vista-day.png) | ![](img/m4-sky-vista-dusk.png) | ![](img/m4-sky-vista-night.png) |
+| ![](img/m4-sky-town-day.png) | ![](img/m4-sky-town-dusk.png) | |
+
+---
+
 ## Catalogue 51: vegetation variety (2026-11-07)
 
 - From ASSET revision 42, picked by TERRA: `snag` (dead tree, `season:dead`), `fallen` (snag laid down, `class:log`) and `lean` (12°, rotated by the instance yaw), each for tree_1..7_a. `young` was declined (TERRA's instance scale already does ×0.6). `turning` and `blossom` were declined too: their patches read as camouflage on large faces, so whole-tree hue variants are used instead.

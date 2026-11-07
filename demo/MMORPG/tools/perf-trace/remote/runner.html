@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>perf-trace remote kit</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1d1f24; color: #e8e8e8; font: 13px/1.4 -apple-system, system-ui, sans-serif; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; z-index: 2; padding: 8px 12px; background: #0009; display: flex; gap: 12px; align-items: center; }
+  #bar button { font: inherit; padding: 4px 12px; }
+  #log { position: fixed; bottom: 0; left: 0; right: 0; z-index: 2; max-height: 32%; overflow: auto; padding: 6px 12px; background: #000b; white-space: pre; font: 12px ui-monospace, monospace; }
+  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+<div id="bar"><b>perf-trace remote kit</b><span id="plan">loading plan…</span><button id="go" disabled>Start</button><label><input id="quick" type="checkbox" /> quick (dry run)</label><span id="state"></span></div>
+<iframe id="app" title="app under measurement"></iframe>
+<div id="log"></div>
+<script type="module">
+// Runs the plan in this browser: per run and step, load the app in the same-origin iframe, wait for its ready predicate,
+// warm up, sample the probe once per animation frame for `frames` frames, then POST everything to the kit server.
+// The probe is the app's own (CPU ms, GPU ms when the browser has a GPU timer, draw counts); the frame interval is measured
+// here with requestAnimationFrame timestamps (the display's vsync bounds it: missed frames are counted).
+const $ = (id) => document.getElementById(id);
+const log = (m) => { $('log').textContent += m + '\n'; $('log').scrollTop = 1e9; };
+const plan = await (await fetch('/plan.json')).json();
+$('plan').textContent = `${plan.label}: ${plan.runs.length} runs`;
+$('go').disabled = false;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const quantile = (v, q) => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; };
+
+function gpuInfo(win) {
+  try {
+    const c = win.document.createElement('canvas');
+    const gl = c.getContext('webgl2');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    return { renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER), vendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl?.getParameter(gl.VENDOR), timerQuery: !!gl?.getExtension('EXT_disjoint_timer_query_webgl2'), multiDraw: !!gl?.getExtension('WEBGL_multi_draw') };
+  } catch (e) {
+    return { error: String(e) };
+  }
+}
+
+// The app's backbuffer as measured (not read from its code): drawing-buffer size, the CSS size it maps to, and MSAA samples.
+function canvasInfo(win) {
+  try {
+    const cvs = [...win.document.querySelectorAll('canvas')].filter((c) => c.width * c.height > 0);
+    const c = cvs.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+    if (!c) return null;
+    const gl = c.getContext('webgl2');
+    return { buffer: gl ? [gl.drawingBufferWidth, gl.drawingBufferHeight] : [c.width, c.height], css: [c.clientWidth, c.clientHeight], samples: gl ? gl.getParameter(gl.SAMPLES) : null };
+  } catch (e) {
+    return { error: String(e) };
+  }
+}
+
+async function loadStep(url, ready, timeoutMs) {
+  const f = $('app');
+  await new Promise((r) => { f.onload = r; f.src = url; });
+  const t0 = performance.now();
+  while (performance.now() - t0 < timeoutMs) {
+    try {
+      if (new f.contentWindow.Function(`return (${ready});`)()) return f.contentWindow;
+    } catch { /* page still booting */ }
+    await sleep(200);
+  }
+  throw new Error(`not ready after ${timeoutMs} ms: ${url}`);
+}
+
+async function sample(win, probe, frames) {
+  const fn = new win.Function(`return (${probe});`);
+  const rows = [];
+  let last = null;
+  await new Promise((resolve) => {
+    const tick = (now) => {
+      const row = { interval: last === null ? null : now - last };
+      last = now;
+      try { const v = fn(); if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (typeof x === 'number' && Number.isFinite(x)) row[k] = x; } catch { /* probe failed this frame */ }
+      rows.push(row);
+      rows.length >= frames ? resolve() : win.requestAnimationFrame(tick);
+    };
+    win.requestAnimationFrame(tick);
+  });
+  return rows;
+}
+
+function summarise(rows, refreshHz) {
+  const col = (k) => rows.map((r) => r[k]).filter((x) => typeof x === 'number');
+  const out = {};
+  for (const k of new Set(rows.flatMap((r) => Object.keys(r)))) {
+    const v = col(k);
+    if (v.length) out[k] = { p50: quantile(v, 0.5), p95: quantile(v, 0.95), max: Math.max(...v) };
+  }
+  const period = 1000 / refreshHz;
+  out.missedFrames = col('interval').filter((x) => x > period * 1.5).length;
+  out.frames = rows.length;
+  return out;
+}
+
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  const quick = $('quick').checked;
+  const client = { label: plan.label + (quick ? '-quick' : ''), userAgent: navigator.userAgent, platform: navigator.platform, dpr: devicePixelRatio, screen: [screen.width, screen.height], viewport: [innerWidth, innerHeight], cores: navigator.hardwareConcurrency, isolated: crossOriginIsolated, started: new Date().toISOString() };
+  // refresh rate: median rAF interval over 1 s
+  const iv = []; let lt = null; await new Promise((r) => { const t = (n) => { if (lt !== null) iv.push(n - lt); lt = n; iv.length < 60 ? requestAnimationFrame(t) : r(); }; requestAnimationFrame(t); });
+  client.refreshHz = Math.round(1000 / quantile(iv, 0.5));
+  const out = { client, runs: [], warnings: [] };
+  // a resized window (or a moved display) changes the backbuffer: steps on either side are no longer comparable
+  let lastBuffer = null;
+  log(`${client.userAgent}\nrefresh ${client.refreshHz} Hz, viewport ${client.viewport.join('×')} @${client.dpr}, isolated ${client.isolated}`);
+  for (const run of plan.runs) {
+    const app = plan.apps[run.app];
+    const steps = quick ? run.steps.slice(0, 1) : run.steps;
+    const frames = quick ? 60 : (run.frames ?? 240);
+    const res = { name: run.name, app: run.app, query: run.query, steps: [] };
+    for (const step of steps) {
+      const url = `${app.base}?${run.query.replaceAll('{n}', String(step))}`;
+      $('state').textContent = `${run.name} · ${step}`;
+      try {
+        const win = await loadStep(url, app.ready, run.timeoutMs ?? 240000);
+        if (!client.gpu) client.gpu = gpuInfo(win);
+        const canvas = canvasInfo(win);
+        if (!client.canvas) client.canvas = canvas;
+        // compare the CSS size: a `scale=` step changes the buffer on purpose, a resize changes the CSS size
+        const buf = canvas?.css?.join('×') ?? null;
+        let resized = null;
+        if (buf && lastBuffer && buf !== lastBuffer) {
+          resized = lastBuffer;
+          const w = `${run.name} ${step}: canvas CSS size changed ${lastBuffer} → ${buf} (window resized?): not comparable with the steps before`;
+          out.warnings.push(w);
+          log(`WARNING ${w}`);
+          $('bar').style.background = '#a00b';
+        }
+        if (buf) lastBuffer = buf;
+        await sleep(quick ? 1000 : (run.warmupMs ?? 3000));
+        const rows = await sample(win, app.probe, frames);
+        const s = summarise(rows, client.refreshHz);
+        res.steps.push({ value: step, url, canvas, ...(resized ? { resizedFrom: resized } : {}), summary: s });
+        log(`${run.name} ${step} [${canvas?.buffer?.join('×') ?? '?'} ×${canvas?.samples ?? '?'}]: frame p50 ${s.interval?.p50?.toFixed(2)} ms, missed ${s.missedFrames}/${s.frames}, cpu p50 ${s.cpu?.p50?.toFixed(2) ?? '-'} ms, gpu p50 ${s.gpu?.p50?.toFixed(2) ?? 'n/a'} ms`);
+      } catch (e) {
+        res.steps.push({ value: step, url, error: String(e) });
+        log(`${run.name} ${step}: ERROR ${e}`);
+      }
+    }
+    out.runs.push(res);
+  }
+  $('app').src = 'about:blank';
+  out.client.finished = new Date().toISOString();
+  const r = await fetch('/results', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(out) });
+  log(r.ok ? `results sent: ${(await r.json()).saved}` : `could not send results (${r.status}): copy this log`);
+  $('state').textContent = out.warnings.length ? `done, ${out.warnings.length} warning(s): see the log` : 'done';
+  window.__kitDone = out;
+};
+</script>
+</body>
+</html>

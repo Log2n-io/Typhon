@@ -109,11 +109,14 @@ internal static class ChunkBaker
         return h;
     }
 
-    internal static PostSample SamplePost(WorldPlan plan, int gx, int gz)
+    internal static PostSample SamplePost(WorldPlan plan, int gx, int gz) => Sample(plan, gx, gz, plan.Overlay);
+
+    private static PostSample Sample(WorldPlan plan, int gx, int gz, ITerrainOverlay overlay)
     {
         WorldGrid g = plan.Grid;
         double x = g.PostCoord(gx), z = g.PostCoord(gz);
         double h = BaseHeight(plan, x, z);
+        double h0 = h;
 
         // Layer 5: POI pads, flattened to their pad height with a blend ring. Candidates come in ascending id order.
         bool inPad = false;
@@ -134,15 +137,19 @@ internal static class ChunkBaker
         // Layer 6: road bed — cut/fill to the road profile across its width, shoulders blended. Pads win; on a bridge the
         // river keeps its channel (the bridge itself is M4 dressing).
         RoadParams rp = plan.Params.Road;
+        bool onRoadBed = false;
+        double roadDist = double.PositiveInfinity;
         if (!inPad && rp.Enabled && plan.Roads.Roads.Length > 0
             && plan.Roads.Index.Nearest(x, z, out int line, out int seg, out double t, out double rd))
         {
             Road road = plan.Roads.Roads[line];
             double half = rp.WidthM / 2;
+            roadDist = rd;
             if (rd < half + rp.ShoulderM && !(road.Bridge[seg] || road.Bridge[seg + 1]))
             {
                 double hr = road.H[seg] + (road.H[seg + 1] - road.H[seg]) * t;
                 h = rd < half ? hr : Shape.Lerp(hr, h, Shape.SmoothStep(half, half + rp.ShoulderM, rd));
+                onRoadBed = rd < half;
             }
         }
 
@@ -185,6 +192,23 @@ internal static class ChunkBaker
             plan.Water.Index.Carve(x, z, wp.BankWidthM, ref h, ref waterLevel);
         }
 
+        // DYNTR's overlay (ask A): after pads, roads and water, on dry posts only; water stays the base terrain's (see
+        // ITerrainOverlay). A changed post is reverted when it is a corner of a wet cell, and never goes below the water it borders.
+        if (overlay != null && !(waterLevel > h))
+        {
+            double level = Math.Max(waterLevel, nearLake);
+            double ho = overlay.Height(x, z, h, new PostContext(h0, inPad, onRoadBed, roadDist, level));
+            if (!double.IsFinite(ho))
+            {
+                throw new InvalidOperationException($"overlay height at ({x}, {z}) is {ho}");
+            }
+
+            if (BitConverter.DoubleToInt64Bits(ho) != BitConverter.DoubleToInt64Bits(h) && !TouchesWetCell(plan, gx, gz))
+            {
+                h = Math.Max(ho, level);
+            }
+        }
+
         float ground = (float)h; // the one rounding (D4)
         bool inWater = waterLevel > h;
         // Dry posts store their ground, EXCEPT beside a lake, where they store the lake level: the renderer then draws one
@@ -192,6 +216,25 @@ internal static class ChunkBaker
         // (M2 visual note 1). Collision is unaffected: the wet bit, not the water value, says where water is.
         float water = inWater ? (float)waterLevel : !double.IsNegativeInfinity(nearLake) ? (float)nearLake : ground;
         return new PostSample(ground, water, inWater);
+    }
+
+    /// <summary>Whether any of the 8 posts around global post <c>(gx, gz)</c> is in water on the BASE terrain (the overlay's wet-cell rule).</summary>
+    private static bool TouchesWetCell(WorldPlan plan, int gx, int gz)
+    {
+        int max = plan.Grid.CellsPerSide;
+        for (int dj = -1; dj <= 1; dj++)
+        {
+            for (int di = -1; di <= 1; di++)
+            {
+                int i = gx + di, j = gz + dj;
+                if ((di != 0 || dj != 0) && i >= 0 && j >= 0 && i <= max && j <= max && Sample(plan, i, j, null).InWater)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Kept for tests and the M1 seam/frame suites: ground height only.</summary>
@@ -206,6 +249,17 @@ internal static class ChunkBaker
         if (wet)
         {
             return meanHeight < 0 ? Surfaces.Seabed : IsLake(plan, x, z) ? Surfaces.LakeBed : Surfaces.RiverBed;
+        }
+
+        // DYNTR's overlay may paint dry cells (ask A); wet cells keep the base terrain's bed, above.
+        if (plan.Overlay != null && plan.Overlay.TryGetSurface(x, z, out byte painted))
+        {
+            if (painted >= Surfaces.Table.Length)
+            {
+                throw new InvalidOperationException($"overlay surface {painted} at ({x}, {z}) is not a Surfaces.Table id");
+            }
+
+            return painted;
         }
 
         // Roads keep the biome surface underneath: the editor draws them as ribbons from world.json (a 5 m road on 4 m

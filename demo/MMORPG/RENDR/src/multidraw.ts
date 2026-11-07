@@ -86,6 +86,12 @@ export interface MultiDrawOptions<T extends DrawTemplate> {
    * in `lastDropped` (the caller may call `ensureCapacity`).
    */
   readonly autoGrow?: boolean;
+  /**
+   * Binds the material plugin's OWN textures on the effect about to draw, every draw (lit pass and shadow pass). Babylon skips
+   * a material's bind when material and effect repeat (scene material cache), so textures bound only in `bindForSubMesh`
+   * are whatever an earlier draw left on those units; bind here every texture the plugin samples.
+   */
+  bindTextures?(effect: Effect, mesh: Mesh): void;
 }
 
 interface MultiDrawExt {
@@ -221,6 +227,7 @@ export class MultiDraw<T extends DrawTemplate> {
     this.tps = o.layout.texelsPerSlot;
     this.scene = scene;
     this.autoGrow = o.autoGrow ?? true;
+    this.bindTexturesHook = o.bindTextures ?? null;
     // per-frame counters (a static scene packs once and never calls update again)
     const fo = scene.onBeforeRenderObservable.add(() => {
       this.lastCalls = 0;
@@ -435,7 +442,10 @@ export class MultiDraw<T extends DrawTemplate> {
     return this.batches.map((b) => b.mesh);
   }
 
+  private bindTexturesHook: ((effect: Effect, mesh: Mesh) => void) | null = null;
+
   private patchDraw(b: Batch<T>): void {
+    const bindTextures = this.bindTexturesHook;
     const gl = this.gl;
     const ext = this.ext;
     const engine = b.mesh.getScene().getEngine() as unknown as { applyStates(): void; _reportDrawCall(n?: number): void; _currentEffect: Effect | null };
@@ -452,6 +462,9 @@ export class MultiDraw<T extends DrawTemplate> {
         // same defines (`charrecv=0`: neither receives) then drew the twin with the class mesh's base table, i.e. other
         // instances' slots (garbage characters in the street series, found by grow-check at the gate's flags).
         bindMultiDraw(engine._currentEffect, b.mesh);
+        if (bindTextures && engine._currentEffect) {
+          bindTextures(engine._currentEffect, b.mesh);
+        }
         if (this.inShadowPass && b.casters === 0) {
           return b.mesh; // nothing casts: no shadow draw (the pass still binds; pass `shadows: null` for none at all)
         }

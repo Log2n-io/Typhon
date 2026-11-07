@@ -66,9 +66,9 @@ const TERRA_LIGHT = typeof location === 'undefined' || new URLSearchParams(locat
 
 /**
  * Colour the terrain's light tends to as it darkens (AO, contact and horizon shade): a cool sky ambient, so shade reads as
- * shade, not soot. Item 4 (sky / day-night) will drive it from the sky's ambient colour.
+ * shade, not soot. Driven by the day ramp (render/sky.ts) at every time of day.
  */
-export const SHADE_COLOR: readonly [number, number, number] = [0.3, 0.37, 0.5];
+export const SHADE_COLOR: [number, number, number] = [0.3, 0.37, 0.5];
 
 class PatchPlugin extends MaterialPluginBase {
   private readonly atlases: LodAtlas[];
@@ -120,7 +120,8 @@ class PatchPlugin extends MaterialPluginBase {
     const sun = scene.lights.find((l) => l instanceof DirectionalLight && l.isEnabled()) as DirectionalLight | undefined;
     const d = sun ? sun.direction : new Vector3(0, -1, 0), len = Math.hypot(d.x, d.y, d.z) || 1;
     ubo.updateFloat3('terraSun', -d.x / len, -d.y / len, -d.z / len);
-    ubo.updateFloat('terraSunShare', SUN_SHARE);
+    // The horizon shadow takes at most the sun's share of the light: none of it once the sun has faded (dusk, night).
+    ubo.updateFloat('terraSunShare', SUN_SHARE * Math.min(1, (sun?.intensity ?? 0) / 0.95));
     ubo.updateFloat3('terraShade', SHADE_COLOR[0], SHADE_COLOR[1], SHADE_COLOR[2]);
   }
 

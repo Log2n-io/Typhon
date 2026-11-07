@@ -13,4 +13,15 @@ describe('url state', () => {
     expect(parseState('?n=0').count).toBe(1);
     expect(parseState('?n=99999').count).toBe(4096);
   });
+
+  it('keeps the parameters it does not own (experiment flags survive the rewrite), replaces the ones it owns', () => {
+    const s = { ...DEFAULT_STATE, count: 7 };
+    const out = new URLSearchParams(serializeState(s, '?charrecv=0&shadowd=40&n=3&street=150&char=old'));
+    expect(out.get('charrecv')).toBe('0');
+    expect(out.get('shadowd')).toBe('40');
+    expect(out.get('street')).toBe('150');
+    expect(out.get('n')).toBe('7'); // owned: the state wins
+    expect(out.get('char')).toBe(s.character);
+    expect(parseState(serializeState(s, '?charrecv=0'))).toEqual(s);
+  });
 });

@@ -10,6 +10,12 @@ import { FLAGS_KIND, applyFlagsShading } from '@mmorpg/asset/babylon';
 import { MultiDraw as Core, type DrawSource, type InstanceLayout, type Part } from '@mmorpg/rendr';
 import { DynSkinPlugin, type BoneRows, type FrameData, type InstanceBatches, type ModelTemplate } from './instanced';
 
+/**
+ * `?charrecv=0` (GPU margin experiment): characters cast but do not receive shadows. Read ONCE at load: a read at
+ * construction saw the URL after the lab had rewritten it (the grow path measured characters receiving).
+ */
+const CHAR_RECV = typeof location === 'undefined' || new URLSearchParams(location.search).get('charrecv') !== '0';
+
 /** AVATR's instance layout: placement 4, tint + bone row 1, region colours 3, VAT 3. */
 export const AVATR_LAYOUT: InstanceLayout = { texelsPerSlot: 11 };
 
@@ -78,8 +84,7 @@ export class MultiDraw {
   ) {
     const info = new WeakMap<Material, PartInfo>();
     const infoOf = (m: Material): PartInfo => info.get(m) ?? info.set(m, partInfo(m)).get(m) as PartInfo;
-    // `?charrecv=0` (GPU margin experiment): characters cast but do not receive shadows (no PCF on character pixels)
-    const charRecv = new URLSearchParams(location.search).get('charrecv') !== '0';
+    const charRecv = CHAR_RECV;
     this.core = new Core<ModelTemplate>(scene, {
       templates,
       layout: AVATR_LAYOUT,
@@ -130,6 +135,10 @@ export class MultiDraw {
       shadows,
       bounds,
       tierReception,
+      bindTextures: (effect, mesh) => {
+        const plugin = (mesh.material as unknown as { pluginManager?: { getPlugin(name: string): unknown } } | null)?.pluginManager?.getPlugin('DynSkin');
+        (plugin as DynSkinPlugin | null)?.bindTextures(effect);
+      },
     });
     const source = {
       batches: null as InstanceBatches | null,

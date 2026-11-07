@@ -56,7 +56,6 @@ gameplay speed limits per direction.
 | Material state differs by pack (glTF doubleSided, roughness 0.2 / 0.4 / 0.5) | assets | class meshes per (array, roughness, culling) (done) |
 | Mixing packs later (non-KayKit) | retargeting | the retarget handles same-joint-name rigs with different rest poses; another skeleton topology needs a name map and its own IBM check (not needed for KayKit) |
 | 2H hand IK, foot IK | not built | spike pending Loïc |
-| Street path: one rerun differed by 0.283 % grow vs fresh | determinism | open item (under the 1 % bound) |
 | Weak-GPU t, tier option A vs C | decisions | with Loïc (decision list) |
 
 ### What the real module needs (L4 AVATR on RENDR)
@@ -67,6 +66,28 @@ The lab and bench stay as the R8 lab page. ASSET inputs: A4 complete (catalogue 
 (README §4.3).
 
 ---
+
+## Weak GPU: MacBook Air (Apple M4), 2026-11-07
+
+Remote kit, plan `weak-gpu` (files `tools/perf-trace/remote-results/2026-11-07T04-18-31-786Z-weak-gpu.json`, Edge 156 / ANGLE
+Metal, and `…04-25-35-050Z-weak-gpu.json`, Safari 26.5). Frame interval p50, Edge / Safari:
+
+| N | crowd far | street t = 6 | street t = 16 |
+|---|---|---|---|
+| 500 | 16.7 / 17 | 16.7 / 17 | 16.7 / 17 |
+| 1 000 | 17.0 / 25 | 16.7 / 23 | 16.7 / 21 |
+| 2 048 | 50.0 / 47 | 33.4 / 42 (GPU 44.9 ms, Edge) | 33.3 / 36 |
+
+- **Not resolution.** AVATR's `Engine` has no `adaptToDeviceRatio` (Babylon's default is false): the backbuffer is the CSS size,
+  1282 × 985 = 1.26 Mpx (0.61× 1080p), with 4× MSAA. TERRA at the same size costs 4.45 ms GPU.
+- **Geometry-bound (to confirm).** The far crowd (40 px characters, no shadow pass, little fill) is slower than the street, and
+  it draws LOD 0/1 only (368 / 1 680, no LOD 2), whereas the street draws half its crowd at LOD 2. Frame time follows triangles
+  and skinned vertices, not pixels. t = 16 (LOD 2: 965 → 1 746) buys 15 % in Safari at 2 048.
+- **CPU is not the weak-class problem.** Safari 2–4 ms (1 ms timer) at 2 048, the desktop range. Edge reports 4.8–6.8 ms on the
+  same machine, with a GPU-bound frame at 30 Hz.
+- **Split run prepared** (`tools/perf-trace/remote/plans/weak-gpu-split.json`): `?scale=0.5` (a quarter of the pixels, same LOD
+  and framing), `?msaa=0`, `sh=0`, t = 16, and the street at N = 750 / 1 000. The runner now records the drawing buffer and MSAA
+  samples per step.
 
 ## M0 — skeleton (done)
 
@@ -597,6 +618,22 @@ on failure.
 The fresh check now agrees. **Worst-case street at 2 048: CPU 3.73 ms, GPU 3.72 ms, both inside the 4 ms character budget.**
 Windows #5 and #8 measured the street with the twin-bind bug (4.5–4.88 ms), so their street GPU numbers are superseded.
 
+**Street determinism closed** (the 0.283 % grow-vs-fresh open item). Each path was deterministic on its own; they differed
+only with shadows on and `charrecv=0`. A GL trace of one frame (texture bound on every sampler, render state, every uniform,
+per draw) showed the class meshes drawing with a **shadow-receiving program** on the grow path. Cause: `setOptions`
+rewrites the page URL from the lab state (`pushUrl`), and that serialiser dropped every parameter it did not own. Flags
+read after the rewrite (`charrecv`, read at each MultiDraw construction) saw a different page.
+- `serializeState` now keeps the parameters it does not own (unit test). A shared URL also reproduces the view again (R5).
+- URL flags are read once at load.
+- Street C-slod at 2 048 is now **byte-identical cold, warm, fresh and grown**: `web/scripts/street-check.mjs` (exits non-zero),
+  using the shared harness's new grow mode.
+- grow-check now requires byte-identical frames on all 6 gate configurations (was ≤ 1 %): green.
+- On the way, DynSkin's own textures are also bound in the draw (RENDR's `bindTextures` hook). It was not the cause (the GL
+  trace showed identical bindings), but it guards the scene material cache.
+- Consequence for windows #8 / #9: the street's setup path measured characters **receiving** shadows (`charrecv=0` lost),
+  while the fresh checks measured C-slod as specified. The decision figure, 3.72 ms GPU at 2 048, is therefore the receiving
+  variant: conservative for C-slod.
+
 **Socket check, catalogue 48** (`head_top`, `chest`, `feet`; `web/scripts/socket-report.mjs` numbers, `web/scripts/socket-sheet.mjs`
 → `img/m4-socket-check.png`; lab `?socketmarks=`). All 39 characters, Idle_A paused, each socket's world position against the
 posed bounds and joints:
@@ -610,9 +647,5 @@ posed bounds and joints:
 
 ## Open for the gate window
 
-- **Street path still nondeterministic (open):** one grow-check rerun of street-C-slod at 2 048 differed by 0.283 % between the
-  grow path and the fresh load. The previous run gave 0.000 %, counts identical both times, and it stays under the 1 % bound.
-  Some source of per-load or per-run variation remains on the street path (tiers, VAT bake order, shadow LOD?). Not yet
-  root-caused; the 39-character image checks are byte-identical cold and warm.
 
 M2 CPU series with mixing at 1/10/50 characters; GPU re-measure in a clean window.

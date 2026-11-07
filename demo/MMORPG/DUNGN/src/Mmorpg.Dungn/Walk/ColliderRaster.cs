@@ -93,6 +93,9 @@ public static class ColliderRaster
                     _ => null,
                 };
                 bool secret = edge is EdgeRef se && g.EdgeAt(se) == EdgeKind.Secret;
+                // A secret piece declaring its own door collider (wall_cracked from catalogue 53) is taken as authored; one
+                // without (catalogue ≤ 52: one wall box over the whole edge) gets its opening split out.
+                bool splitSecret = secret && !HasDoorCollider(geo);
                 List<Aabb> openable = null;
                 foreach (Collider c in geo.Colliders)
                 {
@@ -110,9 +113,9 @@ public static class ColliderRaster
                         continue;
                     }
 
-                    // A secret passage opens its 2 m × 1 m opening only: the wall's centre part becomes openable, its ends and
-                    // anything bulging into the rooms stay wall (wall_cracked spans the whole 4 m edge in one box).
-                    foreach ((Aabb part, bool door) in secret && c.Role != ColliderRole.Door ? SecretParts(c.Box) : [(c.Box, c.Role == ColliderRole.Door)])
+                    // A secret passage opens its 2 m opening only: the wall's centre slab becomes openable, its ends and the
+                    // debris beside the opening stay wall.
+                    foreach ((Aabb part, bool door) in splitSecret ? SecretParts(c.Box) : [(c.Box, c.Role == ColliderRole.Door)])
                     {
                         Aabb box = Place(p, geo, part);
                         blockers.Add((box, door, secret && door));
@@ -212,13 +215,13 @@ public static class ColliderRaster
     }
 
     /// <summary>
-    /// A secret piece's wall box split at the opening (asset frame, edge along x): the part inside |x| ≤ 1, |z| ≤ 0.5 is
-    /// openable, the rest stays wall.
+    /// A secret piece's wall box split at the opening (asset frame, edge along x): the full-depth slab inside |x| ≤ 1 is
+    /// openable, the flanks stay wall. Not clipped in z: catalogue 50's wall_cracked is one box from z −0.38 to +0.62, and
+    /// a wall sliver past ±0.5 m would close the walk row in front of the opening.
     /// </summary>
     private static IEnumerable<(Aabb Part, bool Door)> SecretParts(Aabb b)
     {
-        const double HalfOpening = 1.0, HalfThickness = 0.5;
-        double cx0 = Math.Max(b.MinX, -HalfOpening), cx1 = Math.Min(b.MaxX, HalfOpening);
+        const double HalfOpening = 1.0;
         if (b.MinX < -HalfOpening)
         {
             yield return (b with { MaxX = Math.Min(b.MaxX, -HalfOpening) }, false);
@@ -229,26 +232,24 @@ public static class ColliderRaster
             yield return (b with { MinX = Math.Max(b.MinX, HalfOpening) }, false);
         }
 
-        if (cx0 >= cx1)
+        double cx0 = Math.Max(b.MinX, -HalfOpening), cx1 = Math.Min(b.MaxX, HalfOpening);
+        if (cx0 < cx1)
         {
-            yield break;
+            yield return (b with { MinX = cx0, MaxX = cx1 }, true);
+        }
+    }
+
+    private static bool HasDoorCollider(TileGeometry g)
+    {
+        foreach (Collider c in g.Colliders)
+        {
+            if (c.Role == ColliderRole.Door)
+            {
+                return true;
+            }
         }
 
-        double cz0 = Math.Max(b.MinZ, -HalfThickness), cz1 = Math.Min(b.MaxZ, HalfThickness);
-        if (b.MinZ < -HalfThickness)
-        {
-            yield return (b with { MinX = cx0, MaxX = cx1, MaxZ = Math.Min(b.MaxZ, -HalfThickness) }, false);
-        }
-
-        if (b.MaxZ > HalfThickness)
-        {
-            yield return (b with { MinX = cx0, MaxX = cx1, MinZ = Math.Max(b.MinZ, HalfThickness) }, false);
-        }
-
-        if (cz0 < cz1)
-        {
-            yield return (b with { MinX = cx0, MaxX = cx1, MinZ = cz0, MaxZ = cz1 }, true);
-        }
+        return false;
     }
 
     private static (double X, double Z) Anchor(PlacedPiece p, TileGeometry g, out double cr, out double sr)

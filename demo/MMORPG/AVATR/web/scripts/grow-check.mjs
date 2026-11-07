@@ -76,8 +76,9 @@ for (const c of run) {
     console.log(`  MISMATCH ${c.name} gpu: more than 2× apart`);
     bad = true;
   }
-  if (diff > 0.01) {
-    console.log(`  MISMATCH ${c.name} frame: more than 1 % of the pixels differ`);
+  if (out.fresh.png !== out.grow.png) {
+    // byte-identical since M4 (the URL-rewrite and bind fixes): any difference is a real divergence of the setup path
+    console.log(`  MISMATCH ${c.name} frame: not byte-identical (${(diff * 100).toFixed(3)} % of the pixels over 8/255)`);
     bad = true;
   }
   console.log(`${bad ? 'FAIL' : 'ok  '} ${c.name} n=${c.n}: gpu fresh ${out.fresh.gpu?.toFixed(2)} ms, grow ${out.grow.gpu?.toFixed(2)} ms (×${ratio.toFixed(2)}); frame pixels differing > 8/255: ${(diff * 100).toFixed(3)} %`);

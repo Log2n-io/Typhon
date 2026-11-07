@@ -383,8 +383,9 @@ Each one ends with a report to `mmo-main` (AC evidence, numbers, open points). T
 | **M5** Measure + verdict | 100-seed headless batch, walk benchmark, report | All of [prototypes.md §3](../0MAIN/prototypes.md) acceptance criteria in `report.md`: the four checks over 100 seeds; size range from 5 rooms to multi-level with screenshots; the **missing pieces** list with priority and proposed builder-script specs for ASSET; verdict. **Performance per D17**, always as a scaling series (fixed overhead + marginal cost per item, by linear fit) and never as one point: generation time vs room count (5, 15, 40 rooms, multi-level); walk cost in **headed** Chrome via `tools/perf-trace` (page CPU per frame around `scene.render()`, GPU time, missed vsyncs, CDP attribution of slow frames) vs dungeon size and vs light count (off, N = 0, 4, 8, 16), in first- and third-person | ✅ M5: verdict YES (report §7); gen 5.5 ms (large p50), render 0.5 ms CPU p50 / 0.1–0.33 ms GPU; merged structure = default path (pixel parity, −61 % draws, −17 % GPU, −0.3 ms CPU); lights budget 8 (GPU 0.146 ms + 0.02 ms/light) |
 | **S1** Catalogue 44 stairs | Re-read the corrected stair `walk` blocks; the stair filter requires `walk.axis = -z`, 0 → level_m | No placeable stair climbs along x; regression test on the latest catalogue; 9 000 kit dungeons on cat 44 pass | ✅ S1: stairs_wall_left/right excluded (were a latent quarter-turn bug on cat 44, never used before) |
 | **S2** Collider walk raster | `walk.bin` blocking and heights from the placed pieces' colliders (ASSET §5.6, D7: one truth for collision); the layout raster kept as a cross-check; door colliders as their own layer keyed to door records (edge slot → door id, lock id) | All checks green on the kit; layout-vs-collider disagreement reported per dungeon and held under a threshold by a test; doors in the manifest carry their collider boxes | ✅ S2: walk.bin from colliders since catalogue 50 (generator 0.5.0): 12 000 dungeons green; door layer in every door record; layout raster kept as cross-check (kit ≤ 4 %); step rule 0.25 m / sills 0.4 m; stair feet open onto landings |
-
 | **S3** Rocks floor as obstacles | `floor_tile_large_rocks`: its rocks become obstacles in the collider raster | Placeable when its colliders cover its cell (coverage rule); test: dungeons using it pass every check and its rocks block the collider raster | ✅ S3: placeable (the "hole" was a DUNGN sampling artefact, corrected); floors must cover their cell with colliders; rocks are obstacles in the collider raster |
+| **R2** Review of S1–S3 | High-effort review of the collider raster, flood step rules, door records, landing rule; fix the findings | Findings fixed with regression tests; 9 000 kit dungeons on catalogues 50 and 54 + 3 000 placeholder | ✅ R2: fixed: gate strip (whole edge both sides), stair–stair step ≤ 0.6 m, one-sided pieces between rooms only for arches, secret opening split only for pieces without a door collider (full-depth 2 m slab), upper-level walls over ramp tops, door cells out of the disagreement; pocket rule = body disc (§9.6); 21 000 dungeons green (kit on catalogues 50 and 54, placeholders) |
+| **V1** Visual pass | Cave theme (catalogue 54 cave walls/joints, dirt floors); walk-height shots of every theme; torch placement/falloff in the 8-light budget, wall-base contact shade, dressing density/variety, corridor fog | Before/after shot pair per change | ⏸️ parked before any change (2026-11-07): `mmo-main` moved DYNTR (dynamic terrain R&D) ahead; no shots taken yet |
 
 Order rationale: graph and layout are independent of tile metadata. Every check runs on placeholders before A3, so
 M3 measures the kit, not the algorithm.
@@ -402,6 +403,13 @@ M3 measures the kit, not the algorithm.
 4. **Dungeon frame in the world:** realm-local frame with origin at vertex (0, 0, level 0). How an overworld entrance
    (TERRA POI) maps to it is SHARD/QUEST's concern, recorded here only as `entrance` marker + its yaw.
 5. **Dressing recipes as data:** DUNGN-local JSON in the prototype, moved to CODEX when it exists.
+6. **Walk contract assumptions (until MOTOR defines them):** step 0.25 m, sills 0.4 m, between stair cells 0.6 m;
+   body radius 0.35 m (`WalkReachability.BodyRadiusM`). An unreached walk component is a pocket only if it contains a
+   disc of the body radius: a 0.5 m sliver between rocks and a wall is ignored, an enclosed 1 m square still fails.
+7. **One-way shortcuts (QUEST/MOTOR):** a one-way passage is a plain door in geometry (§5); gameplay enforces the
+   direction. When it leaves a locked region (e.g. seed 3 medium, from behind lock 1 back to the entrance) the walk check
+   floods it both ways and cannot prove the lock holds. QUEST/MOTOR own the direction; the check could honour it once
+   the door carries a direction.
 
 ## 10. From prototype to module (refactor plan)
 

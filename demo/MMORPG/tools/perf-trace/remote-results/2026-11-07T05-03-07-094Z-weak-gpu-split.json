@@ -1,0 +1,2686 @@
+{
+ "client": {
+  "label": "weak-gpu-split",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5.2 Safari/605.1.15",
+  "platform": "MacIntel",
+  "dpr": 2,
+  "screen": [
+   1710,
+   1112
+  ],
+  "viewport": [
+   1468,
+   941
+  ],
+  "cores": 8,
+  "isolated": false,
+  "started": "2026-11-07T04:59:17.617Z",
+  "refreshHz": 59,
+  "gpu": {
+   "renderer": "Apple GPU",
+   "vendor": "Apple Inc.",
+   "timerQuery": false,
+   "multiDraw": true
+  },
+  "canvas": {
+   "buffer": [
+    1468,
+    941
+   ],
+   "css": [
+    1468,
+    941
+   ],
+   "samples": 4
+  },
+  "finished": "2026-11-07T05:03:06.210Z"
+ },
+ "runs": [
+  {
+   "name": "street-2048",
+   "app": "avatr",
+   "query": "char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=2048&{n}",
+   "steps": [
+    {
+     "value": "lodt=6",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=2048&lodt=6",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 44,
+       "p95": 47,
+       "max": 50
+      },
+      "cpu": {
+       "p50": 4,
+       "p95": 5,
+       "max": 9
+      },
+      "poseMs": {
+       "p50": 2,
+       "p95": 3.0000000000009095,
+       "max": 5
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1.000000000001819
+      },
+      "drawCalls": {
+       "p50": 32,
+       "p95": 32,
+       "max": 32
+      },
+      "triangles": {
+       "p50": 2205348,
+       "p95": 2205348,
+       "max": 2205348
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 1145334,
+       "p95": 1145334,
+       "max": 1145334
+      },
+      "heroPx": {
+       "p50": 176.00069514350642,
+       "p95": 176.00069514350642,
+       "max": 176.00069514350642
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1853.9999999999998,
+       "p95": 1853.9999999999998,
+       "max": 1853.9999999999998
+      },
+      "multiCalls": {
+       "p50": 30,
+       "p95": 30,
+       "max": 30
+      },
+      "multiSubDraws": {
+       "p50": 294,
+       "p95": 294,
+       "max": 294
+      },
+      "shadowInstances": {
+       "p50": 444,
+       "p95": 444,
+       "max": 444
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 234,
+       "p95": 234,
+       "max": 234
+      },
+      "lod1": {
+       "p50": 805,
+       "p95": 805,
+       "max": 805
+      },
+      "lod2": {
+       "p50": 1009,
+       "p95": 1009,
+       "max": 1009
+      },
+      "vatCharacters": {
+       "p50": 2009,
+       "p95": 2009,
+       "max": 2009
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 16,
+       "p95": 16,
+       "max": 16
+      },
+      "tierNear": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "tierMid": {
+       "p50": 385,
+       "p95": 385,
+       "max": 385
+      },
+      "tierFar": {
+       "p50": 601,
+       "p95": 601,
+       "max": 601
+      },
+      "tierFarthest": {
+       "p50": 1023,
+       "p95": 1023,
+       "max": 1023
+      },
+      "poseUpdates": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    },
+    {
+     "value": "lodt=6&scale=0.5",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=2048&lodt=6&scale=0.5",
+     "canvas": {
+      "buffer": [
+       734,
+       470
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 42,
+       "p95": 43,
+       "max": 63
+      },
+      "cpu": {
+       "p50": 4,
+       "p95": 5.000000000001819,
+       "max": 21
+      },
+      "poseMs": {
+       "p50": 2.9999999999990905,
+       "p95": 3,
+       "max": 9
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1.000000000001819
+      },
+      "drawCalls": {
+       "p50": 32,
+       "p95": 32,
+       "max": 32
+      },
+      "triangles": {
+       "p50": 2205348,
+       "p95": 2205348,
+       "max": 2205348
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 1145334,
+       "p95": 1145334,
+       "max": 1145334
+      },
+      "heroPx": {
+       "p50": 175.81365933570248,
+       "p95": 175.81365933570248,
+       "max": 175.81365933570248
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1730,
+       "p95": 1730,
+       "max": 1730
+      },
+      "multiCalls": {
+       "p50": 30,
+       "p95": 30,
+       "max": 30
+      },
+      "multiSubDraws": {
+       "p50": 294,
+       "p95": 294,
+       "max": 294
+      },
+      "shadowInstances": {
+       "p50": 444,
+       "p95": 444,
+       "max": 444
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 234,
+       "p95": 234,
+       "max": 234
+      },
+      "lod1": {
+       "p50": 804,
+       "p95": 804,
+       "max": 804
+      },
+      "lod2": {
+       "p50": 1010,
+       "p95": 1010,
+       "max": 1010
+      },
+      "vatCharacters": {
+       "p50": 2009,
+       "p95": 2009,
+       "max": 2009
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 25,
+       "p95": 25,
+       "max": 25
+      },
+      "tierNear": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "tierMid": {
+       "p50": 385,
+       "p95": 385,
+       "max": 385
+      },
+      "tierFar": {
+       "p50": 601,
+       "p95": 601,
+       "max": 601
+      },
+      "tierFarthest": {
+       "p50": 1023,
+       "p95": 1023,
+       "max": 1023
+      },
+      "poseUpdates": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    },
+    {
+     "value": "lodt=6&msaa=0",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=2048&lodt=6&msaa=0",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 0
+     },
+     "summary": {
+      "interval": {
+       "p50": 43,
+       "p95": 44,
+       "max": 106
+      },
+      "cpu": {
+       "p50": 4,
+       "p95": 5,
+       "max": 6
+      },
+      "poseMs": {
+       "p50": 2.0000000000009095,
+       "p95": 3,
+       "max": 4
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1.000000000001819
+      },
+      "drawCalls": {
+       "p50": 32,
+       "p95": 32,
+       "max": 32
+      },
+      "triangles": {
+       "p50": 2205348,
+       "p95": 2205348,
+       "max": 2205348
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 1145334,
+       "p95": 1145334,
+       "max": 1145334
+      },
+      "heroPx": {
+       "p50": 176.00069514350642,
+       "p95": 176.00069514350642,
+       "max": 176.00069514350642
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1751,
+       "p95": 1751,
+       "max": 1751
+      },
+      "multiCalls": {
+       "p50": 30,
+       "p95": 30,
+       "max": 30
+      },
+      "multiSubDraws": {
+       "p50": 294,
+       "p95": 294,
+       "max": 294
+      },
+      "shadowInstances": {
+       "p50": 444,
+       "p95": 444,
+       "max": 444
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 234,
+       "p95": 234,
+       "max": 234
+      },
+      "lod1": {
+       "p50": 805,
+       "p95": 805,
+       "max": 805
+      },
+      "lod2": {
+       "p50": 1009,
+       "p95": 1009,
+       "max": 1009
+      },
+      "vatCharacters": {
+       "p50": 2009,
+       "p95": 2009,
+       "max": 2009
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 16,
+       "p95": 16,
+       "max": 16
+      },
+      "tierNear": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "tierMid": {
+       "p50": 385,
+       "p95": 385,
+       "max": 385
+      },
+      "tierFar": {
+       "p50": 601,
+       "p95": 601,
+       "max": 601
+      },
+      "tierFarthest": {
+       "p50": 1023,
+       "p95": 1023,
+       "max": 1023
+      },
+      "poseUpdates": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    },
+    {
+     "value": "lodt=6&scale=0.5&msaa=0",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=2048&lodt=6&scale=0.5&msaa=0",
+     "canvas": {
+      "buffer": [
+       734,
+       470
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 0
+     },
+     "summary": {
+      "interval": {
+       "p50": 42,
+       "p95": 43,
+       "max": 96
+      },
+      "cpu": {
+       "p50": 4,
+       "p95": 5.0000000000009095,
+       "max": 21
+      },
+      "poseMs": {
+       "p50": 2.999999999998181,
+       "p95": 3.0000000000009095,
+       "max": 9
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1.000000000001819
+      },
+      "drawCalls": {
+       "p50": 32,
+       "p95": 32,
+       "max": 32
+      },
+      "triangles": {
+       "p50": 2205348,
+       "p95": 2205348,
+       "max": 2205348
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 1145334,
+       "p95": 1145334,
+       "max": 1145334
+      },
+      "heroPx": {
+       "p50": 175.81365933570248,
+       "p95": 175.81365933570248,
+       "max": 175.81365933570248
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1884,
+       "p95": 1884,
+       "max": 1884
+      },
+      "multiCalls": {
+       "p50": 30,
+       "p95": 30,
+       "max": 30
+      },
+      "multiSubDraws": {
+       "p50": 294,
+       "p95": 294,
+       "max": 294
+      },
+      "shadowInstances": {
+       "p50": 444,
+       "p95": 444,
+       "max": 444
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 234,
+       "p95": 234,
+       "max": 234
+      },
+      "lod1": {
+       "p50": 804,
+       "p95": 804,
+       "max": 804
+      },
+      "lod2": {
+       "p50": 1010,
+       "p95": 1010,
+       "max": 1010
+      },
+      "vatCharacters": {
+       "p50": 2009,
+       "p95": 2009,
+       "max": 2009
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 15,
+       "p95": 15,
+       "max": 15
+      },
+      "tierNear": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "tierMid": {
+       "p50": 385,
+       "p95": 385,
+       "max": 385
+      },
+      "tierFar": {
+       "p50": 601,
+       "p95": 601,
+       "max": 601
+      },
+      "tierFarthest": {
+       "p50": 1023,
+       "p95": 1023,
+       "max": 1023
+      },
+      "poseUpdates": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    },
+    {
+     "value": "lodt=6&sh=0",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=2048&lodt=6&sh=0",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 40,
+       "p95": 42,
+       "max": 144
+      },
+      "cpu": {
+       "p50": 3,
+       "p95": 4.0000000000009095,
+       "max": 5
+      },
+      "poseMs": {
+       "p50": 2,
+       "p95": 3,
+       "max": 3.000000000001819
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1.000000000001819
+      },
+      "drawCalls": {
+       "p50": 17,
+       "p95": 17,
+       "max": 17
+      },
+      "triangles": {
+       "p50": 1103323,
+       "p95": 1103323,
+       "max": 1103323
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 1145334,
+       "p95": 1145334,
+       "max": 1145334
+      },
+      "heroPx": {
+       "p50": 176.00069514350642,
+       "p95": 176.00069514350642,
+       "max": 176.00069514350642
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1786,
+       "p95": 1786,
+       "max": 1786
+      },
+      "multiCalls": {
+       "p50": 15,
+       "p95": 15,
+       "max": 15
+      },
+      "multiSubDraws": {
+       "p50": 147,
+       "p95": 147,
+       "max": 147
+      },
+      "shadowInstances": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 234,
+       "p95": 234,
+       "max": 234
+      },
+      "lod1": {
+       "p50": 805,
+       "p95": 805,
+       "max": 805
+      },
+      "lod2": {
+       "p50": 1009,
+       "p95": 1009,
+       "max": 1009
+      },
+      "vatCharacters": {
+       "p50": 2009,
+       "p95": 2009,
+       "max": 2009
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 15.999999999999545,
+       "p95": 15.999999999999545,
+       "max": 15.999999999999545
+      },
+      "tierNear": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "tierMid": {
+       "p50": 385,
+       "p95": 385,
+       "max": 385
+      },
+      "tierFar": {
+       "p50": 601,
+       "p95": 601,
+       "max": 601
+      },
+      "tierFarthest": {
+       "p50": 1023,
+       "p95": 1023,
+       "max": 1023
+      },
+      "poseUpdates": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    },
+    {
+     "value": "lodt=16",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=2048&lodt=16",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 38,
+       "p95": 40,
+       "max": 200
+      },
+      "cpu": {
+       "p50": 4,
+       "p95": 6,
+       "max": 21
+      },
+      "poseMs": {
+       "p50": 2.999999999998181,
+       "p95": 3.0000000000009095,
+       "max": 9
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1.000000000001819
+      },
+      "drawCalls": {
+       "p50": 28,
+       "p95": 28,
+       "max": 28
+      },
+      "triangles": {
+       "p50": 2178088,
+       "p95": 2178088,
+       "max": 2178088
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 1125838,
+       "p95": 1125838,
+       "max": 1125838
+      },
+      "heroPx": {
+       "p50": 176.00069514350642,
+       "p95": 176.00069514350642,
+       "max": 176.00069514350642
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1877.0000000000005,
+       "p95": 1877.0000000000005,
+       "max": 1877.0000000000005
+      },
+      "multiCalls": {
+       "p50": 26,
+       "p95": 26,
+       "max": 26
+      },
+      "multiSubDraws": {
+       "p50": 220,
+       "p95": 220,
+       "max": 220
+      },
+      "shadowInstances": {
+       "p50": 393,
+       "p95": 393,
+       "max": 393
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 28,
+       "p95": 28,
+       "max": 28
+      },
+      "lod1": {
+       "p50": 253,
+       "p95": 253,
+       "max": 253
+      },
+      "lod2": {
+       "p50": 1767,
+       "p95": 1767,
+       "max": 1767
+      },
+      "vatCharacters": {
+       "p50": 2009,
+       "p95": 2009,
+       "max": 2009
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 19,
+       "p95": 19,
+       "max": 19
+      },
+      "tierNear": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "tierMid": {
+       "p50": 385,
+       "p95": 385,
+       "max": 385
+      },
+      "tierFar": {
+       "p50": 601,
+       "p95": 601,
+       "max": 601
+      },
+      "tierFarthest": {
+       "p50": 1023,
+       "p95": 1023,
+       "max": 1023
+      },
+      "poseUpdates": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    },
+    {
+     "value": "lodt=16&scale=0.5&msaa=0&sh=0",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=2048&lodt=16&scale=0.5&msaa=0&sh=0",
+     "canvas": {
+      "buffer": [
+       734,
+       470
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 0
+     },
+     "summary": {
+      "interval": {
+       "p50": 32,
+       "p95": 33,
+       "max": 292
+      },
+      "cpu": {
+       "p50": 3,
+       "p95": 4.000000000001819,
+       "max": 6
+      },
+      "poseMs": {
+       "p50": 2,
+       "p95": 3.0000000000009095,
+       "max": 4
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1.000000000001819
+      },
+      "drawCalls": {
+       "p50": 15,
+       "p95": 15,
+       "max": 15
+      },
+      "triangles": {
+       "p50": 1089693,
+       "p95": 1089693,
+       "max": 1089693
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 1125838,
+       "p95": 1125838,
+       "max": 1125838
+      },
+      "heroPx": {
+       "p50": 175.81365933570248,
+       "p95": 175.81365933570248,
+       "max": 175.81365933570248
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1869.0000000000005,
+       "p95": 1869.0000000000005,
+       "max": 1869.0000000000005
+      },
+      "multiCalls": {
+       "p50": 13,
+       "p95": 13,
+       "max": 13
+      },
+      "multiSubDraws": {
+       "p50": 110,
+       "p95": 110,
+       "max": 110
+      },
+      "shadowInstances": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 27,
+       "p95": 27,
+       "max": 27
+      },
+      "lod1": {
+       "p50": 254,
+       "p95": 254,
+       "max": 254
+      },
+      "lod2": {
+       "p50": 1767,
+       "p95": 1767,
+       "max": 1767
+      },
+      "vatCharacters": {
+       "p50": 2009,
+       "p95": 2009,
+       "max": 2009
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 19.000000000000455,
+       "p95": 19.000000000000455,
+       "max": 19.000000000000455
+      },
+      "tierNear": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "tierMid": {
+       "p50": 385,
+       "p95": 385,
+       "max": 385
+      },
+      "tierFar": {
+       "p50": 601,
+       "p95": 601,
+       "max": 601
+      },
+      "tierFarthest": {
+       "p50": 1023,
+       "p95": 1023,
+       "max": 1023
+      },
+      "poseUpdates": {
+       "p50": 39,
+       "p95": 39,
+       "max": 39
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    }
+   ]
+  },
+  {
+   "name": "street-n",
+   "app": "avatr",
+   "query": "char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&{n}",
+   "steps": [
+    {
+     "value": "n=750&lodt=6",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=750&lodt=6",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 20,
+       "p95": 23,
+       "max": 43
+      },
+      "cpu": {
+       "p50": 2,
+       "p95": 4,
+       "max": 18
+      },
+      "poseMs": {
+       "p50": 1,
+       "p95": 2,
+       "max": 6.000000000001819
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 0,
+       "max": 1
+      },
+      "drawCalls": {
+       "p50": 32,
+       "p95": 32,
+       "max": 32
+      },
+      "triangles": {
+       "p50": 2205348,
+       "p95": 2205348,
+       "max": 2205348
+      },
+      "characters": {
+       "p50": 750,
+       "p95": 750,
+       "max": 750
+      },
+      "visible": {
+       "p50": 750,
+       "p95": 750,
+       "max": 750
+      },
+      "vertices": {
+       "p50": 1145334,
+       "p95": 1145334,
+       "max": 1145334
+      },
+      "heroPx": {
+       "p50": 176.00069514350642,
+       "p95": 176.00069514350642,
+       "max": 176.00069514350642
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1874,
+       "p95": 1874,
+       "max": 1874
+      },
+      "multiCalls": {
+       "p50": 30,
+       "p95": 30,
+       "max": 30
+      },
+      "multiSubDraws": {
+       "p50": 242,
+       "p95": 242,
+       "max": 242
+      },
+      "shadowInstances": {
+       "p50": 165,
+       "p95": 165,
+       "max": 165
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 97,
+       "p95": 97,
+       "max": 97
+      },
+      "lod1": {
+       "p50": 290,
+       "p95": 290,
+       "max": 290
+      },
+      "lod2": {
+       "p50": 363,
+       "p95": 363,
+       "max": 363
+      },
+      "vatCharacters": {
+       "p50": 733,
+       "p95": 733,
+       "max": 733
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 17,
+       "p95": 17,
+       "max": 17
+      },
+      "tierNear": {
+       "p50": 17,
+       "p95": 17,
+       "max": 17
+      },
+      "tierMid": {
+       "p50": 143,
+       "p95": 143,
+       "max": 143
+      },
+      "tierFar": {
+       "p50": 225,
+       "p95": 225,
+       "max": 225
+      },
+      "tierFarthest": {
+       "p50": 365,
+       "p95": 365,
+       "max": 365
+      },
+      "poseUpdates": {
+       "p50": 17,
+       "p95": 17,
+       "max": 17
+      },
+      "missedFrames": 2,
+      "frames": 240
+     }
+    },
+    {
+     "value": "n=750&lodt=16",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=750&lodt=16",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 17,
+       "p95": 21,
+       "max": 35
+      },
+      "cpu": {
+       "p50": 2,
+       "p95": 3.0000000000009095,
+       "max": 5
+      },
+      "poseMs": {
+       "p50": 1,
+       "p95": 2,
+       "max": 2.000000000001819
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1.000000000001819
+      },
+      "drawCalls": {
+       "p50": 26,
+       "p95": 26,
+       "max": 26
+      },
+      "triangles": {
+       "p50": 2176028,
+       "p95": 2176028,
+       "max": 2176028
+      },
+      "characters": {
+       "p50": 750,
+       "p95": 750,
+       "max": 750
+      },
+      "visible": {
+       "p50": 750,
+       "p95": 750,
+       "max": 750
+      },
+      "vertices": {
+       "p50": 1125145,
+       "p95": 1125145,
+       "max": 1125145
+      },
+      "heroPx": {
+       "p50": 176.00069514350642,
+       "p95": 176.00069514350642,
+       "max": 176.00069514350642
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1834,
+       "p95": 1834,
+       "max": 1834
+      },
+      "multiCalls": {
+       "p50": 24,
+       "p95": 24,
+       "max": 24
+      },
+      "multiSubDraws": {
+       "p50": 172,
+       "p95": 172,
+       "max": 172
+      },
+      "shadowInstances": {
+       "p50": 148,
+       "p95": 148,
+       "max": 148
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 10,
+       "p95": 10,
+       "max": 10
+      },
+      "lod1": {
+       "p50": 103,
+       "p95": 103,
+       "max": 103
+      },
+      "lod2": {
+       "p50": 637,
+       "p95": 637,
+       "max": 637
+      },
+      "vatCharacters": {
+       "p50": 733,
+       "p95": 733,
+       "max": 733
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 17.000000000000455,
+       "p95": 17.000000000000455,
+       "max": 17.000000000000455
+      },
+      "tierNear": {
+       "p50": 17,
+       "p95": 17,
+       "max": 17
+      },
+      "tierMid": {
+       "p50": 143,
+       "p95": 143,
+       "max": 143
+      },
+      "tierFar": {
+       "p50": 225,
+       "p95": 225,
+       "max": 225
+      },
+      "tierFarthest": {
+       "p50": 365,
+       "p95": 365,
+       "max": 365
+      },
+      "poseUpdates": {
+       "p50": 17,
+       "p95": 17,
+       "max": 17
+      },
+      "missedFrames": 1,
+      "frames": 240
+     }
+    },
+    {
+     "value": "n=1000&lodt=6",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=1000&lodt=6",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 25,
+       "p95": 27,
+       "max": 396
+      },
+      "cpu": {
+       "p50": 2,
+       "p95": 3.0000000000009095,
+       "max": 17
+      },
+      "poseMs": {
+       "p50": 1,
+       "p95": 2,
+       "max": 11
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1
+      },
+      "drawCalls": {
+       "p50": 32,
+       "p95": 32,
+       "max": 32
+      },
+      "triangles": {
+       "p50": 2205348,
+       "p95": 2205348,
+       "max": 2205348
+      },
+      "characters": {
+       "p50": 1000,
+       "p95": 1000,
+       "max": 1000
+      },
+      "visible": {
+       "p50": 1000,
+       "p95": 1000,
+       "max": 1000
+      },
+      "vertices": {
+       "p50": 1145334,
+       "p95": 1145334,
+       "max": 1145334
+      },
+      "heroPx": {
+       "p50": 176.00069514350642,
+       "p95": 176.00069514350642,
+       "max": 176.00069514350642
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1873,
+       "p95": 1873,
+       "max": 1873
+      },
+      "multiCalls": {
+       "p50": 30,
+       "p95": 30,
+       "max": 30
+      },
+      "multiSubDraws": {
+       "p50": 258,
+       "p95": 258,
+       "max": 258
+      },
+      "shadowInstances": {
+       "p50": 223,
+       "p95": 223,
+       "max": 223
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 126,
+       "p95": 126,
+       "max": 126
+      },
+      "lod1": {
+       "p50": 391,
+       "p95": 391,
+       "max": 391
+      },
+      "lod2": {
+       "p50": 483,
+       "p95": 483,
+       "max": 483
+      },
+      "vatCharacters": {
+       "p50": 978,
+       "p95": 978,
+       "max": 978
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 17,
+       "p95": 17,
+       "max": 17
+      },
+      "tierNear": {
+       "p50": 22,
+       "p95": 22,
+       "max": 22
+      },
+      "tierMid": {
+       "p50": 192,
+       "p95": 192,
+       "max": 192
+      },
+      "tierFar": {
+       "p50": 302,
+       "p95": 302,
+       "max": 302
+      },
+      "tierFarthest": {
+       "p50": 484,
+       "p95": 484,
+       "max": 484
+      },
+      "poseUpdates": {
+       "p50": 22,
+       "p95": 22,
+       "max": 22
+      },
+      "missedFrames": 62,
+      "frames": 240
+     }
+    },
+    {
+     "value": "n=1000&lodt=16",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=1000&lodt=16",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 22,
+       "p95": 25,
+       "max": 520
+      },
+      "cpu": {
+       "p50": 2.000000000001819,
+       "p95": 4.9999999999990905,
+       "max": 19
+      },
+      "poseMs": {
+       "p50": 1,
+       "p95": 2.000000000001819,
+       "max": 7
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1.000000000001819
+      },
+      "drawCalls": {
+       "p50": 28,
+       "p95": 28,
+       "max": 28
+      },
+      "triangles": {
+       "p50": 2178088,
+       "p95": 2178088,
+       "max": 2178088
+      },
+      "characters": {
+       "p50": 1000,
+       "p95": 1000,
+       "max": 1000
+      },
+      "visible": {
+       "p50": 1000,
+       "p95": 1000,
+       "max": 1000
+      },
+      "vertices": {
+       "p50": 1125838,
+       "p95": 1125838,
+       "max": 1125838
+      },
+      "heroPx": {
+       "p50": 176.00069514350642,
+       "p95": 176.00069514350642,
+       "max": 176.00069514350642
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1916,
+       "p95": 1916,
+       "max": 1916
+      },
+      "multiCalls": {
+       "p50": 26,
+       "p95": 26,
+       "max": 26
+      },
+      "multiSubDraws": {
+       "p50": 192,
+       "p95": 192,
+       "max": 192
+      },
+      "shadowInstances": {
+       "p50": 200,
+       "p95": 200,
+       "max": 200
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 13,
+       "p95": 13,
+       "max": 13
+      },
+      "lod1": {
+       "p50": 138,
+       "p95": 138,
+       "max": 138
+      },
+      "lod2": {
+       "p50": 849,
+       "p95": 849,
+       "max": 849
+      },
+      "vatCharacters": {
+       "p50": 978,
+       "p95": 978,
+       "max": 978
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 16,
+       "p95": 16,
+       "max": 16
+      },
+      "tierNear": {
+       "p50": 22,
+       "p95": 22,
+       "max": 22
+      },
+      "tierMid": {
+       "p50": 192,
+       "p95": 192,
+       "max": 192
+      },
+      "tierFar": {
+       "p50": 302,
+       "p95": 302,
+       "max": 302
+      },
+      "tierFarthest": {
+       "p50": 484,
+       "p95": 484,
+       "max": 484
+      },
+      "poseUpdates": {
+       "p50": 22,
+       "p95": 22,
+       "max": 22
+      },
+      "missedFrames": 9,
+      "frames": 240
+     }
+    },
+    {
+     "value": "n=1000&lodt=16&scale=0.5&msaa=0",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=1000&lodt=16&scale=0.5&msaa=0",
+     "canvas": {
+      "buffer": [
+       734,
+       470
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 0
+     },
+     "summary": {
+      "interval": {
+       "p50": 20,
+       "p95": 21,
+       "max": 435
+      },
+      "cpu": {
+       "p50": 2.0000000000009095,
+       "p95": 3.0000000000009095,
+       "max": 6
+      },
+      "poseMs": {
+       "p50": 1,
+       "p95": 2,
+       "max": 3
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 1,
+       "max": 1
+      },
+      "drawCalls": {
+       "p50": 28,
+       "p95": 28,
+       "max": 28
+      },
+      "triangles": {
+       "p50": 2178088,
+       "p95": 2178088,
+       "max": 2178088
+      },
+      "characters": {
+       "p50": 1000,
+       "p95": 1000,
+       "max": 1000
+      },
+      "visible": {
+       "p50": 1000,
+       "p95": 1000,
+       "max": 1000
+      },
+      "vertices": {
+       "p50": 1125838,
+       "p95": 1125838,
+       "max": 1125838
+      },
+      "heroPx": {
+       "p50": 175.81365933570248,
+       "p95": 175.81365933570248,
+       "max": 175.81365933570248
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1968,
+       "p95": 1968,
+       "max": 1968
+      },
+      "multiCalls": {
+       "p50": 26,
+       "p95": 26,
+       "max": 26
+      },
+      "multiSubDraws": {
+       "p50": 192,
+       "p95": 192,
+       "max": 192
+      },
+      "shadowInstances": {
+       "p50": 200,
+       "p95": 200,
+       "max": 200
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 13,
+       "p95": 13,
+       "max": 13
+      },
+      "lod1": {
+       "p50": 138,
+       "p95": 138,
+       "max": 138
+      },
+      "lod2": {
+       "p50": 849,
+       "p95": 849,
+       "max": 849
+      },
+      "vatCharacters": {
+       "p50": 978,
+       "p95": 978,
+       "max": 978
+      },
+      "vatRows": {
+       "p50": 6369,
+       "p95": 6369,
+       "max": 6369
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 18.000000000000455,
+       "p95": 18.000000000000455,
+       "max": 18.000000000000455
+      },
+      "tierNear": {
+       "p50": 22,
+       "p95": 22,
+       "max": 22
+      },
+      "tierMid": {
+       "p50": 192,
+       "p95": 192,
+       "max": 192
+      },
+      "tierFar": {
+       "p50": 302,
+       "p95": 302,
+       "max": 302
+      },
+      "tierFarthest": {
+       "p50": 484,
+       "p95": 484,
+       "max": 484
+      },
+      "poseUpdates": {
+       "p50": 22,
+       "p95": 22,
+       "max": 22
+      },
+      "missedFrames": 2,
+      "frames": 240
+     }
+    }
+   ]
+  },
+  {
+   "name": "crowd-far-2048",
+   "app": "avatr",
+   "query": "char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&perfGpu=1&n=2048&{n}",
+   "steps": [
+    {
+     "value": "msaa=1",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&perfGpu=1&n=2048&msaa=1",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 48,
+       "p95": 50,
+       "max": 649
+      },
+      "cpu": {
+       "p50": 2.9999999999990905,
+       "p95": 4,
+       "max": 16
+      },
+      "poseMs": {
+       "p50": 1.000000000001819,
+       "p95": 2.000000000001819,
+       "max": 9.999999999998181
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "drawCalls": {
+       "p50": 16,
+       "p95": 16,
+       "max": 16
+      },
+      "triangles": {
+       "p50": 1097108,
+       "p95": 1097108,
+       "max": 1097108
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 566846,
+       "p95": 566846,
+       "max": 566846
+      },
+      "heroPx": {
+       "p50": 44.227826086956526,
+       "p95": 44.227826086956526,
+       "max": 44.227826086956526
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 1889,
+       "p95": 1889,
+       "max": 1889
+      },
+      "multiCalls": {
+       "p50": 7,
+       "p95": 7,
+       "max": 7
+      },
+      "multiSubDraws": {
+       "p50": 41,
+       "p95": 41,
+       "max": 41
+      },
+      "shadowInstances": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 368,
+       "p95": 368,
+       "max": 368
+      },
+      "lod1": {
+       "p50": 1680,
+       "p95": 1680,
+       "max": 1680
+      },
+      "lod2": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "vatCharacters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vatRows": {
+       "p50": 5582,
+       "p95": 5582,
+       "max": 5582
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 12,
+       "p95": 12,
+       "max": 12
+      },
+      "tierNear": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "tierMid": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "tierFar": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "tierFarthest": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "poseUpdates": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "benchPx": {
+       "p50": 40,
+       "p95": 40,
+       "max": 40
+      },
+      "benchSpacingM": {
+       "p50": 1.3227667211178638,
+       "p95": 1.3227667211178638,
+       "max": 1.3227667211178638
+      },
+      "benchFits": {
+       "p50": 1,
+       "p95": 1,
+       "max": 1
+      },
+      "benchViewHeightM": {
+       "p50": 44.322269236366616,
+       "p95": 44.322269236366616,
+       "max": 44.322269236366616
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    },
+    {
+     "value": "scale=0.5",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&perfGpu=1&n=2048&scale=0.5",
+     "canvas": {
+      "buffer": [
+       734,
+       470
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 4
+     },
+     "summary": {
+      "interval": {
+       "p50": 42,
+       "p95": 43,
+       "max": 44
+      },
+      "cpu": {
+       "p50": 2,
+       "p95": 3,
+       "max": 4
+      },
+      "poseMs": {
+       "p50": 1,
+       "p95": 2.0000000000009095,
+       "max": 2.000000000001819
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "drawCalls": {
+       "p50": 16,
+       "p95": 16,
+       "max": 16
+      },
+      "triangles": {
+       "p50": 1097108,
+       "p95": 1097108,
+       "max": 1097108
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 566846,
+       "p95": 566846,
+       "max": 566846
+      },
+      "heroPx": {
+       "p50": 44.22782608695652,
+       "p95": 44.22782608695652,
+       "max": 44.22782608695652
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 2274,
+       "p95": 2274,
+       "max": 2274
+      },
+      "multiCalls": {
+       "p50": 7,
+       "p95": 7,
+       "max": 7
+      },
+      "multiSubDraws": {
+       "p50": 41,
+       "p95": 41,
+       "max": 41
+      },
+      "shadowInstances": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 368,
+       "p95": 368,
+       "max": 368
+      },
+      "lod1": {
+       "p50": 1680,
+       "p95": 1680,
+       "max": 1680
+      },
+      "lod2": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "vatCharacters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vatRows": {
+       "p50": 5582,
+       "p95": 5582,
+       "max": 5582
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 15,
+       "p95": 15,
+       "max": 15
+      },
+      "tierNear": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "tierMid": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "tierFar": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "tierFarthest": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "poseUpdates": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "benchPx": {
+       "p50": 40,
+       "p95": 40,
+       "max": 40
+      },
+      "benchSpacingM": {
+       "p50": 1.3227667211178638,
+       "p95": 1.3227667211178638,
+       "max": 1.3227667211178638
+      },
+      "benchFits": {
+       "p50": 1,
+       "p95": 1,
+       "max": 1
+      },
+      "benchViewHeightM": {
+       "p50": 44.275167993820006,
+       "p95": 44.275167993820006,
+       "max": 44.275167993820006
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    },
+    {
+     "value": "msaa=0",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&perfGpu=1&n=2048&msaa=0",
+     "canvas": {
+      "buffer": [
+       1468,
+       941
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 0
+     },
+     "summary": {
+      "interval": {
+       "p50": 42,
+       "p95": 43,
+       "max": 61
+      },
+      "cpu": {
+       "p50": 3,
+       "p95": 4,
+       "max": 17
+      },
+      "poseMs": {
+       "p50": 1.000000000001819,
+       "p95": 2.000000000001819,
+       "max": 6
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "drawCalls": {
+       "p50": 16,
+       "p95": 16,
+       "max": 16
+      },
+      "triangles": {
+       "p50": 1097108,
+       "p95": 1097108,
+       "max": 1097108
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 566846,
+       "p95": 566846,
+       "max": 566846
+      },
+      "heroPx": {
+       "p50": 44.227826086956526,
+       "p95": 44.227826086956526,
+       "max": 44.227826086956526
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 2510,
+       "p95": 2510,
+       "max": 2510
+      },
+      "multiCalls": {
+       "p50": 7,
+       "p95": 7,
+       "max": 7
+      },
+      "multiSubDraws": {
+       "p50": 41,
+       "p95": 41,
+       "max": 41
+      },
+      "shadowInstances": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 368,
+       "p95": 368,
+       "max": 368
+      },
+      "lod1": {
+       "p50": 1680,
+       "p95": 1680,
+       "max": 1680
+      },
+      "lod2": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "vatCharacters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vatRows": {
+       "p50": 5582,
+       "p95": 5582,
+       "max": 5582
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 16,
+       "p95": 16,
+       "max": 16
+      },
+      "tierNear": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "tierMid": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "tierFar": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "tierFarthest": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "poseUpdates": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "benchPx": {
+       "p50": 40,
+       "p95": 40,
+       "max": 40
+      },
+      "benchSpacingM": {
+       "p50": 1.3227667211178638,
+       "p95": 1.3227667211178638,
+       "max": 1.3227667211178638
+      },
+      "benchFits": {
+       "p50": 1,
+       "p95": 1,
+       "max": 1
+      },
+      "benchViewHeightM": {
+       "p50": 44.322269236366616,
+       "p95": 44.322269236366616,
+       "max": 44.322269236366616
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    },
+    {
+     "value": "scale=0.5&msaa=0",
+     "url": "/avatr/?char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&perfGpu=1&n=2048&scale=0.5&msaa=0",
+     "canvas": {
+      "buffer": [
+       734,
+       470
+      ],
+      "css": [
+       1468,
+       941
+      ],
+      "samples": 0
+     },
+     "summary": {
+      "interval": {
+       "p50": 38,
+       "p95": 39,
+       "max": 40
+      },
+      "cpu": {
+       "p50": 2,
+       "p95": 3.0000000000009095,
+       "max": 4
+      },
+      "poseMs": {
+       "p50": 1,
+       "p95": 2.0000000000009095,
+       "max": 2.000000000001819
+      },
+      "uploadMs": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "drawCalls": {
+       "p50": 16,
+       "p95": 16,
+       "max": 16
+      },
+      "triangles": {
+       "p50": 1097108,
+       "p95": 1097108,
+       "max": 1097108
+      },
+      "characters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "visible": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vertices": {
+       "p50": 566846,
+       "p95": 566846,
+       "max": 566846
+      },
+      "heroPx": {
+       "p50": 44.22782608695652,
+       "p95": 44.22782608695652,
+       "max": 44.22782608695652
+      },
+      "arrayBytes": {
+       "p50": 17477040,
+       "p95": 17477040,
+       "max": 17477040
+      },
+      "buildMs": {
+       "p50": 2418,
+       "p95": 2418,
+       "max": 2418
+      },
+      "multiCalls": {
+       "p50": 7,
+       "p95": 7,
+       "max": 7
+      },
+      "multiSubDraws": {
+       "p50": 41,
+       "p95": 41,
+       "max": 41
+      },
+      "shadowInstances": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "multiDropped": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "lod0": {
+       "p50": 368,
+       "p95": 368,
+       "max": 368
+      },
+      "lod1": {
+       "p50": 1680,
+       "p95": 1680,
+       "max": 1680
+      },
+      "lod2": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "vatCharacters": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "vatRows": {
+       "p50": 5582,
+       "p95": 5582,
+       "max": 5582
+      },
+      "vatBytes": {
+       "p50": 39094272,
+       "p95": 39094272,
+       "max": 39094272
+      },
+      "vatBakeMs": {
+       "p50": 18,
+       "p95": 18,
+       "max": 18
+      },
+      "tierNear": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "tierMid": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "tierFar": {
+       "p50": 2048,
+       "p95": 2048,
+       "max": 2048
+      },
+      "tierFarthest": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "poseUpdates": {
+       "p50": 0,
+       "p95": 0,
+       "max": 0
+      },
+      "benchPx": {
+       "p50": 40,
+       "p95": 40,
+       "max": 40
+      },
+      "benchSpacingM": {
+       "p50": 1.3227667211178638,
+       "p95": 1.3227667211178638,
+       "max": 1.3227667211178638
+      },
+      "benchFits": {
+       "p50": 1,
+       "p95": 1,
+       "max": 1
+      },
+      "benchViewHeightM": {
+       "p50": 44.275167993820006,
+       "p95": 44.275167993820006,
+       "max": 44.275167993820006
+      },
+      "missedFrames": 239,
+      "frames": 240
+     }
+    }
+   ]
+  }
+ ],
+ "warnings": []
+}

@@ -58,6 +58,66 @@ public sealed class WorldPlan
             Core.Hash64.Of(seed, 0x50),
             Core.Hash64.Of(seed, 0x51),
             Core.Hash64.Of(seed, 0x52));
+        OverlayReachM = ComputeOverlayReach(parameters, grid, props, ContactMarginM);
+    }
+
+    /// <summary>A view of <paramref name="b"/> with an overlay: everything shared except the height-dependent caches.</summary>
+    private WorldPlan(WorldPlan b, ITerrainOverlay overlay)
+    {
+        Props = b.Props;
+        Seed = b.Seed;
+        Params = b.Params;
+        Grid = b.Grid;
+        BundleId = b.BundleId;
+        Continent = b.Continent;
+        Climate = b.Climate;
+        Water = b.Water;
+        BiomeMap = b.BiomeMap;
+        Pois = b.Pois;
+        Roads = b.Roads;
+        PadIndex = b.PadIndex;
+        ScatterPadIndex = b.ScatterPadIndex;
+        ScatterRoadIndex = b.ScatterRoadIndex;
+        DressingRoadIndex = b.DressingRoadIndex;
+        ContactMarginM = b.ContactMarginM;
+        OverlayReachM = b.OverlayReachM;
+        Timings = b.Timings;
+        Keys = b.Keys;
+        // Dressing layouts read pad posts (OnDryPad): they follow the overlay, so this view builds its own.
+        BridgeCache = new Lazy<(Bake.Dressing.Item, double)[]>(() => Bake.Dressing.BuildBridges(this));
+        Overlay = overlay;
+        _base = b;
+    }
+
+    /// <summary>The terrain overlay this view bakes with (null on a plan from <see cref="WorldGenerator.Plan"/>).</summary>
+    internal ITerrainOverlay Overlay { get; }
+
+    /// <summary>
+    /// The base plan with <paramref name="overlay"/> folded into every chunk it bakes (null: the base plan). Cheap (shares the global
+    /// passes), but each view rebuilds its dressing layouts on first use: make one view per overlay edit and bake all dirty
+    /// chunks from it. The bundle id is the base plan's: it names the base world, not the overlay.
+    /// </summary>
+    public WorldPlan WithOverlay(ITerrainOverlay overlay) => overlay == null ? _base ?? this : new WorldPlan(_base ?? this, overlay);
+
+    /// <summary>The plan a view was made from (null on a base plan): overlays replace, they never stack.</summary>
+    private readonly WorldPlan _base;
+
+    /// <summary>
+    /// How far, in metres, one post's overlay change (height, surface or scatter clearing) can reach into OTHER posts' bytes:
+    /// its cells, the ground-colour kernel (3 cells), the AO near ring (4 posts), the scatter priority chain (each class keeps
+    /// clear of kept higher-priority candidates, so a change can ripple down the classes) and the contact darkening of the
+    /// instances that moved. Conservative (a sum of the worst cases). Dressing is NOT covered by a radius: a change inside a
+    /// POI's pad re-lays the whole POI; <see cref="WorldGenerator.OverlayDirtyChunks"/> adds those chunks.
+    /// </summary>
+    public double OverlayReachM { get; }
+
+    private static double ComputeOverlayReach(WorldParams p, WorldGrid grid, PropTable props, double contactMarginM)
+    {
+        (string Name, ScatterClassParams Params)[] classes = p.Scatter.ByClass();
+        double cell = classes.Length == 0 ? 0 : classes.Max(c => c.Params.CellM);
+        double chain = classes.Length * 2 * props.MaxFootprintM + cell;
+        double s = grid.SpacingM;
+        return s + 3 * s + 4 * s + chain + contactMarginM;
     }
 
     /// <summary>POI pads with reach radius + the largest prop footprint (the scatter's pad mask).</summary>

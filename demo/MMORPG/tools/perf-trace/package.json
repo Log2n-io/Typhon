@@ -1,11 +1,20 @@
 {
   "name": "@mmorpg/perf-trace",
-  "version": "0.6.12",
+  "version": "0.6.15",
   "private": true,
   "description": "D17 frame-cost measurement for any WebGL page: headed Chrome, page CPU + GPU time + missed vsyncs + CDP slow-frame attribution, scaling series with slope/intercept.",
   "type": "module",
-  "bin": { "perf-trace": "./perf-trace.mjs" },
-  "engines": { "node": ">=22.12" },
-  "scripts": { "test": "node --test test/lib.test.mjs test/machine.test.mjs" },
-  "dependencies": { "playwright-core": "1.61.1" }
+  "bin": {
+    "perf-trace": "./perf-trace.mjs"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "test": "node --test test/lib.test.mjs test/machine.test.mjs",
+    "kit": "node remote/kit.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.61.1"
+  }
 }

@@ -1184,7 +1184,8 @@ class DerivedTests(unittest.TestCase):
         rules = {"rules": [
             {"match": r"^kk\.forest\.tree_1_a\.color\d$", "suffix": "ancient", "scale": 2.6, "tags": ["size:ancient"],
              "curate": {"scatter": "tree_ancient"}},
-            {"match": r"^kk\.mixed1\.flax_flower_a$", "suffix": "red", "uv_remap": {"rect": [0.5, 0.5, 1, 1], "offset": [-0.5, 0]}},
+            {"match": r"^kk\.mixed1\.flax_flower_a$", "suffix": "red", "uv_remap": {"rect": [0.5, 0.5, 1, 1], "offset": [-0.5, 0]},
+             "tint": "ground"},
             {"match": r"^kk\.resource\.wood_log_a$", "suffix": "fallen", "scale": 1.6, "sink": 0.15}]}
         with open(os.path.join(self.tmp.name, "curation", "derived.json"), "w", encoding="utf-8") as f:
             json.dump(rules, f)
@@ -1208,6 +1209,8 @@ class DerivedTests(unittest.TestCase):
         self.assertEqual(tree["derive"], {"scale": 2.6})
         self.assertIn("size:ancient", tree["tags"])
         self.assertEqual(out["mm.resource.wood_log_a_fallen"]["derive"], {"scale": 1.6, "sink": 0.15})
+        # revision 45: `tint` reaches the derive block (the index then tags tint:ground instead of the measured hue)
+        self.assertEqual(out["mm.mixed1.flax_flower_a_red"]["derive"]["tint"], "ground")
         self.assertNotIn("size:ancient", src[0]["tags"])  # the source entry is not mutated
 
     def test_derived_entries_twice_in_one_process_and_uncurated_sources(self):
@@ -1370,6 +1373,70 @@ class ServeTests(unittest.TestCase):
             c.sock.settimeout(5)
             self.assertEqual(c.sock.recv(1), b"")
             c.close()
+
+
+class BuilderTests(unittest.TestCase):
+    """Revision 46: builder assets (scripts/builders.py)."""
+    MAT = {"seed": 52, "radius_m": 1.0, "height_m": 0.18, "aspect": 0.75, "lobes": [5, 7], "lobe_len": [0.7, 1.15],
+           "notch": [0.5, 0.68], "missing_share": 0.12, "heart_offset": 0.25, "mid": 0.5, "lift_share": 0.5,
+           "lift_m": [0.05, 0.2], "max_tris": 64}
+
+    def test_ground_mat_is_deterministic_in_budget_and_on_the_ground(self):
+        import builders
+        a, b = builders.build("ground_mat", self.MAT), builders.build("ground_mat", self.MAT)
+        self.assertEqual(a, b)  # a rebuild of an unchanged rule is byte-identical: revisions stay put
+        self.assertEqual(len(a) % 9, 0)  # 9 triangles per lobe
+        self.assertTrue(45 <= len(a) <= 63)  # 5-7 lobes, under mmo-main's 64
+        ys = [p[1] for pts, _, _ in a for p in pts]
+        self.assertAlmostEqual(min(ys), -0.02)  # notches tuck just under the ground: no visible seam
+        rim = {p for pts, _, _ in a for p in pts if p[1] < 0.18 * 0.6 - 1e-9}  # rim vertices (inner ring is >= 60 % H)
+        self.assertTrue(any(0.05 - 0.03 <= p[1] <= 0.2 + 0.03 for p in rim))  # some lobe tips are lifted 5-20 cm
+        self.assertLessEqual(max(ys), 0.18 + 0.2 * 0.5 + 0.03 + 1e-9)
+        for _, uvs, column in a:
+            self.assertTrue(all(0 <= s <= 1 and 0 <= t <= 1 for s, t in uvs))
+            self.assertEqual(column, 0)
+
+    def test_leaf_litter_bed_and_leaves(self):
+        import builders
+        prm = {"seed": 41, "radius_m": 0.8, "leaves": 13, "leaf_m": [0.24, 0.42], "lift_m": 0.025, "fold": 0.12,
+               "columns": [4, 5, 6], "bed": {"ring": 12, "size": 0.85, "swatches": [[3, 1], [1, 1]]}, "max_tris": 64}
+        tris = builders.build("leaf_litter", prm)
+        self.assertEqual(tris, builders.build("leaf_litter", prm))
+        self.assertEqual(len(tris), 12 + 13 * 4)  # the bed's fan + four triangles per folded leaf
+        self.assertEqual({c for _, _, c in tris[:12]}, {(3, 1), (1, 1)})  # bed facets alternate the two bark swatches
+        self.assertTrue({c for _, _, c in tris[12:]} <= {4, 5, 6})  # leaves sample the autumn columns only
+        leaf_ys = [p[1] for pts, _, _ in tris[12:] for p in pts]
+        self.assertGreater(min(leaf_ys), 0.0)  # every leaf rests above the ground (the bed crown is 0.02 m)
+
+    def test_max_tris_and_unknown_builder_raise(self):
+        import builders
+        with self.assertRaises(ValueError):
+            builders.build("ground_mat", {**self.MAT, "max_tris": 30})
+        with self.assertRaises(ValueError):
+            builders.build("nope", {})
+
+    def test_face_normal_takes_the_sky_side(self):
+        import builders
+        cw_from_above = ((0, 0, 0), (1, 0, 0), (0, 0, 1))  # x then z: clockwise seen from +y (right-handed, y up)
+        self.assertEqual(builders.face_normal(*cw_from_above, up_side=False), (0.0, -1.0, 0.0))
+        self.assertEqual(builders.face_normal(*cw_from_above), (0.0, 1.0, 0.0))
+
+    def test_built_entries_one_per_reference_variant(self):
+        src = [{"id": f"kk.forest.grass_1_a_singlesided.color{k}", "pack": "forest", "source": "x.gltf",
+                "tags": [f"variant:color{k}"]} for k in (1, 2)] + [{"id": "kk.forest.grass_1_b_singlesided.color1",
+                                                                    "pack": "forest", "source": "y.gltf", "tags": []}]
+        rule = {"build": "ground_cover_b", "pack": "forest", "ref": "grass_1_a_singlesided", "builder": "ground_mat",
+                "params": self.MAT, "tags": ["t:x"]}
+        asset.DERIVED.clear()
+        try:
+            out = asset._built_entries(rule, src)
+            self.assertEqual([e["id"] for e in out], ["mm.forest.ground_cover_b.color1", "mm.forest.ground_cover_b.color2"])
+            self.assertEqual(out[0]["derived_from"], "kk.forest.grass_1_a_singlesided.color1")
+            self.assertEqual(out[0]["derive"]["build"], {"builder": "ground_mat", "params": self.MAT})
+            self.assertIn("t:x", out[1]["tags"])
+            self.assertEqual(len(asset._built_entries({**rule, "build": "gc_x", "variants": ["color2"]}, src)), 1)
+        finally:
+            asset.DERIVED.clear()
 
 
 if __name__ == "__main__":

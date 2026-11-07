@@ -75,8 +75,8 @@ upload. Negligible.
 
 ### 3.1 Model
 
-Per realm, a **wear value** (u8) per terrain cell (4 m, matching D18; 2 m is an option if 4 m reads too coarse),
-stored sparsely: only chunks that have ever been walked hold a 64 × 64 tile (4 KB).
+Per realm, a **wear value** (u8) per 2 m cell (Loïc, 2026-11-07; half the D18 facet size), stored sparsely: only chunks
+that have ever been walked hold a 128 × 128 tile (16 KB).
 
 - **Accumulation (server, authoritative):** every second, each moving walker (players, NPCs, bots; mounts weigh more)
   adds Δ to its cell and a small kernel around it (path width ~1.5–2 m). 2 048 walkers = 2 048 increments/s: trivial,
@@ -90,7 +90,7 @@ stored sparsely: only chunks that have ever been walked hold a 64 × 64 tile (4 
 Wear never affects collision, so it needs no determinism and no per-tick replication:
 
 - Every 30–60 s, the server marks chunks whose wear **state** changed; the realm replicates their revision; clients in
-  range fetch the tile quantised to 2 bits/cell (1 KB/chunk) by HTTP, like chunks.
+  range fetch the tile quantised to 2 bits/cell (4 KB/chunk) by HTTP, like chunks.
 - On join, the client fetches the current tiles of nearby chunks.
 
 ### 3.3 Rendering
@@ -131,8 +131,16 @@ free; BUILD can read wear to suggest city plazas or market sites.
 
 ## 6. Open questions for Loïc
 
-1. Wear resolution: 4 m cells (cheap, matches the facets) or 2 m (finer paths)?
-2. Time constants: how long until a path forms under steady traffic, and how long until it fades (real time)?
-3. Flattening near water: forbidden (proposed), or allowed with automatic banks?
-4. Should heavy wear ever sink the ground slightly (a geometry change, so the stamp path) or stay appearance-only
-   (proposed)?
+1. ~~Wear resolution~~ — **decided (Loïc, 2026-11-07): 2 m cells** (128 × 128 per chunk; 16 KB raw, 4 KB at 2 bits/cell).
+   Finer than the 4 m geometry: the shader blends wear per pixel inside a facet.
+2. ~~Time constants~~ — **decided (Loïc, 2026-11-07): two live profiles.**
+   - demo: a path forms in 10–15 min with ~20 walkers and fades in 1–2 h;
+   - live: it forms in 2–3 h of steady traffic (trampled grass after ~20 min) and fades in 3–7 real days.
+3. ~~Flattening near water~~ — **decided (Loïc, 2026-11-07): middle rule.**
+   - `inner` never covers water cells;
+   - `target_y` ≥ water level + 0.5 m;
+   - the falloff stops at the water's edge.
+   Docks and piers are buildings.
+4. ~~Sinking~~ — **decided (Loïc, 2026-11-07): appearance-only.** Geometry posts are 4 m apart, so a 2 m path cannot dip.
+   Roads are texturing too, never extra geometry (D25).
+5. **Decided (Loïc, 2026-11-07): `mmo-dungn` prototypes §5** (stamp tool + wear simulator), with the open parameters exposed.

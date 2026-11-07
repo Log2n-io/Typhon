@@ -1,0 +1,60 @@
+{
+  "label": "weak-gpu-split",
+  "about": "Second Mac run (perf-trace README, Remote kit): splits AVATR's weak-GPU frame at N = 2 048 into fill vs geometry, and finds the weak class's N in view (750 / 1 000 at t = 6 and 16). Each step changes one thing against the default: `scale=0.5` shades a quarter of the pixels (LOD and framing unchanged), `msaa=0` drops 4x MSAA, `sh=0` drops the shadow pass (a second geometry pass), `lodt=16` the coarser LOD. Chrome reports GPU ms (timer on); Safari reports the frame interval only. AVATR only: no TERRA host needed.",
+  "proxies": [
+    {
+      "prefix": "/assets",
+      "target": "http://127.0.0.1:5300",
+      "strip": true
+    }
+  ],
+  "apps": {
+    "avatr": {
+      "base": "/avatr/",
+      "cwd": "../../../../AVATR/web",
+      "build": "npx vite build --base /avatr/ --outDir ../../tools/perf-trace/remote/.build/avatr --emptyOutDir --logLevel warn",
+      "dist": "../.build/avatr",
+      "ready": "window.__avatr?.ready === true",
+      "probe": "window.__avatr.probe()"
+    }
+  },
+  "runs": [
+    {
+      "name": "street-2048",
+      "app": "avatr",
+      "query": "char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&n=2048&{n}",
+      "steps": [
+        "lodt=6",
+        "lodt=6&scale=0.5",
+        "lodt=6&msaa=0",
+        "lodt=6&scale=0.5&msaa=0",
+        "lodt=6&sh=0",
+        "lodt=16",
+        "lodt=16&scale=0.5&msaa=0&sh=0"
+      ]
+    },
+    {
+      "name": "street-n",
+      "app": "avatr",
+      "query": "char=kk.adv.knight&scenario=walk-hit-4&tiers=&custom=1&inst=1&street=150&vat=mid&vathit=1&perfGpu=1&{n}",
+      "steps": [
+        "n=750&lodt=6",
+        "n=750&lodt=16",
+        "n=1000&lodt=6",
+        "n=1000&lodt=16",
+        "n=1000&lodt=16&scale=0.5&msaa=0"
+      ]
+    },
+    {
+      "name": "crowd-far-2048",
+      "app": "avatr",
+      "query": "char=kk.adv.knight&scenario=walk-hit-4&lodt=6&tiers=&custom=1&inst=1&models=0&px=40&vat=far&perfGpu=1&n=2048&{n}",
+      "steps": [
+        "msaa=1",
+        "scale=0.5",
+        "msaa=0",
+        "scale=0.5&msaa=0"
+      ]
+    }
+  ]
+}

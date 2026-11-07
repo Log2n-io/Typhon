@@ -11,6 +11,7 @@ import { buildPatchPositions, packCellFlags } from '../src/render/patch-layout';
 import { downsample, fullTile, NO_SHORE, NOT_DRAWN } from '../src/render/patch-tile';
 import { CLASS_NAMES, packProps, PROP_STRIDE, selectLevels } from '../src/render/prop-layer-stride';
 import { buildRibbons } from '../src/render/roads';
+import { rampAt, SKY_FOG_GLSL, sunDirection } from '../src/render/sky';
 import { patchSurfaceHeight, patchVertex } from './patch-twin';
 import { distToChunk, sampleGround } from '../src/stream/streamer';
 import { buildWaterPositions } from '../src/dev/reference-mesh';
@@ -445,5 +446,44 @@ describe('ground + AO packing in the heights atlas (schema 3)', () => {
     for (const l of reads) {
       expect(l).not.toContain('+ 0.5)');
     }
+  });
+});
+
+describe('sky and day ramp (item 4)', () => {
+  it('the sun rises in the east, culminates in the south at noon and sets in the west', () => {
+    const rise = sunDirection(6), noon = sunDirection(12), set = sunDirection(18), night = sunDirection(0);
+    expect(rise.x).toBeCloseTo(1, 6);
+    expect(rise.y).toBeCloseTo(0, 6);
+    expect(set.x).toBeCloseTo(-1, 6);
+    expect(noon.z).toBeGreaterThan(0); // +Z is south (D16: −Z is north)
+    expect((Math.asin(noon.y) * 180) / Math.PI).toBeCloseTo(62, 6);
+    expect(night.y).toBeLessThan(0);
+  });
+
+  it('the ramp interpolates between keys and clamps outside them', () => {
+    expect(rampAt(-90).sunI).toBe(0);
+    expect(rampAt(90).hemiI).toBe(0.55);
+    const a = rampAt(4), b = rampAt(12), mid = rampAt(8);
+    expect(mid.sunI).toBeCloseTo((a.sunI + b.sunI) / 2, 9);
+    expect(mid.horizon[0]).toBeCloseTo((a.horizon[0] + b.horizon[0]) / 2, 9);
+  });
+
+  it('the day keys keep the pre-item-4 lighting and shade', () => {
+    const k = rampAt(45);
+    expect(k.hemiI).toBe(0.55);
+    expect(k.ground).toEqual([0.35, 0.33, 0.3]);
+    expect(k.shade).toEqual([0.3, 0.37, 0.5]);
+  });
+
+  it('the sky GLSL survives Babylon include-argument substitution (no "color" in it)', () => {
+    expect(SKY_FOG_GLSL.toLowerCase()).not.toContain('color');
+  });
+
+  it('time of day round-trips through the URL and rejects junk', () => {
+    const q = encodeState({ seed: '1', params: {}, cam: null, viewDistanceM: null, timeOfDay: 18.25 }, {}, new URLSearchParams());
+    expect(decodeState(q).timeOfDay).toBeCloseTo(18.3, 6);
+    expect(decodeState(new URLSearchParams('tod=abc')).timeOfDay).toBeNull();
+    expect(decodeState(new URLSearchParams('tod=30')).timeOfDay).toBeNull();
+    expect(decodeState(new URLSearchParams('')).timeOfDay).toBeNull();
   });
 });

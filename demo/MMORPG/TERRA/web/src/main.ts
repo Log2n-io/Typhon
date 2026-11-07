@@ -16,10 +16,9 @@ import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
 
 const ASSET_SERVE = new URLSearchParams(location.search).get('assets') ?? 'http://127.0.0.1:5300/';
 import { RoadRibbons } from './render/roads';
+import { Sky } from './render/sky';
 import { TerrainPatches } from './render/terrain-patch';
 import { ChunkStreamer } from './stream/streamer';
-
-const SKY = new Color3(0.62, 0.74, 0.86);
 
 /** Road width from the params actually used (road.width_m), for the ribbons. */
 function roadWidth(p: WorldParams): number {
@@ -38,23 +37,22 @@ async function main(): Promise<void> {
   const engine = new Engine(canvas, true, { useLargeWorldRendering: lwr, preserveDrawingBuffer: true, stencil: false });
   const scene = new Scene(engine);
   scene.useRightHandedSystem = true; // D12: before anything is created or loaded
-  scene.clearColor = new Color4(SKY.r, SKY.g, SKY.b, 1);
-  scene.fogMode = Scene.FOGMODE_LINEAR;
-  scene.fogColor = SKY;
+  scene.clearColor = new Color4(0, 0, 0, 1);
+  scene.fogColor = new Color3();
   scene.skipPointerMovePicking = true;
 
+  // Item 4: the sky dome, sky-coloured fog and the day ramp drive both lights (render/sky.ts). Before any material.
   const hemi = new HemisphericLight('sky', new Vector3(0, 1, 0), scene);
-  hemi.intensity = 0.55;
-  hemi.groundColor = new Color3(0.35, 0.33, 0.3);
-  const sun = new DirectionalLight('sun', new Vector3(-0.45, -1, -0.3), scene);
-  sun.intensity = 0.95;
+  const sun = new DirectionalLight('sun', new Vector3(0, -1, 0), scene);
+  const sky = new Sky(scene, sun, hemi);
+  const state = readUrlState();
+  sky.setTime(state.timeOfDay ?? 11);
 
   // D24: terrain and water are patch meshes whose shaders read the chunk texture arrays (render/terrain-patch.ts).
   const terrainMat = new StandardMaterial('terrain', scene);
   terrainMat.diffuseColor = Color3.White();
   terrainMat.specularColor = Color3.Black();
 
-  const state = readUrlState();
   const schema = await fetchSchema();
   let params: WorldParams = mergeParams(schema.defaults, state.params);
   let seed = state.seed;
@@ -69,6 +67,7 @@ async function main(): Promise<void> {
   // Z-fight fix (2026-11-06): lakes and rivers win near-coplanar ties against the terrain (polygon offset towards the camera).
   waterMat.zOffset = -2;
   waterMat.zOffsetUnits = -4;
+  sky.dimEmissive(waterMat);
 
   const patches = new TerrainPatches(scene, terrainMat, waterMat);
   const streamer = new ChunkStreamer(scene, world, patches);
@@ -150,6 +149,7 @@ async function main(): Promise<void> {
       params,
       cam: { x: fly.camera.position.x, y: fly.camera.position.y, z: fly.camera.position.z, pitch: fly.camera.rotation.x, yaw: fly.camera.rotation.y },
       viewDistanceM: streamer.viewDistanceM,
+      timeOfDay: sky.time,
     }, schema.defaults);
   setInterval(syncUrl, 1000);
 
@@ -178,9 +178,10 @@ async function main(): Promise<void> {
   // The host lost the bundle (evicted or restarted): plan it again, same id, and carry on streaming.
   streamer.onBundleLost = () => void generate(seed, params).catch((e: unknown) => (status.textContent = String(e)));
 
-  buildPanel(document.getElementById('panel')!, schema, seed, params, streamer.viewDistanceM, {
+  buildPanel(document.getElementById('panel')!, schema, seed, params, streamer.viewDistanceM, sky.time, {
     regenerate,
     viewDistance: setViewDistance,
+    timeOfDay: (h) => sky.setTime(h),
   });
 
   // GPU frame time (D17, perf-trace >= 0.4): OFF unless the URL says perfGpu=1. A timer query inflates page CPU, so the
@@ -220,7 +221,7 @@ async function main(): Promise<void> {
       return { ...parity, patchParity: wiped(parity.patchParity), waterParity: wiped(parity.waterParity), ...(await import('./dev/zfight')),
         ...(await import('./dev/variant-check')), gl: (engine as unknown as { _gl: WebGL2RenderingContext })._gl, world };
     },
-    engine, scene, camera: fly.camera, fly, streamer, perf, setViewDistance,
+    engine, scene, camera: fly.camera, fly, streamer, perf, setViewDistance, sky,
     /** perf-trace --ready: streaming settled. */
     get idle() {
       const s = streamer.stats;
@@ -262,6 +263,7 @@ async function main(): Promise<void> {
     const gy = streamer.groundAt(c.x, c.z);
     const above = c.y - Math.max(Number.isNaN(gy) ? world.sea_level_m : gy, world.sea_level_m);
     fly.camera.minZ = Math.min(6, Math.max(0.25, above * 0.02));
+    sky.update(c.y, world.sea_level_m, streamer.viewDistanceM);
     scene.render();
     perf.recordCpu(performance.now() - t0);
     perf.tick();

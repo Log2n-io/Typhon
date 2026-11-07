@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Mmorpg.Dyntr/Mmorpg.Dyntr.csproj" />
+    <Project Path="src/Mmorpg.Dyntr.Host/Mmorpg.Dyntr.Host.csproj" />
+    <Project Path="src/Mmorpg.Dyntr.Tests/Mmorpg.Dyntr.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -31,6 +31,16 @@ public class VarietyWeightTests
     }
 
     [Test]
+    public void GroundTintedModels_StayOutOfTheBakedScatter()
+    {
+        // Catalogue 56's neutral grass is class:grass + use:scatter like the colour grass, but only the client layer tints it.
+        Assert.That(CatalogueDrivenPropSource.BakedScatterEligible(
+            Asset("mm.forest.grass_2_b_singlesided_neutral.color1", "class:grass", "use:scatter", "tint:ground")), Is.False);
+        Assert.That(CatalogueDrivenPropSource.BakedScatterEligible(
+            Asset("kk.forest.grass_2_b_singlesided.color1", "class:grass", "use:scatter", "hue:green")), Is.True);
+    }
+
+    [Test]
     public void AStandOfSevenShapes_IsMostlyPlainTrees()
     {
         // 7 plain + 7 snag + 7 lean models, as catalogue 51 publishes them for one biome.

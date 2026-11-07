@@ -23,7 +23,7 @@ public sealed class CatalogueDrivenPropSource : IPropSource
     /// Version of TERRA's own mapping tables below (class tags, <see cref="Roles"/>, <see cref="FantasyStyle"/>): part of the
     /// identity, so a mapping change gives a new bundle id. Bump it with any change to those tables.
     /// </summary>
-    public const int MappingVersion = 10;
+    public const int MappingVersion = 11;
 
     public string Identity => $"catalogue-{_catalogue.Version}-map{MappingVersion}";
 
@@ -115,6 +115,13 @@ public sealed class CatalogueDrivenPropSource : IPropSource
         : a.Tags.Contains("form:fallen") ? FallenWeight
         : 1;
 
+    /// <summary>
+    /// Whether the BAKED scatter may place this asset. <c>tint:ground</c> models (catalogue 56: neutral grey, ASSET_FORMAT §7)
+    /// only read right multiplied by the ground colour, which the client's near-camera layer does (README §7.1 item 4b) and
+    /// the baked scatter does not: placed here they would draw untinted grey.
+    /// </summary>
+    internal static bool BakedScatterEligible(CatalogueAsset a) => !a.Tags.Contains("tint:ground");
+
     private static PropChoice Choice(CatalogueAsset a, Aabb b)
     {
         string variant = "", hue = "", lightness = "";
@@ -184,6 +191,11 @@ public sealed class CatalogueDrivenPropSource : IPropSource
                 if (q.Class == ScatterClass.Tree && a.Tags.Contains("size:ancient"))
                 {
                     continue; // giants are their own class (spacing, rarity, priority)
+                }
+
+                if (!BakedScatterEligible(a))
+                {
+                    continue;
                 }
 
                 result.Add(Choice(a, b));

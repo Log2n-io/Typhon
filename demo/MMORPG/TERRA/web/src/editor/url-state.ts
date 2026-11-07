@@ -1,4 +1,4 @@
-// URL = state (README §5.2): ?seed=…&p=<base64url params>&cam=x,y,z,pitch,yaw&vd=<m>. A view is shareable and reproducible.
+// URL = state (README §5.2): ?seed=…&p=<base64url params>&cam=x,y,z,pitch,yaw&vd=<m>&tod=<hours>. A view is shareable and reproducible.
 // `p` holds only the parameters that differ from the defaults, so old links keep following new defaults (review). Query
 // keys this module does not own (lwr, perfGpu, …) are kept on rewrite (review: they were silently dropped).
 
@@ -9,9 +9,11 @@ export interface ViewState {
   params: WorldParams;
   cam: { x: number; y: number; z: number; pitch: number; yaw: number } | null;
   viewDistanceM: number | null;
+  /** Time of day in hours (item 4); null = the default. */
+  timeOfDay?: number | null;
 }
 
-const OWNED = ['seed', 'p', 'cam', 'vd'];
+const OWNED = ['seed', 'p', 'cam', 'vd', 'tod'];
 
 /** Pure: query → state. */
 export function decodeState(q: URLSearchParams): ViewState {
@@ -31,7 +33,10 @@ export function decodeState(q: URLSearchParams): ViewState {
   const c = (q.get('cam') ?? '').split(',').map(Number);
   if (c.length === 5 && c.every(Number.isFinite)) cam = { x: c[0]!, y: c[1]!, z: c[2]!, pitch: c[3]!, yaw: c[4]! };
   const vd = Number(q.get('vd'));
-  return { seed, params, cam, viewDistanceM: Number.isFinite(vd) && vd > 0 ? vd : null };
+  const todRaw = q.get('tod');
+  const tod = todRaw === null || todRaw === '' ? Number.NaN : Number(todRaw);
+  return { seed, params, cam, viewDistanceM: Number.isFinite(vd) && vd > 0 ? vd : null,
+    timeOfDay: Number.isFinite(tod) && tod >= 0 && tod <= 24 ? tod : null };
 }
 
 /** Pure: state → query, keeping every key of `base` this module does not own. */
@@ -48,6 +53,7 @@ export function encodeState(s: ViewState, defaults: WorldParams, base: URLSearch
     q.set('cam', [c.x.toFixed(1), c.y.toFixed(1), c.z.toFixed(1), c.pitch.toFixed(4), c.yaw.toFixed(4)].join(','));
   }
   if (s.viewDistanceM) q.set('vd', String(s.viewDistanceM));
+  if (s.timeOfDay != null) q.set('tod', s.timeOfDay.toFixed(1));
   return q;
 }
 
