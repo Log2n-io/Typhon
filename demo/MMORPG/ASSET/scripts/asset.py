@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -230,7 +231,7 @@ CURATED_TAG_KEYS = ("class", "shape", "biome", "use", "kit", "building", "style"
 KNOWN_VALUES = {
     "class": {"tree", "bush", "rock", "grass", "flower", "mushroom", "log", "tree_cluster", "landform", "building",
               "ruin", "town_wall", "fence", "clutter", "weapon", "ammo", "effect", "emplacement", "gear", "water_plant", "sapling", "ground_cover",
-              "pebbles", "gate", "signpost", "bench", "lantern", "litter"},
+              "pebbles", "gate", "signpost", "bench", "lantern", "litter", "fern", "stall"},
     "shape": {"broadleaf_round", "broadleaf_box", "umbrella", "conifer_stacked", "pine", "bare"},
     "biome": {"temperate", "boreal", "arid", "alpine", "swamp", "shore"},
     "use": {"scatter", "dressing", "building", "terrain", "weapon", "effect"},
@@ -327,7 +328,7 @@ def derived_entries(entries):
                 raise IndexError_(f"curation/derived.json: {did} derived twice")
             DERIVED[did] = (e["id"], rule)
             out.append({**e, "id": did, "tags": e["tags"] + [t for t in rule.get("tags", []) if t not in e["tags"]],
-                        "derived_from": e["id"], "derive": {k: rule[k] for k in ("scale", "uv_remap", "sink", "yaw", "tilt", "drop_uv", "scale_xyz", "tint") if k in rule}})
+                        "derived_from": e["id"], "derive": {k: rule[k] for k in ("scale", "uv_remap", "sink", "yaw", "tilt", "drop_uv", "scale_xyz", "tint", "split_x", "hole", "crumble") if k in rule}})
     return out
 
 
@@ -354,7 +355,7 @@ def _merged_entries(rule, entries, by_id):
                   "scale": p.get("scale", 1.0)} for i, p in zip(ids, rule["parts"])]
         out.append({**e, "id": did, "tags": e["tags"] + [t for t in rule.get("tags", []) if t not in e["tags"]],
                     "duplicates": [], "derived_from": e["id"],
-                    "derive": {"merge": parts, **{k: rule[k] for k in ("scale", "sink", "scale_xyz") if k in rule}}})
+                    "derive": {"merge": parts, **{k: rule[k] for k in ("scale", "sink", "scale_xyz", "yaw", "obb") if k in rule}}})
     return out
 
 
@@ -399,6 +400,7 @@ def build_asset(source, e):
         raise IndexError_(f"{e['id']}: {x}")
     col_w = spec["params"].get("column_width", 0.125)  # the forest atlas: 8 columns
     row_h = spec["params"].get("row_height", 0.25)  # ... and 4 rows (leaves, trunks, rocks, gradient)
+    variant = e["id"].split(".")[3] if e["id"].count(".") == 3 else None  # ("team",) cells are picked per variant
     pos, nrm, tex = [], [], []
     for pts, uv3, column in tris:
         n = builders.face_normal(*pts)
@@ -407,6 +409,10 @@ def build_asset(source, e):
         for p, (s, t) in zip(pts, uv3):
             pos.append(tuple(p))
             nrm.append(n)
+            if isinstance(column, tuple) and column and column[0] in ("cell", "team"):  # an ABSOLUTE atlas cell
+                c, r = column[1:] if column[0] == "cell" else spec["params"]["team_cells"][variant]
+                tex.append(((c + 0.15 + 0.7 * s) * col_w, (r + 0.1 + 0.8 * (1 - t)) * row_h))  # inset: no bleed
+                continue
             col, row = column if isinstance(column, tuple) else (column, 0)  # (column, row) offsets: another swatch row
             tex.append((u0 + s * (u1 - u0) + col * col_w, v1 - t * (v1 - v0) + row * row_h))
     doc = {"asset": rdoc["asset"], "scene": 0, "scenes": [{"nodes": [0]}],
@@ -505,6 +511,577 @@ def split_part(doc, binary, part_name):
     doc["nodes"][node_i].setdefault("children", []).append(len(doc["nodes"]) - 1)
     doc["buffers"] = [{**doc["buffers"][0], "byteLength": len(binary)}]
     return doc, bytes(binary), door
+
+
+def _split_poly(poly, axis, value):
+    """Splits a convex polygon (list of {attr: tuple}) by the plane `axis` = value: (below, above), attributes
+    interpolated linearly at the crossings."""
+    below, above = [], []
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        da, db = a["POSITION"][axis] - value, b["POSITION"][axis] - value
+        (below if da < 0 else above).append(a)
+        if (da < 0) != (db < 0) and da != db:
+            f = da / (da - db)
+            v = {k: tuple(x + (y - x) * f for x, y in zip(a[k], b[k])) for k in a}
+            below.append(v)
+            above.append(v)
+    return (below if len(below) >= 3 else []), (above if len(above) >= 3 else [])
+
+
+def _cap_samples(segs, step, lo=None, hi=None):
+    """(u, back z, front z) every `step` m of u over the slice segments [((u0, z0), (u1, z1))] of a cut, within
+    [lo, hi] when given (default: the slice's own extent)."""
+    lo = min(u for s in segs for u, _ in s) if lo is None else lo
+    hi = max(u for s in segs for u, _ in s) if hi is None else hi
+    us = [round(lo + k * step, 6) for k in range(int((hi - lo) / step + 1e-9) + 1)]
+    if hi - us[-1] > 1e-6:
+        us.append(hi)
+    out = []
+    for u in us:
+        zs = []
+        for (u0, z0), (u1, z1) in segs:
+            if min(u0, u1) - 1e-6 <= u <= max(u0, u1) + 1e-6:
+                zs.append(z0 if abs(u1 - u0) < 1e-9 else z0 + (z1 - z0) * (u - u0) / (u1 - u0))
+        if zs:
+            out.append((u, min(zs), max(zs)))
+    return out
+
+
+def _slice(pos, idx, axis, value, along):
+    """The mesh's slice by the plane `axis` = value: segments [((u, z), (u, z))] with u = the `along` coordinate."""
+    segs = []
+    for t in range(0, len(idx), 3):
+        ps = [pos[i] for i in idx[t:t + 3]]
+        pts = []
+        for j in range(3):
+            a, b = ps[j], ps[(j + 1) % 3]
+            if (a[axis] - value) * (b[axis] - value) < 0:
+                f = (value - a[axis]) / (b[axis] - a[axis])
+                pts.append((a[along] + (b[along] - a[along]) * f, a[2] + (b[2] - a[2]) * f))
+        if len(pts) == 2:
+            segs.append(pts)
+    return segs
+
+
+def split_x(doc, binary, half, part_name, y_range=None, cap_step=0.1):
+    """Revision 51 (DUNGN secret door, B item): cuts the piece's mesh along the rectangle |x| < half, y in `y_range`
+    (default: full height); the inside becomes a child node `part_name` (the panel), the rest stays (the frame: the
+    jambs, and the plinth under / the cornice over the panel, so the open wall reads as a doorway with a lintel).
+    Triangles crossing a cut are clipped (attributes interpolated) and every cut face is capped from the measured
+    cross-section (sampled every `cap_step` m: brick relief, plinth), one cap facing the frame and one the panel. Caps
+    take the UV of the mesh's most recessed vertex (the mortar). Returns (doc, binary)."""
+    import charlod
+    node_i = next(i for i, n in enumerate(doc["nodes"]) if "mesh" in n)
+    if any(k in doc["nodes"][node_i] for k in ("translation", "rotation", "scale", "matrix")):
+        raise IndexError_(f"split_x {part_name}: the mesh node carries a transform (not supported)")
+    binary = bytearray(binary)
+    mesh = doc["meshes"][doc["nodes"][node_i]["mesh"]]
+    frame_prims, panel_prims = [], []
+    for p in mesh["primitives"]:
+        names = sorted(p["attributes"])
+        data = {}
+        for a in names:
+            data[a] = [tuple(v) if isinstance(v, (list, tuple)) else (v,)
+                       for v in gltfio.read_accessor(doc, binary, p["attributes"][a])]
+        idx = [k[0] for k in gltfio.read_accessor(doc, binary, p["indices"])]
+        pos = data["POSITION"]
+        y_lo, y_hi = y_range if y_range else (min(q[1] for q in pos) - 1, max(q[1] for q in pos) + 1)
+        frame, panel = [], []
+        for t in range(0, len(idx), 3):
+            poly = [{a: data[a][i] for a in names} for i in idx[t:t + 3]]
+            left, rest = _split_poly(poly, 0, -half)
+            mid, right = _split_poly(rest, 0, half) if rest else ([], [])
+            under, rest2 = _split_poly(mid, 1, y_lo) if mid else ([], [])
+            inside, over = _split_poly(rest2, 1, y_hi) if rest2 else ([], [])
+            for part, out in ((left, frame), (right, frame), (under, frame), (over, frame), (inside, panel)):
+                for k in range(1, len(part) - 1):
+                    out.append((part[0], part[k], part[k + 1]))
+        core = min((abs(v[2]), i) for i, v in enumerate(pos))[1]
+        cap_attr = {a: data[a][core] for a in names}
+
+        def emit(quad, normal, out):
+            vs = []
+            for q in quad:
+                v = dict(cap_attr)
+                v["POSITION"] = q
+                if "NORMAL" in names:
+                    v["NORMAL"] = normal
+                vs.append(v)
+            a, b, c = (vs[k]["POSITION"] for k in range(3))
+            n = [(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+                 (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+                 (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])]
+            if sum(x * y for x, y in zip(n, normal)) < 0:  # wind counter-clockwise around the cap's normal
+                vs = [vs[0], vs[3], vs[2], vs[1]]
+            out.append((vs[0], vs[1], vs[2]))
+            out.append((vs[0], vs[2], vs[3]))
+        for cut in (-half, half):  # the jambs' faces: frame caps face the opening, panel caps the other way
+            segs = _slice(pos, idx, 0, cut, 1)
+            if not segs:
+                raise IndexError_(f"split_x {part_name}: nothing crosses x = {cut}")
+            lo = max(y_lo, min(u for s_ in segs for u, _ in s_))
+            hi = min(y_hi, max(u for s_ in segs for u, _ in s_))
+            samples = _cap_samples(segs, cap_step, lo, hi)
+            sgn = 1.0 if cut < 0 else -1.0
+            for (ya, ba, fa), (yb, bb, fb) in zip(samples, samples[1:]):
+                quad = [(cut, ya, ba), (cut, ya, fa), (cut, yb, fb), (cut, yb, bb)]
+                emit(quad, (sgn, 0.0, 0.0), frame)
+                emit(quad, (-sgn, 0.0, 0.0), panel)
+        if y_range:
+            for cut, sgn in ((y_lo, 1.0), (y_hi, -1.0)):  # the sill's top faces up, the lintel's underside down
+                segs = _slice(pos, idx, 1, cut, 0)
+                if not segs:
+                    raise IndexError_(f"split_x {part_name}: nothing crosses y = {cut}")
+                samples = _cap_samples(segs, cap_step, -half, half)
+                for (xa, ba, fa), (xb, bb, fb) in zip(samples, samples[1:]):
+                    quad = [(xa, cut, ba), (xa, cut, fa), (xb, cut, fb), (xb, cut, bb)]
+                    emit(quad, (0.0, sgn, 0.0), frame)
+                    emit(quad, (0.0, -sgn, 0.0), panel)
+        for tris, dst in ((frame, frame_prims), (panel, panel_prims)):
+            if not tris:
+                continue
+            flat = [v for tri in tris for v in tri]
+            attrs = {}
+            for a in names:
+                acc = doc["accessors"][p["attributes"][a]]
+                vals = [v[a] if len(v[a]) > 1 else v[a][0] for v in flat]
+                attrs[a] = charlod.append_accessor(doc, binary, vals, acc["componentType"], acc["type"],
+                                                   acc.get("normalized", False))
+            ind = charlod.append_accessor(doc, binary, list(range(len(flat))), 5125, "SCALAR")
+            dst.append({**p, "attributes": attrs, "indices": ind})
+    if not panel_prims:
+        raise IndexError_(f"split_x {part_name}: nothing inside the cut")
+    mesh["primitives"] = frame_prims
+    doc["meshes"].append({"name": part_name, "primitives": panel_prims})
+    doc["nodes"].append({"name": part_name, "mesh": len(doc["meshes"]) - 1})
+    doc["nodes"][node_i].setdefault("children", []).append(len(doc["nodes"]) - 1)
+    doc["buffers"] = [{**doc["buffers"][0], "byteLength": len(binary)}]
+    return doc, bytes(binary)
+
+
+def _split_line(poly, nx, nz, d):
+    """Splits a convex polygon (list of {attr: tuple}) by the vertical plane nx x + nz z = d: (inside: < d, outside)."""
+    inside, outside = [], []
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        da = nx * a["POSITION"][0] + nz * a["POSITION"][2] - d
+        db = nx * b["POSITION"][0] + nz * b["POSITION"][2] - d
+        (inside if da < 0 else outside).append(a)
+        if (da < 0) != (db < 0) and da != db:
+            f = da / (da - db)
+            v = {k: tuple(x + (y - x) * f for x, y in zip(a[k], b[k])) for k in a}
+            inside.append(v)
+            outside.append(v)
+    return (inside if len(inside) >= 3 else []), (outside if len(outside) >= 3 else [])
+
+
+def hole_outline(spec):
+    """The hole of a `hole` derived op (revision 52, broken ceiling): a star-shaped polygon in x-z around `center`
+    [x, z], `points` vertices at uneven angles and radii in `radius_m` [lo, hi] (seeded): ragged, not a regular star."""
+    import random
+    rng = random.Random(spec.get("seed", 1))
+    n, (lo, hi) = spec.get("points", 9), spec["radius_m"]
+    cx, cz = spec.get("center", [0.0, 0.0])
+    a0 = rng.uniform(0, 2 * math.pi)
+    out = []
+    for k in range(n):
+        a = a0 + 2 * math.pi * (k + rng.uniform(-0.3, 0.3)) / n
+        r = rng.uniform(lo, hi)
+        out.append((cx + r * math.cos(a), cz + r * math.sin(a)))
+    return out
+
+
+def punch_hole(doc, binary, spec, cap_step=0.1):
+    """Revision 52 (DUNGN broken ceiling, B item): removes `hole_outline(spec)` from every primitive and caps the rim.
+    The star is cut wedge by wedge from its centre: a triangle overlapping the hole's circle is clipped to each wedge
+    (two rays from the centre) and the part beyond the wedge's outline edge kept, so each piece is cut by its own three
+    lines only (cutting by every fan triangle's infinite edge lines fragmented a 60-triangle tile into ~1000).
+    Triangles clear of the circle stay whole. The rim is capped per `cap_step` stretch of each outline edge, from the
+    lowest to the highest point the mesh has under that stretch (the slab, or the slab and a beam), facing into the
+    hole, in the UV of the vertex nearest the mesh's mid-height (the slab's edge band). Returns (doc, binary)."""
+    import charlod
+    outline = hole_outline(spec)
+    cx = sum(p[0] for p in outline) / len(outline)
+    cz = sum(p[1] for p in outline) / len(outline)
+    R = max(math.hypot(x - cx, z - cz) for x, z in outline)
+    n = len(outline)
+    binary = bytearray(binary)
+    removed = 0
+    for m in doc["meshes"]:
+        for p in m["primitives"]:
+            names = sorted(p["attributes"])
+            data = {}
+            for a in names:
+                data[a] = [tuple(v) if isinstance(v, (list, tuple)) else (v,)
+                           for v in gltfio.read_accessor(doc, binary, p["attributes"][a])]
+            idx = [k[0] for k in gltfio.read_accessor(doc, binary, p["indices"])]
+            pos = data["POSITION"]
+            kept = []
+            for t in range(0, len(idx), 3):
+                poly = [{a: data[a][i] for a in names} for i in idx[t:t + 3]]
+                xs = [v["POSITION"][0] for v in poly]
+                zs = [v["POSITION"][2] for v in poly]
+                if min(xs) > cx + R or max(xs) < cx - R or min(zs) > cz + R or max(zs) < cz - R:
+                    kept.append(poly)
+                    continue
+                for k in range(n):
+                    (ax, az), (bx, bz) = outline[k], outline[(k + 1) % n]
+                    # wedge k: left of the ray c->a, right of the ray c->b (outline counter-clockwise in x-z)
+                    w = poly
+                    for (px, pz), sgn in (((ax, az), 1.0), ((bx, bz), -1.0)):
+                        nx, nz = sgn * (pz - cz), -sgn * (px - cx)  # keep the side where cross(ray, p - c) * sgn >= 0
+                        w, _ = _split_line(w, nx, nz, nx * cx + nz * cz) if w else ([], [])
+                    if not w:
+                        continue
+                    ex, ez = bz - az, -(bx - ax)  # outward normal of the outline edge
+                    if ex * (cx - ax) + ez * (cz - az) > 0:
+                        ex, ez = -ex, -ez
+                    inside, outside = _split_line(w, ex, ez, ex * ax + ez * az)
+                    if inside:
+                        removed += 1
+                    if outside:
+                        kept.append(outside)
+            y0, y1 = min(q[1] for q in pos), max(q[1] for q in pos)
+            mid = min((abs(v[1] - (y0 + y1) / 2), i) for i, v in enumerate(pos))[1]
+            cap = {a: data[a][mid] for a in names}
+            tris = []
+            for poly in kept:
+                for k in range(1, len(poly) - 1):
+                    tris.append((poly[0], poly[k], poly[k + 1]))
+
+            def extent(x, z):  # lowest and highest point of the mesh's faces above/below (x, z)
+                ys = []
+                for t in range(0, len(idx), 3):
+                    a_, b_, c_ = (pos[i] for i in idx[t:t + 3])
+                    d = (b_[2] - c_[2]) * (a_[0] - c_[0]) + (c_[0] - b_[0]) * (a_[2] - c_[2])
+                    if abs(d) < 1e-12:
+                        continue
+                    l1 = ((b_[2] - c_[2]) * (x - c_[0]) + (c_[0] - b_[0]) * (z - c_[2])) / d
+                    l2 = ((c_[2] - a_[2]) * (x - c_[0]) + (a_[0] - c_[0]) * (z - c_[2])) / d
+                    if l1 >= -1e-6 and l2 >= -1e-6 and l1 + l2 <= 1 + 1e-6:
+                        ys.append(l1 * a_[1] + l2 * b_[1] + (1 - l1 - l2) * c_[1])
+                return (min(ys), max(ys)) if ys else None
+            for k in range(n):
+                (ax, az), (bx, bz) = outline[k], outline[(k + 1) % n]
+                ln = math.hypot(bx - ax, bz - az)
+                nrm = ((bz - az) / ln, 0.0, -(bx - ax) / ln)
+                if nrm[0] * (cx - ax) + nrm[2] * (cz - az) < 0:
+                    nrm = (-nrm[0], 0.0, -nrm[2])
+                steps = max(1, int(math.ceil(ln / cap_step)))
+                for q in range(steps):
+                    f0, f1 = q / steps, (q + 1) / steps
+                    p0 = (ax + (bx - ax) * f0, az + (bz - az) * f0)
+                    p1 = (ax + (bx - ax) * f1, az + (bz - az) * f1)
+                    e = extent((p0[0] + p1[0]) / 2 + nrm[0] * -0.02, (p0[1] + p1[1]) / 2 + nrm[2] * -0.02)
+                    if not e or e[1] - e[0] < 1e-4:
+                        continue
+                    quad = [(p0[0], e[0], p0[1]), (p1[0], e[0], p1[1]), (p1[0], e[1], p1[1]), (p0[0], e[1], p0[1])]
+                    vs = []
+                    for qq in quad:
+                        v = dict(cap)
+                        v["POSITION"] = qq
+                        if "NORMAL" in names:
+                            v["NORMAL"] = nrm
+                        vs.append(v)
+                    a_, b_, c_ = quad[0], quad[1], quad[2]
+                    cr = [(b_[1] - a_[1]) * (c_[2] - a_[2]) - (b_[2] - a_[2]) * (c_[1] - a_[1]),
+                          (b_[0] - a_[0]) * (c_[1] - a_[1]) - (b_[1] - a_[1]) * (c_[0] - a_[0])]
+                    if cr[0] * nrm[0] + cr[1] * nrm[2] < 0:
+                        vs = [vs[0], vs[3], vs[2], vs[1]]
+                    tris.append((vs[0], vs[1], vs[2]))
+                    tris.append((vs[0], vs[2], vs[3]))
+            flat = [v for tri in tris for v in tri]
+            attrs = {}
+            for a in names:
+                acc = doc["accessors"][p["attributes"][a]]
+                vals = [v[a] if len(v[a]) > 1 else v[a][0] for v in flat]
+                attrs[a] = charlod.append_accessor(doc, binary, vals, acc["componentType"], acc["type"],
+                                                   acc.get("normalized", False))
+            p["attributes"] = attrs
+            p["indices"] = charlod.append_accessor(doc, binary, list(range(len(flat))), 5125, "SCALAR")
+    if not removed:
+        raise IndexError_(f"hole {spec}: removed nothing (outside the mesh?)")
+    doc["buffers"] = [{**doc["buffers"][0], "byteLength": len(binary)}]
+    return doc, bytes(binary)
+
+
+def _f32(x):
+    """x rounded to float32 (OBB axes are written once at float32: readers compute with + - x only, D4/D7)."""
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def obb_colliders(spec, yaw_deg):
+    """Revision 55 (11-obb-colliders.md): the `obb` colliders of a derived piece from its rule's `obb` list
+    [{role, center, half}] given in the piece frame BEFORE the derive's turn: centre and local +x turned by `yaw_deg`
+    (+Y, glTF: +x toward -z), `axis_x` = [x, z] at float32. The only place an angle is used is here, once."""
+    a = math.radians(yaw_deg)
+    ax, az = _f32(math.cos(a)), _f32(-math.sin(a))
+    out = []
+    for o in spec:
+        cx, cy, cz = o["center"]
+        # world = c.x * axis_x + c.z * axis_z, axis_z = (-az, ax)
+        out.append({"role": o["role"], "shape": "obb",
+                    "center": [round(cx * ax - cz * az, 4) + 0.0, cy, round(cx * az + cz * ax, 4) + 0.0],
+                    "half": list(o["half"]), "axis_x": [ax, az]})
+    return out
+
+
+def obb_local(c, x, z):
+    """(u, w): the point (x, z) in an `obb` collider's frame (u along axis_x, w along local +z = [-a_z, a_x])."""
+    dx, dz = x - c["center"][0], z - c["center"][2]
+    ax, az = c["axis_x"]
+    return dx * ax + dz * az, -dx * az + dz * ax
+
+
+def obb_check(obbs, tris, length):
+    """Revision 55 gate: (1) cover: every mesh vertex under the top 1 cm and within `length` / 2 of the centre along
+    the run lies inside an OBB inflated by 0.1 m; (2) not oversized: each OBB's half-extents along and across stay
+    within 0.05 m of the mesh's own extent in that OBB's frame. Returns the violations."""
+    bad = []
+    pts = {p for t in tris for p in t}
+    top = max(p[1] for p in pts)
+    for p in pts:
+        if p[1] > top - 0.01:
+            continue
+        u0, _ = obb_local(obbs[0], p[0], p[2])
+        if abs(u0) > length / 2:
+            continue  # the butt ends (the pillar covers them)
+        if not any(abs(u) <= c["half"][0] + 0.1 and abs(w) <= c["half"][2] + 0.1
+                   and abs(p[1] - c["center"][1]) <= c["half"][1] + 0.1
+                   for c in obbs for u, w in [obb_local(c, p[0], p[2])]):
+            bad.append(f"vertex {tuple(round(v, 2) for v in p)} outside every OBB")
+            break
+    for c in obbs:
+        lu = max(abs(obb_local(c, p[0], p[2])[0]) for p in pts)
+        lw = max(abs(obb_local(c, p[0], p[2])[1]) for p in pts)
+        if c["half"][0] > lu + 0.05 or c["half"][2] > lw + 0.05:
+            bad.append(f"OBB half {c['half']} larger than the mesh ({lu:.2f}, {lw:.2f})")
+    return bad
+
+
+def crumble_line(edge, span=2.0):
+    """The broken edge of a `crumble` cut (revision 53, pit edge): a polyline across the piece, `segments` vertices
+    evenly along the edge axis from -span to +span, each offset across it by `at_m` + a seeded jitter in `jag_m`."""
+    import random
+    rng = random.Random(edge.get("seed", 1))
+    n = edge.get("segments", 10)
+    return [(-span + 2 * span * k / n, edge["at_m"] + rng.uniform(-edge["jag_m"], edge["jag_m"])) for k in range(n + 1)]
+
+
+def crumble_check(tris, spec, y_top):
+    """Revision 53 gate (mmo-main, after the pit-edge sheet): the violations of a crumbled piece. (1) Closed cliff: from
+    the pit side, a horizontal ray toward each break at every 0.2 m along it (0.2 m in from its ends) and every 0.25 m
+    of depth from 0.1 m under the floor to 0.1 m above the foot must hit a triangle within 0.3 m of the break. (2) Nothing
+    stray: every triangle reaching 0.3 m under the floor lies within 0.2 m of a break. (3) No slivers."""
+    depth = spec.get("depth_m", 4.0)
+    lines = [(e["side"], crumble_line(e)) for e in spec["edges"]]
+    bad = []
+
+    def uw(side, x, z):
+        return (x, z) if side == "+z" else (z, x)
+
+    def f(line, u):
+        for (u0, w0), (u1, w1) in zip(line, line[1:]):
+            if u0 - 1e-9 <= u <= u1 + 1e-9:
+                return w0 + (w1 - w0) * (u - u0) / (u1 - u0)
+        return None
+
+    def removed(x, z, upto):
+        for side, line in lines[:upto]:
+            u, w = uw(side, x, z)
+            fw = f(line, u)
+            if fw is not None and w > fw + 1e-6:
+                return True
+        return False
+    for k, (side, line) in enumerate(lines):
+        u = -1.8
+        while u <= 1.8 + 1e-9:
+            fw = f(line, u)
+            x, z = (u, fw) if side == "+z" else (fw, u)
+            if removed(x - (0 if side == "+z" else 0.05), z - (0.05 if side == "+z" else 0), len(lines)):
+                u += 0.2
+                continue  # this stretch of the break lies in ground another break removed (the corner)
+            y = y_top - 0.1
+            while y >= y_top - depth + 0.1:
+                hit = False
+                for t in tris:  # a ray along -w at (u, y): crosses the triangle within 0.3 m of the break?
+                    pts = [uw(side, p[0], p[2]) + (p[1],) for p in t]
+                    (u0, w0, y0), (u1, w1, y1), (u2, w2, y2) = pts
+                    d = (u1 - u0) * (y2 - y0) - (u2 - u0) * (y1 - y0)
+                    if abs(d) < 1e-12:
+                        continue
+                    a1 = ((u - u0) * (y2 - y0) - (u2 - u0) * (y - y0)) / d
+                    a2 = ((u1 - u0) * (y - y0) - (u - u0) * (y1 - y0)) / d
+                    if a1 >= -1e-6 and a2 >= -1e-6 and a1 + a2 <= 1 + 1e-6:
+                        wh = w0 + a1 * (w1 - w0) + a2 * (w2 - w0)
+                        if fw - 0.3 <= wh <= fw + 1e-6:
+                            hit = True
+                            break
+                if not hit:
+                    bad.append(f"open cliff: break {k} at u {u:+.1f}, y {y:+.2f}")
+                    break
+                y -= 0.25
+            u += 0.2
+    for t in tris:
+        if min(p[1] for p in t) >= y_top - 0.3:  # the slab itself is 0.15 m thick
+            continue
+        near = False
+        for p in t:
+            for side, line in lines:
+                pu, pw = uw(side, p[0], p[2])
+                fw = f(line, pu)
+                if fw is not None and fw - 0.2 <= pw <= fw + 1e-6:
+                    near = True
+        if not near:
+            bad.append(f"stray triangle below the floor at {tuple(round(v, 2) for v in t[0])}")
+            break
+    for t in tris:
+        u = [t[1][i] - t[0][i] for i in range(3)]
+        w = [t[2][i] - t[0][i] for i in range(3)]
+        cr = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
+        if sum(x * x for x in cr) <= 1e-10:
+            bad.append("sliver triangle")
+            break
+    return bad
+
+
+def crumble(doc, binary, spec):
+    """Revision 53 (DUNGN pit edge, B item): breaks a floor piece along jagged lines and drops the far side (the pit).
+    `spec.edges`: [{side: "+z" | "+x", at_m, jag_m, seed, segments}]: for "+z" the line is z = f(x) and everything with
+    z > f(x) goes; "+x" likewise with x > f(z). Each piece is cut strip by strip (the strip between two polyline
+    vertices, then the segment's line: convex pieces, no fragmentation). Every edge gets a cliff face one level deep
+    (`depth_m`, default 4) facing the pit: an upper band from the floor's top down to `ledge_m` below it, a ledge
+    inset by `inset_m`, the lower band to the bottom; a segment of a later edge lying in ground an earlier edge
+    removed gets no face. Faces take the UV of the vertex nearest the floor's mid-height (its edge band)."""
+    import charlod
+    depth, ledge, inset = spec.get("depth_m", 4.0), spec.get("ledge_m", 1.2), spec.get("inset_m", 0.15)
+    binary = bytearray(binary)
+    for m in doc["meshes"]:
+        for p in m["primitives"]:
+            names = sorted(p["attributes"])
+            data = {}
+            for a in names:
+                data[a] = [tuple(v) if isinstance(v, (list, tuple)) else (v,)
+                           for v in gltfio.read_accessor(doc, binary, p["attributes"][a])]
+            idx = [k[0] for k in gltfio.read_accessor(doc, binary, p["indices"])]
+            pos = data["POSITION"]
+            y_top = max(q[1] for q in pos)
+            mid = min((abs(v[1] - (y_top + min(q[1] for q in pos)) / 2), i) for i, v in enumerate(pos))[1]
+            cap = {a: data[a][mid] for a in names}
+            pieces = [[{a: data[a][i] for a in names} for i in idx[t:t + 3]] for t in range(0, len(idx), 3)]
+            done = []  # earlier edges: (to_xz, line) to test "removed already"
+
+            def removed_by(x, z, edges):
+                for to_xz, line in edges:
+                    u, w = (x, z) if to_xz is None else to_xz(x, z)
+                    for (u0, w0), (u1, w1) in zip(line, line[1:]):
+                        if u0 <= u <= u1:
+                            if w > w0 + (w1 - w0) * (u - u0) / (u1 - u0):
+                                return True
+                            break
+                return False
+            faces = []
+
+            def cut(pieces, line, xz):  # keep what lies on the near side of the polyline, strip by strip
+                nxt = []
+                for poly in pieces:
+                    rest = poly
+                    for k, ((u0, w0), (u1, w1)) in enumerate(zip(line, line[1:])):
+                        if not rest:
+                            break
+                        if k < len(line) - 2:  # the strip u < u1 (the first and last strips are open-ended)
+                            nu = xz(1.0, 0.0)
+                            strip, rest = _split_line(rest, nu[0], nu[1], u1)
+                        else:
+                            strip, rest = rest, []
+                        if not strip:
+                            continue
+                        a_, b_ = xz(u0, w0), xz(u1, w1)
+                        nx, nz = b_[1] - a_[1], -(b_[0] - a_[0])  # the segment's normal, toward +w (the pit)
+                        far = xz(0.0, 1.0)
+                        if nx * far[0] + nz * far[1] < 0:
+                            nx, nz = -nx, -nz
+                        # + 1e-5: the cliff faces lie ON their own break line; float noise must not drop them
+                        keep, _ = _split_line(strip, nx, nz, nx * a_[0] + nz * a_[1] + 1e-5)
+                        if keep:
+                            nxt.append(keep)
+                return nxt
+            cuts = []
+            for edge in spec["edges"]:
+                line = crumble_line(edge)
+                if edge["side"] == "+z":
+                    xz = lambda u, w: (u, w)
+                    to_uw = None
+                else:
+                    xz = lambda u, w: (w, u)
+                    to_uw = lambda x, z: (z, x)
+                pieces = cut(pieces, line, xz)
+                for (u0, w0), (u1, w1) in zip(line, line[1:]):
+                    um, wm = (u0 + u1) / 2, (w0 + w1) / 2
+                    if removed_by(*xz(um, wm - 0.01), done):
+                        continue
+                    a_, b_ = xz(u0, w0), xz(u1, w1)
+                    nxw = xz(0.0, 1.0)
+                    ia, ib = xz(u0, w0 - inset), xz(u1, w1 - inset)
+                    y_l = y_top - ledge
+                    faces.append(([(a_[0], y_top, a_[1]), (b_[0], y_top, b_[1]), (b_[0], y_l, b_[1]), (a_[0], y_l, a_[1])],
+                                  (nxw[0], 0.0, nxw[1])))
+                    faces.append(([(a_[0], y_l, a_[1]), (b_[0], y_l, b_[1]), (ib[0], y_l, ib[1]), (ia[0], y_l, ia[1])],
+                                  (0.0, 1.0, 0.0)))
+                    faces.append(([(ia[0], y_l, ia[1]), (ib[0], y_l, ib[1]), (ib[0], y_top - depth, ib[1]),
+                                   (ia[0], y_top - depth, ia[1])], (nxw[0], 0.0, nxw[1])))
+                for quad, nrm in faces:  # into the pieces now, so a later edge clips this edge's cliff too
+                    vs = []
+                    for q in quad:
+                        v = dict(cap)
+                        v["POSITION"] = q
+                        if "NORMAL" in names:
+                            v["NORMAL"] = nrm
+                        vs.append(v)
+                    a_, b_, c_ = quad[0], quad[1], quad[2]
+                    cr = [(b_[1] - a_[1]) * (c_[2] - a_[2]) - (b_[2] - a_[2]) * (c_[1] - a_[1]),
+                          (b_[2] - a_[2]) * (c_[0] - a_[0]) - (b_[0] - a_[0]) * (c_[2] - a_[2]),
+                          (b_[0] - a_[0]) * (c_[1] - a_[1]) - (b_[1] - a_[1]) * (c_[0] - a_[0])]
+                    if sum(x * y for x, y in zip(cr, nrm)) < 0:
+                        vs = [vs[0], vs[3], vs[2], vs[1]]
+                    pieces.append(vs)
+                    back = [dict(v) for v in reversed(vs)]  # the back face: seen from the floor side the cliff is
+                    if "NORMAL" in names:  # closed too (single-sided, it showed windows from there)
+                        for v in back:
+                            v["NORMAL"] = tuple(-x for x in nrm)
+                    pieces.append(back)
+                faces = []
+                done.append((to_uw, line))
+                cuts.append((line, xz))
+            low = [q for q in pieces if min(v["POSITION"][1] for v in q) < y_top - 0.5]  # the cliffs, not the floor
+            high = [q for q in pieces if min(v["POSITION"][1] for v in q) >= y_top - 0.5]
+            for line, xz in cuts[:-1]:  # a later edge's cliff, clipped by the earlier edges (the corner)
+                low = cut(low, line, xz)
+            pieces = high + low
+            tris = []
+            for poly in pieces:
+                for k in range(1, len(poly) - 1):
+                    t3 = (poly[0], poly[k], poly[k + 1])
+                    a_, b_, c_ = (v["POSITION"] for v in t3)
+                    u = [b_[i] - a_[i] for i in range(3)]
+                    w = [c_[i] - a_[i] for i in range(3)]
+                    cr = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
+                    if sum(x * x for x in cr) > 1e-10:  # no slivers (the clip passes leave zero-area triangles)
+                        tris.append(t3)
+            flat = [v for tri in tris for v in tri]
+            attrs = {}
+            for a in names:
+                acc = doc["accessors"][p["attributes"][a]]
+                vals = [v[a] if len(v[a]) > 1 else v[a][0] for v in flat]
+                attrs[a] = charlod.append_accessor(doc, binary, vals, acc["componentType"], acc["type"],
+                                                   acc.get("normalized", False))
+            p["attributes"] = attrs
+            p["indices"] = charlod.append_accessor(doc, binary, list(range(len(flat))), 5125, "SCALAR")
+    doc["buffers"] = [{**doc["buffers"][0], "byteLength": len(binary)}]
+    return doc, bytes(binary)
 
 
 def opening_part(doc):
@@ -1914,12 +2491,27 @@ def index(source, gltfpack=None, ktx=None):
         if e["id"] in SPLIT_PARTS:  # revision 38: a moving part baked into the piece's one mesh, split off by islands
             doc, binary, door = split_part(doc, binary, SPLIT_PARTS[e["id"]])
             e["opening_part"] = {"node": SPLIT_PARTS[e["id"]], "motion": "lift", "travel_m": round(door["size"][1], 3)}
+        elif e.get("derive", {}).get("crumble"):  # revision 53: the pit edge B item: the floor broken off, a cliff
+            import colliders
+            y_top = max(p[1] for t in colliders.world_triangles(doc, binary) for p in t)
+            doc, binary = crumble(doc, binary, e["derive"]["crumble"])
+            bad = crumble_check(colliders.world_triangles(doc, binary), e["derive"]["crumble"], y_top)
+            if bad:
+                raise IndexError_(f"{e['id']}: crumble check: " + "; ".join(bad[:4]))
+        elif e.get("derive", {}).get("hole"):  # revision 52: the broken ceiling B item: a ragged hole punched through
+            doc, binary = punch_hole(doc, binary, e["derive"]["hole"])
+        elif e.get("derive", {}).get("split_x"):  # revision 51: the secret door B item: a hinged panel cut from the wall
+            sx = e["derive"]["split_x"]
+            doc, binary = split_x(doc, binary, sx["half_m"], sx["node"], sx.get("y_m"))
+            e["opening_part"] = {"node": sx["node"], "motion": "swing", "hinge": sx["hinge"], "axis": [0, 1, 0],
+                                 "open_deg": [-90, 90], "secret": True}
         elif e["id"] in SECRET_DOORS:
             node = next(n["name"] for n in doc["nodes"] if "mesh" in n)
             e["opening_part"] = {"node": node, "motion": "slide", "axis": [0, -1, 0], "travel_m": 4.0, "secret": True}
         elif opening_part(doc):
             e["opening_part"] = opening_part(doc)
-        e["scale"] = scale_of(scales, e.get("derived_from", e["id"]), e["pack"])
+        e["scale"] = (1.0 if e.get("derive", {}).get("build")  # builders emit metres: no pack factor (Hex 8.9 / 3.11)
+                      else scale_of(scales, e.get("derived_from", e["id"]), e["pack"]))
         e["scale"] *= e.get("derive", {}).get("scale", 1.0)
         if e["scale"] != 1.0:
             if e["source"].lower().endswith(".glb"):
@@ -2180,7 +2772,7 @@ def index(source, gltfpack=None, ktx=None):
             import colliders
             cdoc, cbin = gltfio.read_glb(raw_glb)
             col = colliders.prop_colliders(cur, colliders.world_points(cdoc, cbin),
-                                           colliders.world_triangles(cdoc, cbin) if cur.get("class") in ("gate", "building") else None)
+                                           colliders.world_triangles(cdoc, cbin) if cur.get("class") in ("gate", "building", "stall") else None)
             if col:
                 desc["colliders"], desc["pick"], desc["blocking"] = col
             elif not (cur.get("class") == "building" and cur.get("building") == "bridge"):
@@ -2196,14 +2788,26 @@ def index(source, gltfpack=None, ktx=None):
             boxes = colliders.structure_colliders(tris, 0.0, tile_extra["tile"].get("opening") if e.get("opening_part") else None,
                                                   walk.get("axis") if walk["kind"] == "ramp" else None,
                                                   solid=walk["kind"] == "blocked" and not tile_extra["tile"].get("opening"))
-            if boxes and e["id"] in SECRET_DOORS:
-                boxes = colliders.secret_door(boxes)
+            if boxes and e.get("derive", {}).get("obb"):  # revision 55: oriented boxes, the raster kept as the fallback
+                obbs = obb_colliders(e["derive"]["obb"], e["derive"].get("yaw", 0.0))
+                bad = obb_check(obbs, tris, 2 * obbs[0]["half"][0])
+                if bad:
+                    raise IndexError_(f"{e['id']}: OBB check: " + "; ".join(bad[:3]))
+                desc["colliders_aabb"] = boxes
+                boxes = obbs
+            if boxes and (e["id"] in SECRET_DOORS or e.get("derive", {}).get("split_x")):
+                sx = e.get("derive", {}).get("split_x", {})
+                boxes = colliders.secret_door(boxes, sx.get("half_m", 1.0), sx.get("y_m"))
             if boxes:
                 col = (boxes, [colliders.aabb_box(colliders.world_points(cdoc, cbin))], True)
                 desc["colliders"], desc["pick"], desc["blocking"] = col
                 if tile_extra["tile"].get("opening") in ("door", "gate", "arch"):  # revision 41: openings stay passable
                     zs = [p[2] for t in tris for p in t]
                     opening_bad.extend(f"{e['id']}: {m}" for m in colliders.opening_check(boxes, (min(zs), max(zs)))[:3])
+                if e.get("opening_part"):  # revision 51: ... and a piece with a moving part blocks when it is closed
+                    gaps = colliders.closed_gaps(boxes)
+                    if gaps:
+                        opening_bad.append(f"{e['id']}: closed, nothing blocks x {gaps[0]}..{gaps[-1]} ({len(gaps)} samples)")
         desc.update(tile_extra)
         if e["kind"] in ("character", "animset"):
             desc["rig"] = {"name": rig, "joints": e["joints"], "rest_differs": rest_off}

@@ -17,7 +17,7 @@ import { loadCharacterArrays, loadImpostorArray } from '@mmorpg/asset/babylon';
 const params = new URLSearchParams(location.search);
 const lod = params.get('lod');
 const canvas = document.getElementById('c') as HTMLCanvasElement;
-const engine = new Engine(canvas, true, { preserveDrawingBuffer: true });
+const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true;
 scene.clearColor = new Color4(0.15, 0.15, 0.17, 1);

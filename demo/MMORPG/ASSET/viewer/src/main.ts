@@ -51,7 +51,7 @@ const boundsChk = $<HTMLInputElement>('bounds');
 
 registerBuiltInLoaders();
 const canvas = $<HTMLCanvasElement>('c');
-const engine = new Engine(canvas, true, { useLargeWorldRendering: true }); // D6
+const engine = new Engine(canvas, true, { useLargeWorldRendering: true, alpha: false }); // D6
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true; // D12: before anything is loaded
 scene.clearColor = new Color4(0.16, 0.18, 0.22, 1);

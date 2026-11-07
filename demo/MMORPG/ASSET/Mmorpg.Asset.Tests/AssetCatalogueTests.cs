@@ -227,5 +227,34 @@ public class AssetCatalogueTests
         var ramps = bridge.Colliders.Where(c => c.Shape == "ramp").ToList();
         Assert.That(ramps, Is.Not.Empty);
         Assert.That(ramps.All(r => r.Role == "floor" && r.From.Count == 3 && r.To.Count == 3 && r.Width > 0 && r.Center.Count == 0), Is.True);
+
+        // Revision 55: the diagonal wall's oriented boxes, the raster kept as the fallback.
+        var diagonal = await cat.DescriptorAsync("mm.dungeon.wall_diagonal");
+        Assert.That(diagonal.Colliders.Select(c => c.Shape), Is.All.EqualTo("obb"));
+        Assert.That(diagonal.Colliders.Count, Is.EqualTo(3));
+        Assert.That(diagonal.Colliders[0].AxisX[0], Is.EqualTo(0.70710677).Within(1e-7));
+        Assert.That(diagonal.Colliders[0].AxisX[1], Is.EqualTo(-0.70710677).Within(1e-7));
+        Assert.That(diagonal.CollidersAabb, Is.Not.Empty);
+        Assert.That(diagonal.CollidersAabb.Select(c => c.Shape), Is.All.EqualTo("box"));
+    }
+
+    [Test]
+    public void Obb_convention_three_four_five()
+    {
+        // the asymmetric 3-4-5 case (D12, the TS reader runs the same): a wrong sign or a swapped axis lands elsewhere
+        var c = new ColliderInfo("wall", "obb", [1.0, 2.0, -1.0], [], 0, 0) { Half = [2.5, 2.0, 1.5], AxisX = [0.6, 0.8] };
+        var (x, z) = c.ObbWorld(2, 1);
+        Assert.That(x - 1, Is.EqualTo(0.4).Within(1e-12));
+        Assert.That(z + 1, Is.EqualTo(2.2).Within(1e-12));
+        var (u, w) = c.ObbLocal(x, z);
+        Assert.That(u, Is.EqualTo(2).Within(1e-12));
+        Assert.That(w, Is.EqualTo(1).Within(1e-12));
+        Assert.That(c.ObbContains(x, 2, z), Is.True);
+        var (x2, z2) = c.ObbWorld(1, 1.6); // local w 1.6 > half 1.5
+        Assert.That(c.ObbContains(x2, 2, z2), Is.False);
+        var turned = c with { AxisX = [0.8, -0.6] }; // a quarter turn: [a, b] -> [b, -a]
+        var (tx, tz) = turned.ObbWorld(2, 1);
+        Assert.That(tx - 1, Is.EqualTo(2.2).Within(1e-12)); // +90 deg about +Y (glTF): (x, z) offset -> (z, -x)
+        Assert.That(tz + 1, Is.EqualTo(-0.4).Within(1e-12));
     }
 }

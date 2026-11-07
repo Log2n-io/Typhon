@@ -16,6 +16,9 @@ import { TerrainPatches } from '@terra/render/terrain-patch';
 import { ChunkStreamer } from '@terra/stream/streamer';
 import '@terra/style.css';
 import './dyntr.css';
+import { buildDyntrPanel, type WearControls } from './panel';
+import { pickGround, StampTool } from './stamps';
+import { WearView } from './wear';
 
 const query = new URLSearchParams(location.search);
 const ASSET_SERVE = query.get('assets') ?? 'http://127.0.0.1:5300/';
@@ -30,7 +33,7 @@ async function main(): Promise<void> {
   const canvas = document.getElementById('view') as HTMLCanvasElement;
   const status = document.getElementById('status')!;
 
-  const engine = new Engine(canvas, true, { useLargeWorldRendering: true, preserveDrawingBuffer: true, stencil: false });
+  const engine = new Engine(canvas, true, { useLargeWorldRendering: true, preserveDrawingBuffer: true, stencil: false, alpha: false });
   const scene = new Scene(engine);
   scene.useRightHandedSystem = true; // D12: before anything is created or loaded
   scene.clearColor = new Color4(0, 0, 0, 1);
@@ -124,6 +127,8 @@ async function main(): Promise<void> {
       fly.seaLevelM = world.sea_level_m;
       streamer.setWorld(world);
       props.setWorld(world);
+      wear.reset();
+      void stamps.load();
       roads.setWorld(world, roadWidth(params));
       showStatus();
       syncUrl();
@@ -139,9 +144,69 @@ async function main(): Promise<void> {
     timeOfDay: (h) => sky.setTime(h),
   });
 
+  // --- DYNTR: stamp tool (D1) and wear (D2/D3) ---
+  const stamps = new StampTool(scene, streamer, () => world);
+  const wear = new WearView(scene, streamer, props, () => world, () => fly.camera.position);
+  const wc: WearControls = {
+    profile: query.get('wear') ?? 'demo',
+    walkers: Number(query.get('walkers') ?? 20),
+    acceleration: Number(query.get('accel') ?? 60),
+    scanRealS: 1,
+    focus: true,
+    apply: async () => {
+      const c = fly.camera.position;
+      await fetch('/api/dyntr/wear/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          profile: wc.profile, acceleration: wc.acceleration, scan_real_s: wc.scanRealS,
+          walkers: { count: wc.walkers, seed: 1, focus_x: c.x, focus_z: c.z, focus_radius_m: wc.focus ? 2500 : 0 },
+        }),
+      });
+    },
+    start: async () => {
+      await wc.apply();
+      await fetch(`/api/dyntr/wear/${world.bundle_id}/start`, { method: 'POST' });
+      wear.reset();
+      wear.start();
+    },
+    pause: async (p) => void (await fetch(`/api/dyntr/wear/pause/${p}`, { method: 'POST' })),
+  };
+  const dpanel = buildDyntrPanel(document.getElementById('dyntr')!, stamps, wear, wc);
+  stamps.onChange = (s) => dpanel.status(s);
+  const statsTimer = window.setInterval(async () => {
+    const r = await fetch('/api/dyntr/wear/stats').catch(() => null);
+    if (r?.ok) {
+      const s = (await r.json()) as Record<string, number | string | boolean>;
+      if (s['running'] !== undefined && s['sim_s'] !== undefined) {
+        const simH = (Number(s['sim_s']) / 3600).toFixed(2);
+        dpanel.wearStats(`sim ${simH} h · ×${Number(s['sim_per_real_s']).toFixed(0)} · ${s['walkers']} walkers
+` +
+          `cpu ${Number(s['cpu_ms_per_real_s']).toFixed(1)} ms/s · ${s['tiles']} tiles · ${s['revisions_last_min']} rev/min`);
+      }
+    }
+  }, 1000);
+  void statsTimer;
+  await stamps.load();
+  if (query.get('wearStart') === '1') await wc.start();
+  else wear.start();
+
+  // Click (no drag) on the ground with the tool armed: place or move a stamp. T toggles the tool.
+  let down: { x: number; y: number } | null = null;
+  canvas.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY }));
+  canvas.addEventListener('pointerup', (e) => {
+    if (!down || !stamps.armed || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+    const ray = scene.createPickingRay(e.offsetX, e.offsetY, null, fly.camera);
+    const hit = pickGround((x, z) => streamer.groundAt(x, z), ray.origin, ray.direction);
+    if (hit) void stamps.click(hit.x, hit.z, hit.y);
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyT' && !(e.target instanceof HTMLInputElement)) stamps.armed = !stamps.armed;
+  });
+
   // Debug/benchmark handle (DevTools, screenshots); not an API.
   (window as unknown as { dyntr: unknown }).dyntr = {
-    engine, scene, camera: fly.camera, fly, streamer, props, patches, sky, setViewDistance,
+    engine, scene, camera: fly.camera, fly, streamer, props, patches, sky, setViewDistance, stamps, wear, wc,
     get world() {
       return world;
     },
@@ -161,6 +226,7 @@ async function main(): Promise<void> {
     const above = c.y - Math.max(Number.isNaN(gy) ? world.sea_level_m : gy, world.sea_level_m);
     fly.camera.minZ = Math.min(6, Math.max(0.25, above * 0.02));
     sky.update(c.y, world.sea_level_m, streamer.viewDistanceM);
+    wear.update();
     scene.render();
     perf.recordCpu(performance.now() - t0);
     perf.tick();

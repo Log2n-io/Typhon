@@ -12,6 +12,7 @@ import { downsample, fullTile, NO_SHORE, NOT_DRAWN } from '../src/render/patch-t
 import { CLASS_NAMES, packProps, PROP_STRIDE, selectLevels } from '../src/render/prop-layer-stride';
 import { buildRibbons } from '../src/render/roads';
 import { rampAt, SKY_FOG_GLSL, sunDirection } from '../src/render/sky';
+import { candidate, clump, GRID_M, grassTint, SURFACE_CLUMP, SURFACE_DENSITY, SURFACE_HEIGHT_M } from '../src/render/grass-layer';
 import { patchSurfaceHeight, patchVertex } from './patch-twin';
 import { distToChunk, sampleGround } from '../src/stream/streamer';
 import { buildWaterPositions } from '../src/dev/reference-mesh';
@@ -485,5 +486,70 @@ describe('sky and day ramp (item 4)', () => {
     expect(decodeState(new URLSearchParams('tod=abc')).timeOfDay).toBeNull();
     expect(decodeState(new URLSearchParams('tod=30')).timeOfDay).toBeNull();
     expect(decodeState(new URLSearchParams('')).timeOfDay).toBeNull();
+  });
+});
+
+describe('near-camera grass (item 4b)', () => {
+  it('a candidate is a pure function of its world grid cell and stays inside it', () => {
+    const a = candidate(123, -45, { x: 0, z: 0, rank: 0, yaw: 0, vary: 0, pick: 0 });
+    const b = candidate(123, -45, { x: 9, z: 9, rank: 9, yaw: 9, vary: 9, pick: 9 });
+    expect(b).toEqual(a);
+    expect(a.x).toBeGreaterThanOrEqual(123 * GRID_M);
+    expect(a.x).toBeLessThan(124 * GRID_M);
+    expect(a.z).toBeGreaterThanOrEqual(-45 * GRID_M);
+    expect(a.z).toBeLessThan(-44 * GRID_M);
+  });
+
+  it('ranks and picks spread uniformly', () => {
+    let low = 0, picks = 0;
+    const c = { x: 0, z: 0, rank: 0, yaw: 0, vary: 0, pick: 0 };
+    for (let i = 0; i < 100; i++) {
+      for (let j = 0; j < 100; j++) {
+        candidate(i, j, c);
+        if (c.rank < 128) low++;
+        if (c.pick < 0.1) picks++;
+      }
+    }
+    expect(low / 10000).toBeGreaterThan(0.45);
+    expect(low / 10000).toBeLessThan(0.55);
+    expect(picks / 10000).toBeGreaterThan(0.08);
+    expect(picks / 10000).toBeLessThan(0.12);
+  });
+
+  it('clumps: bare gaps and dense tufts at strength 1, mean near 1, uniform at strength 0', () => {
+    let gaps = 0, dense = 0, sum = 0;
+    const n = 200 * 200;
+    for (let i = 0; i < 200; i++) {
+      for (let j = 0; j < 200; j++) {
+        const v = clump(i * 0.5, j * 0.5, 1);
+        sum += v;
+        if (v < 0.05) gaps++;
+        if (v > 1.5) dense++;
+        expect(clump(i * 0.5, j * 0.5, 0)).toBe(1);
+      }
+    }
+    expect(gaps / n).toBeGreaterThan(0.15);
+    expect(dense / n).toBeGreaterThan(0.15);
+    expect(sum / n).toBeGreaterThan(0.75);
+    expect(sum / n).toBeLessThan(1.25);
+  });
+
+  it('one density, clump and height per C# surface (Surfaces.Table: 19 ids), none on dirt, sand, beds, roads and town ground', () => {
+    expect(SURFACE_DENSITY.length).toBe(19);
+    expect(SURFACE_CLUMP.length).toBe(19);
+    expect(SURFACE_HEIGHT_M.length).toBe(19);
+    expect(SURFACE_HEIGHT_M[7]).toBeLessThan(SURFACE_HEIGHT_M[3]!); // forest floor shorter than grassland
+    expect(Math.max(...SURFACE_HEIGHT_M) * 1.2).toBeLessThan(1); // no blade reaches 1 m (knight 2.2 m)
+    for (const id of [1, 2, 6, 11, 13, 14, 15, 16]) expect(SURFACE_DENSITY[id]).toBe(0);
+    expect(SURFACE_DENSITY[3]).toBe(1); // grassland is the densest
+  });
+
+  it('the tint is the ground colour in linear space, gained and slightly greener', () => {
+    const t = new Float32Array(4);
+    grassTint(0.5, 0.5, 0.5, t, 0, 1.4);
+    const lin = Math.pow(0.5, 2.2) * 1.4;
+    expect(t[1]).toBeGreaterThan(lin);
+    expect(t[0]).toBeLessThan(lin);
+    expect(t[3]).toBe(1);
   });
 });

@@ -264,6 +264,7 @@ public sealed class AssetCatalogue
             PartSlots = ReadPartSlots(r, entry.Descriptor),
             Clips = ReadClips(r, entry.Descriptor),
             Colliders = ReadShapes(r, "colliders", entry.Descriptor),
+            CollidersAabb = ReadShapes(r, "colliders_aabb", entry.Descriptor),
             Pick = ReadShapes(r, "pick", entry.Descriptor),
             Blocking = r.TryGetProperty("blocking", out var bl) ? bl.ValueKind == JsonValueKind.True : null,
             Sockets = ReadSockets(r, entry.Descriptor),
@@ -462,6 +463,8 @@ public sealed class AssetCatalogue
                     From = NumArray(c, "from"),
                     To = NumArray(c, "to"),
                     Width = Num(c, "width"),
+                    Half = NumArray(c, "half"),
+                    AxisX = NumArray(c, "axis_x"),
                 });
             }
         }

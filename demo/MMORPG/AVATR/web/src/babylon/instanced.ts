@@ -178,6 +178,18 @@ export function setCharacterArrays(catalogue: AssetCatalogue, arrays: readonly C
   sharedMaterials.clear();
 }
 
+/**
+ * Skinning-cost toggles (`?vskin=`, same binary; weak-GPU attribution, report "Weak GPU"): 0 `full` (4 influences, the
+ * default), 1 `skip` (zero-weight influences skipped), 2 `one` (first influence only), 3 `off` (no bone fetch: bind pose),
+ * 4 `nolerp` (VAT: frame A0 only, no frame lerp, crossfade or hit). 2-4 are measurement modes, not shippable looks.
+ */
+export const VSKIN_MODES = ['full', 'skip', 'one', 'off', 'nolerp'] as const;
+const VSKIN: number = (() => {
+  const v = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('vskin');
+  const i = VSKIN_MODES.indexOf((v ?? 'full') as (typeof VSKIN_MODES)[number]);
+  return i < 0 ? 0 : i;
+})();
+
 export class DynSkinPlugin extends MaterialPluginBase {
   constructor(
     material: Material,
@@ -186,7 +198,7 @@ export class DynSkinPlugin extends MaterialPluginBase {
     private readonly array: BaseTexture | null = null,
   ) {
     // every define must be declared here, or toString() drops it (RENDR's MDRAW* included)
-    super(material, 'DynSkin', 200, { DYNSKIN: false, DYNARRAY: false, DYNMULTI: false, MDRAW: false, MDRAW_SPR: MD_DEFS.MDRAW_SPR, MDRAW_TPS: MD_DEFS.MDRAW_TPS });
+    super(material, 'DynSkin', 200, { DYNSKIN: false, DYNARRAY: false, DYNMULTI: false, DYNVSKIN: 0, MDRAW: false, MDRAW_SPR: MD_DEFS.MDRAW_SPR, MDRAW_TPS: MD_DEFS.MDRAW_TPS });
     this._enable(true);
   }
 
@@ -208,6 +220,7 @@ export class DynSkinPlugin extends MaterialPluginBase {
 
   override prepareDefines(defines: Record<string, unknown>, _scene: Scene, mesh: AbstractMesh): void {
     defines['DYNSKIN'] = true;
+    defines['DYNVSKIN'] = VSKIN;
     defines['DYNARRAY'] = this.array !== null;
     const md = isMultiDrawMesh(mesh);
     defines['DYNMULTI'] = md;
@@ -219,7 +232,9 @@ export class DynSkinPlugin extends MaterialPluginBase {
   override getAttributes(attributes: string[], _scene: Scene, mesh: AbstractMesh): void {
     attributes.push('dynBones', 'dynWeights', 'dynRegion');
     if (!isMultiDrawMesh(mesh)) {
-      attributes.push('dynRow', 'dynTint', 'dynCol0', 'dynCol1', 'dynCol2');
+      // the bone row rides in dynTint.a: a separate `dynRow` attribute made 17 with ASSET's flags buffer (> 16, WebGL2's
+      // minimum MAX_VERTEX_ATTRIBS: "Too many attributes (flags)" on the per-template path, `multidraw=0`)
+      attributes.push('dynTint', 'dynCol0', 'dynCol1', 'dynCol2');
     }
     if (this.array) {
       attributes.push('dynLayer');
@@ -348,8 +363,8 @@ mat4 dynVatRow(float row, float bone) {
               texelFetch(dynVatTex, p + ivec2(2, 0), 0), texelFetch(dynVatTex, p + ivec2(3, 0), 0));
 }
 #else
-attribute float dynRow;
-attribute vec4 dynTint;
+attribute vec4 dynTint; // rgb tint, a = bone row
+#define dynRow dynTint.a
 attribute vec4 dynCol0;
 attribute vec4 dynCol1;
 attribute vec4 dynCol2;
@@ -360,6 +375,9 @@ varying vec3 vDynColour;
 mat4 dynBone(float bone) {
 #ifdef DYNMULTI
   if (dynVatB.w > 0.5) {
+#if DYNVSKIN == 4
+    return dynVatRow(dynVatA.x, bone);
+#endif
     // VAT tier: lerp the two baked frames of clip A, then crossfade toward the fading-out clip B
     mat4 a = dynVatRow(dynVatA.x, bone) * (1.0 - dynVatA.z) + dynVatRow(dynVatA.y, bone) * dynVatA.z;
     if (dynVatA.w > 0.0 && dynVatB.x >= 0.0) {
@@ -399,8 +417,19 @@ mat4 dynBone(float bone) {
 `,
       CUSTOM_VERTEX_UPDATE_POSITION: `
 #ifdef DYNSKIN
+#if DYNVSKIN == 3
+mat4 dynM = mat4(1.0);
+#elif DYNVSKIN == 2
+mat4 dynM = dynBone(dynBones.x);
+#elif DYNVSKIN == 1
+mat4 dynM = dynBone(dynBones.x) * dynWeights.x;
+if (dynWeights.y > 0.0) { dynM += dynBone(dynBones.y) * dynWeights.y; }
+if (dynWeights.z > 0.0) { dynM += dynBone(dynBones.z) * dynWeights.z; }
+if (dynWeights.w > 0.0) { dynM += dynBone(dynBones.w) * dynWeights.w; }
+#else
 mat4 dynM = dynBone(dynBones.x) * dynWeights.x + dynBone(dynBones.y) * dynWeights.y
           + dynBone(dynBones.z) * dynWeights.z + dynBone(dynBones.w) * dynWeights.w;
+#endif
 #ifdef DYNMULTI
 dynM = dynPlace * dynM; // no thin instances: the placement comes from the instance texture
 #endif
@@ -612,8 +641,7 @@ export async function buildTemplate(
     tpl.alwaysSelectAsActiveMesh = true; // our own per-instance culling decides what is drawn
     tpl.doNotSyncBoundingInfo = true;
     tpl.thinInstanceSetBuffer('matrix', new Float32Array(16), 16, false);
-    tpl.thinInstanceSetBuffer('dynRow', new Float32Array(1), 1, false);
-    tpl.thinInstanceSetBuffer('dynTint', new Float32Array([1, 1, 1, 1]), 4, false);
+    tpl.thinInstanceSetBuffer('dynTint', new Float32Array([1, 1, 1, 0]), 4, false); // white, bone row 0
     for (const k of ['dynCol0', 'dynCol1', 'dynCol2']) {
       tpl.thinInstanceSetBuffer(k, new Float32Array([-1, -1, -1, -1]), 4, false);
     }
@@ -699,7 +727,6 @@ export class InstanceBatches {
     this.bufs.set(t, f);
     for (const m of t.meshes) {
       m.thinInstanceSetBuffer('matrix', f.matrices, 16, false);
-      m.thinInstanceSetBuffer('dynRow', f.rows, 1, false);
       m.thinInstanceSetBuffer('dynTint', f.tint, 4, false);
       f.cols.forEach((b, i) => m.thinInstanceSetBuffer(`dynCol${String(i)}`, b, 4, false));
     }
@@ -838,7 +865,7 @@ export class InstanceBatches {
     tb[k * 4] = tint?.[0] ?? 1;
     tb[k * 4 + 1] = tint?.[1] ?? 1;
     tb[k * 4 + 2] = tint?.[2] ?? 1;
-    tb[k * 4 + 3] = 1;
+    tb[k * 4 + 3] = row; // the per-template path reads its bone row here (`dynRow` = dynTint.a)
     const o4 = k * 4;
     for (let c = 0; c < 3; c++) {
       const buf = f.cols[c] as Float32Array;
@@ -883,7 +910,6 @@ export class InstanceBatches {
         m.thinInstanceCount = k;
         if (k > 0) {
           m.thinInstanceBufferUpdated('matrix');
-          m.thinInstanceBufferUpdated('dynRow');
           m.thinInstanceBufferUpdated('dynTint');
           m.thinInstanceBufferUpdated('dynCol0');
           m.thinInstanceBufferUpdated('dynCol1');

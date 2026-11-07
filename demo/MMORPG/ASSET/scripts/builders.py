@@ -135,8 +135,8 @@ def leaf_litter(params):
         for i in range(k):
             ang = 2 * math.pi * (i + rng.uniform(-0.3, 0.3)) / k
             r = R * bed.get("size", 0.85) * rng.uniform(0.62, 1.05)  # ragged at random: alternating radii read as a star
-            rim.append((r * math.cos(ang), -0.005, r * math.sin(ang) * params.get("aspect", 0.85)))
-        centre = (rng.uniform(-0.1, 0.1) * R, 0.02, rng.uniform(-0.1, 0.1) * R)
+            rim.append((r * math.cos(ang), 0.002, r * math.sin(ang) * params.get("aspect", 0.85)))  # flush
+        centre = (rng.uniform(-0.1, 0.1) * R, 0.01, rng.uniform(-0.1, 0.1) * R)  # <= 1 cm relief: a peak read as a rock pile
         for i in range(k):
             j = (i + 1) % k
             tris.append(((centre, rim[i], rim[j]), ((0.5, 0.7), (0.2 + 0.6 * (i % 2), 0.1), (0.2 + 0.6 * (j % 2), 0.1)),
@@ -148,7 +148,7 @@ def leaf_litter(params):
         W = L * rng.uniform(0.45, 0.6)
         yaw = rng.uniform(0, 2 * math.pi)
         d, side = (math.cos(yaw), math.sin(yaw)), (-math.sin(yaw), math.cos(yaw))
-        y0 = params.get("lift_m", 0.01) + rng.uniform(0, 0.015)  # above the bed's 0.02 m crown
+        y0 = params.get("lift_m", 0.01) + rng.uniform(0, 0.015)  # above the bed's 0.01 m crown
         tilt = rng.uniform(-0.04, 0.04) * L  # one end a little higher: leaves do not lie dead flat
         rib = params.get("fold", 0.12) * L
 
@@ -167,7 +167,135 @@ def leaf_litter(params):
     return tris
 
 
-BUILDERS = {"ground_mat": ground_mat, "leaf_litter": leaf_litter}
+def fern(params):
+    """A fern (TERRA B item 3; the Hex waterplant recolour was not fern-like enough): `fronds` [lo, hi] fronds in a
+    rosette, each arching out from the crown: rising at `rise_deg` [lo, hi], curving down by `droop_deg` along its
+    `length_m` [lo, hi]; a tapered strip of `segments` segments (widest, `width_m`, at 35 % of the length), its edges
+    saw-toothed (one tooth per side per segment: the pinnae read in silhouette). Inner fronds stand steeper and shorter.
+    Triangles per frond: 2 per segment + 2 teeth per inner segment boundary. Swatch: base dark, tip light; rib across the middle."""
+    rng = random.Random(params.get("seed", 1))
+    n = rng.randint(*params["fronds"])
+    segs = params.get("segments", 4)
+    W = params["width_m"]
+    tris = []
+    a0 = rng.uniform(0, 2 * math.pi)
+    for k in range(n):
+        yaw = a0 + 2 * math.pi * (k + rng.uniform(-0.3, 0.3)) / n
+        inner = k % 3 == 0  # every third frond is a younger, steeper one
+        L = rng.uniform(*params["length_m"]) * (0.75 if inner else 1.0)
+        rise = math.radians(rng.uniform(*params["rise_deg"]) + (15 if inner else 0))
+        droop = math.radians(rng.uniform(*params["droop_deg"]))
+        d = (math.cos(yaw), math.sin(yaw))
+        side = (-d[1], d[0])
+        twist = rng.uniform(-0.25, 0.25)  # the blade rolls a little about its rib: not every frond is face-up
+        spine, ang, p = [], rise, (d[0] * 0.03, 0.02, d[1] * 0.03)
+        for i in range(segs + 1):
+            spine.append(p)
+            step = L / segs
+            p = (p[0] + d[0] * step * math.cos(ang), p[1] + step * math.sin(ang), p[2] + d[1] * step * math.cos(ang))
+            ang -= droop / segs
+        def width(f):  # 0 at the crown, widest at 35 %, 0 at the tip
+            return W * (f / 0.35 if f < 0.35 else (1 - f) / 0.65) * (0.8 if inner else 1.0)
+        def edge(i, sgn, out=1.0):
+            f = i / segs
+            w = width(f) * out / 2
+            c = spine[i]
+            return (c[0] + sgn * side[0] * w, c[1] + sgn * w * twist, c[2] + sgn * side[1] * w)
+        for i in range(segs):
+            f0, f1 = i / segs, (i + 1) / segs
+            l0, l1, r0, r1 = edge(i, -1), edge(i + 1, -1), edge(i, 1), edge(i + 1, 1)
+            c0, c1 = spine[i], spine[i + 1]
+            uv = lambda s_, f: (s_, 0.15 + 0.8 * f)
+            tris.append(((l0, r0, r1), (uv(0.2, f0), uv(0.8, f0), uv(0.8, f1)), 0))  # the blade: edge to edge, no rib
+            tris.append(((l0, r1, l1), (uv(0.2, f0), uv(0.8, f1), uv(0.2, f1)), 0))  # line (a fold cost 2 more tris)
+            if i < segs - 1:  # teeth: a pinna tip sticking out past the edge, swept toward the frond tip
+                fm = (f0 + f1) / 2 + 0.5 / segs * 0.6
+                for sgn, e0, e1, s_ in ((-1, l0, l1, 0.15), (1, r0, r1, 0.85)):
+                    mid = tuple((e0[q] + e1[q]) / 2 for q in range(3))
+                    cm = tuple((c0[q] + c1[q]) / 2 for q in range(3))
+                    fwd = tuple((c1[q] - c0[q]) * 0.35 for q in range(3))  # swept toward the frond's tip: a pinna
+                    tip = tuple(cm[q] + (mid[q] - cm[q]) * params.get("pinna", 2.0) + fwd[q] for q in range(3))
+                    tris.append(((e0, e1, tip), (uv(s_, f0), uv(s_, f1), uv(s_, fm)), 0))
+    return tris
+
+
+def box(lo, hi, cell, top_cell=None, bottom=False):
+    """An axis-aligned box as flat triangles in atlas `cell` (("cell", c, r) or ("team",)): sides shade dark at the
+    foot and light at the top (the swatch gradient), the top face light, in `top_cell` when given. 10 triangles (12
+    with `bottom`)."""
+    (x0, y0, z0), (x1, y1, z1) = lo, hi
+    out = []
+    def quad(a, b, c, d, ta, tb, tc, td, col):  # a-b-c-d around the face
+        out.append(((a, b, c), ((0.2, ta), (0.8, tb), (0.8, tc)), col))
+        out.append(((a, c, d), ((0.2, ta), (0.8, tc), (0.2, td)), col))
+    for (a, b, c, d) in (((x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)),
+                         ((x1, y0, z0), (x0, y0, z0), (x0, y1, z0), (x1, y1, z0)),
+                         ((x0, y0, z0), (x0, y0, z1), (x0, y1, z1), (x0, y1, z0)),
+                         ((x1, y0, z1), (x1, y0, z0), (x1, y1, z0), (x1, y1, z1))):
+        quad(a, b, c, d, 0.15, 0.15, 0.75, 0.75, cell)
+    quad((x0, y1, z1), (x1, y1, z1), (x1, y1, z0), (x0, y1, z0), 0.9, 0.9, 0.9, 0.9, top_cell or cell)
+    if bottom:
+        quad((x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1), 0.1, 0.1, 0.1, 0.1, cell)
+    return out
+
+
+def stall(params):
+    """A market stall (TERRA towns, B item 4): four posts, a plank counter at the front with a wooden top, a striped
+    cloth awning sloping from the front (`front_m` high) down to the back, its front edge a scalloped valance, and
+    `goods` crates on the counter, each topped with a pile of produce. `width_m` x `depth_m`. Stripes alternate the
+    variant's team colour (("team",): the reference's colour variant) and `cloth` (cream). Cells are absolute atlas
+    cells [column, row] of the reference atlas (the Hex palette: 8 x 4 vertical gradients). Front is +z."""
+    rng = random.Random(params.get("seed", 1))
+    W, D = params["width_m"], params["depth_m"]
+    Hf, Hb = params["front_m"], params["back_m"]
+    cell = lambda k: ("cell", *params["cells"][k])
+    wood, dark, plank, cloth = cell("wood"), cell("dark_wood"), cell("plank"), cell("cloth")
+    team = ("team",)
+    tris = []
+    p, hw, hd = 0.07, W / 2, D / 2
+    over = params.get("overhang_m", 0.35)
+    zf, zb, yf, yb = hd + over, -hd - 0.1, Hf + 0.05, Hb + 0.05  # the awning's front and back edges
+
+    def awning_y(z):  # its height above z: posts stop just under it (they poked through the slope)
+        return yf + (yb - yf) * (zf - z) / (zf - zb)
+    for x, z in ((-hw, hd), (hw, hd), (-hw, -hd), (hw, -hd)):  # posts
+        tris += box((x - p, 0, z - p), (x + p, awning_y(z + p) - 0.03, z + p), dark)
+    ch, cd = params.get("counter_m", 1.0), params.get("counter_depth_m", 0.7)
+    cz1 = hd - 0.02
+    tris += box((-hw + p, 0, cz1 - cd), (hw - p, ch - 0.06, cz1), plank)  # counter body
+    tris += box((-hw - 0.05, ch - 0.06, cz1 - cd - 0.04), (hw + 0.05, ch, cz1 + 0.08), wood)  # top, overhanging
+    # awning: stripes along x, sloping from the front edge (past the posts) down to the back
+    n = params.get("stripes", 6)
+    side = 0.15
+    xa, xb = -hw - side, hw + side
+    drop = params.get("valance_m", 0.28)
+    for i in range(n):
+        x0, x1 = xa + (xb - xa) * i / n, xa + (xb - xa) * (i + 1) / n
+        col = team if i % 2 == 0 else cloth
+        a, b, c, d = (x0, yf, zf), (x1, yf, zf), (x1, yb, zb), (x0, yb, zb)
+        tris.append(((a, b, c), ((0.2, 0.9), (0.8, 0.9), (0.8, 0.5)), col))
+        tris.append(((a, c, d), ((0.2, 0.9), (0.8, 0.5), (0.2, 0.5)), col))
+        tip = ((x0 + x1) / 2, yf - drop, zf + 0.02)  # the valance: one pointed flap per stripe
+        tris.append(((a, b, tip), ((0.2, 0.8), (0.8, 0.8), (0.5, 0.4)), col))
+    # goods: crates on the counter, each with a pile of produce on top
+    gx = W - 0.5
+    for g in range(params.get("goods", 3)):
+        w = rng.uniform(0.42, 0.55)
+        cx = -gx / 2 + gx * (g + 0.5) / params.get("goods", 3) + rng.uniform(-0.06, 0.06)
+        cz = cz1 - cd / 2 + rng.uniform(-0.08, 0.08)
+        h = rng.uniform(0.18, 0.26)
+        lo, hi = (cx - w / 2, ch, cz - 0.2), (cx + w / 2, ch + h, cz + 0.2)
+        produce = ("cell", *rng.choice(params["cells"]["produce"]))
+        tris += box(lo, hi, wood, top_cell=produce)
+        apex = (cx + rng.uniform(-0.05, 0.05), ch + h + rng.uniform(0.1, 0.16), cz)
+        corners = [(lo[0] + 0.03, hi[1], lo[2] + 0.03), (hi[0] - 0.03, hi[1], lo[2] + 0.03),
+                   (hi[0] - 0.03, hi[1], hi[2] - 0.03), (lo[0] + 0.03, hi[1], hi[2] - 0.03)]
+        for k in range(4):
+            tris.append(((corners[k], corners[(k + 1) % 4], apex), ((0.2, 0.5), (0.8, 0.5), (0.5, 0.95)), produce))
+    return tris
+
+
+BUILDERS = {"ground_mat": ground_mat, "leaf_litter": leaf_litter, "fern": fern, "stall": stall}
 
 
 def build(name, params):

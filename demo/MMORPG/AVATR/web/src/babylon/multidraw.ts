@@ -182,6 +182,23 @@ export class MultiDraw {
     return this.core.lastDropped;
   }
 
+  /** Drawn by the multi-draws last frame (RENDR: indexCount / 3 × instances per sub-draw; distinct vertices × instances). */
+  get lastTriangles(): number {
+    return this.core.lastTriangles;
+  }
+
+  get lastVertices(): number {
+    return this.core.lastVertices;
+  }
+
+  get lastShadowTriangles(): number {
+    return this.core.lastShadowTriangles;
+  }
+
+  get lastShadowVertices(): number {
+    return this.core.lastShadowVertices;
+  }
+
   get meshes(): readonly Mesh[] {
     return this.core.meshes;
   }

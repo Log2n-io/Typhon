@@ -9,6 +9,7 @@ import { fetchMapRaster, Map2D } from './editor/map2d';
 import { buildPanel, mergeParams } from './editor/panel';
 import { readUrlState, writeUrlState } from './editor/url-state';
 import { PerfPanel } from './perf/perf-panel';
+import { GrassLayer } from './render/grass-layer';
 import { PoiMarkers } from './render/poi-markers';
 import { PropLayer } from './render/prop-layer';
 import { AssetCatalogue } from '@mmorpg/asset';
@@ -34,7 +35,9 @@ async function main(): Promise<void> {
   // D6: 64-bit CPU matrices + floating origin. WebGL2 (Babylon's default when available).
   // `?lwr=0` turns it off: a diagnostic switch for the D6 spike, never the default.
   const lwr = new URLSearchParams(location.search).get('lwr') !== '0';
-  const engine = new Engine(canvas, true, { useLargeWorldRendering: lwr, preserveDrawingBuffer: true, stencil: false });
+  // alpha: false: an opaque canvas. The impostor shaders write coverage into alpha (for alpha-to-coverage); with an alpha
+  // canvas the page composited those edges over its background, so fully fogged trees showed as light specks in the sky.
+  const engine = new Engine(canvas, true, { useLargeWorldRendering: lwr, preserveDrawingBuffer: true, stencil: false, alpha: false });
   const scene = new Scene(engine);
   scene.useRightHandedSystem = true; // D12: before anything is created or loaded
   scene.clearColor = new Color4(0, 0, 0, 1);
@@ -81,7 +84,14 @@ async function main(): Promise<void> {
   props.setWorld(world);
   // KayKit props through the ASSET reader, from asset serve (5300; never C:\media). Without it, placeholders stay.
   registerBuiltInLoaders();
-  AssetCatalogue.load(ASSET_SERVE).then((c) => props.setCatalogue(c), (e) => console.warn(`[TERRA] no asset catalogue: ${String(e)}`));
+  // Item 4b: near-camera grass, tinted from the ground; `?grass=0` turns it off (A/B switch for perf windows).
+  const grass = new GrassLayer(scene);
+  grass.enabled = new URLSearchParams(location.search).get('grass') !== '0';
+  grass.setWorld(world, roadWidth(params));
+  AssetCatalogue.load(ASSET_SERVE).then((c) => {
+    props.setCatalogue(c);
+    grass.setCatalogue(c);
+  }, (e) => console.warn(`[TERRA] no asset catalogue: ${String(e)}`));
   const roads = new RoadRibbons(scene);
   roads.setWorld(world, roadWidth(params));
 
@@ -168,6 +178,7 @@ async function main(): Promise<void> {
       markers.setWorld(world);
       props.setWorld(world);
       roads.setWorld(world, roadWidth(params));
+      grass.setWorld(world, roadWidth(params));
       await loadMap();
       showStatus();
       syncUrl();
@@ -221,7 +232,7 @@ async function main(): Promise<void> {
       return { ...parity, patchParity: wiped(parity.patchParity), waterParity: wiped(parity.waterParity), ...(await import('./dev/zfight')),
         ...(await import('./dev/variant-check')), gl: (engine as unknown as { _gl: WebGL2RenderingContext })._gl, world };
     },
-    engine, scene, camera: fly.camera, fly, streamer, perf, setViewDistance, sky,
+    engine, scene, camera: fly.camera, fly, streamer, perf, setViewDistance, sky, grass,
     /** perf-trace --ready: streaming settled. */
     get idle() {
       const s = streamer.stats;
@@ -258,6 +269,7 @@ async function main(): Promise<void> {
     streamer.update(c.x, c.y, c.z);
     sea.position.set(c.x, world.sea_level_m, c.z);
     props.update(streamer, c.x, c.y, c.z);
+    grass.update(streamer, c.x, c.y, c.z);
     // Depth precision (z-fight fix): a 24-bit depth buffer resolves ~d² / (near · 2²⁴); near = 0.25 m against a 9 km far plane
     // left ~0.24 m at 1 km and ~15 m at 8 km. The near plane follows the eye's height above the ground (walking keeps 0.25 m).
     const gy = streamer.groundAt(c.x, c.z);

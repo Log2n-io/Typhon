@@ -25,7 +25,7 @@ const elev = Number(params.get('elev') ?? 8);
 const FOV = 0.8;
 
 registerBuiltInLoaders();
-const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true, { preserveDrawingBuffer: true });
+const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true, { preserveDrawingBuffer: true, alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true;
 scene.clearColor = new Color4(0.56, 0.69, 0.82, 1);

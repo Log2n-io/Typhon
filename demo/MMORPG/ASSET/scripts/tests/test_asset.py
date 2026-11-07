@@ -843,6 +843,28 @@ class StructureColliderTests(unittest.TestCase):
         self.assertEqual(sorted((c["role"], c["center"][0], c["size"][0]) for c in out),
                          [("door", 0.0, 2.0), ("wall", -1.5, 1.0), ("wall", 1.5, 1.0)])
 
+    def test_closed_gaps_find_an_unblocked_stretch(self):
+        import colliders
+        box = lambda role, x0, x1, y0, y1: {"role": role, "shape": "box", "center": [(x0 + x1) / 2, (y0 + y1) / 2, 0.0],
+                                            "size": [x1 - x0, y1 - y0, 0.5]}
+        closed = [box("wall", -2, -1, 0, 4), box("door", -1, 1, 0.4, 3.2), box("floor", -1, 1, 0, 0.4),
+                  box("wall", 1, 2, 0, 4)]
+        self.assertEqual(colliders.closed_gaps(closed), [])
+        narrow = [box("wall", -2, -1, 0, 4), box("door", -1, 0.3, 0.4, 3.2), box("floor", -1, 1, 0, 0.4),
+                  box("wall", 1, 2, 0, 4)]  # what mmo-main feared from the sheet: the right 0.7 m open
+        gaps = colliders.closed_gaps(narrow)
+        self.assertEqual((gaps[0], gaps[-1]), (0.35, 0.95))
+
+    def test_secret_door_with_a_height_range_keeps_sill_and_lintel(self):
+        import colliders
+        wall = {"role": "wall", "shape": "box", "center": [0.0, 2.0, 0.0], "size": [4.0, 4.0, 0.5]}
+        found = {"role": "door", "shape": "box", "center": [0.0, 1.6, 0.0], "size": [2.0, 3.2, 0.5]}  # the raster's
+        out = colliders.secret_door([wall, found], 1.0, (0.4, 3.2))
+        mid = sorted((c["role"], c["center"][1], c["size"][1]) for c in out if abs(c["center"][0]) < 1e-9)
+        self.assertEqual(mid, [("door", 1.8, 2.8), ("door", 1.8, 2.8), ("floor", 0.2, 0.4), ("floor", 0.2, 0.4),
+                               ("wall", 3.6, 0.8)])
+        self.assertEqual(sorted(c["role"] for c in out if abs(c["center"][0]) > 1), ["wall", "wall"])
+
     def test_opening_check_flags_a_filled_opening_and_a_tall_step(self):
         import colliders
         box = lambda role, lo, hi: {"role": role, "shape": "box", "center": [(lo[k] + hi[k]) / 2 for k in range(3)],
@@ -1407,6 +1429,150 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue({c for _, _, c in tris[12:]} <= {4, 5, 6})  # leaves sample the autumn columns only
         leaf_ys = [p[1] for pts, _, _ in tris[12:] for p in pts]
         self.assertGreater(min(leaf_ys), 0.0)  # every leaf rests above the ground (the bed crown is 0.02 m)
+
+    def test_fern_fronds_arch_and_stay_in_budget(self):
+        import builders
+        prm = {"seed": 62, "fronds": [7, 8], "length_m": [1.1, 1.45], "width_m": 0.19, "segments": 6, "pinna": 2.2,
+               "rise_deg": [58, 75], "droop_deg": [70, 100], "max_tris": 180}
+        tris = builders.build("fern", prm)
+        self.assertEqual(tris, builders.build("fern", prm))
+        per_frond = 2 * 6 + 2 * 5  # the blade strip + a tooth per side at each inner segment boundary
+        self.assertEqual(len(tris) % per_frond, 0)
+        self.assertIn(len(tris) // per_frond, (7, 8))
+        ys = [p[1] for pts, _, _ in tris for p in pts]
+        self.assertTrue(0.5 < max(ys) < 1.0)  # a fern stands knee-high
+        self.assertGreaterEqual(min(ys), 0.0)
+
+    STALL = {"seed": 71, "width_m": 3.0, "depth_m": 2.0, "front_m": 2.9, "back_m": 2.3, "stripes": 6, "goods": 3,
+             "counter_m": 1.0, "cells": {"wood": [2, 1], "dark_wood": [7, 1], "plank": [3, 2], "cloth": [5, 2],
+                                         "produce": [[4, 3], [4, 1]]}, "max_tris": 220}
+
+    def test_stall_stripes_take_the_team_cell_and_posts_stay_under_the_awning(self):
+        import builders
+        tris = builders.build("stall", self.STALL)
+        self.assertEqual(tris, builders.build("stall", self.STALL))
+        self.assertEqual(sum(1 for _, _, c in tris if c == ("team",)), 3 * 3)  # 3 team stripes: 2 roof tris + 1 flap
+        awning = [p for pts, _, c in tris if c in (("team",), ("cell", 5, 2)) for p in pts]
+        posts = [p for pts, _, c in tris if c == ("cell", 7, 1) for p in pts]
+        for x, z in ((-1.5, 1.0), (1.5, -1.0)):  # every post top sits below the awning above it
+            top = max(p[1] for p in posts if abs(p[0] - x) < 0.1 and abs(p[2] - z) < 0.1)
+            roof = min(p[1] for p in awning if abs(p[2] - z) < 0.6 and p[1] > 2.0)
+            self.assertLess(top, roof + 0.25)
+
+    def test_stall_colliders_leave_the_awning_open(self):
+        import builders
+        import colliders
+        out = colliders.stall_colliders([pts for pts, _, _ in builders.build("stall", self.STALL)])
+        self.assertEqual(len(out), 5)  # the counter (with its goods) and four posts
+        self.assertTrue(all(c["role"] == "obstacle" and c["center"][1] + c["size"][1] / 2 <= 2.0 + 1e-9 for c in out))
+        counter = max(out, key=lambda c: c["size"][0])
+        self.assertGreater(counter["center"][2], 0.3)  # at the front: the back half (the vendor's side) stays open
+
+    def test_split_poly_cuts_a_triangle_and_interpolates(self):
+        tri = [{"POSITION": (-2.0, 0.0, 0.0), "TEXCOORD_0": (0.0, 0.0)},
+               {"POSITION": (2.0, 0.0, 0.0), "TEXCOORD_0": (1.0, 0.0)},
+               {"POSITION": (2.0, 4.0, 0.0), "TEXCOORD_0": (1.0, 1.0)}]
+        below, above = asset._split_poly(tri, 0, -1.0)
+        self.assertEqual(len(below), 3)  # the corner left of x = -1
+        self.assertEqual(len(above), 4)  # the rest: a quad
+        cut = [v for v in below if abs(v["POSITION"][0] + 1.0) < 1e-9]
+        self.assertEqual(len(cut), 2)
+        self.assertTrue(any(abs(v["TEXCOORD_0"][0] - 0.25) < 1e-9 for v in cut))  # u interpolated a quarter along
+        self.assertEqual(asset._split_poly(tri, 0, -3.0), ([], tri))  # all on one side: unchanged
+
+    def test_cap_samples_follow_the_relief(self):
+        segs = [((0.0, -0.5), (0.4, -0.5)), ((0.0, 0.5), (0.4, 0.5)),  # the plinth, 1 m deep, to 0.4 m
+                ((0.4, -0.25), (4.0, -0.25)), ((0.4, 0.33), (4.0, 0.33))]  # the wall above, bricks on the front
+        samples = asset._cap_samples(segs, 0.1)
+        self.assertEqual(samples[0], (0.0, -0.5, 0.5))
+        top = samples[-1]
+        self.assertAlmostEqual(top[0], 4.0)
+        self.assertEqual((top[1], top[2]), (-0.25, 0.33))
+
+    def test_punch_hole_removes_exactly_the_star(self):
+        import charlod
+        doc = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 0}], "accessors": [], "bufferViews": [],
+               "meshes": [{"primitives": [{"attributes": {}}]}]}
+        binary = bytearray()
+        quad = [(-2.0, 0.0, -2.0), (2.0, 0.0, -2.0), (2.0, 0.0, 2.0), (-2.0, 0.0, 2.0)]
+        prim = doc["meshes"][0]["primitives"][0]
+        prim["attributes"]["POSITION"] = charlod.append_accessor(doc, binary, quad, 5126, "VEC3")
+        prim["indices"] = charlod.append_accessor(doc, binary, [0, 2, 1, 0, 3, 2], 5125, "SCALAR")
+        spec = {"seed": 81, "points": 14, "radius_m": [0.45, 1.25], "center": [0.3, -0.2]}
+        doc, out = asset.punch_hole(doc, bytes(binary), spec)
+        pos = gltfio.read_accessor(doc, out, prim["attributes"]["POSITION"])
+        idx = [k[0] for k in gltfio.read_accessor(doc, out, prim["indices"])]
+        flat = [[pos[i] for i in idx[t:t + 3]] for t in range(0, len(idx), 3)]
+        top = [t for t in flat if all(abs(v[1]) < 1e-9 for v in t)]  # the slab's face (a flat slab has no rim caps)
+        area = sum(abs((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])) / 2 for a, b, c in top)
+        star = asset.hole_outline(spec)
+        cx, cz = sum(x for x, _ in star) / len(star), sum(z for _, z in star) / len(star)
+        hole = sum(abs((x0 - cx) * (z1 - cz) - (z0 - cz) * (x1 - cx)) / 2
+                   for (x0, z0), (x1, z1) in zip(star, star[1:] + star[:1]))
+        self.assertAlmostEqual(area, 16.0 - hole, places=6)
+        self.assertLess(len(top), 60)  # wedge cuts: no fragmentation across the tile
+
+    def test_crumble_corner_leaves_nothing_beyond_either_break(self):
+        import charlod
+        import colliders
+        doc = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 0}], "accessors": [], "bufferViews": [],
+               "meshes": [{"primitives": [{"attributes": {}}]}], "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}]}
+        binary = bytearray()
+        quad = [(-2.0, 0.05, -2.0), (2.0, 0.05, -2.0), (2.0, 0.05, 2.0), (-2.0, 0.05, 2.0)]
+        prim = doc["meshes"][0]["primitives"][0]
+        prim["attributes"]["POSITION"] = charlod.append_accessor(doc, binary, quad, 5126, "VEC3")
+        prim["indices"] = charlod.append_accessor(doc, binary, [0, 2, 1, 0, 3, 2], 5125, "SCALAR")
+        edges = [{"side": "+z", "at_m": 0.6, "jag_m": 0.3, "seed": 92, "segments": 10},
+                 {"side": "+x", "at_m": 0.6, "jag_m": 0.3, "seed": 93, "segments": 10}]
+        doc, out = asset.crumble(doc, bytes(binary), {"edges": edges})
+        lines = [(e["side"], asset.crumble_line(e)) for e in edges]
+
+        def f(line, u):
+            for (u0, w0), (u1, w1) in zip(line, line[1:]):
+                if u0 - 1e-9 <= u <= u1 + 1e-9:
+                    return w0 + (w1 - w0) * (u - u0) / (u1 - u0)
+        tris = colliders.world_triangles(doc, out)
+        for t in tris:
+            for x, _, z in t:
+                for side, line in lines:
+                    u, w = (x, z) if side == "+z" else (z, x)
+                    self.assertLessEqual(w, f(line, u) + 1e-4)  # nothing in the pit, cliffs included (0.1 mm: float32)
+        self.assertAlmostEqual(min(p[1] for t in tris for p in t), 0.05 - 4.0)  # the cliff reaches one level down
+        self.assertEqual(asset.crumble_check(tris, {"edges": edges}, 0.05), [])  # closed cliffs, nothing stray
+
+    def test_merged_entries_carry_yaw_and_squash(self):
+        src = [{"id": "kk.dungeon.wall_half", "pack": "dungeon", "source": "w.gltf", "tags": []}]
+        rule = {"merge": "wall_diagonal", "pack": "dungeon", "scale_xyz": [0.9428, 1.0, 1.0], "yaw": 45,
+                "parts": [{"model": "wall_half", "pos": [x, 0, 0]} for x in (-3.0, -1.0, 1.0)]}
+        asset.DERIVED.clear()
+        try:
+            out = asset._merged_entries(rule, src, {e["id"]: e for e in src})
+            self.assertEqual([e["id"] for e in out], ["mm.dungeon.wall_diagonal"])
+            self.assertEqual(out[0]["derive"]["yaw"], 45)
+            self.assertEqual(out[0]["derive"]["scale_xyz"], [0.9428, 1.0, 1.0])
+            self.assertAlmostEqual(6.0 * 0.9428, 4 * math.sqrt(2), places=3)  # three halves span the cell diagonal
+        finally:
+            asset.DERIVED.clear()
+
+    def test_obb_colliders_turn_once_and_round_to_float32(self):
+        obbs = asset.obb_colliders([{"role": "wall", "center": [1.0, 2.0, 0.0], "half": [2.83, 2.0, 0.25]}], 45)
+        c = obbs[0]
+        self.assertEqual(c["shape"], "obb")
+        self.assertEqual(c["axis_x"], [asset._f32(math.cos(math.pi / 4)), asset._f32(-math.sin(math.pi / 4))])
+        self.assertAlmostEqual(c["center"][0], 0.7071, places=4)  # the centre turned with the piece: +x -> (0.707, -0.707)
+        self.assertAlmostEqual(c["center"][2], -0.7071, places=4)
+        u, w = asset.obb_local(c, c["center"][0] + 0.6, c["center"][2] + 0.8)  # 3-4-5 in reverse: along/across
+        self.assertAlmostEqual(u, 0.6 * 0.70710677 - 0.8 * 0.70710677, places=6)
+        self.assertAlmostEqual(w, 0.6 * 0.70710677 + 0.8 * 0.70710677, places=6)
+
+    def test_obb_check_flags_an_uncovered_vertex_and_an_oversized_box(self):
+        wall = [((-2.8, 0.0, -0.25), (2.8, 0.0, 0.25), (2.8, 3.0, 0.25)), ((-2.8, 0.0, -0.25), (2.8, 3.0, 0.25), (-2.8, 3.0, -0.25))]
+        good = asset.obb_colliders([{"role": "wall", "center": [0.0, 1.5, 0.0], "half": [2.83, 1.5, 0.25]}], 0)
+        self.assertEqual(asset.obb_check(good, wall, 5.66), [])
+        thin = asset.obb_colliders([{"role": "wall", "center": [0.0, 1.5, 0.0], "half": [2.83, 1.5, 0.05]}], 0)
+        self.assertTrue(any("outside" in m for m in asset.obb_check(thin, wall, 5.66)))
+        fat = asset.obb_colliders([{"role": "wall", "center": [0.0, 1.5, 0.0], "half": [2.83, 1.5, 0.6]}], 0)
+        self.assertTrue(any("larger" in m for m in asset.obb_check(fat, wall, 5.66)))
 
     def test_max_tris_and_unknown_builder_raise(self):
         import builders

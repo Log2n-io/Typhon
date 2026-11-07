@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { AssetCatalogue, AssetFormatError, UnknownAssetError, rotateCovers } from '../src/catalogue';
+import { AssetCatalogue, AssetFormatError, UnknownAssetError, obbContains, obbLocal, obbWorld, rotateCovers } from '../src/catalogue';
+import type { Collider } from '../src/catalogue';
 
 const BASE = 'http://assets.test/';
 
@@ -92,5 +93,30 @@ describe('AssetCatalogue', () => {
     expect(cat.get('kk.forest.rock_1_a.color2').variant_uv_offset).toEqual([0.125, 0]);
     const bomb = await cat.descriptor('kk.platformer.bomb_a.red');
     expect(bomb.weapon).toEqual({ hand: 'main', family: 'thrown', grip: { pos: [0, 0, 0], rot: [0, 0, 0, 1] }, grip_verified: false, for_rig: 'medium', hand_scale: 0.35, sheath: 'hip.r' });
+  });
+});
+
+describe('obb colliders (revision 55)', () => {
+  // the asymmetric 3-4-5 case (D12): a wrong sign or a swapped axis lands elsewhere
+  const c: Collider = { role: 'wall', shape: 'obb', center: [1, 2, -1], half: [2.5, 2, 1.5], axis_x: [0.6, 0.8] };
+  it('maps local (2, 1) to world offset (0.4, 2.2) and back', () => {
+    const [x, z] = obbWorld(c, 2, 1);
+    expect(x - 1).toBeCloseTo(0.4, 12);
+    expect(z + 1).toBeCloseTo(2.2, 12);
+    const [u, w] = obbLocal(c, x, z);
+    expect(u).toBeCloseTo(2, 12);
+    expect(w).toBeCloseTo(1, 12);
+  });
+  it('contains by local extents, not world ones', () => {
+    expect(obbContains(c, [1 + 0.4, 2, -1 + 2.2])).toBe(true); // local (2, 1): inside (2.5, 1.5)
+    const [x, z] = obbWorld(c, 1, 1.6); // local w 1.6 > 1.5
+    expect(obbContains(c, [x, 2, z])).toBe(false);
+  });
+  it('a quarter turn is a swap and a negation', () => {
+    const turned: Collider = { ...c, center: [0, 2, 0], axis_x: [0.8, -0.6] }; // [a, b] -> [b, -a]
+    const [x, z] = obbWorld(turned, 2, 1);
+    const [x0, z0] = obbWorld({ ...c, center: [0, 2, 0] }, 2, 1);
+    expect(x).toBeCloseTo(z0, 12); // +90 deg about +Y (glTF): (x, z) -> (z, -x)
+    expect(z).toBeCloseTo(-x0, 12);
   });
 });

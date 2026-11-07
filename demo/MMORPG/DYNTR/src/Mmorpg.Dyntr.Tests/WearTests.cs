@@ -196,6 +196,95 @@ public class WearTests
         Assert.That(f.EncodeU8(0, 0), Is.EqualTo(a));
     }
 
+    [TestCase("demo", 10.0)]
+    [TestCase("demo", 100.0)]
+    [TestCase("live", 60.0)]
+    [TestCase("live", 3000.0)]
+    public void CompactStore_MatchesExactDecay_WithinOneU8StepAtPublish(string profile, double scanS)
+    {
+        // Same walkers, same steps, same scans: the 4 B/cell store and the exact reference publish u8 tiles at most 1 apart.
+        WorldPlan plan = WorldGenerator.Plan(2, new WorldParams { SizeM = 8192, SpacingM = 4, CellsPerChunk = 64 });
+        WearProfile p = WearProfile.ByName(profile);
+        var fields = new[] { WearStorage.Compact, WearStorage.Exact }
+            .Select(s => new WearField(plan.Grid.OriginM, plan.Grid.ChunkSizeM, plan.Grid.ChunksPerSide, Cell, p, s)).ToArray();
+        // Attraction off: it feeds the field back into the walkers, so sub-step store differences would change trajectories.
+        var sims = fields.Select(f => new WalkerSim(plan, f, new WalkerParams { Count = 40, Seed = 9, AttractionM = 0 })).ToArray();
+        double dt = 5, total = profile == "demo" ? 1.5 * 3600 : 6 * 3600, sinceScan = 0;
+        int published = 0, maxDiff = 0;
+        for (double t = 0; t < total; t += dt)
+        {
+            for (int k = 0; k < 2; k++)
+            {
+                sims[k].Step(dt);
+                fields[k].Advance(dt);
+            }
+
+            sinceScan += dt;
+            if (sinceScan + 1e-9 < scanS)
+            {
+                continue;
+            }
+
+            sinceScan = 0;
+            var a = fields[0].Scan().ToDictionary(r => (r.Cx, r.Cz));
+            var b = fields[1].Scan().ToDictionary(r => (r.Cx, r.Cz));
+            foreach ((int cx, int cz, int _) in fields[1].Revisions())
+            {
+                byte[] ea = fields[0].EncodeU8(cx, cz), eb = fields[1].EncodeU8(cx, cz);
+                if (ea is null || eb is null || !a.ContainsKey((cx, cz)) || !b.ContainsKey((cx, cz)))
+                {
+                    continue; // compare tiles both published at this scan
+                }
+
+                published++;
+                for (int c = 0; c < ea.Length; c++)
+                {
+                    maxDiff = Math.Max(maxDiff, Math.Abs(ea[c] - eb[c]));
+                }
+            }
+        }
+
+        Assert.That(published, Is.GreaterThan(5), "tiles compared");
+        Assert.That(maxDiff, Is.LessThanOrEqualTo(1), $"{profile}, scan {scanS} s");
+        Assert.That(fields[0].BytesPerCell, Is.EqualTo(5.25), "4 B store + 2-bit state + published u8");
+    }
+
+    [Test]
+    public void TrailAttraction_ConsolidatesLanesIntoFewerWiderWornCells()
+    {
+        // Same walkers with and without attraction: attraction concentrates the same traffic on fewer cells (lanes merge), so
+        // fewer cells are worn past trampled and the hottest cells are hotter.
+        WorldPlan plan = WorldGenerator.Plan(2, new WorldParams { SizeM = 8192, SpacingM = 4, CellsPerChunk = 64 });
+        (int Worn, int Earth) Run(double attraction)
+        {
+            var f = new WearField(plan.Grid.OriginM, plan.Grid.ChunkSizeM, plan.Grid.ChunksPerSide, Cell, WearProfile.Demo);
+            var sim = new WalkerSim(plan, f, new WalkerParams { Count = 40, Seed = 4, AttractionM = attraction, LateralSigmaM = 1.5 });
+            for (int t = 0; t < 2400; t++)
+            {
+                sim.Step(5);
+                f.Advance(5);
+            }
+
+            f.Scan();
+            int worn = 0, earth = 0;
+            foreach ((int cx, int cz, int _) in f.Revisions())
+            {
+                foreach (byte v in f.EncodeU8(cx, cz))
+                {
+                    worn += v >= WearProfile.Demo.TrampledAt ? 1 : 0;
+                    earth += v >= WearProfile.Demo.EarthAt ? 1 : 0;
+                }
+            }
+
+            return (worn, earth);
+        }
+
+        (int wornOff, int earthOff) = Run(0);
+        (int wornOn, int earthOn) = Run(0.6);
+        Assert.That(wornOn, Is.LessThan(wornOff), $"worn cells: {wornOn} with attraction, {wornOff} without");
+        Assert.That(earthOn, Is.GreaterThan(earthOff), $"bare-earth cells: {earthOn} with attraction, {earthOff} without");
+    }
+
     [Test]
     public void WalkerDeposit_DependsOnDistance_NotOnTheTickRate()
     {

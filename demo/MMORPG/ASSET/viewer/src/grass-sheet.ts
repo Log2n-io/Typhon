@@ -31,7 +31,7 @@ const gain = Number(params.get('gain') ?? 1.4);
 const tint = params.get('tint') ? hex(params.get('tint'), 'ffffff') : null;
 
 registerBuiltInLoaders();
-const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true, { preserveDrawingBuffer: true });
+const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true, { preserveDrawingBuffer: true, alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true;
 scene.clearColor = new Color4(0.56, 0.69, 0.82, 1);

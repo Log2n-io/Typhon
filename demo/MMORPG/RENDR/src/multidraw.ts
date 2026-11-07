@@ -107,6 +107,8 @@ interface Batch<T> extends PackBatch<T> {
   twin: Batch<T> | null;
   /** Casters packed this frame: 0 = the shadow pass skips this mesh's draw. */
   casters: number;
+  /** Distinct vertices each range references, by its byte offset in the index buffer (drawn-vertex counters). */
+  readonly vertsAt: ReadonlyMap<number, number>;
 }
 
 /** Inserts the multi-draw extension in a material's vertex variant (a plugin cannot place it before the code). */
@@ -188,6 +190,16 @@ export class MultiDraw<T extends DrawTemplate> {
   lastShadowInstances = 0;
   /** Instances that found no slot / index entry / sub-draw last frame: must stay 0. */
   lastDropped = 0;
+  /**
+   * What the multi-draws drew last frame, per pass: Σ over sub-draws of indexCount / 3 × instances, and of the range's distinct
+   * vertices × instances (vertex shader invocations, post-transform cache aside). Babylon's `getActiveIndices()` counts a
+   * class mesh's whole merged index buffer once whatever the instance count, so it cannot report this.
+   */
+  lastTriangles = 0;
+  lastVertices = 0;
+  lastInstances = 0;
+  lastShadowTriangles = 0;
+  lastShadowVertices = 0;
   private inShadowPass = false;
   /** ONE instance texture for every class mesh (slots run on across meshes): one bind, one upload per frame. */
   private inst: Float32Array;
@@ -233,6 +245,11 @@ export class MultiDraw<T extends DrawTemplate> {
       this.lastCalls = 0;
       this.lastSubDraws = 0;
       this.lastShadowInstances = 0;
+      this.lastTriangles = 0;
+      this.lastVertices = 0;
+      this.lastInstances = 0;
+      this.lastShadowTriangles = 0;
+      this.lastShadowVertices = 0;
     });
     this.frameObserver = { remove: () => scene.onBeforeRenderObservable.remove(fo) };
     const spr = slotsPerRow(o.layout);
@@ -269,6 +286,7 @@ export class MultiDraw<T extends DrawTemplate> {
       const data = new Map<string, number[]>(kinds.map(([k]) => [k, []]));
       const indices: number[] = [];
       const ranges: PackRange<T>[] = [];
+      const vertsAt = new Map<number, number>();
       let vbase = 0;
       for (const part of parts) {
         const { t, mesh, sub } = part;
@@ -293,6 +311,16 @@ export class MultiDraw<T extends DrawTemplate> {
         const start = sub ? sub.indexStart : 0;
         const count = sub ? sub.indexCount : idx.length;
         ranges.push({ template: t, indexStart: indices.length, indexCount: count });
+        const seen = new Uint8Array(nv);
+        let distinct = 0;
+        for (let i = start; i < start + count; i++) {
+          const v = idx[i] ?? 0;
+          if (seen[v] === 0) {
+            seen[v] = 1;
+            distinct++;
+          }
+        }
+        vertsAt.set(indices.length * 4, distinct);
         for (let i = start; i < start + count; i++) {
           indices.push((idx[i] ?? 0) + vbase);
         }
@@ -356,7 +384,7 @@ export class MultiDraw<T extends DrawTemplate> {
         const b: Batch<T> = {
           mesh, ranges, base, baseTex,
           counts: new Int32Array(ranges.length), offsets: new Int32Array(ranges.length), instances: new Int32Array(ranges.length),
-          shadowInstances: new Int32Array(ranges.length), draws: 0, twin: null, takes, casters: 0,
+          shadowInstances: new Int32Array(ranges.length), draws: 0, twin: null, takes, casters: 0, vertsAt,
         };
         this.patchDraw(b);
         return b;
@@ -471,10 +499,23 @@ export class MultiDraw<T extends DrawTemplate> {
         // shadow pass: each sub-draw's instances are caster-first, so a smaller count draws exactly the casters
         const n = this.inShadowPass ? b.shadowInstances : b.instances;
         ext.multiDrawElementsInstancedWEBGL(gl.TRIANGLES, b.counts, 0, gl.UNSIGNED_INT, b.offsets, 0, n, 0, b.draws);
+        let tris = 0;
+        let verts = 0;
+        let inst = 0;
+        for (let i = 0; i < b.draws; i++) {
+          const k = n[i] ?? 0;
+          inst += k;
+          tris += ((b.counts[i] ?? 0) / 3) * k;
+          verts += (b.vertsAt.get(b.offsets[i] ?? 0) ?? 0) * k;
+        }
         if (this.inShadowPass) {
-          for (let i = 0; i < b.draws; i++) {
-            this.lastShadowInstances += n[i] ?? 0;
-          }
+          this.lastShadowInstances += inst;
+          this.lastShadowTriangles += tris;
+          this.lastShadowVertices += verts;
+        } else {
+          this.lastInstances += inst;
+          this.lastTriangles += tris;
+          this.lastVertices += verts;
         }
         this.lastCalls++;
         this.lastSubDraws += b.draws;

@@ -56,7 +56,8 @@ interface Variant {
 }
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
-const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, stencil: false });
+// alpha: false = opaque canvas (alpha written by a shader is not composited over the page: halos readPixels cannot see)
+const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, stencil: false, alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true; // D12, before anything is loaded
 scene.clearColor = new Color4(0.55, 0.65, 0.75, 1);

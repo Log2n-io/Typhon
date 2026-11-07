@@ -25,7 +25,7 @@ const view = params.get('view') ?? '34';
 const frame = Number(params.get('frame') ?? '10');
 const showLabels = params.get('labels') !== '0';
 const canvas = document.getElementById('c') as HTMLCanvasElement;
-const engine = new Engine(canvas, true, { preserveDrawingBuffer: true });
+const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true; // D12
 scene.clearColor = new Color4(0.83, 0.85, 0.88, 1);
@@ -86,6 +86,23 @@ async function drawColliders(cat: AssetCatalogue, id: string, root: TransformNod
       ls.parent = root;
       continue;
     }
+    const o = c as unknown as { half?: number[]; axis_x?: number[] };
+    if (c.shape === 'obb' && o.half && o.axis_x) { // revision 55: corners from axis_x (local +z = [-az, ax]), + - x only
+      const [ax, az] = o.axis_x;
+      const [hx, hy, hz] = o.half;
+      const P = (sx: number, sy: number, sz2: number) => new Vector3(c.center[0] + sx * hx * ax - sz2 * hz * az,
+        c.center[1] + sy * hy, c.center[2] + sx * hx * az + sz2 * hz * ax);
+      const k = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+      const lines: Vector3[][] = [];
+      for (let i = 0; i < 4; i++) {
+        const [a, b] = [k[i], k[(i + 1) % 4]];
+        lines.push([P(a[0], -1, a[1]), P(b[0], -1, b[1])], [P(a[0], 1, a[1]), P(b[0], 1, b[1])], [P(a[0], -1, a[1]), P(a[0], 1, a[1])]);
+      }
+      const ls = CreateLineSystem(`col:${id}:${i}`, { lines }, scene);
+      ls.color = ROLE_COLOUR[c.role] ?? new Color3(1, 1, 1);
+      ls.parent = root;
+      continue;
+    }
     const sz = c.size ?? [2 * c.radius!, c.height!, 2 * c.radius!];
     const lo = c.center.map((v, k) => v - sz[k] / 2);
     const hi = c.center.map((v, k) => v + sz[k] / 2);
@@ -103,6 +120,9 @@ async function drawColliders(cat: AssetCatalogue, id: string, root: TransformNod
 function kitOf(cat: AssetCatalogue, id: string): string[] {
   const name = id.split('.').pop()!;
   if (/^(helper|protagonist)_/.test(name)) return [];
+  // a character's kit only: for props and tiles the prefix pulled in unrelated pieces (floor_tile_large drew
+  // floor_tile_large_rocks over itself, 0.8 m aside: read as a collider offset on the pit-edge sheet)
+  if (cat.query({ kind: 'character' }).every(([k]) => k !== id)) return [];
   const prefix = `${id}_`;
   const worn = /backpack|bag|quiver/; // carried on the back: shown on the ground, never in a hand
   return cat.query({ kind: 'prop' }).map(([k]) => k).filter((k) => k.startsWith(prefix))
@@ -119,6 +139,16 @@ async function run(cat: AssetCatalogue) {
     root.position.x = x;
     root.rotation.y = (Number(params.get('yaw') ?? '0') * Math.PI) / 180; // ?yaw=<deg>: turn every item (side views)
     if (params.get('colliders') === '1') await drawColliders(cat, id, root); // ?colliders=1: the descriptor's boxes
+    const openNode = params.get('open_node'); // ?open_node=<name>&open=<deg>&hinge=x,y,z: swing an opening part
+    if (openNode) {
+      const part = root.getDescendants(false).find((n) => n.name.endsWith(openNode)) as TransformNode | undefined;
+      if (part) {
+        const [hx, hy, hz] = (params.get('hinge') ?? '0,0,0').split(',').map(Number);
+        part.rotationQuaternion = null;
+        part.setPivotPoint(new Vector3(hx, hy, hz));
+        part.rotation.y = (Number(params.get('open') ?? '90') * Math.PI) / 180;
+      }
+    }
     const kit = kitOf(cat, id);
     state.kit[id] = kit;
     const slots = ['handslot.r', 'handslot.l'];

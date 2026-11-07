@@ -199,6 +199,12 @@ one in `client.canvas`), so the resolution is read from the run, not from the ap
 resized or moved to another display), the runner logs a warning, turns its bar red, marks the step `resizedFrom` and lists it in
 the results' `warnings`: steps on either side are not comparable. A `scale=` step changes the buffer only, never the CSS size.
 
+**Attribution plan** `remote/plans/weak-gpu-attrib.json` (AVATR only, 16 steps): the street at N = 750 and 2 048 for each
+skinning mode (`vskin=full|skip|one|off|nolerp`) and `multidraw=0`, the far crowd full vs skip; the slope between the two N is
+the GPU µs per character. **Local runs** (this PC, in a D22 window): serve with `--host 127.0.0.1 --port <free port>`, then
+`node remote/local-run.mjs --port <port>` drives the same runner in Playwright Chromium and the result file lands in
+`remote-results/` as for a remote run.
+
 **Split plan** `remote/plans/weak-gpu-split.json` (`node remote/kit.mjs --plan remote/plans/weak-gpu-split.json`, AVATR only, ~4 min):
 the street and the far crowd at N = 2 048, each step changing one thing against the default: `scale=0.5` (a quarter of the
 pixels, same LOD and framing), `msaa=0`, `sh=0` (no shadow pass), `lodt=16`: fill vs geometry on the weak GPU. Plus the street
@@ -219,6 +225,7 @@ heap aggregation).
 - **0.6.10** (2026-11-07): the Windows GPU pre-flight keeps the valid counter samples when a GPU engine instance vanishes mid-sample, where it used to fail with "data in one of the performance counter samples is not valid" (AVATR window #5).
 - **0.6.9** (2026-11-07): `--fresh-check <param>` (with `--gpu-pass`): each step is reloaded fresh at `url&<param>=<value>` without the setup expression, and its GPU p50 is compared with the setup path's; a gap above 2× warns and lands in `step.freshCheck` (AVATR window #4: a setup path diverged 5× from a fresh load).
 - **0.6.8** (2026-11-06): the report's `tool` field reads the version from package.json (it said 0.6.5 since 0.6.6).
+- **0.6.16** (2026-11-07): `remote/local-run.mjs` (a plan in local Chromium against a local kit); attribution plan `remote/plans/weak-gpu-attrib.json`.
 - **0.6.15** (2026-11-07): kit fails fast on unknown or extra arguments, takes the plan positionally, prints the plan label at start-up; runner warns when the canvas's CSS size changes between steps. README calls `node remote/kit.mjs --plan …`.
 - **0.6.14** (2026-11-07): runner records the canvas drawing buffer, CSS size and MSAA samples per step; split plan `remote/plans/weak-gpu-split.json`.
 - **0.6.13** (2026-11-07): remote kit (`remote/kit.mjs`, `remote/runner.html`, `remote/plans/weak-gpu.json`, `npm run kit`): run a plan in another machine's browser over the LAN, results posted back.

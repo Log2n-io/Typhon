@@ -34,7 +34,7 @@ const solo = params.get('solo');
 /** `?face=1`: lod0 | lod1 | lod2 head close-up of ONE character, orthographic front view (face contact sheets). */
 const face = params.get('face') === '1';
 const canvas = document.getElementById('c') as HTMLCanvasElement;
-const engine = new Engine(canvas, true, { preserveDrawingBuffer: true });
+const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true; // D12
 scene.clearColor = new Color4(0.83, 0.85, 0.88, 1);

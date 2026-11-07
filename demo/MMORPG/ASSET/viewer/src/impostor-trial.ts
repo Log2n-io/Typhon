@@ -22,7 +22,7 @@ const dist = Number(params.get('dist') ?? 40);
 const yaws = [0, 45, 90, 135, 180, 225, 270, 315];
 
 registerBuiltInLoaders();
-const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true, { useLargeWorldRendering: true });
+const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true, { useLargeWorldRendering: true, alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true;
 scene.clearColor = new Color4(0.16, 0.18, 0.22, 1);

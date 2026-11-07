@@ -184,7 +184,13 @@ export interface Socket { readonly joint: string; readonly pos: readonly [number
  *  across, horizontal perpendicular to from→to; no `center`. */
 export interface Collider {
   readonly role: 'obstacle' | 'wall' | 'floor' | 'door';
-  readonly shape: 'box' | 'cylinder' | 'ramp';
+  /** Revision 55: `obb` = an upright oriented box: `center`, `half` (along its own x, y, z), `axis_x`. */
+  readonly shape: 'box' | 'cylinder' | 'ramp' | 'obb';
+  /** Revision 55, `obb`: half-extents along the box's own axes (x along, y up, z across). */
+  readonly half?: readonly [number, number, number];
+  /** Revision 55, `obb`: the box's local +x in asset space as [x, z], unit, float32. Local +z = [-axis_x[1], axis_x[0]].
+   *  No angle: use only + - x on it (D4/D7); a quarter turn maps [a, b] to [b, -a]. */
+  readonly axis_x?: readonly [number, number];
   readonly center?: readonly [number, number, number];
   readonly size?: readonly [number, number, number];
   readonly radius?: number;
@@ -238,6 +244,9 @@ export interface Descriptor {
   readonly weapon?: WeaponBlock;
   /** Revision 29, curated props: movement colliders (empty = walk-through), pick shapes, explicit blocking. */
   readonly colliders?: readonly Collider[];
+  /** Revision 55: on a descriptor whose `colliders` hold an `obb`, the full axis-aligned set (the structure raster):
+   *  a consumer that cannot read `obb` uses this one. */
+  readonly colliders_aabb?: readonly Collider[];
   readonly pick?: readonly PickShape[];
   readonly blocking?: boolean;
   /** Revision 20, curated characters. */
@@ -494,4 +503,25 @@ export class AssetCatalogue {
     }
     return p;
   }
+}
+
+/** Revision 55: a point's (x, z) in an `obb` collider's frame: [u along axis_x, w along local +z]. + - x only (D4). */
+export function obbLocal(c: Collider, x: number, z: number): [number, number] {
+  const [ax, az] = c.axis_x!;
+  const dx = x - c.center![0];
+  const dz = z - c.center![2];
+  return [dx * ax + dz * az, -dx * az + dz * ax];
+}
+
+/** Revision 55: the world (x, z) of a point given in an `obb` collider's frame (u along axis_x, w along local +z). */
+export function obbWorld(c: Collider, u: number, w: number): [number, number] {
+  const [ax, az] = c.axis_x!;
+  return [c.center![0] + u * ax - w * az, c.center![2] + u * az + w * ax];
+}
+
+/** Revision 55: true when the point lies inside the `obb` collider (faces included). */
+export function obbContains(c: Collider, p: readonly [number, number, number]): boolean {
+  const [u, w] = obbLocal(c, p[0], p[2]);
+  const h = c.half!;
+  return Math.abs(u) <= h[0] && Math.abs(p[1] - c.center![1]) <= h[1] && Math.abs(w) <= h[2];
 }

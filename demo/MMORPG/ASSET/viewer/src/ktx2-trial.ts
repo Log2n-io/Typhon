@@ -35,7 +35,7 @@ if (params.get('rgba')) {
   KhronosTextureContainer2.DefaultDecoderOptions.forceRGBA = true;
 }
 
-const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, false);
+const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, false, { alpha: false });
 const scene = new Scene(engine);
 const caps = engine.getCaps();
 

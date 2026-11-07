@@ -46,7 +46,9 @@ md.update({ frame: (t) => view.get(t) ?? null, write: (t, i, dst, o) => writeSta
   offset applies AFTER the material's texture transform, to the albedo UV only (ASSET `variant_uv_offset`). The tint is
   r × 65536 + g × 256 + b (24 bits, exact in float32), decoded with `int(v)` (never `int(v + 0.5)`: above 2^23 it rounds to
   even).
-- **Counters** (per frame): `lastCalls`, `lastSubDraws`, `lastShadowInstances`, `lastDropped` (must stay 0), `grows`,
+- **Counters** (per frame): `lastCalls`, `lastSubDraws`, `lastShadowInstances`, `lastDropped` (must stay 0), what was drawn per
+  pass (`lastTriangles`, `lastVertices`, `lastInstances`, `lastShadowTriangles`, `lastShadowVertices`: Babylon's
+  `getActiveIndices()` counts a class mesh's merged index buffer once whatever the instances), `grows`,
   `capacity`; `ensureCapacity(slots, indexEntries)` grows by hand when `autoGrow: false`.
 - **Custom layouts** (AVATR: 11 texels): your plugin declares `MDRAW`, `MDRAW_SPR`, `MDRAW_TPS` (`multiDrawDefines(layout)`) in
   `super()`, adds `MD_SAMPLERS`, includes the two chunks and reads `mdTexel(k)` / `mdPlacement()`; `bindMultiDraw(effect, mesh)`
@@ -88,6 +90,7 @@ RENDR/
 
 ## Changelog
 
+- **0.1.1** (2026-11-07): drawn-geometry counters per pass (triangles = indexCount / 3 × instances per sub-draw, vertices = the range's distinct vertices × instances). The weak-GPU analysis found AVATR's probe reporting 2.2 M triangles at every N from `getActiveIndices()`.
 - **0.1.0** (2026-11-07): extracted from AVATR M3 (`AVATR/web/src/babylon/multidraw.ts`); fixes found while extracting:
   deferred render states, side orientation, shadow depth wrapper, per-frame counters; static plugin with TERRA's layout;
   autoGrow; no shadow draw without casters; per-mesh textures bound in the draw (scene material cache). AVATR switched: multi-draw images byte-identical, grow-check, partidx-check green.

@@ -1,6 +1,6 @@
 # 09. DUNGN kit gaps: what ASSET can do
 
-**Status:** High items ✅ revision 38 (catalogue 47); DUNGN's picks ✅ revision 43 (catalogue 53: secret-door stopgap, crypt set + sarcophagus, mine tags, ceiling beams), cave walls ✅ revision 44 (catalogue 54); B items on Loïc's list. (2026-11-07) Source: DUNGN `README.md` §10.4 (from `report.md` §5).
+**Status:** secret door B item ✅ revision 51 (catalogue 64, `mm.dungeon.wall_secret`); broken ceiling ✅ revision 52 (catalogue 65); pit edge ✅ revision 53 (catalogue 67); diagonal wall ✅ revisions 54–55 (catalogue 69, OBB colliders): all B items done; High items ✅ revision 38 (catalogue 47); DUNGN's picks ✅ revision 43 (catalogue 53: secret-door stopgap, crypt set + sarcophagus, mine tags, ceiling beams), cave walls ✅ revision 44 (catalogue 54); B items on Loïc's list. (2026-11-07) Source: DUNGN `README.md` §10.4 (from `report.md` §5).
 
 Every gap gets one of three answers, cheapest first:
 

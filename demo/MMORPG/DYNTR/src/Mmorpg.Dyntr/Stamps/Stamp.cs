@@ -18,6 +18,8 @@ public enum StampKind : byte
 /// <c>(Order, Id)</c> order; the effective height folds <c>h ← lerp(h, TargetY, w(d))</c> with <c>w</c> = 1 inside the
 /// inner region and a smoothstep to 0 across <see cref="FalloffM"/>. Positions in double, world frame (TERRA README §2).
 /// </summary>
+/// <param name="SurfaceId">A TERRA surface id painted on dry cells inside the inner region (plaza, packed earth); 0 keeps TERRA's
+/// (id 0 is TERRA's "none", never a valid paint, so 0 means no override).</param>
 /// <param name="HalfXM">Circle: the inner radius. Rounded rectangle: the half extent along the local x axis.</param>
 /// <param name="HalfZM">Rounded rectangle: the half extent along the local z axis (ignored for a circle).</param>
 /// <param name="CornerM">Rounded rectangle: the corner radius, ≤ min(HalfXM, HalfZM) (ignored for a circle).</param>
@@ -36,7 +38,8 @@ public sealed record Stamp(
     double DirX,
     double DirZ,
     double TargetY,
-    double FalloffM)
+    double FalloffM,
+    byte SurfaceId = 0)
 {
     /// <summary>A unit direction from a yaw (radians about +Y), computed once when a stamp is created, never at bake time.</summary>
     public static (double DirX, double DirZ) DirectionFromYaw(double yaw) => (Math.Cos(yaw), Math.Sin(yaw));

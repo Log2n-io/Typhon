@@ -227,7 +227,7 @@ ${SKY_FOG_GLSL}
 void main(void) {
   vec3 d = normalize(vDir);
   // Below the horizon the dome shows the horizon's own colour, as fully fogged terrain does: no seam where the terrain ends.
-  vec3 c = terraSky(vec3(d.x, max(d.y, 0.0), d.z));
+  vec3 c = terraSky(d); // the same call as the fog (terraSky clamps the gradient below the horizon itself)
   float s = dot(d, terraSunW);
   c += terraSunDisc * smoothstep(0.99994, 0.99997, s) * step(0.0, d.y);
   gl_FragColor = vec4(c, 1.0);

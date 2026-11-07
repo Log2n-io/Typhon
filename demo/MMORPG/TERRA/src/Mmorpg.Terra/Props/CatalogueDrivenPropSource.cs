@@ -23,7 +23,7 @@ public sealed class CatalogueDrivenPropSource : IPropSource
     /// Version of TERRA's own mapping tables below (class tags, <see cref="Roles"/>, <see cref="FantasyStyle"/>): part of the
     /// identity, so a mapping change gives a new bundle id. Bump it with any change to those tables.
     /// </summary>
-    public const int MappingVersion = 11;
+    public const int MappingVersion = 12;
 
     public string Identity => $"catalogue-{_catalogue.Version}-map{MappingVersion}";
 
@@ -45,7 +45,9 @@ public sealed class CatalogueDrivenPropSource : IPropSource
         // Street clutter only: the street kit's fences, gates, lanterns and benches have roles of their own.
         // Road bridges (catalogue 42): ASSET tags no building role on them; the "_road." in the id names the road pieces.
         r["building:bridge_road"] = (["class:building"], [], "_road.");
-        r["street"] = (["kit:street"], ["class:building", "class:fence", "class:gate", "class:lantern", "class:bench", "class:signpost"], null);
+        r["street"] = (["kit:street"],
+            ["class:building", "class:fence", "class:gate", "class:lantern", "class:bench", "class:signpost", "class:stall"], null);
+        r["stall"] = (["kit:street", "class:stall"], [], null); // catalogue 62 market stalls: front +z faces the street (placement pending)
         r["fence"] = (["kit:street", "class:fence"], [], "fence"); // 4 m panels (the ids say "fence"); posts below
         r["fence_post"] = (["kit:street", "class:fence"], [], "pillar");
         r["gate"] = (["kit:street", "class:gate"], [], null);

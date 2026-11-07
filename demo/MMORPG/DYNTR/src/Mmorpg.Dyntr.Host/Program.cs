@@ -1,6 +1,7 @@
 using System.Globalization;
 using Mmorpg.Asset;
 using Mmorpg.Dyntr.Host;
+using Mmorpg.Dyntr.Stamps;
 using Mmorpg.Terra.Bundle;
 using Mmorpg.Terra.Host;
 using Mmorpg.Terra.Params;
@@ -123,6 +124,55 @@ app.MapGet("/api/bundles/{id}/chunks/{name}", (string id, string name, ChunkServ
 
 app.MapGet("/api/dyntr/status", (PlanCache cache) => Results.Json(new { host = "dyntr", props = cache.PropSource, plans = cache.PlanCount }));
 
+// Stamps (D1, rnd-dynamic-terrain.md §2, §5.1). Every edit answers with the chunks whose revision changed.
+static object EditJson(StampEditResult r, StampWorld w) => new
+{
+    accepted = r.Accepted,
+    reasons = r.Reasons,
+    bake_ms = r.BakeMs,
+    dirty = r.Dirty.Count,
+    changed = r.Changed.Select(c => new[] { c.Cx, c.Cz, c.Revision }).ToArray(),
+    max_water_level = double.IsFinite(r.MaxWaterLevel) ? r.MaxWaterLevel : (double?)null,
+    stamps = w.Stamps,
+};
+
+app.MapGet("/api/dyntr/stamps/{id}", (string id, ChunkService chunks) =>
+    chunks.Stamps(id) is { } w
+        ? Results.Json(new { stamps = w.Stamps, rules = w.Rules, revisions = w.Revisions().Select(r => new[] { r.Cx, r.Cz, r.Revision }).ToArray() })
+        : Results.NotFound());
+
+app.MapPost("/api/dyntr/stamps/{id}", (string id, Stamp stamp, ChunkService chunks) =>
+{
+    if (chunks.Stamps(id) is not { } w)
+    {
+        return Results.NotFound();
+    }
+
+    // Id 0 = a new stamp: the server assigns it (0 always means "no id").
+    Stamp s = stamp.Id == 0 ? stamp with { Id = w.NewId() } : stamp;
+    return Results.Json(EditJson(w.Place(s), w));
+});
+
+app.MapDelete("/api/dyntr/stamps/{id}/{stampId:long}", (string id, long stampId, ChunkService chunks) =>
+    chunks.Stamps(id) is { } w ? Results.Json(EditJson(w.Remove(stampId), w)) : Results.NotFound());
+
+app.MapPost("/api/dyntr/stamps/{id}/rules", (string id, StampRules rules, ChunkService chunks) =>
+{
+    if (chunks.Stamps(id) is not { } w)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        return Results.Json(EditJson(w.SetRules(rules), w));
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
 // Wear (D2, rnd-dynamic-terrain.md §3, §5.2).
 app.MapGet("/api/dyntr/wear/settings", (WearService wear) => Results.Json(new { settings = wear.Settings, bundle = wear.BundleId }));
 
@@ -150,8 +200,9 @@ app.MapPost("/api/dyntr/wear/pause/{paused:bool}", (bool paused, WearService wea
 
 app.MapGet("/api/dyntr/wear/stats", (WearService wear) => Results.Json(wear.Stats()));
 
+// A bundle the simulation is not bound to has no wear: an empty map, not an error (the editor polls before any start).
 app.MapGet("/api/dyntr/wear/{id}/revisions", (string id, WearService wear) =>
-    wear.Revisions(id) is { } r ? Results.Json(r) : Results.NotFound());
+    Results.Json(wear.Revisions(id) ?? new { sim_s = 0.0, chunks = Array.Empty<int[]>() }));
 
 app.MapGet("/api/dyntr/wear/{id}/walkers", (string id, WearService wear) =>
     wear.Walkers(id, 4096) is { } w ? Results.Json(w) : Results.NotFound());

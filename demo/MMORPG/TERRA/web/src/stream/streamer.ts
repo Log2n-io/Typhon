@@ -24,12 +24,28 @@ interface Loaded {
   classStart: Uint32Array; // per-class instance offsets into props (packProps)
   cells: number;
   spacing: number;
+  stamp: number; // unique per upload: a client layer built from this chunk's data rebuilds when it changes
+}
+
+/** What the near-ground layer (README §7.1 item 4b) reads at a point: see ChunkStreamer.groundInfo. */
+export interface GroundInfo {
+  y: number;
+  /** Ground colour, gamma-space 0..1, bilinear between posts. */
+  r: number;
+  g: number;
+  b: number;
+  surface: number;
+  wet: boolean;
+  /** The chunk's upload stamp. */
+  stamp: number;
 }
 
 interface Pending {
   key: number;
   t0: number;
   worker: number;
+  /** A reload (ask B1): replaces the loaded chunk's data at its drawn LOD. */
+  reload: boolean;
 }
 
 export interface StreamStats {
@@ -93,7 +109,14 @@ export class ChunkStreamer implements PropChunkSet {
   private readonly uploading = new Map<number, Pending>(); // answered, waiting for an upload slot
   private readonly inFlightKeys = new Set<number>();
   private readonly retryAt = new Map<number, { at: number; count: number }>(); // backoff per failing chunk
+  private readonly reloads = new Set<number>(); // loaded chunks to refetch (reload), issued before new chunks
+  /**
+   * The URL a chunk is fetched from. Overridable (DYNTR, ask B1: revisioned chunk URLs); read at request time, so a change
+   * applies to the next request. Default: the dev host's bundle URL.
+   */
+  chunkUrlFor: (bundleId: string, cx: number, cz: number, build: string) => string = chunkUrl;
   private nextRequestId = 1;
+  private nextStamp = 1;
   private generation = 0;
   private lastLostAt = -1e9;
   // Per-frame scratch for the forEach visitors (fields, so the visitors are allocated once).
@@ -151,8 +174,31 @@ export class ChunkStreamer implements PropChunkSet {
     this.uploading.clear();
     this.inFlightKeys.clear();
     this.retryAt.clear();
+    this.reloads.clear();
     this.patches.setWorld(world.cells_per_chunk, world.spacing_m, Math.min(MAX_LOD, Math.log2(world.cells_per_chunk)), world.sea_level_m, world.chunks_per_side);
     this.stats.gpuBytes = this.patches.gpuBytes;
+  }
+
+  /**
+   * Refetches a loaded chunk (its data changed under the same key, e.g. a new revision through chunkUrlFor) and keeps the
+   * old tile drawn until the new one is uploaded: no hole, no flicker. The new data is drawn at the chunk's current LOD. A
+   * request already in flight completes first, then the reload is issued. No-op when the chunk is not loaded.
+   */
+  reload(cx: number, cz: number): void {
+    const side = this.world.chunks_per_side;
+    if (cx < 0 || cz < 0 || cx >= side || cz >= side) return;
+    const key = cz * side + cx;
+    if (this.loaded.has(key)) this.reloads.add(key);
+  }
+
+  private request(key: number, now: number, reload: boolean): void {
+    const w = this.world, side = w.chunks_per_side;
+    const id = this.nextRequestId++;
+    const worker = key % WORKERS;
+    this.pending.set(id, { key, t0: now, worker, reload });
+    this.inFlightKeys.add(key);
+    const req: ChunkRequest = { id, url: this.chunkUrlFor(w.bundle_id, key % side, Math.floor(key / side), w.build) };
+    this.workers[worker]!.postMessage(req);
   }
 
   /**
@@ -201,8 +247,18 @@ export class ChunkStreamer implements PropChunkSet {
     this.refine.length = 0;
     this.loaded.forEach(this.visitLoaded);
 
-    // Wanted, nearest first. Chunks in backoff are skipped until their retry time.
+    // Reloads first (a stale chunk is drawn until it arrives), then wanted chunks nearest first. Chunks in backoff wait.
     const now = performance.now();
+    for (const key of this.reloads) {
+      if (!this.loaded.has(key)) {
+        this.reloads.delete(key);
+        continue;
+      }
+      const retry = this.retryAt.get(key);
+      if (this.inFlightKeys.has(key) || (retry && retry.at > now) || this.inFlightKeys.size >= MAX_IN_FLIGHT) continue;
+      this.reloads.delete(key);
+      this.request(key, now, true);
+    }
     const r = Math.ceil(this.viewDistanceM / size) + 1;
     const ccx = Math.floor((camX - w.origin_m) / size);
     const ccz = Math.floor((camZ - w.origin_m) / size);
@@ -226,12 +282,7 @@ export class ChunkStreamer implements PropChunkSet {
     const total = wanted.length + this.refine.length;
     for (let q = 0; q < total && this.inFlightKeys.size < MAX_IN_FLIGHT; q++) {
       const item = q < wanted.length ? wanted[q]! : this.refine[q - wanted.length]!;
-      const id = this.nextRequestId++;
-      const worker = item.key % WORKERS;
-      this.pending.set(id, { key: item.key, t0: now, worker });
-      this.inFlightKeys.add(item.key);
-      const req: ChunkRequest = { id, url: chunkUrl(w.bundle_id, item.key % side, Math.floor(item.key / side), w.build) };
-      this.workers[worker]!.postMessage(req);
+      this.request(item.key, now, false);
     }
     this.stats.inFlight = this.inFlightKeys.size;
     this.stats.loaded = this.loaded.size;
@@ -281,6 +332,62 @@ export class ChunkStreamer implements PropChunkSet {
     return sampleGround(l.source.H, l.diagonal, l.cells, l.spacing, x - l.box.originX, z - l.box.originZ);
   }
 
+  /**
+   * Ground at world (x, z) for the near-ground layer: collision height, ground colour, surface and wet flag of the LOD-0
+   * source. False when that chunk is not loaded or keeps only a coarse source (beyond SOURCE_KEEP_LOD).
+   */
+  groundInfo(x: number, z: number, out: GroundInfo): boolean {
+    const w = this.world;
+    const size = w.cells_per_chunk * w.spacing_m;
+    const cx = Math.floor((x - w.origin_m) / size), cz = Math.floor((z - w.origin_m) / size);
+    if (cx < 0 || cz < 0 || cx >= w.chunks_per_side || cz >= w.chunks_per_side) return false;
+    const l = this.loaded.get(cz * w.chunks_per_side + cx);
+    if (!l || !l.diagonal || l.source.lod !== 0) return false;
+    const t = l.source, n = l.cells, pps = n + 1;
+    const lx = x - l.box.originX, lz = z - l.box.originZ;
+    out.y = sampleGround(t.H, l.diagonal, n, l.spacing, lx, lz);
+    const gx = lx / l.spacing, gz = lz / l.spacing;
+    const i = Math.min(n - 1, Math.max(0, Math.floor(gx))), j = Math.min(n - 1, Math.max(0, Math.floor(gz)));
+    const fx = Math.min(1, Math.max(0, gx - i)), fz = Math.min(1, Math.max(0, gz - j));
+    const f = t.F[j * n + i]!;
+    out.surface = f & 31;
+    out.wet = ((f >> 5) & 1) === 1;
+    const g = t.G, k = j * pps + i;
+    const w00 = (1 - fx) * (1 - fz), w10 = fx * (1 - fz), w01 = (1 - fx) * fz, w11 = fx * fz;
+    const c00 = g[k]!, c10 = g[k + 1]!, c01 = g[k + pps]!, c11 = g[k + pps + 1]!;
+    out.r = (w00 * (c00 >> 11) + w10 * (c10 >> 11) + w01 * (c01 >> 11) + w11 * (c11 >> 11)) / 31;
+    out.g = (w00 * ((c00 >> 5) & 63) + w10 * ((c10 >> 5) & 63) + w01 * ((c01 >> 5) & 63) + w11 * ((c11 >> 5) & 63)) / 63;
+    out.b = (w00 * (c00 & 31) + w10 * (c10 & 31) + w01 * (c01 & 31) + w11 * (c11 & 31)) / 31;
+    out.stamp = l.stamp;
+    return true;
+  }
+
+  /** The scatter instances of the chunk holding world (x, z), or null when it is not loaded (one reused view object). */
+  chunkPropsAt(x: number, z: number): PropSourceChunk | null {
+    const w = this.world;
+    const size = w.cells_per_chunk * w.spacing_m;
+    const cx = Math.floor((x - w.origin_m) / size), cz = Math.floor((z - w.origin_m) / size);
+    if (cx < 0 || cz < 0 || cx >= w.chunks_per_side || cz >= w.chunks_per_side) return null;
+    const l = this.loaded.get(cz * w.chunks_per_side + cx);
+    if (!l) return null;
+    const v = this.propView;
+    v.originX = l.box.originX;
+    v.originZ = l.box.originZ;
+    v.props = l.props;
+    v.classStart = l.classStart;
+    return v;
+  }
+
+  /** The upload stamp of the chunk holding world (x, z) while it has a LOD-0 source, else 0. */
+  groundStamp(x: number, z: number): number {
+    const w = this.world;
+    const size = w.cells_per_chunk * w.spacing_m;
+    const cx = Math.floor((x - w.origin_m) / size), cz = Math.floor((z - w.origin_m) / size);
+    if (cx < 0 || cz < 0 || cx >= w.chunks_per_side || cz >= w.chunks_per_side) return 0;
+    const l = this.loaded.get(cz * w.chunks_per_side + cx);
+    return l && l.diagonal && l.source.lod === 0 ? l.stamp : 0;
+  }
+
   private spawnWorker(index: number): Worker {
     const w = new Worker(new URL('../bundle/chunk.worker.ts', import.meta.url), { type: 'module' });
     w.onmessage = (e: MessageEvent<ChunkResult | ChunkError>) => this.onResult(e.data);
@@ -306,6 +413,7 @@ export class ChunkStreamer implements PropChunkSet {
     this.retryAt.set(p.key, { at: performance.now() + Math.min(30_000, 500 * 2 ** (count - 1)), count });
     this.stats.failures++;
     this.stats.lastError = why;
+    if (p.reload && this.loaded.has(p.key)) this.reloads.add(p.key); // retried after the backoff; the old data stays drawn
     if (/HTTP 404/.test(why) && performance.now() - this.lastLostAt > 2000) {
       this.lastLostAt = performance.now();
       this.onBundleLost();
@@ -334,17 +442,24 @@ export class ChunkStreamer implements PropChunkSet {
     const d = distToChunk(this.camX, this.camZ, p.key % this.side, Math.floor(p.key / this.side), this.world.origin_m, this.chunkSize);
     if (d > this.keepM) return false; // left the view while it was in flight
     const old = this.loaded.get(p.key);
+    if (p.reload && !old) return false; // unloaded while the reload was in flight
     const want = Math.min(old ? this.lodFor(d, old.want) : this.lodFor(d), this.patches.maxLod);
     const box = {
       originX: res.originX, originZ: res.originZ, minY: res.minY, maxY: res.maxY, cx: p.key % this.side, cz: Math.floor(p.key / this.side),
     };
     // A refine arrival (old exists) goes to its wanted atlas only, never a fallback; a new chunk may fall back coarser.
-    const slot = this.patches.place(res.tile, want, box, old ? old.slot : null, !!old);
+    // A reload replaces the data at the drawn LOD; with that atlas full it takes over the old tile (released and re-uploaded
+    // before the next render, so nothing is ever missing on screen). The next visit moves it to its wanted LOD as usual.
+    const placeLod = p.reload && old ? old.slot.lod : want;
+    const inPlace = p.reload && !!old && !this.patches.hasFree(placeLod);
+    if (inPlace) this.patches.release(old!.slot);
+    const slot = this.patches.place(res.tile, placeLod, box, old && !inPlace ? old.slot : null, !!old);
     if (!slot) {
       if (!old) this.fail(res.id, p, 'terrain atlases full');
       return false;
     }
-    const l: Loaded = { slot, want, source: res.tile, diagonal: res.diagonal, box, props: res.props, classStart: res.classStart, cells: res.cells, spacing: res.spacing };
+    const l: Loaded = { slot, want, source: res.tile, diagonal: res.diagonal, box, props: res.props, classStart: res.classStart, cells: res.cells, spacing: res.spacing,
+      stamp: this.nextStamp++ };
     this.stats.droppedProps += res.dropped;
     this.propsVer++;
     this.trimSource(l);

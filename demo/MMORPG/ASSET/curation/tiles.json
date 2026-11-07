@@ -791,6 +791,87 @@
     "use:structure",
     "class:wall_cave"
    ]
+  },
+  {
+   "match": "^mm\\.dungeon\\.wall_secret$",
+   "tile": {
+    "slot": "edge",
+    "anchor_at": "edge_mid",
+    "symmetry": "half",
+    "faces": "both",
+    "walk": "blocked",
+    "opening": "door"
+   },
+   "tags": [
+    "theme:keep",
+    "theme:mine",
+    "theme:quarters",
+    "use:wall",
+    "use:structure",
+    "use:secret_door",
+    "class:door"
+   ]
+  },
+  {
+   "match": "^mm\\.dungeon\\.ceiling_tile_broken(_[a-z])?$",
+   "tile": {
+    "slot": "cell",
+    "anchor_at": "cell_center",
+    "offset_m": [
+     0,
+     4,
+     0
+    ],
+    "symmetry": "none",
+    "walk": "none"
+   },
+   "tags": [
+    "theme:keep",
+    "theme:mine",
+    "theme:quarters",
+    "use:ceiling",
+    "use:structure",
+    "class:ceiling",
+    "kit:ruin"
+   ]
+  },
+  {
+   "match": "^mm\\.dungeon\\.floor_tile_large_pit(_corner)?$",
+   "tile": {
+    "slot": "cell",
+    "anchor_at": "cell_center",
+    "symmetry": "none",
+    "walk": "auto"
+   },
+   "tags": [
+    "theme:keep",
+    "theme:mine",
+    "theme:quarters",
+    "use:floor",
+    "use:structure",
+    "use:pit_edge",
+    "class:floor_stone",
+    "kit:ruin"
+   ]
+  },
+  {
+   "match": "^mm\\.dungeon\\.wall_diagonal$",
+   "tile": {
+    "slot": "cell",
+    "anchor_at": "cell_center",
+    "symmetry": "half",
+    "faces": "both",
+    "walk": "blocked"
+   },
+   "tags": [
+    "theme:keep",
+    "theme:mine",
+    "theme:quarters",
+    "use:wall",
+    "use:structure",
+    "use:wall_diagonal",
+    "class:wall_plain"
+   ]
   }
  ]
 }

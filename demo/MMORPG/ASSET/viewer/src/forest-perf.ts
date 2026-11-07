@@ -28,7 +28,7 @@ const mode = params.get('mode') ?? 'imp';
 const ASSETS = 24;
 
 registerBuiltInLoaders();
-const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true, { useLargeWorldRendering: true });
+const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true, { useLargeWorldRendering: true, alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true;
 scene.clearColor = new Color4(0.55, 0.7, 0.85, 1);

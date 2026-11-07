@@ -4,6 +4,39 @@
 
 ---
 
+## M4 step 10, item 4b: near-camera grass and accents (2026-11-07)
+
+- A client layer (render/grass-layer.ts), not baked: one candidate per 0.7 m world grid cell (position, rank, yaw, scale and
+  accent all hashed from the cell, so nothing moves with the camera), built per 8 m tile from the chunk's LOD-0 data
+  (walk-sampler height, bilinear ground colour, cell surface and wet flag) and cached until the chunk is re-uploaded.
+- Thinning: by surface first (grassland 1, swamp 0.7, steppe 0.6, temperate forest 0.55, savanna 0.45, boreal 0.4, alpine
+  0.35, tundra 0.25, farmland 0.2; none on dirt, sand, snow, beds, town ground, wet cells and within half a road width),
+  then by 3D distance (full to 15 m, a third at 50 m). Instances within 24 ranks of the threshold, and over the last 20 % of
+  the radius, shrink instead of popping.
+- Models: neutral `grass_2_b` (42 tris) under 15 m, `grass_2_a` (14 tris) beyond, `grass_1_b` as a 6 % accent; tint = the
+  ground colour in linear space × 1.4, slightly greener. Thin instances (3 draws) until RENDR's static path (item 1).
+- Pass 2 (mmo-main critique): density × a clump noise (two octaves, ~7 m and 2.5 m; strength 1 on farmland leaves about half
+  the ground bare between tufts, milder elsewhere); blade height per surface (0.3–0.75 m; the models are 0.89 m at scale 1,
+  the first pass reached 1.15 m), varied 0.6–1.2× per instance; grid 0.6 m and denser forest floors to keep coverage.
+- Accents (catalogues 58 / 60 / 61), a 2.4 m grid decided by the chunk's trees (crown ≈ 0.35 × tree height): leaf litter
+  only under autumn-coloured trees (`season:autumn`, or hue autumn_yellow / autumn_orange / red), ferns under any canopy on
+  forest ground in the emerald / blue-green columns (UV-offset variants of one mesh), ground-cover rosettes in the open on
+  green surfaces only (they were foreign green blobs on farmland).
+- Motion: an opt-in pop metric records how large instances are when they first appear. After widening the shrink-in (40
+  ranks) and the edge fade (last 30 %), 0 instances appear above 30 % of their size walking at 7 m/s or flying at 30 m/s
+  (max 29 %; it was 51 % before). Frame strip of a 10 m walk shows no pops.
+- Cost: 0.079 ms/frame walking at 7 m/s (rebuild p50 0.6, max 1.6 ms; road segments bucketed on a 64 m grid, new tiles capped
+  at 6 per rebuild), 0.026 ms idle; 2 600–3 200 instances, 5 draws (grass near/far, cover, fern, litter). `?grass=0` A/B
+  switch. GPU number at the next perf window.
+
+| Forest floor, before | after |
+|---|---|
+| ![](img/m4-grass-forest-before.png) | ![](img/m4-grass-forest-after.png) |
+
+Farmland by a town: ![](img/m4-grass-farmland-after.png)
+
+---
+
 ## M4 step 10, lighting item 4: sky, fog, day-night (2026-11-07)
 
 - **One sky function.** `terraSky(dir)` (render/sky.ts): zenith → horizon gradient with zero slope at the horizon (a
@@ -25,6 +58,15 @@
 - **Cost.** +1 draw. GPU indicative only (no perf window; the timer gave 14–15 ms outliers in both arms): vista 1.88 ms
   on vs 1.74–1.77 ms with `?skyfog=0`, i.e. ~+0.1 ms against the +0.2 ms budget. Formal number at the next window.
 - **Left for later.** Water still has no sky reflection (item 5); stars at night not done.
+- **Bug fixed after acceptance (mmo-main, m4-grass-farmland-after): trees floating in the sky over a fogged crest.** Two
+  causes. (1) Assets without a family impostor array (16 families: the lean / snag forms, the halloween pines) drew with the
+  reader's own `createImpostor`, which has no fog: TERRA now builds them from the same derived shader as the arrays
+  (`createFoggedImpostor`, impostor-array.ts), so every impostor calls `terraFogMix` like the terrain. (2) The impostor
+  shaders write their coverage into alpha (for alpha-to-coverage) and the canvas had an alpha channel: the page composited
+  those edges over its background, so even fully fogged trees showed as light specks (+5 levels; `readPixels` saw none, the
+  screenshot 284 in the crest crop). The engine now makes an opaque canvas (`alpha: false`): 0 specks. The crest smear is
+  a different thing (the 0.6–1.0 view-distance fog band across a large slope) and stays in 4c.
+  ![](img/m4-fog-props-before-after.png)
 
 | Day (11:00) | Dusk | Night (22:00) |
 |---|---|---|

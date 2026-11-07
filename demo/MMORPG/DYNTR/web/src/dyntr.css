@@ -11,3 +11,46 @@
 #dyntr:empty {
   display: none;
 }
+#dyntr {
+  top: 8px;
+  bottom: auto;
+  left: auto;
+  right: 8px;
+  width: 260px;
+  max-height: calc(100% - 60px);
+  overflow-y: auto;
+}
+#dyntr h3 {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  text-transform: uppercase;
+  color: #e9b;
+}
+#dyntr label {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 3px 0;
+}
+#dyntr input[type='range'] {
+  width: 100px;
+}
+#dyntr button {
+  margin: 2px 2px 0 0;
+}
+.dyntr-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.dyntr-status,
+.dyntr-stats {
+  white-space: pre-wrap;
+  font-size: 11px;
+  color: #fc9;
+  margin: 4px 0;
+}
+#perf {
+  top: auto !important;
+  bottom: 32px;
+}

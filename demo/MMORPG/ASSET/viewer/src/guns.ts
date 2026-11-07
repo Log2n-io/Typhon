@@ -21,7 +21,7 @@ registerBuiltInLoaders();
 const params = new URLSearchParams(location.search);
 const mode = params.get('mode') ?? 'sheet';
 const canvas = document.getElementById('c') as HTMLCanvasElement;
-const engine = new Engine(canvas, true, { preserveDrawingBuffer: true });
+const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true; // D12: glTF data verbatim
 scene.clearColor = new Color4(0.83, 0.85, 0.88, 1);

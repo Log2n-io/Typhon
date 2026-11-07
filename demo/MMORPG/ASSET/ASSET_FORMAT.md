@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 48** (2026-11-07). Every change to what is published gets a revision and an entry in the
+**Format revision 55** (2026-11-07). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -400,6 +400,80 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
+
+### Revision 55: 2026-11-07 (additive)
+- Collider shape **`obb`** (upright oriented box, `doc/design/ASSET/11-obb-colliders.md`): `{role, shape: "obb", center,
+  half: [hx, hy, hz], axis_x: [x, z]}`. `half` is along the box's own axes (x along, y up, z across); `axis_x` is its
+  local +x in asset space, a unit vector written once at float32; local +z = `[-axis_x[1], axis_x[0]]`. No angle is
+  stored: readers use only + − × (identical bytes in C# and TS); a quarter turn maps `[a, b]` to `[b, −a]`. Roles
+  apply as to boxes.
+- **`colliders_aabb`**: a descriptor whose `colliders` hold an `obb` also carries the full axis-aligned set (the
+  structure raster); a consumer that cannot read `obb` uses it. Pieces without an `obb` carry none.
+- Readers: TS `Collider.half` / `axis_x`, `Descriptor.colliders_aabb`, `obbLocal` / `obbWorld` / `obbContains`;
+  C# `ColliderInfo.Half` / `AxisX` / `ObbLocal` / `ObbWorld` / `ObbContains`, `Descriptor.CollidersAabb`. Both test
+  the convention on the same asymmetric 3-4-5 case.
+- First user: `mm.dungeon.wall_diagonal` (rev 2): three `obb` walls (core |z| ≤ 0.25 full height; plinth and cornice
+  bands |z| ≤ 0.5), `axis_x` [0.70710677, −0.70710677]; its 31-box raster is now `colliders_aabb`. Build gate
+  `obb_check`: the mesh's wall body lies within the OBBs + 0.1 m, and no OBB is larger than the mesh + 0.05 m.
+  DUNGN's raster: a cell is blocked where an OBB footprint overlaps its interior (strict, edges on a boundary do
+  not block).
+
+### Revision 54: 2026-11-07 (additive)
+- Diagonal wall `mm.dungeon.wall_diagonal` (DUNGN B item): a 45° wall from cell corner to cell corner, the (+x, -z)
+  to (-x, +z) diagonal, 5.66 m: three `wall_half` merged and squashed 6 % along the run (unseen; stretching one wall
+  41 % showed). Cell slot, cell centre, `symmetry: half` (a quarter turn gives the other diagonal), `walk: blocked`,
+  `use:wall_diagonal`, `class:wall_plain`. 816 tris. Colliders: the structure raster's 0.25 m staircase along the
+  diagonal (31 `wall` boxes, ~1.1 m band, no gap along its length; both far corners of the cell free). The 135°
+  joint with a straight wall is the kit `pillar` on the vertex: it hides the butt ends.
+
+### Revision 53: 2026-11-07 (additive)
+- Pit edges `mm.dungeon.floor_tile_large_pit` and `_pit_corner` (DUNGN B item): `floor_tile_large` broken along a
+  jagged line about 0.6 m past the cell centre toward +z (and +x for the corner); beyond it nothing (the pit). A cliff
+  face runs one level down (4 m) under each break, with a 15 cm ledge 1.2 m down. Cell slot, `walk: auto` (the floor
+  is what the structure raster finds: the kept part), `symmetry: none` (rotate it so +z faces the pit),
+  `use:pit_edge`, `kit:ruin`. 598 / 848 tris (catalogue 67: cliffs double-sided, closed from both sides). The pit
+  cells themselves stay empty: DUNGN's (a lower level, or a dark floor far below). Build gate `crumble_check`: rays
+  from the pit side hit the cliff all along each break down to its foot, nothing lies under the floor away from a
+  break, no slivers.
+- Reader notes (TERRA, via mmo-main): the TS impostor shader (`createImpostor`) has **no fog hook**: a consumer
+  with fog derives its own shader (TERRA's `terraFogMix`) or applies fog after. Because it writes coverage into
+  alpha for alpha-to-coverage, **create the Babylon `Engine` with `alpha: false`**: on the default alpha canvas the
+  browser composites the soft edges over the page (light halos that `readPixels` does not see). The ASSET viewers
+  all do.
+
+### Revision 52: 2026-11-07 (additive)
+- Broken ceilings `mm.dungeon.ceiling_tile_broken_{a,b}` (DUNGN B item): the dungeon `ceiling_tile` with a ragged
+  hole (a: ~1.7 m across, off-centre, cutting one beam; b: ~1.1 m near a corner), the rim capped through the slab.
+  Tile as `ceiling_tile` (cell slot, offset +4 m, walk none) but `symmetry: none` (the hole is not symmetric);
+  `use:ceiling`, `class:ceiling`, `kit:ruin`. 500 / 272 tris. No colliders (ceilings are not walked). Rubble
+  under the hole is DUNGN's to place (`rubble_half`, `rubble_large`).
+
+### Revision 51: 2026-11-07 (additive)
+- Secret door `mm.dungeon.wall_secret` (DUNGN B item): the plain dungeon `wall` with the brick field of its middle
+  2 m (y 0.4-3.2 m) cut out as a child node `wall_secret_panel` (cut faces capped; plinth and cornice stay: open, it
+  reads as a doorway with a lintel and a 0.4 m sill), `tile.opening: door`, `use:secret_door`, `class:door`.
+  `opening_part: {node: wall_secret_panel, motion: swing, hinge: [-1, 0, 0], axis: [0, 1, 0], open_deg: [-90, 90],
+  secret: true}`: the panel swings on the -x jamb, the consumer picks the side. Colliders: in the middle 2 m
+  the panel's volume is `door` (open = removed), the plinth under it a `floor` sill (0.38-0.40 m), the cornice over it
+  `wall`; the jambs `wall`. Catalogue 64 (catalogue 63 swung the full height). Closed it looks exactly like `wall`.
+  The stopgap `wall_cracked` (revision 43) stays.
+- Build gate (no field change): a piece with an `opening_part` must block its whole length when closed: at every x
+  in |x| <= 1.5 m a `wall`, `door` or `obstacle` box spans the knee-to-waist band (from <= 0.85 m to >= 1.0 m), or the
+  build fails (`colliders.closed_gaps`). Open doorways without a leaf are passages and are not checked.
+
+### Revision 50: 2026-11-07 (additive)
+- Market stalls `mm.hex.market_stall_{a,b}.{blue,green,red,yellow}` (TERRA towns, B item 4): 3.0 x 2.0 and
+  3.8 x 2.2 m, about 3 m tall, 120-140 tris, Hex atlas, double-sided. Four posts, a plank counter at the front
+  (+z), crates of produce on it, a striped awning in the team colour sloping to the back. New `class:stall`,
+  `use:dressing`, `kit:street`. Colliders: one `obstacle` box for the counter and goods, one per post, all cut at
+  2 m; the awning blocks nothing (a customer stands under it, the vendor behind the counter).
+
+### Revision 49: 2026-11-07 (additive)
+- Ferns `mm.forest.fern_{a,b,c}.color1-8` (TERRA B item 3): 6-8 long narrow pinnate fronds arching out of
+  the crown, 0.5-0.75 m tall, 1.1-1.8 m across, 154-176 tris, double-sided; new `class:fern` (walk-through,
+  scatter `fern`: spacing 1.2 m, slope ≤ 40°, not normal-aligned), `biome:` temperate, boreal, swamp; lod0
+  only, no impostor. The autumn colour columns are turning bracken.
+- Leaf litter at a new revision: the bed is flatter (1 cm relief, rim flush with the ground).
 
 ### Revision 48: 2026-11-07 (additive)
 - Leaf litter `mm.forest.leaf_litter_{a,b,c}.color1` (TERRA B item 2): 0.8 / 1.1 / 0.95 m patches, 64 tris, a

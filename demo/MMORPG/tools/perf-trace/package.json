@@ -1,6 +1,6 @@
 {
   "name": "@mmorpg/perf-trace",
-  "version": "0.6.15",
+  "version": "0.6.16",
   "private": true,
   "description": "D17 frame-cost measurement for any WebGL page: headed Chrome, page CPU + GPU time + missed vsyncs + CDP slow-frame attribution, scaling series with slope/intercept.",
   "type": "module",

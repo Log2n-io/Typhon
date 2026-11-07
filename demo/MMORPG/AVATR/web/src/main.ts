@@ -17,7 +17,7 @@ import { DirectSkin } from './babylon/direct-skin';
 import { BoneRows, InstanceBatches, buildTemplate, resetSharedMaterials, setCharacterArrays, splitParts, vatState, type ModelTemplate } from './babylon/instanced';
 import { loadCharacterArrays } from '@mmorpg/asset/babylon';
 import { MultiDraw } from './babylon/multidraw';
-import { instanceParts } from '@mmorpg/rendr';
+import { instanceParts, isMultiDrawMesh } from '@mmorpg/rendr';
 import { PLAY_KEYS, PlayController } from './bench/play';
 import { VatAtlas, type VatRole } from './babylon/vat';
 import { VatPlayer, type VatClip, type VatSample } from './core/vat-player';
@@ -298,7 +298,7 @@ const hooks = {
       poseMs: (perf.poseMicros['actors'] ?? 0) / 1000,
       uploadMs,
       drawCalls: perfPanel.instr.drawCallsCounter.current,
-      triangles: lab.scene.getActiveIndices() / 3,
+      triangles: drawnTriangles(),
       characters: actors.length,
       visible: visibleActors(),
       vertices: drawnVertices(),
@@ -306,7 +306,7 @@ const hooks = {
       ...(USE_ARRAYS ? { arrayBytes } : {}),
       ...(PARTS ? { partCombos } : {}),
       buildMs: lastBuildMs,
-      ...(multi ? { multiCalls: multi.lastCalls, multiSubDraws: multi.lastSubDraws, shadowInstances: multi.lastShadowInstances, multiDropped: multi.lastDropped } : {}),
+      ...(multi ? { multiCalls: multi.lastCalls, multiSubDraws: multi.lastSubDraws, shadowInstances: multi.lastShadowInstances, multiDropped: multi.lastDropped, shadowTriangles: multi.lastShadowTriangles, shadowVertices: multi.lastShadowVertices } : {}),
       ...(state.lodT > 0 ? { lod0: lodCounts[0] ?? 0, lod1: lodCounts[1] ?? 0, lod2: lodCounts[2] ?? 0 } : {}),
       ...(vatAtlas ? { vatCharacters: vatCount, vatRows: vatAtlas.rowsUsed, vatBytes: vatAtlas.bytes, vatBakeMs: vatAtlas.bakeMs } : {}),
       ...(TIERS ? { tierNear: tierCounts[0] ?? 0, tierMid: tierCounts[1] ?? 0, tierFar: tierCounts[2] ?? 0, tierFarthest: tierCounts[3] ?? 0, poseUpdates: tierUpdates } : {}),
@@ -676,12 +676,33 @@ function freezeStatic(inst: CharacterInstance): void {
 }
 
 /** Vertices skinned per frame (D23: vertex throughput binds weak GPUs): active meshes × their (thin) instances. */
+/**
+ * Triangles drawn in the lit pass last frame (D17: counted = drawn). Babylon's `getActiveIndices()` counts a multi-draw class
+ * mesh's whole merged index buffer once, whatever the instance count (it read 2.2 M at N = 750, 1 000 and 2 048 alike on the
+ * Mac); the multi-draw meshes' share is replaced by RENDR's own count of what its sub-draws drew.
+ */
+function drawnTriangles(): number {
+  if (!multi) {
+    return lab.scene.getActiveIndices() / 3;
+  }
+  let merged = 0;
+  const list = lab.scene.getActiveMeshes();
+  for (let i = 0; i < list.length; i++) {
+    const m = list.data[i] as Mesh;
+    if (isMultiDrawMesh(m)) {
+      merged += m.getTotalIndices();
+    }
+  }
+  return (lab.scene.getActiveIndices() - merged) / 3 + multi.lastTriangles;
+}
+
+/** Vertices drawn in the lit pass (characters only): thin instances × their mesh, multi-draw meshes by RENDR's count. */
 function drawnVertices(): number {
-  let v = 0;
+  let v = multi ? multi.lastVertices : 0;
   const list = lab.scene.getActiveMeshes();
   for (let i = 0; i < list.length; i++) {
     const m = list.data[i] as unknown as { getTotalVertices(): number; thinInstanceCount?: number; name: string };
-    if (m.name === 'ground' || m.name === 'sky') {
+    if (m.name === 'ground' || m.name === 'sky' || isMultiDrawMesh(m as unknown as Mesh)) {
       continue;
     }
     const n = m.thinInstanceCount ?? 0;

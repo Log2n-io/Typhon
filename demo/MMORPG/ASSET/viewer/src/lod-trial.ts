@@ -24,7 +24,7 @@ const columns = knight ? ['raw', '1600', '1370sp', '470'] : ['raw', `${mode}_0.0
 
 registerBuiltInLoaders();
 MeshoptCompression.Configuration = { decoder: { url: new URL('/vendor/babylon-9.26.2/meshopt_decoder.js', location.href).href } };
-const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true);
+const engine = new Engine(document.getElementById('c') as HTMLCanvasElement, true, { alpha: false });
 const scene = new Scene(engine);
 scene.useRightHandedSystem = true;
 scene.clearColor = new Color4(0.16, 0.18, 0.22, 1);

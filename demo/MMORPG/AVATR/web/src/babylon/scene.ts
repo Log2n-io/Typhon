@@ -39,6 +39,9 @@ export function createLabScene(canvas: HTMLCanvasElement, options: LabSceneOptio
     useLargeWorldRendering: true,
     preserveDrawingBuffer: true, // screenshots for the report
     stencil: false,
+    // opaque canvas: a shader writing coverage or < 1 into alpha (ASSET impostors, alpha-to-coverage) would otherwise be
+    // composited over the page by the browser (light halos and specks readPixels never sees; mmo-terra, 2026-11-07)
+    alpha: false,
     disableWebGL2Support: false,
   });
   if (engine.webGLVersion < 2) {

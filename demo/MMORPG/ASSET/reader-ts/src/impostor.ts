@@ -141,6 +141,10 @@ export type ImpostorBlock = NonNullable<Descriptor['impostor']>;
  * Builds the impostor of a curated asset: a 4-vertex quad mesh (bounds = the asset's bounding sphere box, so culling
  * and thin-instance bounds are right) with the impostor ShaderMaterial. Instance it like any mesh; the shader handles
  * thin instances. Returns null when the descriptor has no impostor.
+ *
+ * Two things the consumer owns (ASSET_FORMAT revision 53): the shader has no fog hook (derive your own shader, as
+ * TERRA's `terraFogMix` does, to fog impostors), and it writes alpha-to-coverage into alpha, so create the Engine with
+ * `alpha: false` (on an alpha canvas the browser composites the soft edges over the page as light halos).
  */
 export function createImpostor(scene: Scene, catalogue: AssetCatalogue, descriptor: Descriptor, pixelsFactor = 935,
   thresholdPx = 1): Impostor | null {

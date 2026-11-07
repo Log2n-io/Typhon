@@ -15,7 +15,7 @@ import math
 
 import gltfio
 
-WALK_THROUGH = {"flower", "grass", "mushroom", "water_plant", "weapon", "effect", "sapling", "ground_cover", "litter", "pebbles",
+WALK_THROUGH = {"flower", "grass", "mushroom", "water_plant", "weapon", "effect", "sapling", "ground_cover", "litter", "fern", "pebbles",
                 "banner", "tableware", "candle", "key", "chain"}  # banners hang on walls; tableware, candles, keys sit on tables
 SMALL_WALK = {"bush", "mushroom", "mine", "torch", "debris"}  # walk-through under SMALL_M, an obstacle box above
 SMALL_M = 0.5  # footprint (largest horizontal side) under which a bush/mushroom is walk-through
@@ -396,20 +396,59 @@ def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=CO
     return boxes
 
 
-def secret_door(boxes, half=1.0):
+def closed_gaps(colliders, span=1.5, step=0.05, band=(0.85, 1.0)):
+    """Revision 51 (mmo-main, after the secret-door collider sheet): the x positions in |x| <= `span` (inside the 0.5 m
+    joint overlap of a 4 m edge) where nothing closed stands across the wall line: no `wall`, `door` or `obstacle`
+    box reaching below band[0] (a body cannot step over it: the 0.4 m sill rule plus margin) and above band[1] (waist
+    height). A piece with an `opening_part` (door leaf, portcullis, secret panel) must have none: closed, it blocks
+    its whole length (open doorways without a leaf are passages and are not checked). Returns the open x list."""
+    boxes = [c for c in colliders if c.get("shape") == "box" and c["role"] in ("wall", "door", "obstacle")]
+    gaps = []
+    n = int(round(2 * span / step))
+    for k in range(n + 1):
+        x = -span + k * step
+        if not any(abs(x - c["center"][0]) <= c["size"][0] / 2 + 1e-9
+                   and c["center"][1] - c["size"][1] / 2 <= band[0] and c["center"][1] + c["size"][1] / 2 >= band[1]
+                   for c in boxes):
+            gaps.append(round(x, 3))
+    return gaps
+
+
+def secret_door(boxes, half=1.0, y_range=None):
     """Revision 43 (DUNGN's secret-door stopgap): a plain wall whose middle 2 m opens: every `wall` box crossing x = -half
-    or +half is cut there, and the pieces inside |x| < half become `door` (the passage the sliding wall frees)."""
+    or +half is cut there, and the pieces inside |x| < half become `door` (the passage the moving wall frees). With
+    `y_range` (revision 51, the hinged panel: plinth and cornice stay), a middle piece is also cut at y_range: the part
+    inside becomes `door`, the part under it a `floor` sill (its top <= SILL_MAX, else `wall`), the part over it stays
+    `wall` (the lintel)."""
     out = []
     for c in boxes:
-        if c["role"] != "wall" or c.get("shape") != "box":
+        # a `door` the raster found in the opening is cut the same way (its sill part would leave a dip otherwise)
+        if c["role"] not in ("wall", "door") or c.get("shape") != "box" or (c["role"] == "door" and not y_range):
             out.append(c)
             continue
         x0, x1 = c["center"][0] - c["size"][0] / 2, c["center"][0] + c["size"][0] / 2
         cuts = sorted({x0, x1} | {x for x in (-half, half) if x0 < x < x1})
         for a, b in zip(cuts, cuts[1:]):
-            role = "door" if -half - 1e-9 <= a and b <= half + 1e-9 else "wall"
-            out.append({**c, "role": role, "center": [round((a + b) / 2, 3) + 0.0, c["center"][1], c["center"][2]],
-                        "size": [round(b - a, 3), c["size"][1], c["size"][2]]})
+            middle = -half - 1e-9 <= a and b <= half + 1e-9
+            piece = {**c, "center": [round((a + b) / 2, 3) + 0.0, c["center"][1], c["center"][2]],
+                     "size": [round(b - a, 3), c["size"][1], c["size"][2]]}
+            if not middle:
+                out.append({**piece, "role": "wall"})
+                continue
+            if not y_range:
+                out.append({**piece, "role": "door"})
+                continue
+            y0, y1 = c["center"][1] - c["size"][1] / 2, c["center"][1] + c["size"][1] / 2
+            ys = sorted({y0, y1} | {y for y in y_range if y0 < y < y1})
+            for lo, hi in zip(ys, ys[1:]):
+                if hi <= y_range[0] + 1e-9:
+                    role = "floor" if hi <= SILL_MAX + 1e-9 else "wall"
+                elif lo >= y_range[1] - 1e-9:
+                    role = "wall"
+                else:
+                    role = "door"
+                out.append({**piece, "role": role, "center": [piece["center"][0], round((lo + hi) / 2, 3), c["center"][2]],
+                            "size": [piece["size"][0], round(hi - lo, 3), c["size"][2]]})
     return out
 
 
@@ -609,6 +648,35 @@ def trunk_cylinder(pts):
     return {"shape": "cylinder", "center": _r([cx, (y0 + top) / 2, cz]), "radius": round(r0, 3), "height": round(top - y0, 3)}
 
 
+STALL_CUT = 2.0  # m: a stall's awning starts above this; under it a body walks to the counter
+POST_MAX = 0.3  # m: a triangle this thin horizontally and taller than 1 m belongs to a post
+
+
+def stall_colliders(tris):
+    """Revision 50: a market stall's obstacles: one box around everything under STALL_CUT that is not a post (the
+    counter and the goods on it) and one per post (thin vertical parts, clustered by centre), cut at STALL_CUT. The
+    awning blocks nothing: the space under it is where a customer stands."""
+    posts, low = {}, []
+    for t in tris:
+        xs, ys, zs = [p[0] for p in t], [p[1] for p in t], [p[2] for p in t]
+        if max(xs) - min(xs) <= POST_MAX and max(zs) - min(zs) <= POST_MAX and max(ys) - min(ys) > 1.0:
+            key = (round(sum(xs) / 3 * 2) / 2, round(sum(zs) / 3 * 2) / 2)  # a 0.5 m cluster per post
+            posts.setdefault(key, []).extend(t)
+        elif max(ys) <= STALL_CUT:
+            low.extend(t)
+    out = []
+    for group in [low] + [posts[k] for k in sorted(posts)]:
+        if not group:
+            continue
+        b = aabb_box(group)
+        top = min(b["center"][1] + b["size"][1] / 2, STALL_CUT)
+        bottom = max(b["center"][1] - b["size"][1] / 2, 0.0)
+        out.append({"role": "obstacle", "shape": "box",
+                    "center": [b["center"][0], round((top + bottom) / 2, 3), b["center"][2]],
+                    "size": [b["size"][0], round(top - bottom, 3), b["size"][2]]})
+    return out
+
+
 def prop_colliders(cur, pts, tris=None):
     """(colliders, pick, blocking) for a curated prop; `tris` (world triangles) is needed for gates, bridges and
     buildings. None only for a skewed bridge (axis-aligned boxes cannot follow it) or a class nobody mapped yet:
@@ -624,6 +692,9 @@ def prop_colliders(cur, pts, tris=None):
         return (col, [aabb_box(pts)], True) if col else None
     if cls == "building":
         return None
+    if cls == "stall" and tris:  # revision 50: market stalls (the scaffold raster read the awning as a roof)
+        col = stall_colliders(tris)
+        return (col, [aabb_box(pts)], True) if col else None
     if cls == "scaffold" and tris:  # revision 37: dungeon scaffolds: pillars as walls, overhead beams as lintels
         col = structure_colliders(tris)
         return (col, [aabb_box(pts)], True) if col else ([], [aabb_box(pts)], False)

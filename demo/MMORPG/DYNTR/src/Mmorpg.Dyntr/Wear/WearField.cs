@@ -1,31 +1,47 @@
 namespace Mmorpg.Dyntr.Wear;
 
+/// <summary>How the field stores each cell's wear between scans.</summary>
+public enum WearStorage : byte
+{
+    /// <summary>
+    /// 4 B per cell (mmo-main 2026-11-07): the value as u8.8 fixed point (u16) and the time of its last write as u16, counted in
+    /// decay quanta since the tile's epoch (the last scan). One quantum is the time decay takes to remove one u8.8 step, so the
+    /// time and the value share one resolution and the lazy decay is exact to one u8.8 step (1/256 of a published u8 step).
+    /// </summary>
+    Compact = 0,
+
+    /// <summary>Reference: f32 value + f64 time per cell (12 B), exact lazy decay. Tests compare Compact against it.</summary>
+    Exact = 1,
+}
+
 /// <summary>
 /// The realm's wear field (rnd-dynamic-terrain.md §3.1): one value per 2 m cell, stored sparsely as one tile per 256 m chunk that
 /// has ever been walked (128 × 128 cells). Server-authoritative and appearance-only (Loïc 2026-11-07), so it needs no
 /// cross-machine determinism; it is deterministic on one machine for one input sequence.
 /// <para>
-/// Values are float u8 units (0…255) with an exact lazy linear decay per cell: a cell stores its value and when it was last
-/// written; its current value is <c>max(0, v − k·(now − t))</c>. Decay therefore costs nothing per tick, whatever the
-/// acceleration, and a deposit always lands on the decayed value. What leaves the server is u8 per cell (the D25 surface layer's
-/// format) or the 2-bit state.
+/// Decay is lazy and linear: a cell keeps its value and when it was last written, and its current value is
+/// <c>max(0, v − k·(now − t))</c>. Decay therefore costs nothing per tick, whatever the acceleration, and a deposit always lands
+/// on the decayed value. <see cref="Scan"/> brings every cell to now (a new tile epoch). What leaves the server is u8 per cell
+/// (the D25 surface layer's format) or the 2-bit state.
 /// </para>
 /// <para>
 /// States change only in <see cref="Scan"/> (the replication cadence, §3.2: every 30–60 s live). A tile whose state changed gets
-/// a new revision from one field-wide counter, so a revision names one tile content for ever, even across a tile dropped (all
-/// grass, all zero) and re-created later.
+/// a new revision from one field-wide counter and freezes its u8 bytes, so a revision names one tile content for ever, even
+/// across a tile dropped (all grass, all zero) and re-created later.
 /// </para>
 /// Not thread-safe: the host serialises access.
 /// </summary>
 public sealed class WearField
 {
-    private readonly Dictionary<int, WearTile> _tiles = new();
+    private readonly Dictionary<int, Tile> _tiles = new();
+    private readonly WearStorage _storage;
     private WearProfile _profile;
     private WearRates _rates;
     private double _radius;
     private int _revision;
 
-    public WearField(double originM, double chunkSizeM, int chunksPerSide, double cellM, WearProfile profile)
+    public WearField(double originM, double chunkSizeM, int chunksPerSide, double cellM, WearProfile profile,
+        WearStorage storage = WearStorage.Compact)
     {
         double perChunk = chunkSizeM / cellM;
         if (!(cellM > 0) || perChunk != Math.Floor(perChunk) || perChunk < 1 || chunksPerSide < 1)
@@ -39,6 +55,7 @@ public sealed class WearField
         CellM = cellM;
         CellsPerChunk = (int)perChunk;
         CellsPerSide = CellsPerChunk * chunksPerSide;
+        _storage = storage;
         Profile = profile;
     }
 
@@ -54,6 +71,8 @@ public sealed class WearField
     public int CellsPerChunk { get; }
 
     public int CellsPerSide { get; }
+
+    public WearStorage Storage => _storage;
 
     /// <summary>Simulated time in seconds since the field was created.</summary>
     public double Time { get; private set; }
@@ -73,13 +92,26 @@ public sealed class WearField
         set
         {
             ArgumentNullException.ThrowIfNull(value);
-            _rates = value.Derive(CellM); // validates
+            WearRates rates = value.Derive(CellM); // validates
+            // Stored times are in decay quanta of the OLD rate: bring every cell to now under it before switching.
+            foreach (Tile t in _tiles.Values)
+            {
+                t.Normalise(Time, _rates.DecayPerS);
+            }
+
+            _rates = rates;
             _profile = value;
             _radius = value.KernelRadiusM(CellM);
         }
     }
 
     public WearRates Rates => _rates;
+
+    /// <summary>Server memory per held tile cell: the working store plus the 2-bit state and the published u8 copy.</summary>
+    public double BytesPerCell => (_storage == WearStorage.Compact ? 4 : 12) + 0.25 + 1;
+
+    /// <summary>Server memory held by the tiles.</summary>
+    public long HeldBytes => (long)(_tiles.Count * (double)CellsPerChunk * CellsPerChunk * BytesPerCell);
 
     /// <summary>Moves simulated time forward. Decay is lazy, so this is O(1).</summary>
     public void Advance(double seconds)
@@ -109,7 +141,6 @@ public sealed class WearField
         double rc = _radius / CellM;
         int i0 = Math.Max(0, (int)Math.Ceiling(fx - rc)), i1 = Math.Min(CellsPerSide - 1, (int)Math.Floor(fx + rc));
         int j0 = Math.Max(0, (int)Math.Ceiling(fz - rc)), j1 = Math.Min(CellsPerSide - 1, (int)Math.Floor(fz + rc));
-        float now = (float)Time;
         for (int j = j0; j <= j1; j++)
         {
             for (int i = i0; i <= i1; i++)
@@ -121,10 +152,9 @@ public sealed class WearField
                     continue;
                 }
 
-                WearTile t = TileFor(i / CellsPerChunk, j / CellsPerChunk, create: true);
+                Tile t = TileFor(i / CellsPerChunk, j / CellsPerChunk, create: true);
                 int c = (j % CellsPerChunk) * CellsPerChunk + i % CellsPerChunk;
-                t.Value[c] = (float)Math.Min(255, Current(t, c, now) + amount * w);
-                t.Last[c] = now;
+                t.Add(c, amount * w, Time, _rates.DecayPerS);
                 CellWrites++;
             }
         }
@@ -150,59 +180,48 @@ public sealed class WearField
     /// <summary>The current wear (u8 units, fractional) of the cell containing <c>(x, z)</c>; 0 where nothing was ever walked.</summary>
     public double WearAt(double x, double z)
     {
-        int i = (int)Math.Floor((x - OriginM) / CellM), j = (int)Math.Floor((z - OriginM) / CellM);
-        if ((uint)i >= (uint)CellsPerSide || (uint)j >= (uint)CellsPerSide)
-        {
-            return 0;
-        }
-
-        WearTile t = TileFor(i / CellsPerChunk, j / CellsPerChunk, create: false);
-        return t is null ? 0 : Current(t, (j % CellsPerChunk) * CellsPerChunk + i % CellsPerChunk, (float)Time);
+        (Tile t, int c) = Locate(x, z);
+        return t is null ? 0 : t.Current(c, Time, _rates.DecayPerS);
     }
 
     /// <summary>The state of the cell containing <c>(x, z)</c> as of the last <see cref="Scan"/>.</summary>
     public WearState StateAt(double x, double z)
     {
-        int i = (int)Math.Floor((x - OriginM) / CellM), j = (int)Math.Floor((z - OriginM) / CellM);
-        if ((uint)i >= (uint)CellsPerSide || (uint)j >= (uint)CellsPerSide)
-        {
-            return WearState.Grass;
-        }
-
-        WearTile t = TileFor(i / CellsPerChunk, j / CellsPerChunk, create: false);
-        return t is null ? WearState.Grass : (WearState)t.State[(j % CellsPerChunk) * CellsPerChunk + i % CellsPerChunk];
+        (Tile t, int c) = Locate(x, z);
+        return t is null ? WearState.Grass : t.GetState(c);
     }
 
     /// <summary>
-    /// The replication step (§3.2): brings every held cell to now, re-derives states with hysteresis, gives each tile whose
-    /// states changed a new revision, and drops tiles that are back to all-grass and all-zero. Returns the tiles that changed.
+    /// The replication step (§3.2): brings every held cell to now (a new epoch), re-derives states with hysteresis, gives each tile
+    /// whose states changed a new revision (and freezes its u8 bytes), and drops tiles that are back to all-grass and all-zero.
+    /// Returns the tiles that changed.
     /// </summary>
     public List<(int Cx, int Cz, int Revision)> Scan()
     {
         var changed = new List<(int, int, int)>();
         var dropped = new List<int>();
-        float now = (float)Time;
-        foreach ((int key, WearTile t) in _tiles)
+        foreach ((int key, Tile t) in _tiles)
         {
+            t.Normalise(Time, _rates.DecayPerS);
             bool stateChanged = false, anyWear = false;
-            for (int c = 0; c < t.Value.Length; c++)
+            for (int c = 0; c < t.Cells; c++)
             {
-                float v = Current(t, c, now);
-                t.Value[c] = v;
-                t.Last[c] = now;
-                var s = (byte)_profile.Next((WearState)t.State[c], v);
-                if (s != t.State[c])
+                double v = t.Value(c);
+                WearState prev = t.GetState(c);
+                WearState s = _profile.Next(prev, v);
+                if (s != prev)
                 {
-                    t.State[c] = s;
+                    t.SetState(c, s);
                     stateChanged = true;
                 }
 
-                anyWear |= v > 0 || s != 0;
+                anyWear |= v > 0 || s != WearState.Grass;
             }
 
             if (stateChanged)
             {
                 t.Revision = ++_revision;
+                t.Publish();
                 changed.Add((t.Cx, t.Cz, t.Revision));
             }
 
@@ -223,7 +242,7 @@ public sealed class WearField
     /// <summary>Every held tile with a published revision (≥ 1): what a joining client fetches (§3.2).</summary>
     public IEnumerable<(int Cx, int Cz, int Revision)> Revisions()
     {
-        foreach (WearTile t in _tiles.Values)
+        foreach (Tile t in _tiles.Values)
         {
             if (t.Revision > 0)
             {
@@ -238,60 +257,35 @@ public sealed class WearField
     /// <summary>States as of the last scan, 2 bits per cell, 4 cells per byte, cell order row-major z-outer (§3.2: 4 KB/tile).</summary>
     public byte[] EncodeStates(int cx, int cz)
     {
-        WearTile t = TileFor(cx, cz, create: false);
-        if (t is null || t.Revision == 0)
-        {
-            return null;
-        }
-
-        var bytes = new byte[(t.State.Length + 3) / 4];
-        for (int c = 0; c < t.State.Length; c++)
-        {
-            bytes[c >> 2] |= (byte)(t.State[c] << ((c & 3) * 2));
-        }
-
-        return bytes;
+        Tile t = TileFor(cx, cz, create: false);
+        return t is null || t.Revision == 0 ? null : (byte[])t.States.Clone();
     }
 
     /// <summary>
-    /// Wear as of the last scan, u8 per cell, row-major z-outer: the format of TERRA's per-cell surface layer (D25), so this tile
-    /// drops into it unchanged. The bytes of a revision are fixed at that scan (later deposits show at the next revision).
+    /// Wear at the scan that published the current revision, u8 per cell, row-major z-outer: the format of TERRA's per-cell
+    /// surface layer (D25), so this tile drops into it unchanged. Later deposits show at the next revision.
     /// </summary>
     public byte[] EncodeU8(int cx, int cz)
     {
-        WearTile t = TileFor(cx, cz, create: false);
-        if (t is null || t.Revision == 0)
+        Tile t = TileFor(cx, cz, create: false);
+        return t is null || t.Revision == 0 ? null : t.Published;
+    }
+
+    private (Tile Tile, int Cell) Locate(double x, double z)
+    {
+        int i = (int)Math.Floor((x - OriginM) / CellM), j = (int)Math.Floor((z - OriginM) / CellM);
+        if ((uint)i >= (uint)CellsPerSide || (uint)j >= (uint)CellsPerSide)
         {
-            return null;
+            return (null, 0);
         }
 
-        return t.Published ??= Snapshot(t);
+        return (TileFor(i / CellsPerChunk, j / CellsPerChunk, create: false), (j % CellsPerChunk) * CellsPerChunk + i % CellsPerChunk);
     }
 
-    /// <summary>Server memory held by the tiles: value, time and published-value floats plus the state byte, per cell.</summary>
-    public long HeldBytes => (long)_tiles.Count * CellsPerChunk * CellsPerChunk * 13;
-
-    private static byte[] Snapshot(WearTile t)
-    {
-        var b = new byte[t.Value.Length];
-        for (int c = 0; c < b.Length; c++)
-        {
-            b[c] = (byte)Math.Clamp((int)t.ScanValue[c], 0, 255);
-        }
-
-        return b;
-    }
-
-    private float Current(WearTile t, int c, float now)
-    {
-        float v = t.Value[c] - (float)_rates.DecayPerS * (now - t.Last[c]);
-        return v > 0 ? v : 0;
-    }
-
-    private WearTile TileFor(int cx, int cz, bool create)
+    private Tile TileFor(int cx, int cz, bool create)
     {
         int key = cz * ChunksPerSide + cx;
-        if (_tiles.TryGetValue(key, out WearTile t))
+        if (_tiles.TryGetValue(key, out Tile t))
         {
             return t;
         }
@@ -301,35 +295,135 @@ public sealed class WearField
             return null;
         }
 
-        t = new WearTile(cx, cz, CellsPerChunk * CellsPerChunk);
+        int cells = CellsPerChunk * CellsPerChunk;
+        t = _storage == WearStorage.Compact ? new CompactTile(cx, cz, cells, Time) : new ExactTile(cx, cz, cells, Time);
         _tiles[key] = t;
         return t;
     }
 
-    private sealed class WearTile(int cx, int cz, int cells)
+    /// <summary>A tile: its working store (per storage mode), 2-bit states, revision and published u8 copy.</summary>
+    private abstract class Tile(int cx, int cz, int cells)
     {
-        public readonly int Cx = cx, Cz = cz;
+        public readonly int Cx = cx, Cz = cz, Cells = cells;
 
-        public readonly float[] Value = new float[cells];
+        /// <summary>2 bits per cell, as served (row-major z-outer, 4 cells per byte).</summary>
+        public readonly byte[] States = new byte[(cells + 3) / 4];
 
-        public readonly float[] Last = new float[cells];
+        public int Revision;
 
-        public readonly byte[] State = new byte[cells];
+        /// <summary>u8 per cell frozen at the scan that published <see cref="Revision"/>.</summary>
+        public byte[] Published;
 
-        public int Revision
+        public WearState GetState(int c) => (WearState)((States[c >> 2] >> ((c & 3) * 2)) & 3);
+
+        public void SetState(int c, WearState s)
         {
-            get;
-            set
+            int sh = (c & 3) * 2;
+            States[c >> 2] = (byte)((States[c >> 2] & ~(3 << sh)) | ((int)s << sh));
+        }
+
+        public void Publish()
+        {
+            Published = new byte[Cells];
+            for (int c = 0; c < Cells; c++)
             {
-                field = value;
-                Array.Copy(Value, ScanValue, Value.Length);
-                Published = null;
+                Published[c] = (byte)Math.Clamp((int)Value(c), 0, 255);
             }
         }
 
-        /// <summary>Values frozen at the scan that published <see cref="Revision"/>: the u8 tile of that revision.</summary>
-        public readonly float[] ScanValue = new float[cells];
+        /// <summary>The current value at <paramref name="now"/>, u8 units.</summary>
+        public abstract double Current(int c, double now, double k);
 
-        public byte[] Published;
+        /// <summary>The value as of the last <see cref="Normalise"/> (only valid right after it), u8 units.</summary>
+        public abstract double Value(int c);
+
+        public abstract void Add(int c, double amount, double now, double k);
+
+        /// <summary>Brings every cell to <paramref name="now"/> and starts a new epoch there.</summary>
+        public abstract void Normalise(double now, double k);
+    }
+
+    private sealed class ExactTile(int cx, int cz, int cells, double epoch) : Tile(cx, cz, cells)
+    {
+        private readonly float[] _v = new float[cells];
+        private readonly double[] _t = InitTimes(cells, epoch);
+
+        private static double[] InitTimes(int n, double epoch)
+        {
+            var t = new double[n];
+            Array.Fill(t, epoch);
+            return t;
+        }
+
+        public override double Current(int c, double now, double k) => Math.Max(0, _v[c] - k * (now - _t[c]));
+
+        public override double Value(int c) => _v[c];
+
+        public override void Add(int c, double amount, double now, double k)
+        {
+            _v[c] = (float)Math.Min(255, Current(c, now, k) + amount);
+            _t[c] = now;
+        }
+
+        public override void Normalise(double now, double k)
+        {
+            for (int c = 0; c < Cells; c++)
+            {
+                _v[c] = (float)Current(c, now, k);
+                _t[c] = now;
+            }
+        }
+    }
+
+    /// <summary>
+    /// u8.8 value + u16 last-write time in decay quanta since the epoch. A quantum = 1 / (256·k) s: the time decay takes to remove
+    /// one u8.8 step. The u16 time spans 65 535 quanta = 256 u8 units of decay, i.e. a full fade, so a write long after the epoch
+    /// re-normalises the tile first instead of overflowing (rare: scans re-normalise every tile).
+    /// </summary>
+    private sealed class CompactTile(int cx, int cz, int cells, double epoch) : Tile(cx, cz, cells)
+    {
+        private const double Step = 256; // u8.8
+        private const double Max = 255 * Step; // values saturate at 255, as the exact store does
+        private readonly ushort[] _v = new ushort[cells];
+        private readonly ushort[] _t = new ushort[cells];
+        private double _epoch = epoch;
+
+        private double Quanta(double now, double k) => (now - _epoch) * k * Step;
+
+        public override double Current(int c, double now, double k)
+        {
+            double q = Quanta(now, k);
+            return q >= ushort.MaxValue ? Math.Max(0, (_v[c] - (q - _t[c])) / Step) : Math.Max(0, _v[c] - (Math.Round(q) - _t[c])) / Step;
+        }
+
+        public override double Value(int c) => _v[c] / Step;
+
+        public override void Add(int c, double amount, double now, double k)
+        {
+            double q = Quanta(now, k);
+            if (q >= ushort.MaxValue)
+            {
+                Normalise(now, k);
+                q = 0;
+            }
+
+            double qr = Math.Round(q);
+            double cur = Math.Max(0, _v[c] - (qr - _t[c]));
+            _v[c] = (ushort)Math.Min(Max, Math.Round(cur + amount * Step));
+            _t[c] = (ushort)qr;
+        }
+
+        public override void Normalise(double now, double k)
+        {
+            double qr = Math.Round(Quanta(now, k));
+            for (int c = 0; c < Cells; c++)
+            {
+                double v = _v[c] - (qr - _t[c]);
+                _v[c] = (ushort)Math.Clamp(v, 0, ushort.MaxValue);
+                _t[c] = 0;
+            }
+
+            _epoch = now;
+        }
     }
 }

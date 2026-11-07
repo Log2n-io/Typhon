@@ -69,25 +69,58 @@ The lab and bench stay as the R8 lab page. ASSET inputs: A4 complete (catalogue 
 
 ## Weak GPU: MacBook Air (Apple M4), 2026-11-07
 
-Remote kit, plan `weak-gpu` (files `tools/perf-trace/remote-results/2026-11-07T04-18-31-786Z-weak-gpu.json`, Edge 156 / ANGLE
-Metal, and `…04-25-35-050Z-weak-gpu.json`, Safari 26.5). Frame interval p50, Edge / Safari:
+Remote kit, Edge 156 (ANGLE Metal, GPU timer) and Safari 26.5 (no timer: frame interval only). Backbuffer as measured by the
+runner: the CSS size (DPR 1, `Engine` without `adaptToDeviceRatio`), 1282 × 985, 4× MSAA.
+
+**First run** (`weak-gpu`, `remote-results/2026-11-07T04-18-31-786Z` Edge, `…04-25-35-050Z` Safari), frame interval p50:
 
 | N | crowd far | street t = 6 | street t = 16 |
 |---|---|---|---|
 | 500 | 16.7 / 17 | 16.7 / 17 | 16.7 / 17 |
 | 1 000 | 17.0 / 25 | 16.7 / 23 | 16.7 / 21 |
-| 2 048 | 50.0 / 47 | 33.4 / 42 (GPU 44.9 ms, Edge) | 33.3 / 36 |
+| 2 048 | 50.0 / 47 | 33.4 / 42 | 33.3 / 36 |
 
-- **Not resolution.** AVATR's `Engine` has no `adaptToDeviceRatio` (Babylon's default is false): the backbuffer is the CSS size,
-  1282 × 985 = 1.26 Mpx (0.61× 1080p), with 4× MSAA. TERRA at the same size costs 4.45 ms GPU.
-- **Geometry-bound (to confirm).** The far crowd (40 px characters, no shadow pass, little fill) is slower than the street, and
-  it draws LOD 0/1 only (368 / 1 680, no LOD 2), whereas the street draws half its crowd at LOD 2. Frame time follows triangles
-  and skinned vertices, not pixels. t = 16 (LOD 2: 965 → 1 746) buys 15 % in Safari at 2 048.
-- **CPU is not the weak-class problem.** Safari 2–4 ms (1 ms timer) at 2 048, the desktop range. Edge reports 4.8–6.8 ms on the
-  same machine, with a GPU-bound frame at 30 Hz.
-- **Split run prepared** (`tools/perf-trace/remote/plans/weak-gpu-split.json`): `?scale=0.5` (a quarter of the pixels, same LOD
-  and framing), `?msaa=0`, `sh=0`, t = 16, and the street at N = 750 / 1 000. The runner now records the drawing buffer and MSAA
-  samples per step.
+**Split run** (`weak-gpu-split`, `…04-58-19-516Z` Edge, `…05-03-07-094Z` Safari; 0 resize warnings), Edge GPU ms p50, street at
+N = 2 048, t = 6 (46.0 ms), one change at a time:
+
+| Change | GPU ms | vs default |
+|---|---|---|
+| default | 46.0 | — |
+| `scale=0.5` (a quarter of the pixels, same LOD and framing) | 42.4 | −8 % |
+| `msaa=0` | 42.9 | −7 % |
+| both | 40.4 | −12 % |
+| `sh=0` (no shadow pass) | 42.3 | −8 % |
+| t = 16 | 38.0 | −17 % |
+| all combined | 30.2 | −34 % |
+
+| Street, t = 6 | N = 750 | 1 000 | 2 048 |
+|---|---|---|---|
+| Edge GPU ms | 20.0 | 25.5 | 46.0 |
+| t = 16 | 14.6 | | 38.0 |
+
+The far crowd at 2 048 (40 px): 57.9 ms, 39.9 with `msaa=0` + `scale=0.5`. Safari agrees: 44 → 32 ms combined; 17 ms at 750, t = 16.
+
+- **The cost scales with character count**: ≈ 20 µs GPU per character on top of a ~5 ms base. Pixels (−8 %), MSAA (−7 %) and
+  the shadow pass (−8 %) are minor.
+- **The triangle probe was wrong** and hid it. It read Babylon's `getActiveIndices()`, which counts each multi-draw class mesh's
+  merged index buffer once: 2.2 M at every N. RENDR now counts what its sub-draws draw (indexCount / 3 × instances, distinct
+  vertices × instances, per pass). Street, t = 6: 5.20 M lit triangles / 3.24 M vertices at 750, 6.21 / 4.33 M at 1 000,
+  10.29 / 8.77 M at 2 048, plus 0.87 / 1.19 / 2.35 M shadow triangles. That is ≈ 3.9 k triangles and 4.3 k skinned vertices
+  per added character: 20 µs ≈ 3.7 ns per skinned vertex on the M4, a vertex-shader cost.
+- **Suspect: texel fetches per vertex.** Each vertex reads the 11 instance texels. It then evaluates all 4 bone influences
+  unconditionally, at 2 frames × 4 texels each in the VAT tier, plus 8 per crossfade or hit track: 45–110 fetches per vertex.
+  KayKit vertices use 1.65 influences on average (the rig mannequin: 49 % one bone, 37 % two, 14 % three, none four).
+- **Attribution needs the weak GPU.** Same-binary `?vskin=` modes (`full`, `skip` = zero-weight influences skipped, `one`,
+  `off`, `nolerp`) and `multidraw=0`, plan `tools/perf-trace/remote/plans/weak-gpu-attrib.json`. `skip` renders like `full`
+  (`scripts/vskin-check.mjs`: 1 pixel over 8/255 of 921 600). Window #10 on this PC (`remote-results/2026-11-07T05-16-30-315Z`,
+  Chromium, 1282 × 985) gave street GPU p50 4.6–7.8 ms in every mode: full 4.65 → 5.74 ms from N = 750 to 2 048 (0.8 µs per
+  character), `off` 6.67 → 7.79. The modes are not ordered and differences stay under ±1 ms: this desktop GPU is not
+  vertex-limited at 2 048, so it cannot attribute a cost that is 25× larger on the M4. The plan runs on the Mac as is.
+- **Fixed on the way**: the per-template path (`multidraw=0`, the fallback without `WEBGL_multi_draw`) failed to compile with
+  ASSET's flags buffer, 17 vertex attributes > 16. The bone row now rides in `dynTint.a`; `multidraw-check` unchanged at 0.076 %.
+- **Provisional weak-class default**: t = 16, N in view ≈ 750 (14.6 ms GPU, 60 Hz in both browsers), MSAA off optional (−7 %).
+  Render scale stays 1 (DPR 1; a quarter of the pixels buys only 8 %).
+- **CPU is not the weak-class problem**: Safari 2–4 ms at 2 048 (1 ms timer), the desktop range.
 
 ## M0 — skeleton (done)
 

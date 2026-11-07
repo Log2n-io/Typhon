@@ -238,6 +238,34 @@ public sealed record ColliderInfo(string Role, string Shape, IReadOnlyList<doubl
 
     /// <summary>Revision 35, <c>shape: ramp</c>: width across, horizontal and perpendicular to From→To; 0 otherwise.</summary>
     public double Width { get; init; }
+
+    /// <summary>Revision 55, <c>shape: obb</c>: half-extents along the box's own axes (x along, y up, z across); empty otherwise.</summary>
+    public IReadOnlyList<double> Half { get; init; } = [];
+
+    /// <summary>Revision 55, <c>shape: obb</c>: the box's local +x in asset space as [x, z], unit, float32; local +z is
+    /// [-AxisX[1], AxisX[0]]. No angle: use only + - * on it (D4/D7); a quarter turn maps [a, b] to [b, -a].</summary>
+    public IReadOnlyList<double> AxisX { get; init; } = [];
+
+    /// <summary>Revision 55: (u, w) of the point (x, z) in this obb's frame (u along AxisX, w along local +z).</summary>
+    public (double U, double W) ObbLocal(double x, double z)
+    {
+        double dx = x - Center[0], dz = z - Center[2], ax = AxisX[0], az = AxisX[1];
+        return (dx * ax + dz * az, -dx * az + dz * ax);
+    }
+
+    /// <summary>Revision 55: the world (x, z) of the point (u, w) given in this obb's frame.</summary>
+    public (double X, double Z) ObbWorld(double u, double w)
+    {
+        double ax = AxisX[0], az = AxisX[1];
+        return (Center[0] + u * ax - w * az, Center[2] + u * az + w * ax);
+    }
+
+    /// <summary>Revision 55: true when the point lies inside this obb (faces included).</summary>
+    public bool ObbContains(double x, double y, double z)
+    {
+        var (u, w) = ObbLocal(x, z);
+        return Math.Abs(u) <= Half[0] && Math.Abs(y - Center[1]) <= Half[1] && Math.Abs(w) <= Half[2];
+    }
 }
 
 /// <summary>A shared texture of the catalogue.</summary>
@@ -288,6 +316,10 @@ public sealed record AssetDescriptor
 
     /// <summary>Movement colliders (revision 29); empty for walk-through props or when not published.</summary>
     public IReadOnlyList<ColliderInfo> Colliders { get; init; } = [];
+
+    /// <summary>Revision 55: when <see cref="Colliders"/> holds an obb, the full axis-aligned set (the structure raster) for
+    /// a consumer that cannot read obbs; empty otherwise.</summary>
+    public IReadOnlyList<ColliderInfo> CollidersAabb { get; init; } = [];
 
     /// <summary>Pick (selection) shapes, never for movement (revision 29).</summary>
     public IReadOnlyList<ColliderInfo> Pick { get; init; } = [];

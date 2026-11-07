@@ -182,6 +182,20 @@
     0.8,
     1.2
    ]
+  },
+  "fern": {
+   "spacing_m": 1.2,
+   "spacing_footprint_factor": 0,
+   "slope_max_deg": 40,
+   "align_normal": false,
+   "yaw_deg": [
+    0,
+    360
+   ],
+   "scale": [
+    0.8,
+    1.25
+   ]
   }
  },
  "rules": [
@@ -1246,6 +1260,14 @@
   "litter": [
    0.005,
    0.3
+  ],
+  "fern": [
+   0.2,
+   1.6
+  ],
+  "stall": [
+   1.8,
+   4.5
   ]
  }
 }

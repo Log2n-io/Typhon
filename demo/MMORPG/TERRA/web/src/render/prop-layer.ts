@@ -18,8 +18,8 @@
 
 import { Color3, type Material, MaterialPluginBase, type Mesh, MeshBuilder, type Plane, type Scene, StandardMaterial, Vector3 } from '@babylonjs/core';
 import { type AssetCatalogue } from '@mmorpg/asset';
-import { createImpostor, loadAssetContainer, loadImpostorArray, lodLevels, pixelsPerMetreAtOneMetre } from '@mmorpg/asset/babylon';
-import { createArrayImpostor } from './impostor-array';
+import { loadAssetContainer, loadImpostorArray, lodLevels, pixelsPerMetreAtOneMetre } from '@mmorpg/asset/babylon';
+import { createArrayImpostor, createFoggedImpostor } from './impostor-array';
 import type { WorldManifest } from '../api';
 import { CLASSES, CLASS_NAMES, PROP_STRIDE } from './prop-layer-stride';
 
@@ -90,7 +90,7 @@ vMainUV1 += kitUvOffset;
 const PLUGGED = new WeakSet<Material>();
 
 /** Attaches the variant-UV plugin once per material (twice would add the offset twice). */
-function plugVariantUv(m: Material | null): void {
+export function plugVariantUv(m: Material | null): void {
   if (m && !PLUGGED.has(m)) {
     new VariantUvPlugin(m);
     PLUGGED.add(m);
@@ -130,6 +130,13 @@ export class PropLayer {
   /** Metres, per class (tree, rock, log, bush, water plant, flower, mushroom, grass, ancient tree, sapling, pebbles, building, dressing). */
   readonly drawDistanceM = [1500, 600, 250, 250, 220, 180, 60, 100, 2000, 350, 120, 3000, 350];
   density = 1;
+  /**
+   * Per-instance thinning (DYNTR, ask B2: grass and bushes thin on worn ground): a density multiplier at world (wx, wz) for
+   * class index k (CLASS_NAMES), asked only for the classes passed to setThinning. An instance is hidden when its keep rank
+   * ≥ density × 256 × multiplier. Null (default): no call at all.
+   */
+  private thinning: ((cls: number, wx: number, wz: number) => number) | null = null;
+  private readonly thinClass = new Array<boolean>(CLASSES).fill(false);
   /** LOD switch threshold in pixels of screen-space error (6 px: the 1/3/6/10 px comparison, AVATR's desktop value). */
   thresholdPx = 6;
   readonly drawn = new Array<number>(CLASSES).fill(0);
@@ -208,6 +215,19 @@ export class PropLayer {
     }
     this.chunkM = world.cells_per_chunk * world.spacing_m;
     this.resolveVariants();
+    this.dirty = true;
+  }
+
+  /** Sets (or clears, with null) the per-instance thinning and the class indices it applies to; rebuilds on the next update. */
+  setThinning(fn: ((cls: number, wx: number, wz: number) => number) | null, classes: readonly number[] = []): void {
+    this.thinning = fn;
+    this.thinClass.fill(false);
+    if (fn) for (const k of classes) if (k >= 0 && k < CLASSES) this.thinClass[k] = true;
+    this.dirty = true;
+  }
+
+  /** Forces a rebuild on the next update (debounced like a streaming arrival): the thinning's inputs changed. */
+  invalidate(): void {
     this.dirty = true;
   }
 
@@ -326,11 +346,13 @@ export class PropLayer {
       const p = c.props, starts = c.classStart, chunkD2 = dx * dx + dz * dz;
       for (let k = 0; k < CLASSES; k++) {
         if (chunkD2 > d2[k]!) continue; // the whole class is out of reach of this chunk
+        const thin = this.thinClass[k] ? this.thinning : null;
         for (let o = starts[k]! * PROP_STRIDE, end = starts[k + 1]! * PROP_STRIDE; o < end; o += PROP_STRIDE) {
         if (p[o + 6]! >= rankLimit) continue;
         const wx = c.originX + p[o]!, wz = c.originZ + p[o + 2]!, wy = p[o + 1]!;
         const ex = wx - camX, ez = wz - camZ, e2 = ex * ex + ez * ez;
         if (e2 > d2[k]!) continue;
+        if (thin !== null && p[o + 6]! >= rankLimit * thin(k, wx, wz)) continue;
         counts[k]!++;
         const a = p[o + 7]!, s = p[o + 4]!;
         const co = p[o + 8]!, sn = p[o + 9]!;
@@ -428,7 +450,8 @@ export class PropLayer {
         entry.impostor = imp;
         entry.batch = this.batch(imp.mesh, false, true);
       } else {
-        const imp = createImpostor(this.scene, cat, desc, this.pixelsFactor(), this.thresholdPx);
+        // TERRA's fogged copy of the reader's impostor (the reader's has no fog: opaque trees on melted hill crests).
+        const imp = createFoggedImpostor(this.scene, cat, desc);
         if (!imp) {
           entry.state = 'none';
           return;
@@ -614,7 +637,7 @@ export function applyVariantUv(m: Mesh, du: number, dv: number): void {
 const FORWARD = new Vector3(0, 0, 1);
 
 /** AABB (min corner + extents) against 6 planes (normal·p + d ≥ 0 inside). */
-function boxVisible(planes: Plane[], x: number, y: number, z: number, sx: number, sy: number, sz: number): boolean {
+export function boxVisible(planes: Plane[], x: number, y: number, z: number, sx: number, sy: number, sz: number): boolean {
   for (let k = 0; k < 6; k++) {
     const pl = planes[k]!;
     const n = pl.normal;
