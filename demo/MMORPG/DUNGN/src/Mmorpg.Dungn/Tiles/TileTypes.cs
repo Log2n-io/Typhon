@@ -94,6 +94,12 @@ public sealed record TileGeometry
     /// collision). Floors are walkable surfaces (box tops, ramps); walls and obstacles block; doors are openable.
     /// </summary>
     public IReadOnlyList<Collider> Colliders { get; init; } = [];
+
+    /// <summary>
+    /// ASSET <c>blocking</c> (props): false = walk-through (banners, candles, keys); true = its colliders block; null =
+    /// unknown (placeholders, old catalogues): the walk grid falls back to the prop's footprint.
+    /// </summary>
+    public bool? Blocking { get; init; }
 }
 
 /// <summary>ASSET collider roles (§5.6).</summary>

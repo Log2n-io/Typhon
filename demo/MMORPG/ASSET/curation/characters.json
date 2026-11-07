@@ -1,5 +1,5 @@
 {
- "_doc": "Curated characters (A4, doc/design/ASSET/08-characters.md): character LODs (lod0 parts, lod1/lod2 merged, one material, _FLAGS) and regions are built for `lods` only. D19 (Loic 2026-11-06): medieval-fantasy only; of the 13 ambiguous, 7 kept (added to `lods`) and 6 `dropped`: never curated, the build refuses them in `lods`. A dropped character's kit props may still be curated (toysoldier_rifle: a style:fantasy gun). slot_rules (revision 20, AVATR's vocabulary): a part node's slot by the SUFFIX of its name, first match wins; `shoulder` = side from the node's bind-pose centroid (+X = the character's left); `requires` = the slot it needs; an unmatched node becomes `extra` and is listed in the build report. socket_verified: sockets AVATR checked visually on all curated characters (AVATR M1 sheath check, 2026-11-06).",
+ "_doc": "Curated characters (A4, doc/design/ASSET/08-characters.md): character LODs (lod0 parts, lod1/lod2 merged, one material, _FLAGS) and regions are built for `lods` only. D19 (Loic 2026-11-06): medieval-fantasy only; of the 13 ambiguous, 7 kept (added to `lods`) and 6 `dropped`: never curated, the build refuses them in `lods`. A dropped character's kit props may still be curated (toysoldier_rifle: a style:fantasy gun). slot_rules (revision 20, AVATR's vocabulary): a part node's slot by the SUFFIX of its name, first match wins; `shoulder` = side from the node's bind-pose centroid (+X = the character's left); `requires` = the slot it needs; an unmatched node becomes `extra` and is listed in the build report. socket_verified: sockets AVATR checked visually on all curated characters (AVATR M1 sheath check, 2026-11-06). Revision 40: chest verified on 39/39 (AVATR m4-socket-check); head_top accepted (37/39 exact; monstrosity 7.5 cm and orcbrute 4.5 cm above their POSED head bounds, measured at bind: a hat swap may sink a few cm there); feet moved to root.",
  "lods": [
   "kk.adv.barbarian",
   "kk.adv.barbarian_large",
@@ -123,6 +123,8 @@
   "hand.l",
   "hip.r",
   "hip.l",
-  "back"
+  "back",
+  "chest",
+  "head_top"
  ]
 }

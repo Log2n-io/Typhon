@@ -1,6 +1,6 @@
 # 09. DUNGN kit gaps: what ASSET can do
 
-**Status:** proposal (2026-11-07), for mmo-main and DUNGN. Source: DUNGN `README.md` §10.4 (from `report.md` §5).
+**Status:** High items ✅ revision 38 (catalogue 47); medium/low wait for DUNGN's picks; B items on Loïc's list. (2026-11-07) Source: DUNGN `README.md` §10.4 (from `report.md` §5).
 
 Every gap gets one of three answers, cheapest first:
 

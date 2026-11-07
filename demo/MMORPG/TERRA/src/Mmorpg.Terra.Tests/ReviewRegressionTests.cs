@@ -27,7 +27,7 @@ public class ReviewRegressionTests
         Assert.Multiple(() =>
         {
             Assert.That(b.AsSpan()[..4].ToArray(), Is.EqualTo("TRCH"u8.ToArray()));
-            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan()[4..]), Is.EqualTo(2), "schema");
+            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan()[4..]), Is.EqualTo(3), "schema");
             Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan()[6..]), Is.EqualTo(1), "flags: water");
             Assert.That(BinaryPrimitives.ReadInt32LittleEndian(b.AsSpan()[8..]), Is.EqualTo(-3));
             Assert.That(BinaryPrimitives.ReadInt32LittleEndian(b.AsSpan()[12..]), Is.EqualTo(5));
@@ -39,8 +39,8 @@ public class ReviewRegressionTests
             Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan()[50..]), Is.EqualTo(1));
             Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan()[52..]), Is.EqualTo(1u));
             Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan()[56..]), Is.EqualTo((uint)b.Length));
-            // heights 81×4 + diag 8 + holes 8 + surface 64 + ground 81×2 + water 81×4 + wet 8 + asset 2 → pad to 4 + instance 20
-            Assert.That(b.Length, Is.EqualTo(((64 + 324 + 8 + 8 + 64 + 162 + 324 + 8 + 2 + 3) & ~3) + 20));
+            // heights 81×4 + diag 8 + holes 8 + surface 64 + ground 81×2 + ao 81 + horizon 81×8 + water 81×4 + wet 8 + asset 2 → pad to 4 + instance 20
+            Assert.That(b.Length, Is.EqualTo(((64 + 324 + 8 + 8 + 64 + 162 + 81 + 648 + 324 + 8 + 2 + 3) & ~3) + 20));
         });
     }
 
@@ -92,6 +92,12 @@ public class ReviewRegressionTests
         {
             c.Heights[k] = (k * 37 % 101) * 0.25f - 7.5f;
             c.Ground[k] = (ushort)(k * 2654435761u >> 16);
+            c.Ao[k] = (byte)(k * 37 % 256);
+        }
+
+        for (int k = 0; k < c.Horizon.Length; k++)
+        {
+            c.Horizon[k] = (byte)(k * 101 % 256);
         }
 
         c.Water = new float[c.Heights.Length];
@@ -122,7 +128,7 @@ public class ReviewRegressionTests
             var dump = new
             {
                 cx = c.Cx, cz = c.Cz, originX = c.OriginX, originY = c.OriginY, originZ = c.OriginZ, spacing = c.SpacingM, cells = c.CellsPerChunk,
-                heights = c.Heights, diagonal = c.DiagonalBits, holes = c.HoleBits, surface = c.Surface, ground = c.Ground, water = c.Water, wet = c.WetBits,
+                heights = c.Heights, diagonal = c.DiagonalBits, holes = c.HoleBits, surface = c.Surface, ground = c.Ground, ao = c.Ao, horizon = c.Horizon, water = c.Water, wet = c.WetBits,
                 assets = c.Assets,
                 classes = Mmorpg.Terra.Props.ScatterClasses.AllCount, // the client's CLASS_NAMES must have one entry per class
                 instances = c.Instances.Select(i => new
@@ -189,7 +195,7 @@ public class ReviewRegressionTests
     /// <see cref="WorldPlan.GeneratorVersion"/> in the same commit and update this constant. Catches a silent change and
     /// x64/arm64 drift.
     /// </summary>
-    private const string GoldenSmallWorldSha256 = "39f09d41edd49027ed6a5c01267a69362ecf82a5dd1e2356071cac40deb3cd64";
+    private const string GoldenSmallWorldSha256 = "e34ac699d420463bebcae024999ba5669094f3c730d3d811bfb54021a76121c0";
 
     [Test]
     public void GoldenBytes_SmallWorld()

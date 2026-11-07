@@ -4,6 +4,7 @@ using Mmorpg.Dungn.Grid;
 using Mmorpg.Dungn.Layout;
 using Mmorpg.Dungn.Params;
 using Mmorpg.Dungn.Tiles;
+using Mmorpg.Dungn.Walk;
 using NUnit.Framework;
 
 namespace Mmorpg.Dungn.Tests;
@@ -56,7 +57,8 @@ public class KitTests
             "anchor offset");
     }
 
-    /// <summary>Every slot the generator can ask for has at least one kit piece, in every theme (no unbuildable template).</summary>
+    /// <summary>Every slot the generator can ask for has at least one kit piece, in every theme (no unbuildable template);
+    /// arches are optional (doors replace them in a theme without an open arch piece).</summary>
     [Test]
     public void EverySlot_HasAKitPiece_InEveryTheme()
     {
@@ -66,7 +68,7 @@ public class KitTests
             foreach ((SlotKind slot, EdgeKind edge) in new[]
             {
                 (SlotKind.Cell, EdgeKind.None), (SlotKind.Edge, EdgeKind.Wall), (SlotKind.Edge, EdgeKind.Door), (SlotKind.Edge, EdgeKind.Gate),
-                (SlotKind.Edge, EdgeKind.Secret), (SlotKind.Edge, EdgeKind.Window), (SlotKind.Edge, EdgeKind.Arch), (SlotKind.Vertex, EdgeKind.Wall),
+                (SlotKind.Edge, EdgeKind.Secret), (SlotKind.Edge, EdgeKind.Window), (SlotKind.Vertex, EdgeKind.Wall),
                 (SlotKind.Vertex, EdgeKind.None), (SlotKind.Stair, EdgeKind.None),
             })
             {
@@ -110,6 +112,54 @@ public class KitTests
             Assert.That(t.Walk.Axis, Is.EqualTo("-z"), $"{id} climbs along {t.Walk.Axis}");
             Assert.That(t.Walk.FromM, Is.EqualTo(0).Within(0.05), id);
             Assert.That(t.Walk.ToM, Is.EqualTo(t.LevelM).Within(0.1), id);
+        }
+    }
+
+    /// <summary>
+    /// S3: floor_tile_large_rocks is placeable (its colliders cover its cell), dungeons using it pass every check, and its
+    /// rocks are obstacles in the collider raster (cells the layout raster opens are blocked: a non-zero disagreement).
+    /// </summary>
+    [Test]
+    public void RocksFloor_Placeable_ItsRocksBlockTheWalkGrid()
+    {
+        CatalogueTileSource kit = Kit();
+        TileChoice rocks = kit.Query(new TileQuery(SlotKind.Cell, EdgeKind.None, "keep", RoomRole.Guard)).Single(c => c.AssetId == "kk.dungeon.floor_tile_large_rocks");
+        Assert.That(rocks.Geometry.Colliders.Any(c => c.Role is ColliderRole.Wall or ColliderRole.Obstacle && c.Box.MaxY > ColliderRaster.StepM + 0.05), Is.True, "rocks taller than a step");
+        for (ulong seed = 1; seed <= 40; seed++)
+        {
+            GenerationResult r = DungeonGenerator.Generate(seed, new DungeonParams { Preset = "medium", Tiles = "kit" }, kit);
+            int rockCells = Bundle.TilesCodec.Decode(r.TilesBin).Grid.Count(g => r.Manifest.Assets[g.Asset].Id == rocks.AssetId);
+            if (rockCells == 0)
+            {
+                continue;
+            }
+
+            Assert.That(r.Issues, Is.Empty, $"seed {seed}: {string.Join("; ", r.Issues.Select(i => $"{i.Code} {i.Detail}"))}");
+            Assert.That(r.WalkDisagreement, Is.GreaterThan(0), $"seed {seed}: rocks must block cells the layout raster opens");
+            return;
+        }
+
+        Assert.Inconclusive("no rocks floor in 40 medium seeds");
+    }
+
+    /// <summary>
+    /// S2 on the kit: the collider raster stays within 4 % of the layout raster (measured on catalogue 47: p95 3.2 %, max
+    /// 3.35 %; the gap is deep decorated walls, rocks, arch sills and gate thresholds), and every door, gate and secret
+    /// record carries its openable colliders while arches and windows carry none.
+    /// </summary>
+    [Test]
+    public void ColliderRaster_OnTheKit_WithinThreshold_DoorLayerComplete()
+    {
+        CatalogueTileSource kit = Kit();
+        for (ulong seed = 1; seed <= 20; seed++)
+        {
+            GenerationResult r = DungeonGenerator.Generate(seed, new DungeonParams { Preset = "medium", Tiles = "kit" }, kit);
+            Assert.That(r.WalkDisagreement, Is.LessThanOrEqualTo(0.04), $"seed {seed}");
+            foreach (Bundle.DoorInfo d in r.Manifest.Doors)
+            {
+                bool openable = d.Kind is "door" or "gate" or "secret";
+                Assert.That(d.Colliders.Length > 0, Is.EqualTo(openable), $"seed {seed}: {d.Kind} door {d.RoomA}→{d.RoomB}");
+            }
         }
     }
 

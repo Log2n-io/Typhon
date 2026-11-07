@@ -178,7 +178,7 @@ on `walk.bin`'s 0.5 m grid with the §5.6 contract:
 |---|---|---|---|
 | Agree | 57 371 of 62 725 walkable (91.5 %) | — | — |
 | `floor_tile_large_rocks`: rocks are `wall` boxes | 753 | DUNGN | `walk.bin` walks through rocks MOTOR blocks. Treat the rocks variant's colliders as obstacles, or drop it from floors |
-| `floor_tile_large_rocks`: no collider at all | 2 723 | ASSET | parts of the tile carry neither floor nor wall: a hole in the collider data |
+| ~~`floor_tile_large_rocks`: no collider at all~~ | ~~2 723~~ | ~~ASSET~~ | **Withdrawn: a DUNGN sampling artefact.** The tile's floor boxes sit on ASSET's 0.25 m raster, so their seams fall exactly on 0.5 m walk-cell centres, and a strict inside test reads every seam as a hole. With an inclusive test: 0 cells |
 | Deep decorated walls bulge past the 0.5 m strip | `wall_shelves` 178, `wall_pillar` 86, `wall_cracked` 62 | DUNGN | the strip depth is fixed; it should come from the piece's wall colliders |
 | `wall_arched` jambs inside the opening strip | 24 | DUNGN | the arch's clear width is narrower than the fixed 2 m opening |
 | Door / portcullis colliders | 1 420 | contract | expected (closed by default). The bundle must map each door collider to its door record (edge slot → door id, lock id) so whoever owns interactables opens it |
@@ -354,3 +354,25 @@ Decisions this evidence supports:
 Open points:
 - The environment tail (point 2 above) belongs to the browser and GPU process. Worth a D17 note: gate on p50 / p99 with
   slow-frame attribution, not on p95 alone.
+
+### 5.2 S2: collider walk raster (catalogue 47, 2026-11-07)
+
+Built: `Walk/ColliderRaster.cs`, following ASSET §5.6:
+- floors are box tops or ramps, sampled inclusively at box seams;
+- wall / obstacle boxes block inside [floor + 0.25 m step, floor + 2.2 m];
+- door colliders and a secret edge's wall form their own openable layer;
+- links keep only the cells the geometry leaves walkable;
+- props block by their colliders (`blocking: false` = walk-through), falling back to the footprint without data.
+
+Every door / gate / secret record carries its openable boxes. Cross-check: the share of the layout raster's walkable
+cells whose walkability differs (`WalkDisagreement`), kit p95 3.2 % / max 3.35 %, placeholders max 0.39 %, tested ≤ 4 %
+/ ≤ 1 %. Validation on catalogue 47: 9 000 kit dungeons, 0 failing.
+
+**Why `walk.bin` stays on the layout raster for now** (switch `ColliderWalkIsSource`): with colliders as source, 108 of
+120 kit dungeons fail. Every blocked door comes from one of three kit points:
+
+| Point | Doors blocked (120 dungeons) | Status |
+|---|---|---|
+| `wall_gated`: 0.376 m threshold rail across the opening, above the 0.25 m step | 114 | asked ASSET: rail as `floor`, or a MOTOR step of ~0.4 m |
+| `wall_arched`: 0.5 m sill and stepped boxes up to 2 m in the opening; not passable | 31 | asked ASSET whether its `opening: arch` tag is right; otherwise arches revert to doors (or `wall_open_scaffold`, mine) |
+| Doorway lintel over a stair's first tread (the ramp starts under the door): ~1.7 m headroom for a 2.2 m body | 11 | DUNGN fix proposed: no door piece at a stair's foot (open edge) |

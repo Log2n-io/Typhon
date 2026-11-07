@@ -1,0 +1,28 @@
+{
+  "name": "@mmorpg/rendr",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RENDR render core: static WEBGL_multi_draw core (merged mesh per class material, instance data in textures), shader chunks, static-instance plugin (README.md).",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "vite",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@babylonjs/core": "9.26.2"
+  },
+  "devDependencies": {
+    "@babylonjs/core": "9.26.2",
+    "@babylonjs/loaders": "9.26.2",
+    "@mmorpg/asset": "file:../ASSET/reader-ts",
+    "@types/node": "22.20.3",
+    "playwright-core": "1.61.1",
+    "typescript": "6.0.3",
+    "vite": "8.3.0",
+    "vitest": "5.0.1"
+  }
+}

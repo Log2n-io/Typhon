@@ -301,6 +301,10 @@ def derived_entries(entries):
         return []
     with open(path, encoding="utf-8") as f:
         rules = json.load(f)["rules"]
+    extra = os.environ.get("ASSET_DERIVED_EXTRA")  # candidates for a PREVIEW run only (never set for a real publish)
+    if extra:
+        with open(extra, encoding="utf-8") as f:
+            rules = rules + json.load(f)["rules"]
     DERIVED.clear()  # a second index() in one process starts over
     out = []
     by_id = {e["id"]: e for e in entries}
@@ -320,7 +324,7 @@ def derived_entries(entries):
                 raise IndexError_(f"curation/derived.json: {did} derived twice")
             DERIVED[did] = (e["id"], rule)
             out.append({**e, "id": did, "tags": e["tags"] + [t for t in rule.get("tags", []) if t not in e["tags"]],
-                        "derived_from": e["id"], "derive": {k: rule[k] for k in ("scale", "uv_remap", "sink", "yaw") if k in rule}})
+                        "derived_from": e["id"], "derive": {k: rule[k] for k in ("scale", "uv_remap", "sink", "yaw", "tilt", "drop_uv") if k in rule}})
     return out
 
 
@@ -368,6 +372,93 @@ def merge_parts(source, parts):
     return doc, binary, images
 
 
+SPLIT_PARTS = {"kk.dungeon.wall_gated": "wall_gated_portcullis"}  # revision 38: moving parts baked into one mesh
+
+
+def split_part(doc, binary, part_name):
+    """Revision 38 (DUNGN door layer): moves the mesh islands standing inside the piece's `door` box (the revision-35
+    structure collider: the opening under the lintel) into a child node `part_name`, its own mesh with the same
+    attributes and material (gltfpack drops the vertices nobody uses). Islands = triangles connected through shared
+    vertex POSITIONS (KayKit splits vertices at UV seams). Returns (doc, binary, door box) or raises when nothing moves."""
+    import charlod
+    import colliders
+    tris = colliders.world_triangles(doc, binary)
+    door = next((c for c in colliders.structure_colliders(tris, 0.0, "gate") if c["role"] == "door"), None)
+    if not door:
+        raise IndexError_(f"split {part_name}: no door box (nothing stands in the opening)")
+    lo = [door["center"][k] - door["size"][k] / 2 - 0.05 for k in range(3)]
+    hi = [door["center"][k] + door["size"][k] / 2 + 0.05 for k in range(3)]
+    node_i = next(i for i, n in enumerate(doc["nodes"]) if "mesh" in n)
+    if any(k in doc["nodes"][node_i] for k in ("translation", "rotation", "scale", "matrix")):
+        raise IndexError_(f"split {part_name}: the mesh node carries a transform (not supported)")
+    binary = bytearray(binary)
+    mesh = doc["meshes"][doc["nodes"][node_i]["mesh"]]
+    moved_prims = []
+    for p in mesh["primitives"]:
+        pos = gltfio.read_accessor(doc, binary, p["attributes"]["POSITION"])
+        idx = [k[0] for k in gltfio.read_accessor(doc, binary, p["indices"])]
+        parent = list(range(len(pos)))
+
+        def find(a):
+            while parent[a] != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
+        weld = {}
+        for v, q in enumerate(pos):
+            key = tuple(round(x, 4) for x in q)
+            if key in weld:
+                parent[find(v)] = find(weld[key])
+            else:
+                weld[key] = v
+        for t in range(0, len(idx), 3):
+            for v in idx[t + 1:t + 3]:
+                parent[find(v)] = find(idx[t])
+        isl = {}
+        for v in range(len(pos)):
+            r = find(v)
+            box = isl.setdefault(r, [list(pos[v]), list(pos[v])])
+            for k in range(3):
+                box[0][k] = min(box[0][k], pos[v][k])
+                box[1][k] = max(box[1][k], pos[v][k])
+        inside = {r for r, (blo, bhi) in isl.items() if all(lo[k] <= blo[k] and bhi[k] <= hi[k] for k in range(3))}
+        keep, move = [], []
+        for t in range(0, len(idx), 3):
+            (move if find(idx[t]) in inside else keep).extend(idx[t:t + 3])
+        if move:
+            p["indices"] = charlod.append_accessor(doc, binary, keep, 5125, "SCALAR")
+            moved_prims.append({**p, "indices": charlod.append_accessor(doc, binary, move, 5125, "SCALAR")})
+    if not moved_prims:
+        raise IndexError_(f"split {part_name}: no mesh island inside the door box {lo}..{hi}")
+    doc["meshes"].append({"name": part_name, "primitives": moved_prims})
+    doc["nodes"].append({"name": part_name, "mesh": len(doc["meshes"]) - 1})
+    doc["nodes"][node_i].setdefault("children", []).append(len(doc["nodes"]) - 1)
+    doc["buffers"] = [{**doc["buffers"][0], "byteLength": len(binary)}]
+    return doc, bytes(binary), door
+
+
+def opening_part(doc):
+    """Revision 38: the moving part of an opening piece, measured from the node tree. A leaf node `<piece>_door`
+    swings about +Y at its node origin (KayKit pivots the leaf at its hinge: wall_doorway's x -0.82); a
+    `<piece>_portcullis` node (split_part) lifts by the opening height. None when the piece has neither."""
+    for i, n in enumerate(doc["nodes"]):
+        name = n.get("name", "")
+        if name.endswith("_door") and "mesh" in n:
+            m = _world_matrix(doc, i)
+            return {"node": name, "motion": "swing", "hinge": [round(m[r][3], 3) + 0.0 for r in range(3)],
+                    "axis": [0, 1, 0], "open_deg": [-90, 90]}
+    return None
+
+
+def _world_matrix(doc, i):
+    parent = {c: p for p, n in enumerate(doc["nodes"]) for c in n.get("children", [])}
+    m = gltfio.node_matrix(doc["nodes"][i])
+    while i in parent:
+        i = parent[i]
+        m = gltfio._mul(gltfio.node_matrix(doc["nodes"][i]), m)
+    return m
+
+
 def rest_on_ground(doc, sink, has_root):
     """Derived `sink` (revision 32): translates the scene so its lowest point is `sink` x its height below y = 0 (a fallen
     log whose source origin is its centre would otherwise sit half-buried). Uses the world-scale root node when the
@@ -379,12 +470,107 @@ def rest_on_ground(doc, sink, has_root):
     return doc
 
 
+def _apply_uv_remap_faces(doc, binary, remaps):
+    """uv_remap with a face filter (revision 41: blossoms, autumn patches): `faces: {normal_min_y, share}` moves only the
+    triangles inside `rect` whose face normal points up at least `normal_min_y` and that a deterministic per-face pick
+    keeps at `share`; their vertices are duplicated so neighbouring faces keep their colour."""
+    import charlod
+    binary = bytearray(binary)
+    moved = [0] * len(remaps)
+    for m in doc.get("meshes", []):
+        for p in m["primitives"]:
+            if "TEXCOORD_0" not in p["attributes"] or "indices" not in p:
+                continue
+            names = sorted(p["attributes"])
+            data = {a: gltfio.read_accessor(doc, binary, p["attributes"][a]) for a in names}
+            idx = [k[0] for k in gltfio.read_accessor(doc, binary, p["indices"])]
+            pos, uv = data["POSITION"], data["TEXCOORD_0"]
+            new_idx = []
+            for t in range(0, len(idx), 3):
+                tri = idx[t:t + 3]
+                a, b, c = (pos[i] for i in tri)
+                n = [(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+                     (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+                     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])]
+                ln = math.sqrt(sum(x * x for x in n)) or 1.0
+                cu = sum(uv[i][0] for i in tri) / 3
+                cv = sum(uv[i][1] for i in tri) / 3
+                centroid = [sum(q[k] for q in (a, b, c)) / 3 for k in range(3)]
+                hit = None
+                for k, r in enumerate(remaps):
+                    u0, v0, u1, v1 = r["rect"]
+                    f = r.get("faces", {})
+                    if (u0 <= cu < u1 and v0 <= cv < v1 and n[1] / ln >= f.get("normal_min_y", -1.0)
+                            and _face_share(centroid, f.get("share", 1.0))):
+                        hit = k
+                        break
+                if hit is None:
+                    new_idx.extend(tri)
+                    continue
+                moved[hit] += 1
+                du, dv = remaps[hit]["offset"]
+                for i in tri:  # a private copy of the face's vertices
+                    for a_name in names:
+                        v = list(data[a_name][i]) if isinstance(data[a_name][i], (list, tuple)) else data[a_name][i]
+                        if a_name == "TEXCOORD_0":
+                            v = [v[0] + du, v[1] + dv]
+                        data[a_name].append(tuple(v) if isinstance(v, list) else v)
+                    new_idx.append(len(pos) - 1)
+            for a_name in names:
+                acc = doc["accessors"][p["attributes"][a_name]]
+                p["attributes"][a_name] = charlod.append_accessor(doc, binary, data[a_name], acc["componentType"], acc["type"],
+                                                                 acc.get("normalized", False))
+            p["indices"] = charlod.append_accessor(doc, binary, new_idx, 5125, "SCALAR")
+    for r, n in zip(remaps, moved):
+        if not n:
+            raise IndexError_(f"uv_remap {r}: no face passes the rect and the face filter")
+    doc["buffers"] = [{**doc["buffers"][0], "byteLength": len(binary)}]
+    return doc, bytes(binary)
+
+
+def drop_uv_faces(doc, binary, rects):
+    """Revision 41 (TERRA variety: snags): removes every triangle whose UV centroid lies in one of `rects`
+    [[u0, v0, u1, v1]] (the forest atlas keeps leaves in its top row: v < 0.25 drops a tree's canopy). Raises when
+    nothing or everything is dropped."""
+    import charlod
+    binary = bytearray(binary)
+    dropped = kept = 0
+    for m in doc.get("meshes", []):
+        for p in m["primitives"]:
+            if "TEXCOORD_0" not in p["attributes"] or "indices" not in p:
+                continue
+            uv = gltfio.read_accessor(doc, binary, p["attributes"]["TEXCOORD_0"])
+            idx = [k[0] for k in gltfio.read_accessor(doc, binary, p["indices"])]
+            keep = []
+            for t in range(0, len(idx), 3):
+                u = sum(uv[i][0] for i in idx[t:t + 3]) / 3
+                v = sum(uv[i][1] for i in idx[t:t + 3]) / 3
+                if any(u0 <= u < u1 and v0 <= v < v1 for u0, v0, u1, v1 in rects):
+                    dropped += 1
+                else:
+                    keep.extend(idx[t:t + 3])
+            kept += len(keep) // 3
+            p["indices"] = charlod.append_accessor(doc, binary, keep, 5125, "SCALAR")
+    if not dropped or not kept:
+        raise IndexError_(f"drop_uv {rects}: dropped {dropped}, kept {kept} triangles")
+    doc["buffers"] = [{**doc["buffers"][0], "byteLength": len(binary)}]
+    return doc, bytes(binary)
+
+
+def _face_share(c, share):
+    """Deterministic pseudo-random pick of a face by its centroid (the same face picks the same way every build)."""
+    h = int(hashlib.sha256(("%.4f,%.4f,%.4f" % tuple(c)).encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    return h < share
+
+
 def apply_uv_remap(doc, binary, remap):
     """Shifts the TEXCOORD_0 of every vertex inside `rect` [u0, v0, u1, v1] by `offset` (a recolour onto another swatch of
     the same atlas). `remap` is one {rect, offset} or a list of them: a vertex moves by the first rect holding its SOURCE
     UV (so remaps never chain). Returns (doc, binary) with new accessors; vertices outside every rect keep their UVs."""
     import charlod
     remaps = remap if isinstance(remap, list) else [remap]
+    if any("faces" in r for r in remaps):
+        return _apply_uv_remap_faces(doc, binary, remaps)
     binary = bytearray(binary)
     moved = [0] * len(remaps)
     for m in doc.get("meshes", []):
@@ -585,7 +771,7 @@ def with_vertices(glb_path, lods):
              **{k: v for k, v in lv.items() if k not in ("node", "triangles")}} for lv in lods]
 
 
-IMP_PIPELINE = 1  # bump when the impostor build changes what it produces
+IMP_PIPELINE = 2  # bump when the impostor build changes what it produces (2: full dilation at every mip, revision 40)
 IMP_CACHE = os.path.join(LOD_CACHE, "impostors")
 IMP_PENDING = os.path.join(LOD_CACHE, "impostors-pending")
 
@@ -653,7 +839,9 @@ def publish_impostor(e, built, spec, lods, revs, pub, imp_textures):
         name = f"{tex_id}-{rev}.ktx2"
         data = built[kind]
         if tex_id in imp_textures and pub.sha.get(name) != sha256(data):
-            raise IndexError_(f"{tex_id}: colour variants of {model_id(e)} rendered different normal atlases")
+            raise IndexError_(f"{name} would get new bytes: re-baked impostors need their texture revision bumped "
+                              f"(revisions.json textures.{tex_id}), or colour variants of {model_id(e)} rendered different "
+                              "normal atlases")
         pub.put(name, data)
         imp_textures[tex_id] = {"rev": rev, "file": name, "bytes": len(data),
                                 "width": frame["cols"] * frame["view_px"], "height": frame["rows"] * frame["view_px"]}
@@ -715,6 +903,7 @@ def _finish_impostor(job):
     dst = os.path.join(IMP_CACHE, key)
     os.makedirs(dst, exist_ok=True)
     for kind, srgb in (("albedo", True), ("normal", False)):
+        shutil.copyfile(f"{prefix}_{kind}.png", os.path.join(dst, f"{kind}_raw.png"))  # revision 40: re-finish without Blender
         img = impostor.dilate(impostor.read_png_rgba(f"{prefix}_{kind}.png"))
         levels = impostor.mip_chain(img, frame["cols"], frame["rows"], preserve=True)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1385,11 +1574,37 @@ def clip_metadata(e, clips, clip_meta, source, entries):
         override = meta.get(c["name"]) or {}
         try:
             extra = clipmeta.annotate(c, c.get("contacts"), lambda joints, n=c["name"]: tracks(joints, n),
-                                      {k: override[k] for k in ("category", "upper_ok", "events") if k in override})
+                                      {k: override[k] for k in ("category", "upper_ok", "events", "excluded", "additive_ok",
+                                                                "displacement") if k in override})
         except ValueError as err:
             raise IndexError_(f"curation/clips.json: {e['id']}: {err}") from err
         annotated.append({**c, **extra})
     return annotated
+
+
+ROOT_CHECK = {"kk.anim.rig_medium_general": "Idle_A", "kk.anim.rig_medium_movementbasic": "Walking_A",
+              "kk.anim.rig_large_general": "Idle_A", "kk.anim.rig_large_movementbasic": "Walking_A"}
+ROOT_TOL_M = 0.01
+
+
+def check_root_on_ground(source, entries, tracks=None):
+    """Revision 40 (AVATR's feet socket check): the `feet` socket sits on `root`, so `root` must stay on the ground
+    (y = 0 +- ROOT_TOL_M) through every rig's idle and walk clip. Returns the violations."""
+    import clipstride
+    by_id = {e["id"]: e for e in entries}
+    bad = []
+    for aid, clip in ROOT_CHECK.items():
+        if aid not in by_id:
+            continue
+        if tracks is None:
+            doc, binary, _ = gltfio.load(os.path.join(source, by_id[aid]["source"]))
+            ys = [p[1] for p in clipstride.joint_tracks(doc, binary, clip, ["root"], 48)[0]["root"]]
+        else:
+            ys = tracks(aid, clip)
+        worst = max(abs(y) for y in ys)
+        if worst > ROOT_TOL_M:
+            bad.append(f"{aid} {clip}: root {worst:.3f} m off the ground")
+    return bad
 
 
 def colour_semantics(loaded, props, tex_files):
@@ -1558,6 +1773,9 @@ def kit_extra_textures(curated, character_textures):
 
 def index(source, gltfpack=None, ktx=None):
     fmt_rev = format_revision()  # first: nothing is written under a revision the contract does not describe yet
+    stale = os.path.join(ROOT, "build", "unbumped.txt")
+    if os.path.exists(stale):  # a listing from an earlier run must never be bumped by mistake (revision 40 slip)
+        os.remove(stale)
     import charlod
     entries = discover(source)
     entries += derived_entries(entries)
@@ -1604,6 +1822,13 @@ def index(source, gltfpack=None, ktx=None):
                               "(it would be published unchanged)")
         if e.get("derive", {}).get("uv_remap"):
             doc, binary = apply_uv_remap(doc, binary, e["derive"]["uv_remap"])
+        if e.get("derive", {}).get("drop_uv"):
+            doc, binary = drop_uv_faces(doc, binary, e["derive"]["drop_uv"])
+        if e["id"] in SPLIT_PARTS:  # revision 38: a moving part baked into the piece's one mesh, split off by islands
+            doc, binary, door = split_part(doc, binary, SPLIT_PARTS[e["id"]])
+            e["opening_part"] = {"node": SPLIT_PARTS[e["id"]], "motion": "lift", "travel_m": round(door["size"][1], 3)}
+        elif opening_part(doc):
+            e["opening_part"] = opening_part(doc)
         e["scale"] = scale_of(scales, e.get("derived_from", e["id"]), e["pack"])
         e["scale"] *= e.get("derive", {}).get("scale", 1.0)
         if e["scale"] != 1.0:
@@ -1615,8 +1840,18 @@ def index(source, gltfpack=None, ktx=None):
                 doc = gltfio.with_root_scale(doc, 1.0, WORLD_SCALE_NODE)
             h = math.radians(e["derive"]["yaw"]) / 2
             doc["nodes"][-1]["rotation"] = [0.0, math.sin(h), 0.0, math.cos(h)]
+        if "tilt" in e.get("derive", {}):  # revision 41: lean (degrees about +X, after any yaw): windswept trees
+            if e["scale"] == 1.0 and "yaw" not in e["derive"]:
+                doc = gltfio.with_root_scale(doc, 1.0, WORLD_SCALE_NODE)
+            h = math.radians(e["derive"]["tilt"]) / 2
+            q = doc["nodes"][-1].get("rotation", [0.0, 0.0, 0.0, 1.0])
+            t = [math.sin(h), 0.0, 0.0, math.cos(h)]  # q * t: tilt in the asset's frame, then the yaw
+            doc["nodes"][-1]["rotation"] = [q[3] * t[0] + q[0] * t[3] + q[1] * t[2] - q[2] * t[1],
+                                            q[3] * t[1] - q[0] * t[2] + q[1] * t[3] + q[2] * t[0],
+                                            q[3] * t[2] + q[0] * t[1] - q[1] * t[0] + q[2] * t[3],
+                                            q[3] * t[3] - q[0] * t[0] - q[1] * t[1] - q[2] * t[2]]
         if "sink" in e.get("derive", {}):
-            doc = rest_on_ground(doc, e["derive"]["sink"], e["scale"] != 1.0 or "yaw" in e["derive"])
+            doc = rest_on_ground(doc, e["derive"]["sink"], e["scale"] != 1.0 or "yaw" in e["derive"] or "tilt" in e["derive"])
         e["clips"] = gltfio.clips(doc, binary)
         e["kind"] = classify(doc, e["clips"])
         e["joints"] = gltfio.joint_names(doc)
@@ -1775,6 +2010,8 @@ def index(source, gltfpack=None, ktx=None):
             tags.append("grass_density:" + ("field" if e["stats"]["triangles"] <= field else "clump"))
         tile_cur = curate_tile(e["id"], tile_rules)
         tile_extra = build_tile(e, doc, binary, tile_cur, tile_rules) if tile_cur else {}
+        if e.get("opening_part") and tile_extra.get("tile"):
+            tile_extra["tile"]["opening_part"] = e["opening_part"]  # revision 38
         if (cur or tile_cur or e["id"] in char_lods) and not any(t.startswith("style:") for t in tags):
             tags.append("style:" + asset_style(e, props))
         dressing_class = next((t.split(":", 1)[1] for t in (tile_cur or {}).get("tags", []) if t.startswith("class:")),
@@ -1855,8 +2092,10 @@ def index(source, gltfpack=None, ktx=None):
             cdoc, cbin = gltfio.read_glb(raw_glb)
             tris = colliders.world_triangles(cdoc, cbin)
             walk = tile_extra["tile"]["walk"]
-            boxes = colliders.structure_colliders(tris, 0.0, tile_extra["tile"].get("opening"),
-                                                  walk.get("axis") if walk["kind"] == "ramp" else None)
+            # a `door` box only where a moving part fills the opening (revision 38: `opening_part`); others are free
+            boxes = colliders.structure_colliders(tris, 0.0, tile_extra["tile"].get("opening") if e.get("opening_part") else None,
+                                                  walk.get("axis") if walk["kind"] == "ramp" else None,
+                                                  solid=walk["kind"] == "blocked" and not tile_extra["tile"].get("opening"))
             if boxes:
                 col = (boxes, [colliders.aabb_box(colliders.world_points(cdoc, cbin))], True)
                 desc["colliders"], desc["pick"], desc["blocking"] = col
@@ -1905,6 +2144,9 @@ def index(source, gltfpack=None, ktx=None):
         if e["id"] in char_lods:
             char_textures |= set(e["tex"].values())
 
+    root_bad = check_root_on_ground(source, entries)
+    if root_bad:
+        raise IndexError_("feet socket (on root) leaves the ground: " + "; ".join(root_bad))
     if height_bad:
         raise IndexError_(f"{len(height_bad)} curated prop(s) outside their class's plausible height (curation/props.json "
                           "height_m_by_class; a world-scale slip? curation/scale.json): " + "; ".join(height_bad[:12]))

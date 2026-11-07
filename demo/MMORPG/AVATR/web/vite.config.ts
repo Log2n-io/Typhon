@@ -14,7 +14,7 @@ export default defineConfig({
     strictPort: true,
     headers: isolation,
     // tools/perf-trace/browser/gpu-timer.ts lives outside this app's root.
-    fs: { allow: ['..', '../../tools/perf-trace/browser', '../../ASSET/reader-ts'] }, // setting allow replaces Vite's default
+    fs: { allow: ['..', '../../tools/perf-trace/browser', '../../ASSET/reader-ts', '../../RENDR'] }, // setting allow replaces Vite's default
     proxy: {
       '/assets': { target: 'http://127.0.0.1:5300', rewrite: (p) => p.replace(/^\/assets/, '') },
     },

@@ -29,6 +29,8 @@ describe('chunk codec: C# ↔ TS parity', () => {
     expect(Array.from(c.holes)).toEqual(b64(want.holes));
     expect(Array.from(c.surface)).toEqual(b64(want.surface));
     expect(Array.from(c.ground)).toEqual(want.ground);
+    expect(Array.from(c.ao)).toEqual(b64(want.ao));
+    expect(Array.from(c.horizon)).toEqual(b64(want.horizon));
     expect(Array.from(c.water!)).toEqual(want.water);
     expect(Array.from(c.wet!)).toEqual(b64(want.wet));
     expect(Array.from(c.assets)).toEqual(want.assets);
@@ -68,6 +70,7 @@ function syntheticChunk(seed: number, cells = 8): ChunkData {
   return {
     cx: 0, cz: 0, originX: 0, originY: 0, originZ: 0, spacing: 4, cells, heights, diagonal,
     holes: new Uint8Array(diagonal.length), surface: new Uint8Array(cells * cells), ground: new Uint16Array(posts).fill(GROUND_565),
+    ao: new Uint8Array(posts).fill(255), horizon: new Uint8Array(posts * 8),
     water: null, wet: null,
     assets: new Uint16Array(0), instances: [],
   };
@@ -200,6 +203,7 @@ function hillside(n: number, seed: number): ChunkData {
     cx: 3, cz: 5, originX: 768, originY: 0, originZ: 1280, spacing: 4, cells: n, heights, diagonal,
     holes: new Uint8Array(diagonal.length), surface: new Uint8Array(n * n).map((_, k) => 2 + (k % 11)),
     ground: new Uint16Array(pps * pps).map((_, k) => Math.imul(k + 1, 2654435761) >>> 16),
+    ao: new Uint8Array(pps * pps).map((_, k) => (k * 37) % 256), horizon: new Uint8Array(pps * pps * 8).map((_, k) => (k * 101) % 256),
     water: null, wet: null, assets: new Uint16Array(0), instances: [],
   };
 }
@@ -306,7 +310,7 @@ describe('per-LOD tiles (D24 atlases): a coarser tile derives exactly from any f
       const direct = downsample(fullTile(c), lod);
       let chained = fullTile(c);
       for (let k = 1; k <= lod; k++) chained = downsample(chained, k);
-      for (const key of ['H', 'G', 'E', 'F', 'W', 'B'] as const) expect(Array.from(chained[key]!), key).toEqual(Array.from(direct[key]!));
+      for (const key of ['H', 'G', 'A', 'L', 'E', 'F', 'W', 'B'] as const) expect(Array.from(chained[key]!), key).toEqual(Array.from(direct[key]!));
     });
   }
 
@@ -385,7 +389,7 @@ describe('reference water rules (the oracle the water shader is checked against)
     }
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) if (wetCell(i, j)) wet[(j * n + i) >> 3]! |= 1 << ((j * n + i) & 7);
     return { cx: 0, cz: 0, originX: 0, originY: 0, originZ: 0, spacing: 4, cells: n, heights, diagonal: new Uint8Array(n * n / 8), holes: new Uint8Array(n * n / 8),
-      surface: new Uint8Array(n * n), ground: new Uint16Array(pps * pps), water, wet, assets: new Uint16Array(0), instances: [] };
+      surface: new Uint8Array(n * n), ground: new Uint16Array(pps * pps), ao: new Uint8Array(pps * pps), horizon: new Uint8Array(pps * pps * 8), water, wet, assets: new Uint16Array(0), instances: [] };
   };
   it('a block with a water-carrying post: dry corners take the block highest level (flat under the bank)', () => {
     const c = mk(() => 10, (i) => (i === 3 ? 10.5 : null), (i) => i === 2 || i === 3);
@@ -419,3 +423,27 @@ describe('road ribbons stop under bridge decks', () => {
   });
 });
 
+
+describe('ground + AO packing in the heights atlas (schema 3)', () => {
+  it('G + A·65536 is an exact float32 for every AO byte and the extreme colours', () => {
+    for (let a = 0; a < 256; a++) {
+      for (const g of [0, 1, 0x7fff, 0xfffe, 0xffff]) {
+        const v = Math.fround(g + a * 65536);
+        expect(v).toBe(g + a * 65536);
+        expect(Math.trunc(v) & 65535).toBe(g);
+        expect((Math.trunc(v) >> 16) & 255).toBe(a);
+      }
+    }
+  });
+
+  it('the shader truncates the packed value: v + 0.5 rounds to even above 2^23 and corrupts the low bit or carries into AO', () => {
+    // Found by the GPU parity check: colour error 255/31 (one 5-bit step) whenever AO ≥ 128.
+    expect(Math.fround(16711681 + 0.5)).toBe(16711682);
+    const src = readFileSync(new URL('../src/render/terrain-patch.ts', import.meta.url), 'utf8');
+    const reads = src.split('\n').filter(l => l.includes('terraR + 5 + j'));
+    expect(reads.length).toBe(2);
+    for (const l of reads) {
+      expect(l).not.toContain('+ 0.5)');
+    }
+  });
+});

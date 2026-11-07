@@ -2,7 +2,7 @@
 // A reader, not a twin: it decodes bytes, it never regenerates them (R3).
 
 export const CHUNK_MAGIC = 0x48435254; // "TRCH" little-endian
-export const CHUNK_SCHEMA = 2; // 2: per-post ground colour (RGB565) after the surface bytes
+export const CHUNK_SCHEMA = 3; // 2: per-post ground colour (RGB565) after the surface bytes; 3: AO + 8 horizon bytes per post
 const HEADER_BYTES = 64;
 const INSTANCE_BYTES = 20;
 const FLAG_WATER = 1;
@@ -31,6 +31,8 @@ export interface ChunkData {
   holes: Uint8Array;
   surface: Uint8Array; // u8 per cell
   ground: Uint16Array; // RGB565 per post: continuous ground colour (schema 2)
+  ao: Uint8Array; // per post, 0..255 open sky incl. contact darkening (schema 3)
+  horizon: Uint8Array; // 8 per post, sine of the horizon elevation, direction d × 45° from +z towards +x (schema 3)
   water: Float32Array | null; // per post, world y
   wet: Uint8Array | null;
   assets: Uint16Array;
@@ -61,7 +63,7 @@ export function decodeChunk(buf: ArrayBuffer): ChunkData {
   const cellCount = cells * cells;
   const bitBytes = (cellCount + 7) >> 3;
   const water0 = (flags & FLAG_WATER) !== 0;
-  const beforeAssets = HEADER_BYTES + posts * 4 + bitBytes * 2 + cellCount + posts * 2 + (water0 ? posts * 4 + bitBytes : 0);
+  const beforeAssets = HEADER_BYTES + posts * 4 + bitBytes * 2 + cellCount + posts * 2 + posts * 9 + (water0 ? posts * 4 + bitBytes : 0);
   const expected = ((beforeAssets + assetCount * 2 + 3) & ~3) + instanceCount * INSTANCE_BYTES;
   if (expected !== buf.byteLength) throw new Error(`chunk header implies ${expected} bytes, got ${buf.byteLength}`);
   let o = HEADER_BYTES;
@@ -83,6 +85,8 @@ export function decodeChunk(buf: ArrayBuffer): ChunkData {
   const surface = u8(cellCount);
   const ground = new Uint16Array(buf.slice(o, o + posts * 2));
   o += posts * 2;
+  const ao = u8(posts);
+  const horizon = u8(posts * 8);
   let water: Float32Array | null = null;
   let wet: Uint8Array | null = null;
   if ((flags & FLAG_WATER) !== 0) {
@@ -120,6 +124,8 @@ export function decodeChunk(buf: ArrayBuffer): ChunkData {
     holes,
     surface,
     ground,
+    ao,
+    horizon,
     water,
     wet,
     assets,

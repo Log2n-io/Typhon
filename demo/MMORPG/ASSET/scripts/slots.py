@@ -90,13 +90,17 @@ def sockets(doc, binary, slots, world):
     - hand.r / hand.l: the hand slot joints, identity (held props' `weapon.grip` is relative to them);
     - back: on `chest`, at the outermost back surface (−Z) of body and back parts within the chest band, facing −Z;
     - hip.r / hip.l: on `hips`, at the side surface (±X) of body and legs within the hip band;
-    - overhead: on `head`, OVERHEAD_M above the highest head/headwear point."""
+    - overhead: on `head`, OVERHEAD_M above the highest head/headwear point;
+    - head_top (revision 39): on `head`, at the top of the HEAD part (headwear excluded: the anchor a hat swap sits on);
+    - chest (revision 39): on `chest`, at the body's front surface (+Z) within the chest band (spell origin, hit FX);
+    - feet (revision 40, AVATR's check): on `root` at [0, 0, 0]: the rig's root stays on the ground through idle and
+      walk clips (revision 39 hung it on `hips`, which bobs with the pelvis: 5-16 cm under the ground walking)."""
     by_slot = {}
     for e in slots:
         node = next(n for n in doc["nodes"] if n.get("name") == e["node"])
         by_slot.setdefault(e["slot"], []).extend(_node_points(doc, binary, node))
     J = {n: (w[0][3], w[1][3], w[2][3]) for n, w in world.items()}
-    for need in ("chest", "hips", "head", "handslot.r", "handslot.l"):
+    for need in ("root", "chest", "hips", "head", "handslot.r", "handslot.l"):
         if need not in J:
             raise ValueError(f"rig has no joint {need!r}")
     body = by_slot.get("body", [])
@@ -108,6 +112,9 @@ def sockets(doc, binary, slots, world):
     back_pts = [p for p in body + by_slot.get("back", []) if abs(p[1] - cy) < band] or body
     hip_pts = [p for p in body + by_slot.get("leg.l", []) + by_slot.get("leg.r", []) if abs(p[1] - hy) < band] or body
     top = max(p[1] for p in by_slot.get("head", []) + by_slot.get("headwear", []) or body)
+    head_top = max(p[1] for p in by_slot.get("head", []) or by_slot.get("headwear", []) or body)
+    front_pts = [p for p in body if abs(p[1] - cy) < band] or body
+    front_z = max(p[2] for p in front_pts)
     back_z = min(p[2] for p in back_pts) - BACK_CLEARANCE_M
     half = max(abs(p[0]) for p in hip_pts)
     r = lambda v: [round(x, 4) for x in v]  # noqa: E731
@@ -124,6 +131,9 @@ def sockets(doc, binary, slots, world):
         "hip.r": {"joint": "hips", "pos": r([-half - J["hips"][0], 0, 0]), "rot": [1, 0, 0, 0]},
         "hip.l": {"joint": "hips", "pos": r([half - J["hips"][0], 0, 0]), "rot": [1, 0, 0, 0]},
         "overhead": {"joint": "head", "pos": r([0, top + OVERHEAD_M - J["head"][1], 0]), "rot": ident},
+        "head_top": {"joint": "head", "pos": r([0, head_top - J["head"][1], 0]), "rot": ident},
+        "chest": {"joint": "chest", "pos": r([0 - J["chest"][0], 0, front_z - J["chest"][2]]), "rot": ident},
+        "feet": {"joint": "root", "pos": [0, 0, 0], "rot": ident},
     }
 
 

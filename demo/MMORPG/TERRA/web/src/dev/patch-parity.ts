@@ -16,11 +16,14 @@ import { buildTerrainArrays, buildWaterPositions } from './reference-mesh';
 
 const vs = (defs: string, main: string) => `#version 300 es
 #define attribute in
+#define varying out
 precision highp float;
 precision highp int;
 uniform float terraSpacing;
 uniform float terraCells;
 uniform float terraSeaLevel;
+uniform vec3 terraSun;
+uniform float terraSunShare;
 in vec3 position;
 ${defs}
 out vec3 oPos;
@@ -117,6 +120,7 @@ function runPatch(gl: WebGL2RenderingContext, c: ChunkData, codes: Float32Array,
   tex2d(0, gl.R32F, d.hW * k3, d.hH * k3, gl.FLOAT, atlas3 ? embed3(packed.h, d.hW, d.hH, 1e6) : packed.h);
   tex2d(1, gl.R8, d.fW * k3, d.fH * k3, gl.UNSIGNED_BYTE, atlas3 ? embed3(packed.f, d.fW, d.fH, 0x55) : packed.f);
   tex2d(3, gl.R32F, d.wW * k3, d.wH * k3, gl.FLOAT, atlas3 ? embed3(wOf, d.wW, d.wH, -1e6) : wOf);
+  tex2d(4, gl.RGBA8, d.lW * k3, d.lH * k3, gl.UNSIGNED_BYTE, atlas3 ? embed3(packed.l, d.lW * 4, d.lH, 0) : packed.l);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
 
   gl.useProgram(prog);
@@ -124,6 +128,9 @@ function runPatch(gl: WebGL2RenderingContext, c: ChunkData, codes: Float32Array,
   gl.uniform1i(u('terraHeights'), 0);
   gl.uniform1i(u('terraSurf'), 1);
   if (water) gl.uniform1i(u('terraWater'), 3);
+  gl.uniform1i(u('terraLight'), 4);
+  gl.uniform3f(u('terraSun'), 0.3, 0.8, 0.5);
+  gl.uniform1f(u('terraSunShare'), 0.6);
   gl.uniform1f(u('terraSpacing'), c.spacing);
   gl.uniform1f(u('terraCells'), n);
   gl.uniform1f(u('terraSeaLevel'), seaLevel);

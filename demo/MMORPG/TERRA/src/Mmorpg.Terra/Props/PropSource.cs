@@ -49,7 +49,6 @@ public readonly record struct PropQuery(ScatterClass Class, string Biome);
 /// One asset a query may place. <see cref="Model"/> groups colour variants of one shape (TERRA picks the variant, README
 /// §3.3); <see cref="Variant"/> is the <c>variant:</c> tag value or "" when the asset has none; <see cref="Hue"/> /
 /// <see cref="Lightness"/> are ASSET's measured colour semantics (revision 31: <c>hue:</c>, <c>lightness:</c>), "" when absent.
-/// <see cref="ScaleFix"/>: a size correction the source applies on top of the asset (1 = as curated; see the catalogue source).
 /// </summary>
 public readonly record struct PropChoice(
     string AssetId,
@@ -62,7 +61,10 @@ public readonly record struct PropChoice(
     double ScaleMax,
     string Hue = "",
     string Lightness = "",
-    double ScaleFix = 1);
+    double MinXM = 0,
+    double MinZM = 0,
+    double MaxXM = 0,
+    double MaxZM = 0);
 
 /// <summary>Where scatter props come from. <see cref="Identity"/> enters the bundle id (catalogue version, D15).</summary>
 public interface IPropSource
@@ -97,13 +99,13 @@ public static class DressingRoles
     public static bool IsBuilding(string role) => role.StartsWith("building:", StringComparison.Ordinal);
 
     /// <summary>
-    /// Plausible rendered height (metres, after <c>ScaleFix</c>) per dressing role, against the 2.2 m reference mannequin: a
+    /// Plausible rendered height (metres) per dressing role, against the 2.2 m reference mannequin: a
     /// model outside it is dropped from the role, so a mis-scaled asset never reaches a town (mmo-main, 2026-11-07: a street
     /// table at door-lintel height). Buildings are not bounded here.
     /// </summary>
     public static (double Min, double Max) HeightRange(string role) => role switch
     {
-        "street" or "camp" => (0.2, 2.6),
+        "street" or "camp" => (0.2, 3.4), // a merchant cart with its canopy is 3.3 m (catalogue 46)
         "lantern" => (0.5, 4.5),
         "fence" or "fence_post" => (1.0, 3.0),
         "gate" => (2.0, 5.0),

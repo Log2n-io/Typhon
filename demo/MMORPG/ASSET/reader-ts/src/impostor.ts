@@ -14,6 +14,7 @@ import { ShaderStore } from '@babylonjs/core/Engines/shaderStore';
 import { DirectionalLight } from '@babylonjs/core/Lights/directionalLight';
 import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
 import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial';
+import '@babylonjs/core/Engines/Extensions/engine.alphaToCoverage';
 import '@babylonjs/core/Materials/Textures/Loaders/ktxTextureLoader';
 import { Texture } from '@babylonjs/core/Materials/Textures/texture';
 import { Color3 } from '@babylonjs/core/Maths/math.color';
@@ -97,13 +98,30 @@ void main(void) {
   vec4 a = mix(texture2D(albedoTex, vUv0), texture2D(albedoTex, vUv1), vBlend);
   float fade = clamp((vDist - fadeStart) / max(fadeEnd - fadeStart, 1e-3), 0.0, 1.0);
   float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  if (a.a < 0.5 || dither > fade) discard;
+  if (dither > fade) discard;
+  // Revision 40 (TERRA's distant shimmer): alpha sharpened around the 0.5 cutoff to a ~1 px edge, written as coverage:
+  // with alpha-to-coverage + MSAA (enableAlphaToCoverage) the edge is antialiased instead of a per-pixel coin flip.
+  float cov = (a.a - 0.5) / max(fwidth(a.a), 1e-4) + 0.5;
+  if (cov <= 0.0) discard;
   vec3 n = normalize(mix(texture2D(normalTex, vUv0).xyz, texture2D(normalTex, vUv1).xyz, vBlend) * 2.0 - 1.0);
   float ndl = max(dot(n, -sunDirV), 0.0);
   vec3 hemi = mix(groundColor, skyColor, dot(n, upV) * 0.5 + 0.5);
   vec3 c = toLinear(a.rgb) * (sunColor * ndl + hemi) * gain;
-  gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+  gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), clamp(cov, 0.0, 1.0));
 }`;
+
+/**
+ * Revision 40: alpha-to-coverage around this mesh's draws (on at the material's bind, off after the mesh renders), so
+ * the impostor shader's coverage output antialiases foliage edges under MSAA (the engine created with antialias). Use it
+ * for any material derived from the impostor shader (TERRA's array variant too). Without MSAA it degrades to the
+ * plain cutoff.
+ */
+export function enableAlphaToCoverage(mesh: Mesh, material: ShaderMaterial): void {
+  const engine = mesh.getScene().getEngine() as unknown as { setAlphaToCoverage?: (on: boolean) => void };
+  if (typeof engine.setAlphaToCoverage !== 'function') throw new Error('enableAlphaToCoverage: engine extension missing');
+  material.onBindObservable.add(() => engine.setAlphaToCoverage!(true));
+  mesh.onAfterRenderObservable.add(() => engine.setAlphaToCoverage!(false));
+}
 
 export interface Impostor {
   readonly mesh: Mesh;
@@ -178,6 +196,7 @@ export function createImpostor(scene: Scene, catalogue: AssetCatalogue, descript
     effect.setFloat('gain', gain);
   });
   mesh.material = material;
+  enableAlphaToCoverage(mesh, material);
   return {
     mesh,
     material,

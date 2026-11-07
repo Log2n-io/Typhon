@@ -23,8 +23,12 @@ namespace Mmorpg.Terra.Bake;
 /// </summary>
 internal static class Dressing
 {
-    /// <summary>One placed item. <see cref="Fp"/> = footprint radius × scale (the overlap and clearance radius).</summary>
-    internal readonly record struct Item(string Role, double X, double Z, double Yaw, ushort Asset, float Scale, double Fp, bool IsBuilding);
+    /// <summary>
+    /// One placed item. <see cref="Fp"/> = footprint radius × scale (the overlap and clearance radius); BoxMinX..BoxMaxZ = the
+    /// model's local XZ bounds × scale (all 0 when unknown), rotated by <see cref="Yaw"/> into the world.
+    /// </summary>
+    internal readonly record struct Item(string Role, double X, double Z, double Yaw, ushort Asset, float Scale, double Fp, bool IsBuilding,
+        double BoxMinX = 0, double BoxMinZ = 0, double BoxMaxX = 0, double BoxMaxZ = 0);
 
     /// <summary>
     /// Added to the facing angle so a building's door faces the plaza (yaw 0 leaves a model as authored). The Hex models'
@@ -39,6 +43,9 @@ internal static class Dressing
 
     /// <summary>The largest scale a layout applies (den rocks ×2–3): sizes the plan's dressing road index reach.</summary>
     internal const double MaxScale = 3;
+
+    /// <summary>Amplitude of the noise on the town dirt edges (streets, plaza, yards), metres.</summary>
+    internal const double DirtEdgeWobbleM = 3.0;
 
     private static readonly string[] Teams = ["blue", "green", "red", "yellow"];
 
@@ -102,6 +109,42 @@ internal static class Dressing
             }
 
             return (k - 1, Math.Clamp((s - _s[k - 1]) / Math.Max(1e-12, _s[k] - _s[k - 1]), 0, 1));
+        }
+
+        /// <summary>Arc length of the polyline point nearest (x, z).</summary>
+        public double ArcOf(double x, double z)
+        {
+            double best = double.PositiveInfinity, arc = 0;
+            for (int k = 0; k + 1 < X.Length; k++)
+            {
+                double ax = X[k], az = Z[k], dx = X[k + 1] - ax, dz = Z[k + 1] - az, len2 = dx * dx + dz * dz;
+                double t = len2 > 0 ? Math.Clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1) : 0;
+                double ex = ax + t * dx - x, ez = az + t * dz - z, d2 = ex * ex + ez * ez;
+                if (d2 < best)
+                {
+                    best = d2;
+                    arc = _s[k] + t * (_s[k + 1] - _s[k]);
+                }
+            }
+
+            return arc;
+        }
+
+        /// <summary>The polyline up to arc length <paramref name="end"/>.</summary>
+        public Street Cut(double end)
+        {
+            (double ex, double ez, _, _) = At(end);
+            var xs = new List<double>();
+            var zs = new List<double>();
+            for (int k = 0; k < X.Length && _s[k] < end; k++)
+            {
+                xs.Add(X[k]);
+                zs.Add(Z[k]);
+            }
+
+            xs.Add(ex);
+            zs.Add(ez);
+            return new Street([.. xs], [.. zs], Half, Main);
         }
 
         /// <summary>Distance from (x, z) to the polyline.</summary>
@@ -265,6 +308,56 @@ internal static class Dressing
         return road.H[seg] + t * (road.H[Math.Min(seg + 1, road.H.Length - 1)] - road.H[seg]);
     }
 
+    /// <summary>Contact darkening of the dressing near a chunk (buildings strongest; fence lines and lanterns none).</summary>
+    internal static void Contacts(WorldPlan plan, int gx0, int gz0, int n, List<TerrainLight.Contact> contacts)
+    {
+        double s = plan.Grid.SpacingM, m = plan.ContactMarginM, x0 = plan.Grid.PostCoord(gx0) - m, z0 = plan.Grid.PostCoord(gz0) - m;
+        double size = n * s + 2 * m;
+        foreach (Poi q in plan.Pois)
+        {
+            if (q.X + q.RadiusM < x0 || q.X - q.RadiusM >= x0 + size || q.Z + q.RadiusM < z0 || q.Z - q.RadiusM >= z0 + size)
+            {
+                continue;
+            }
+
+            foreach (Item it in Layout(plan, q))
+            {
+                if (!(it.X >= x0 && it.X < x0 + size && it.Z >= z0 && it.Z < z0 + size))
+                {
+                    continue;
+                }
+
+                TerrainLight.Contact ct;
+                if (it.IsBuilding && it.BoxMaxX > it.BoxMinX && it.BoxMaxZ > it.BoxMinZ)
+                {
+                    // The footprint rectangle, oriented by the yaw (BuiltFloor caps it: a subtle shade around the walls).
+                    (double sin, double cos) = DetMath.SinCos(it.Yaw);
+                    ct = new TerrainLight.Contact(it.X, it.Z, it.Fp, 1 - TerrainLight.BuiltFloor, true, true, cos, sin, it.BoxMinX, it.BoxMinZ,
+                        it.BoxMaxX, it.BoxMaxZ);
+                }
+                else if (it.IsBuilding)
+                {
+                    ct = TerrainLight.Contact.Disc(it.X, it.Z, it.Fp, 1 - TerrainLight.BuiltFloor, true);
+                }
+                else if (it.Role is "fence" or "fence_post" or "gate" or "lantern" or "signpost" or "ruin_floor")
+                {
+                    continue;
+                }
+                else
+                {
+                    ct = TerrainLight.Contact.Disc(it.X, it.Z, it.Fp, 0.12, true); // round blobs for small props only
+                }
+
+                if (ct.Reach > m)
+                {
+                    throw new InvalidOperationException($"contact '{it.Role}' reaches {ct.Reach:F1} m > the contact margin {m:F1} m: chunk seams would break");
+                }
+
+                contacts.Add(ct);
+            }
+        }
+    }
+
     /// <summary>The POI's items (world coordinates).</summary>
     internal static Item[] Layout(WorldPlan plan, Poi q) => Full(plan, q).Items;
 
@@ -389,8 +482,9 @@ internal static class Dressing
         private void Town()
         {
             double r = _q.RadiusM;
-            // Size classes (mmo-main: some towns must read dense): hamlet 30 %, village 45 %, town 25 %, by the POI's hash.
-            double sz = Next();
+            // Size classes (mmo-main: some towns must read dense): hamlet 30 %, village 45 %, town 25 %. A hash of the POI alone,
+            // not the layout stream: the class must not change with the catalogue (the stream's draws depend on its kit sizes).
+            double sz = Hash64.ToUnit(Hash64.Of(_plan.Keys.Scatter ^ 0x512EC1A55UL, (ulong)_q.Id));
             _size = sz < 0.3 ? 0.55 : sz < 0.75 ? 0.8 : 1.0;
             Class = _size < 0.6 ? "hamlet" : _size < 0.9 ? "village" : "town";
             _plaza = (_size < 0.6 ? 0.1 : 0.14) * r;
@@ -409,6 +503,8 @@ internal static class Dressing
             {
                 FrontLots(st);
             }
+
+            TrimLanes();
 
             Gardens();
             Lanterns();
@@ -675,6 +771,45 @@ internal static class Dressing
             }
         }
 
+        /// <summary>
+        /// Lanes end at a lot (mmo-main: "lane stubs end in nothing"): each lane is cut 3 m past the farthest lot fronting it;
+        /// a lane with no lot is removed. Runs after the lots, before anything that reads the lanes (gardens, dirt mask).
+        /// </summary>
+        private void TrimLanes()
+        {
+            for (int k = _streets.Count - 1; k >= 0; k--)
+            {
+                Street st = _streets[k];
+                if (st.Main)
+                {
+                    continue;
+                }
+
+                double last = -1;
+                foreach (Item b in _items)
+                {
+                    if (!b.IsBuilding || st.Distance(b.X, b.Z) > st.Half + Setback + b.Fp + 1.5)
+                    {
+                        continue;
+                    }
+
+                    last = Math.Max(last, st.ArcOf(b.X, b.Z) + b.Fp);
+                }
+
+                if (last < 0)
+                {
+                    _streets.RemoveAt(k);
+                    continue;
+                }
+
+                double end = Math.Min(st.Length, last + 3);
+                if (end < st.Length - 0.5)
+                {
+                    _streets[k] = st.Cut(end);
+                }
+            }
+        }
+
         /// <summary>The lot mix by distance from the centre (fraction of the radius): trades on the core's main streets, homes everywhere, farms at the edge.</summary>
         private string RoleAt(double dc, bool main)
         {
@@ -853,15 +988,19 @@ internal static class Dressing
                         continue;
                     }
 
-                    bool dirt = Dist(x, z) < _plaza + 3;
+                    // Worn edges, not ruled ones: every threshold wobbles ±3 m with a 12 m noise, so a street along a straight bank
+                    // does not leave a straight colour edge for hundreds of metres (mmo-main 2026-11-07, m4-ao-after-street). The
+                    // amplitude must exceed the 2 m from an edge cell's centre to its border, or the 4 m cells never flip.
+                    double wob = DirtEdgeWobbleM * Noise.Fbm(_plan.Keys.Scatter ^ 0xD127EDUL, x / 12, z / 12, 2);
+                    bool dirt = Dist(x, z) < _plaza + 3 + wob;
                     foreach (Street st in _streets)
                     {
-                        dirt = dirt || st.Distance(x, z) < st.Half + 1.5;
+                        dirt = dirt || st.Distance(x, z) < st.Half + 1.5 + wob;
                     }
 
                     foreach (Item o in _items)
                     {
-                        dirt = dirt || Sq(x - o.X) + Sq(z - o.Z) < Sq(o.Fp + (o.IsBuilding ? 3 : 0.5));
+                        dirt = dirt || Sq(x - o.X) + Sq(z - o.Z) < Sq(Math.Max(0, o.Fp + (o.IsBuilding ? 3 + wob : 0.5)));
                     }
 
                     mask[j * side + i] = dirt;
@@ -1081,7 +1220,7 @@ internal static class Dressing
                 return false;
             }
 
-            _items.Add(new Item(role, x, z, yaw, Variant(m), (float)(scale * m.ScaleFix), fp, building));
+            _items.Add(new Item(role, x, z, yaw, Variant(m), (float)scale, fp, building, m.MinX * scale, m.MinZ * scale, m.MaxX * scale, m.MaxZ * scale));
             return true;
         }
 

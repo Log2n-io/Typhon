@@ -108,8 +108,12 @@ internal static class Zones
                 continue;
             }
 
+            // The pad's own grass takes the ring's ground too (mmo-main look notes, 2026-11-07: a green pad in a dry farm ring
+            // read as a crop circle); the scatter keeps off pads anyway. The ring's outer edge wobbles ±25 % on a ~220 m noise,
+            // so neither edge is a circle.
             double d2 = (x - q.X) * (x - q.X) + (z - q.Z) * (z - q.Z);
-            if (d2 < farmRadiusM * farmRadiusM && d2 >= q.RadiusM * q.RadiusM)
+            double r = farmRadiusM * (1 + 0.25 * Noise.Fbm(plan.Keys.Forest ^ 0xFA51UL, x / 220, z / 220, 2));
+            if (d2 < r * r)
             {
                 return true;
             }

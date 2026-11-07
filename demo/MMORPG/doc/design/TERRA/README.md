@@ -367,10 +367,30 @@ Each milestone ends with a report to `mmo-main`. Times are on Loïc's 7950X; fps
 | Towns pass 2: street graph, lots fronting streets, dirt streets + grass between lots, density gradient, landmarks, bridges + bank setback, debug-pillar toggle | ✅ (m4-town2-*); RoadStage diagonal crossings fixed |
 | Draw budget at the 110 m town view: ≤ 150 draws (proposal; draws-vs-models series in one perf window) | ✅ 111–121 draws (window #6 series in report); forest 181: impostor-family merge with lighting (no tree model cap: variety, mmo-main 2026-11-07) |
 | GPU budget (proposal, D23): desktop class (RTX 4070 Ti, 1080p) — terrain + water + props ≤ 6 ms p50 in every series view, so with characters (~4.5 ms on the street, AVATR) a frame stays ≤ 11 ms, ≥ 5 ms headroom in 16.6 ms; weak class (iGPU / entry discrete) — fits 33 ms (30 fps) at a higher LOD threshold t and a shorter view distance, settings chosen per class | 🔄 desktop measured 4.0–5.1 ms (window #6); weak class unmeasured: needs a weak device or a throttled-GPU run |
-| Catalogue 41/42: pebbles, driftwood, white flax, `shore`; `style:fantasy` query; bridges; town kit (fences, gates, signposts, bench, lanterns) | ⏸️ after towns pass 2 |
-| REMOVAL ITEM: delete `HexPropScaleFix` (×0.5 on Hex non-building props, `CatalogueDrivenPropSource`) as soon as ASSET publishes the re-curated Hex clutter scale; keep the per-role height-range filter as a permanent guard | ⏸️ waits for ASSET (relayed 2026-11-07) |
-| Terrain lighting: baked AO + horizon maps (schema 3) | ⏸️ queued, design first |
+| Catalogue 41/42: pebbles, driftwood, white flax, `shore`; `style:fantasy` query; bridges; town kit (fences, gates, signposts, bench, lanterns) | ✅ + town size classes (m4-town3-*); shore not yet checked on screen |
+| REMOVAL ITEM: delete `HexPropScaleFix` (×0.5 on Hex non-building props, `CatalogueDrivenPropSource`) as soon as ASSET publishes the re-curated Hex clutter scale; keep the per-role height-range filter as a permanent guard | ✅ removed with catalogue 46 (ScaleFix mechanism gone; height-range filter kept) |
+| Terrain lighting (§7.1) | 🔄 item 3 (AO + horizon, schema 3) ✅ (m4-ao-*); next 4 sky / fog / day-night |
 | Water rendering study | ⏸️ queued, design first |
+
+### 7.1 Lighting step plan (M4 step 10, design first — mmo-main 2026-11-07)
+
+Flat lighting is now the largest ugliness (mmo-main); Loïc listed lighting as a priority. **Order (mmo-main 2026-11-07:
+visible quality first, the town budget is met): 0 → 3 → 4 → 5 → 7 → 6 → 8 → 1 → 2 → 9.** Each visible item lands with its
+tests and a before/after screenshot pair; one perf series in one window at the end. If an item turns out to need a shader
+hook that is simpler on the multi-draw path, (1) moves up (decided with mmo-main).
+
+| # | Item | Design | Acceptance |
+|---|---|---|---|
+| 0 | Quick look fixes | Pad grass takes the farm ring's ground, ring edge ±25 % noise; lanes end at a lot (trimmed / culled) | ✅ no pad disc; `EveryLane_EndsAtALot` (mutation-checked) |
+| 1 | **Integrate the RENDR static multi-draw core** (`demo/MMORPG/RENDR`, `@mmorpg/rendr`; AVATR = author and steward since 2026-11-07, TERRA = consumer: agrees the static API, integrates after the visual items) | AVATR's pattern without skinning: templates sharing a class material merged into one mesh, one `WEBGL_multi_draw` call per pass, `gl_DrawID` → base + `gl_InstanceID` → instance texture (placement 4 texels, UV offset + tint 1). Pinned to Babylon 9.26.2 by test. AVATR switches when it chooses, parity green | Forest ground 181 → ≤ 70 draws, town ≤ 40; pixel parity vs the current path (max diff ≤ 1/255 outside the dither band); the grow path tested |
+| 2 | Impostor merge | Families packed into shared albedo/normal arrays; per-model impostor params (centre, radius, grid, yaws) as per-instance attributes | 47 impostor draws → ≤ 6; parity vs per-family impostors |
+| 3 | Terrain AO (contact + horizon) — **chunk schema 3** | Baked per post in C#: horizon angles in 8 directions within 96 m (u8 each, quantised sin), AO = mean open sky; contact darkening under props and buildings (footprint discs, soft 1.5 m falloff) folded into the AO byte. Border posts from global data (seam test extended). Shader: AO × ambient, and sun visibility from the horizon angle in the sun's octant (soft terrain shadows at any sun angle, no shadow maps) | ✅ seams bit-identical incl. AO/horizon (`AssertLightSeams`, 16 km); +9 B/post; m4-ao-before/after-{town,vista,street}. AO interpolated between posts (round contact shadows), sun term per facet; contacts in two channels (natural: multiplied, floor 0.62; built: strongest only, floor 0.78, buildings as yaw-oriented footprint rectangles); shade tinted to the sky ambient (`SHADE_COLOR`); thin wall-base line → item 7 (prop shader). GPU cost to measure in the next perf window (vertex-only: 7 texel fetches per terrain vertex); dusk shot rides with item 4 (time slider) |
+| 4 | Sky, fog, day-night | Gradient sky dome (zenith/horizon/sun halo), height + distance fog whose colour is the sky's horizon at that azimuth (distant terrain melts into the sky), sun/ambient colour ramps over a day cycle (time slider) | No hard far-plane edge; fog matches sky at every time of day; ≤ +0.2 ms |
+| 5 | **Water, rivers first** (mmo-main: stair-stepped banks near towns) | Shoreline in the shader: water alpha/colour from depth (water − ground, per vertex, interpolated → sub-cell edge instead of a block edge), depth tint shallow → deep, a foam band at depth < 0.25 m animated by a scrolling noise; banks no longer cell-stepped. Sea on the same material | No visible cell steps at 300 m and ground level; foam edge continuous; parity tests updated (water vertices unchanged, only shading) |
+| 6 | Road and lane look | Packed-earth colour (darker, desaturated), ribbon edge fringe blended into the ground (alpha over the outer 25 % of the width, noise-broken), slight per-facet variation | No hard sticker edge at ground level |
+| 7 | Prop contact + building foundations | Covered by #3's contact AO; buildings get a dark foundation skirt from the same AO | Buildings read seated, not pasted |
+| 8 | Distant-forest shimmer | Impostor arrays: mip chain + alpha-to-coverage (or a dithered alpha test with a mip-aware threshold) | No pointillism at 300–1500 m in motion |
+| 9 | Code review (high) after the step | — | Findings fixed and reported |
 
 Order rationale: M1 freezes the format and the seam invariant first, because everything later writes into it.
 Real assets arrive at M4, when ASSET's curated scale and tags are most likely to exist.

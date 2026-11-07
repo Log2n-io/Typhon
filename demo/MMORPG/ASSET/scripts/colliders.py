@@ -97,6 +97,7 @@ COLUMN = 0.25  # m: the floor-plan raster of structure colliders
 FLOOR_TOP = 0.3  # m: a solid whose top is at most this above level 0 is walkable floor, not wall
 MERGE_TOL = 0.1  # m: neighbouring cells merge into one box when their solid's bottom and top agree within this
 PASSAGE = 2.0  # m: a solid starting at least this high is a lintel (the opening below it is passable)
+SILL_MAX = 0.5  # m: under an opening, a solid topping out this low is a sill: `floor` (a step), not a wall
 
 
 def column_solids(tris, x0, z0, nx, nz, ground, column=COLUMN):
@@ -243,16 +244,37 @@ def _stair_ramp(cols, x0, z0, nx, nz, level, axis, extent):
     return ramp, lane_cells, landing, h_top
 
 
-def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=COLUMN, merge_tol=MERGE_TOL, ignore_above=None):
+def vertical_extent(tris, x0, z0, nx, nz, column=COLUMN):
+    """Per raster cell, the (min y, max y) of the VERTICAL faces crossing it (sampled every half cell). A vertical ray
+    never sees them, so a post whose top face is hidden under a beam is invisible to `column_solids`: its side faces
+    are what show it (review 2026-11-07: dungeon scaffold pillars had no collider)."""
+    out = {}
+    for a, b, c in tris:
+        ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])
+        area2 = math.dist(a, b) * math.dist(a, c)
+        if area2 < 1e-12 or abs(ny) > 0.05 * area2:
+            continue  # not vertical
+        for p in dense_points([(a, b, c)], column / 2):
+            i, j = int((p[0] - x0) / column), int((p[2] - z0) / column)
+            if 0 <= i < nx and 0 <= j < nz:
+                lo, hi = out.get((i, j), (p[1], p[1]))
+                out[(i, j)] = (min(lo, p[1]), max(hi, p[1]))
+    return out
+
+
+def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=COLUMN, merge_tol=MERGE_TOL, ignore_above=None,
+                        solid=False):
     """Structure pieces (dungeon tiles, revision 35; buildings next): the column solids of a 0.25 m floor-plan raster,
     each classified `floor` (top within FLOOR_TOP of `level`) or `wall`, merged greedily into boxes over cells whose
     solids agree within MERGE_TOL. A solid starting at PASSAGE or higher is a lintel: the space under it is free. With an
-    `opening` (door, gate), walls standing in the opening's span (the columns under a lintel) are role `door`: a door
+    `opening` (door, gate; the caller passes it only when a moving part fills the opening: revision 38
+    `opening_part`, an open doorway gets None and stays passable), walls standing in the opening's span (the columns under a lintel) are role `door`: a door
     leaf or portcullis the consumer opens or closes: the opening's span = the raster columns along X with a lintel and
     no post (no solid from the floor past PASSAGE); everything under the lintel there becomes ONE `door` box over the
     whole opening (a thin leaf shows only its horizontal bands to a vertical ray, which would leave gaps). A wall solid
     starting below PASSAGE extends down to the floor (a wall under a window sill has no top face of its own: nothing
-    lower than a passage is passable). With `ramp_axis` (stairs, `walk.axis`): one `floor` `ramp` along the step nosings
+    lower than a passage is passable). `solid` (a `walk: blocked` piece with no opening: a wall) fills every gap inside a
+    column. With `ramp_axis` (stairs, `walk.axis`): one `floor` `ramp` along the step nosings
     (`_stair_ramp`), the stair body under it capped BELOW_RAMP under the ramp, the landing a `floor` at the top."""
     if not tris:
         return []
@@ -263,6 +285,7 @@ def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=CO
     nx, nz = max(1, math.ceil((max(xs) - x0) / column)), max(1, math.ceil((max(zs) - z0) / column))
     cols = column_solids(tris, x0, z0, nx, nz, ground, column)
     boxes = []
+    door_cells = []
     floor_override = {}  # landing cell -> landing height: only the solid topping out there is floor
     if ramp_axis:
         along = xs if ramp_axis[1] == "x" else zs
@@ -279,6 +302,11 @@ def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=CO
         lintel_i = {i for (i, j), ss in cols.items() for b, t in ss if b >= level + PASSAGE}
         post_i = {i for (i, j), ss in cols.items() for b, t in ss if b < level + 0.5 and t > level + PASSAGE}
         span = lintel_i - post_i
+        for (i, j), ss in cols.items():  # a sill (base moulding running under the opening) is a walk surface, not a wall
+            if i in span:
+                for b, t in ss:
+                    if FLOOR_TOP < t - level <= SILL_MAX:
+                        floor_override[(i, j)] = t
         wall_rows = {j for (i, j), ss in cols.items() if i in post_i for b, t in ss if b < level + 0.5 and t > level + PASSAGE}
         door_cells = [(i, j) for (i, j), ss in cols.items()
                       if i in span and j in wall_rows and any(b >= level + PASSAGE for b, _ in ss)]
@@ -289,6 +317,28 @@ def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=CO
                                                  (x0 + (max(ii) + 1) * column, under, z0 + (max(jj) + 1) * column))})
             for c in door_cells:
                 cols[c] = [(b, t) for b, t in cols[c] if b >= level + PASSAGE or t <= level + FLOOR_TOP]
+    # posts under beams: a cell whose lowest solid floats, but whose vertical faces run from the floor up to that solid,
+    # is a post with its top hidden by the beam: its solid reaches the floor (never in a door opening)
+    # ... and any gap INSIDE a column that the cell's vertical faces span is solid too: a thin vertical panel (a blind
+    # arch's recessed panel) shows no horizontal face to the ray (revision 39, DUNGN's wall_arched check)
+    door_set = set(door_cells) if opening in ("door", "gate") and door_cells else set()
+    vert = vertical_extent(tris, x0, z0, nx, nz, column)
+    for c, ss in cols.items():
+        if c in door_set or not ss:
+            continue
+        merged = sorted(ss)
+        b0, t0 = merged[0]
+        if c in vert and b0 > level + FLOOR_TOP and vert[c][0] <= ground + FLOOR_TOP and vert[c][1] >= b0 - 0.1:
+            merged[0] = (ground, t0)
+        out_ss = [merged[0]]
+        for b, t in merged[1:]:
+            pb, pt = out_ss[-1]
+            panel = c in vert and vert[c][0] <= pt + 0.05 and vert[c][1] >= b - 0.05
+            if solid or panel or b - pt < PASSAGE:  # no body passes: a blocked piece, a vertical panel, or a low slot
+                out_ss[-1] = (pb, max(pt, t))
+            else:
+                out_ss.append((b, t))
+        cols[c] = out_ss
     cells, group_extent = {}, {}
     for (i, j), ss in cols.items():
         for b, t in ss:

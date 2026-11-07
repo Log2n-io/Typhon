@@ -234,7 +234,19 @@ public static class WalkGridBuilder
 
             int level = layout.Rooms[p.Room - 1].Level; // the room's level, never guessed from height
             WalkLevel w = walk.Levels[level];
-            (int x0, int z0, int fw, int fd) = Dress.Dresser.Footprint(p, assets.Entries[p.Asset].Geometry);
+            Tiles.TileGeometry g = assets.Entries[p.Asset].Geometry;
+            if (g.Blocking == false)
+            {
+                continue; // walk-through (ASSET blocking: false)
+            }
+
+            if (g.Colliders.Count > 0)
+            {
+                ColliderRaster.BlockProp(w, p, g, level); // D7: its colliders, inside the body band
+                continue;
+            }
+
+            (int x0, int z0, int fw, int fd) = Dress.Dresser.Footprint(p, g); // no collider data: the footprint
             for (int z = Math.Max(0, z0); z < Math.Min(w.Depth, z0 + fd); z++)
             {
                 for (int x = Math.Max(0, x0); x < Math.Min(w.Width, x0 + fw); x++)

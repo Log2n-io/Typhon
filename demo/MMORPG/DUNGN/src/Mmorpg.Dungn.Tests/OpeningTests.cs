@@ -2,6 +2,7 @@ using Mmorpg.Dungn.Checks;
 using Mmorpg.Dungn.Graph;
 using Mmorpg.Dungn.Grid;
 using Mmorpg.Dungn.Layout;
+using Mmorpg.Dungn.Params;
 using Mmorpg.Dungn.Raster;
 using Mmorpg.Dungn.Tiles;
 using Mmorpg.Dungn.Walk;
@@ -177,6 +178,25 @@ public class OpeningTests
         pieces[k] = pieces[k] with { Rot = (byte)((pieces[k].Rot + 1) & 3) };
         var turned = new TilePlacement { Assets = p.Assets, Pieces = pieces, Gaps = [] };
         Assert.That(AabbCheck.Run(turned).Select(i => i.Code), Has.Member("aabb-axis"));
+    }
+
+    /// <summary>
+    /// S2 cross-check metric: the collider raster (placeholder colliders = their boxes) and the layout raster agree on all
+    /// but a sliver of walk cells (≤ 1 %), and door records carry their openable colliders (gate bar, secret wall).
+    /// </summary>
+    [Test]
+    public void ColliderRaster_AgreesWithTheLayoutRaster_DoorLayerKeyedToRecords()
+    {
+        for (ulong seed = 1; seed <= 20; seed++)
+        {
+            GenerationResult r = DungeonGenerator.Generate(seed, new DungeonParams { Preset = "medium" }, new PlaceholderTileSource());
+            Assert.That(r.WalkDisagreement, Is.LessThanOrEqualTo(0.01), $"seed {seed}");
+            foreach (Bundle.DoorInfo d in r.Manifest.Doors)
+            {
+                bool openable = d.Kind is "gate" or "secret";
+                Assert.That(d.Colliders.Length > 0, Is.EqualTo(openable), $"seed {seed}: {d.Kind} door {d.RoomA}→{d.RoomB}");
+            }
+        }
     }
 
     private static bool Reaches(DungeonLayout layout, int roomId)

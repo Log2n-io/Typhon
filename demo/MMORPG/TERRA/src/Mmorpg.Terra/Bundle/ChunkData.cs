@@ -25,6 +25,8 @@ public sealed class ChunkData
         HoleBits = new byte[BitBytes(cells)];
         Surface = new byte[cells];
         Ground = new ushort[posts];
+        Ao = new byte[posts];
+        Horizon = new byte[posts * 8];
     }
 
     public int Cx { get; }
@@ -59,6 +61,19 @@ public sealed class ChunkData
     /// computed from global cells, so neighbours store the same value.
     /// </summary>
     public ushort[] Ground { get; }
+
+    /// <summary>
+    /// Ambient occlusion per post (schema 3), 0..255 = 0..1 of open sky: terrain occlusion from the horizon angles below,
+    /// times contact darkening under props and buildings. Border posts are computed from global data: neighbours agree.
+    /// </summary>
+    public byte[] Ao { get; }
+
+    /// <summary>
+    /// Horizon per post and direction (schema 3): 8 bytes per post, direction d at d × 45° from +z towards +x, the sine of
+    /// the highest terrain elevation angle seen within 96 m, 0..255 = 0..1. The shader compares the sun's elevation with the
+    /// horizon in the sun's direction: soft terrain shadows at any sun angle, without shadow maps.
+    /// </summary>
+    public byte[] Horizon { get; }
 
     /// <summary>Water surface per post, world y; <see langword="null"/> when the chunk is dry.</summary>
     public float[] Water { get; set; }

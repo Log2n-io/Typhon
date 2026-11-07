@@ -22,8 +22,8 @@
 // bit-identical positions.
 
 import {
-  Constants, type AbstractEngine, MaterialPluginBase, Mesh, RawTexture, type Scene, type StandardMaterial, type SubMesh, type UniformBuffer,
-  VertexData,
+  Constants, type AbstractEngine, DirectionalLight, MaterialPluginBase, Mesh, RawTexture, type Scene, type StandardMaterial, type SubMesh, type UniformBuffer,
+  Vector3, VertexData,
 } from '@babylonjs/core';
 import { buildPatchPositions, buildWaterPatchPositions, WATER_MAX_LOD } from './patch-layout';
 import { type ChunkTile, downsample, packTile, tileDims } from './patch-tile';
@@ -40,6 +40,7 @@ interface LodAtlas {
   grid: number; // tiles per atlas row
   heights: RawTexture;
   flags: RawTexture;
+  light: RawTexture; // RGBA8 horizons, 2 texels per post (schema 3)
   water: RawTexture | null;
   free: number[];
   mesh: Mesh;
@@ -53,6 +54,18 @@ interface LodAtlas {
 
 /** Largest atlas texture side accepted (WebGL2 guarantees 2048; desktop GPUs 16384: 8192 keeps a safety margin). */
 const MAX_ATLAS_SIDE = 8192;
+
+/**
+ * Share of the terrain's light that comes from the sun (the rest is sky/ambient): a facet in the horizon shadow keeps
+ * 1 − SUN_SHARE of its light. Tuned on screen against the hemisphere + sun setup of main.ts.
+ */
+const SUN_SHARE = 0.6;
+
+/**
+ * Colour the terrain's light tends to as it darkens (AO, contact and horizon shade): a cool sky ambient, so shade reads as
+ * shade, not soot. Item 4 (sky / day-night) will drive it from the sky's ambient colour.
+ */
+export const SHADE_COLOR: readonly [number, number, number] = [0.3, 0.37, 0.5];
 
 class PatchPlugin extends MaterialPluginBase {
   private readonly atlases: LodAtlas[];
@@ -78,7 +91,7 @@ class PatchPlugin extends MaterialPluginBase {
   }
 
   override getSamplers(samplers: string[]): void {
-    samplers.push('terraHeights', 'terraSurf');
+    samplers.push('terraHeights', 'terraSurf', 'terraLight');
     if (this.water) samplers.push('terraWater');
   }
 
@@ -88,15 +101,23 @@ class PatchPlugin extends MaterialPluginBase {
 
   override getUniforms() {
     return {
-      ubo: [{ name: 'terraSpacing', size: 1, type: 'float' }, { name: 'terraCells', size: 1, type: 'float' }, { name: 'terraSeaLevel', size: 1, type: 'float' }],
-      vertex: 'uniform float terraSpacing;\nuniform float terraCells;\nuniform float terraSeaLevel;\n',
+      ubo: [{ name: 'terraSpacing', size: 1, type: 'float' }, { name: 'terraCells', size: 1, type: 'float' }, { name: 'terraSeaLevel', size: 1, type: 'float' },
+        { name: 'terraSun', size: 3, type: 'vec3' }, { name: 'terraSunShare', size: 1, type: 'float' }, { name: 'terraShade', size: 3, type: 'vec3' }],
+      fragment: 'uniform vec3 terraShade;\n',
+      vertex: 'uniform float terraSpacing;\nuniform float terraCells;\nuniform float terraSeaLevel;\nuniform vec3 terraSun;\nuniform float terraSunShare;\n',
     };
   }
 
-  override bindForSubMesh(ubo: UniformBuffer): void {
+  override bindForSubMesh(ubo: UniformBuffer, scene: Scene): void {
     ubo.updateFloat('terraSpacing', this.spacing);
     ubo.updateFloat('terraCells', this.cells);
     ubo.updateFloat('terraSeaLevel', this.seaLevel);
+    // Towards the sun (the light's direction points away from it); the horizon test in the shader compares against it.
+    const sun = scene.lights.find((l) => l instanceof DirectionalLight && l.isEnabled()) as DirectionalLight | undefined;
+    const d = sun ? sun.direction : new Vector3(0, -1, 0), len = Math.hypot(d.x, d.y, d.z) || 1;
+    ubo.updateFloat3('terraSun', -d.x / len, -d.y / len, -d.z / len);
+    ubo.updateFloat('terraSunShare', SUN_SHARE);
+    ubo.updateFloat3('terraShade', SHADE_COLOR[0], SHADE_COLOR[1], SHADE_COLOR[2]);
   }
 
   // Textures depend on the mesh (each patch mesh is one LOD and reads that LOD's atlas), and consecutive draws share the
@@ -107,10 +128,18 @@ class PatchPlugin extends MaterialPluginBase {
     if (!a) return;
     ubo.setTexture('terraHeights', a.heights);
     ubo.setTexture('terraSurf', a.flags);
+    ubo.setTexture('terraLight', a.light);
     if (this.water) ubo.setTexture('terraWater', a.water);
   }
 
   override getCustomCode(shaderType: string): { [point: string]: string } | null {
+    if (shaderType === 'fragment') {
+      // Terrain only: the baked AO (interpolated between posts, so contact shadows stay round) times the horizon shadow
+      // (constant per facet, keeping the faceted look) scales the lit colour, tending to the sky's shade colour, not black.
+      return this.water
+        ? null
+        : { CUSTOM_FRAGMENT_DEFINITIONS: 'varying float vTerraLight;\n', CUSTOM_FRAGMENT_BEFORE_FOG: 'color.rgb *= mix(terraShade, vec3(1.0), vTerraLight);\n' };
+    }
     if (shaderType !== 'vertex') return null;
     return this.water
       ? { CUSTOM_VERTEX_DEFINITIONS: DEFINITIONS + WATER_DEFINITIONS, CUSTOM_VERTEX_UPDATE_POSITION: WATER_MAIN }
@@ -124,9 +153,12 @@ export const DEFINITIONS = /* glsl */ `
 attribute vec4 terraChunk;
 uniform highp sampler2D terraHeights;
 uniform highp sampler2D terraSurf;
+uniform highp sampler2D terraLight;
+varying float vTerraLight;
 ivec2 terraOrgH;
 ivec2 terraOrgF;
 ivec2 terraOrgW;
+ivec2 terraOrgL;
 int terraR;
 void terraTile(int tile, int r) {
   int g = textureSize(terraHeights, 0).x / (r + 1);
@@ -134,12 +166,37 @@ void terraTile(int tile, int r) {
   terraOrgH = ivec2((tile % g) * (r + 1), (tile / g) * (2 * r + 6));
   terraOrgF = ivec2((tile % g) * r, (tile / g) * r);
   terraOrgW = ivec2((tile % g) * (r + 1), (tile / g) * (2 * r + 1));
+  terraOrgL = ivec2((tile % g) * 2 * (r + 1), (tile / g) * (r + 1));
 }
 float terraH(int i, int j) { return texelFetch(terraHeights, terraOrgH + ivec2(i, j), 0).r; }
 float terraE(int edge, int seg) { return texelFetch(terraHeights, terraOrgH + ivec2(seg, terraR + 1 + edge), 0).r; }
 vec3 terraG(int i, int j) {
-  int v = int(texelFetch(terraHeights, terraOrgH + ivec2(i, terraR + 5 + j), 0).r + 0.5);
+  int v = int(texelFetch(terraHeights, terraOrgH + ivec2(i, terraR + 5 + j), 0).r) & 65535;
   return vec3(float(v >> 11) / 31.0, float((v >> 5) & 63) / 63.0, float(v & 31) / 31.0);
+}
+float terraAo(int i, int j) {
+  int v = int(texelFetch(terraHeights, terraOrgH + ivec2(i, terraR + 5 + j), 0).r);
+  return float((v >> 16) & 255) / 255.0;
+}
+float terraHz(int i, int j, int d) {
+  vec4 t = texelFetch(terraLight, terraOrgL + ivec2(2 * i + d / 4, j), 0);
+  int c = d - (d / 4) * 4;
+  return c == 0 ? t.r : (c == 1 ? t.g : (c == 2 ? t.b : t.a));
+}
+float terraFacetSun(ivec2 a, ivec2 b, ivec2 c) {
+  vec3 sd = normalize(terraSun);
+  float az = atan(sd.x, sd.z);
+  if (az < 0.0) az += 6.28318530718;
+  float o = az / 0.785398163397;
+  int d0 = int(floor(o));
+  float f = o - float(d0);
+  d0 = d0 - (d0 / 8) * 8;
+  int d1 = d0 + 1 - ((d0 + 1) / 8) * 8;
+  float h0 = (terraHz(a.x, a.y, d0) + terraHz(b.x, b.y, d0) + terraHz(c.x, c.y, d0)) / 3.0;
+  float h1 = (terraHz(a.x, a.y, d1) + terraHz(b.x, b.y, d1) + terraHz(c.x, c.y, d1)) / 3.0;
+  float h = mix(h0, h1, f);
+  float vis = smoothstep(h - 0.04, h + 0.04, sd.y) * step(0.0, sd.y);
+  return 1.0 - terraSunShare * (1.0 - vis);
 }
 int terraS(int i, int j) { return int(texelFetch(terraSurf, terraOrgF + ivec2(i, j), 0).r * 255.0 + 0.5); }
 float terraHash(int a, int b, int c) {
@@ -169,8 +226,14 @@ export const MAIN = /* glsl */ `
     vec3 p00 = vec3(x0, h00, z0), p10 = vec3(x1, h10, z0), p01 = vec3(x0, h01, z1), p11 = vec3(x1, h11, z1);
     vec3 g00 = terraG(I, J), g10 = terraG(I + 1, J), g01 = terraG(I, J + 1), g11 = terraG(I + 1, J + 1);
     vec3 a, b, c;
-    if (!flip) { if (t == 0) { a = p00; b = p01; c = p11; tRgb = g00 + g01 + g11; } else { a = p00; b = p11; c = p10; tRgb = g00 + g11 + g10; } }
-    else { if (t == 0) { a = p00; b = p01; c = p10; tRgb = g00 + g01 + g10; } else { a = p10; b = p01; c = p11; tRgb = g10 + g01 + g11; } }
+    ivec2 q00 = ivec2(I, J), q10 = ivec2(I + 1, J), q01 = ivec2(I, J + 1), q11 = ivec2(I + 1, J + 1);
+    ivec2 qa, qb, qc;
+    if (!flip) { if (t == 0) { a = p00; b = p01; c = p11; tRgb = g00 + g01 + g11; qa = q00; qb = q01; qc = q11; }
+      else { a = p00; b = p11; c = p10; tRgb = g00 + g11 + g10; qa = q00; qb = q11; qc = q10; } }
+    else { if (t == 0) { a = p00; b = p01; c = p10; tRgb = g00 + g01 + g10; qa = q00; qb = q01; qc = q10; }
+      else { a = p10; b = p01; c = p11; tRgb = g10 + g01 + g11; qa = q10; qb = q01; qc = q11; } }
+    ivec2 qk = k == 0 ? qa : (k == 1 ? qc : qb);
+    vTerraLight = terraAo(qk.x, qk.y) * terraFacetSun(qa, qb, qc);
     tRgb *= 1.0 / 3.0;
     float hs = terraHash(tCx, tCz, cell * 2 + t);
     tShade = 0.94 + 0.06 * hs;
@@ -202,6 +265,7 @@ export const MAIN = /* glsl */ `
     tP = k == 0 ? a0 : (k == 1 ? c0 : b0);
     tN = vec3(0.0, 1.0, 0.0);
     tRgb *= 0.5;
+    vTerraLight = 1.0;
   }
   positionUpdated = vec3(terraChunk.x + tP.x, tP.y, terraChunk.y + tP.z);
   normalUpdated = tN;
@@ -286,6 +350,7 @@ export class TerrainPatches {
       for (const a of this.atlases) {
         a.heights.dispose();
         a.flags.dispose();
+        a.light.dispose();
         a.water?.dispose();
         a.mesh.dispose();
         a.waterMesh?.dispose();
@@ -329,6 +394,7 @@ export class TerrainPatches {
       const tx = tile % a.grid, ty = Math.floor(tile / a.grid);
       this.upload(a.heights, tx * d.hW, ty * d.hH, d.hW, d.hH, p.h);
       this.upload(a.flags, tx * d.fW, ty * d.fH, d.fW, d.fH, p.f);
+      this.upload(a.light, tx * d.lW, ty * d.lH, d.lW, d.lH, p.l);
       const water = p.w !== null && a.water !== null;
       if (water) this.upload(a.water!, tx * d.wW, ty * d.wH, d.wW, d.wH, p.w!);
       if (prev) this.release(prev);
@@ -363,7 +429,7 @@ export class TerrainPatches {
     let b = 0;
     for (const a of this.atlases) {
       const d = tileDims(this.cells, a.lod);
-      b += a.capacity * (d.hW * d.hH * 4 + d.fW * d.fH + (a.water ? d.wW * d.wH * 4 : 0));
+      b += a.capacity * (d.hW * d.hH * 4 + d.fW * d.fH + d.lW * d.lH * 4 + (a.water ? d.wW * d.wH * 4 : 0));
     }
     return b;
   }
@@ -426,6 +492,8 @@ export class TerrainPatches {
     return {
       lod, capacity, grid,
       heights: tex(grid * d.hW, rows * d.hH, Constants.TEXTURETYPE_FLOAT),
+      light: new RawTexture(null, grid * d.lW, rows * d.lH, Constants.TEXTUREFORMAT_RGBA, this.scene, false, false, Constants.TEXTURE_NEAREST_SAMPLINGMODE,
+        Constants.TEXTURETYPE_UNSIGNED_BYTE),
       flags: tex(grid * d.fW, rows * d.fH, Constants.TEXTURETYPE_UNSIGNED_BYTE),
       water: hasWater ? tex(grid * d.wW, rows * d.wH, Constants.TEXTURETYPE_FLOAT) : null,
       free: [],
@@ -446,7 +514,7 @@ export class TerrainPatches {
     engine._bindTextureDirectly(gl.TEXTURE_2D, tex.getInternalTexture(), true);
     engine._unpackFlipY(false);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RED, data instanceof Float32Array ? gl.FLOAT : gl.UNSIGNED_BYTE, data);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, tex.format === Constants.TEXTUREFORMAT_RGBA ? gl.RGBA : gl.RED, data instanceof Float32Array ? gl.FLOAT : gl.UNSIGNED_BYTE, data);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     engine._bindTextureDirectly(gl.TEXTURE_2D, null);
   }

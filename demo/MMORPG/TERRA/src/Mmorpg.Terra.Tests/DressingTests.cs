@@ -244,6 +244,25 @@ public sealed class DressingTests
     }
 
     [Test]
+    public void EveryLane_EndsAtALot()
+    {
+        int lanes = 0;
+        foreach (Poi q in _plan.Pois.Where(p => p.Type == PoiType.Town))
+        {
+            Dressing.PoiLayout l = Dressing.Full(_plan, q);
+            foreach (Dressing.Street st in l.Streets.Where(s => !s.Main))
+            {
+                lanes++;
+                (double ex, double ez, _, _) = st.At(st.Length);
+                bool lot = l.Items.Any(b => b.IsBuilding && Math.Sqrt((b.X - ex) * (b.X - ex) + (b.Z - ez) * (b.Z - ez)) <= b.Fp + st.Half + 8);
+                Assert.That(lot, Is.True, $"a lane of town {q.Id} ends at ({ex:F0}, {ez:F0}) with no lot near its end");
+            }
+        }
+
+        Assert.That(lanes, Is.GreaterThan(5));
+    }
+
+    [Test]
     public void TownLots_FaceAStreet_OrThePlaza()
     {
         int lots = 0, civic = 0;

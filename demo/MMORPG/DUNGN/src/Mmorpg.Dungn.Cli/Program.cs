@@ -101,6 +101,11 @@ static int Run(string[] args)
                     Console.WriteLine($"  {key,-34} {string.Join(" ", choices.Select(c => c.AssetId[(c.AssetId.LastIndexOf('.') + 1)..]))}");
                 }
 
+                foreach (string x in kit.Excluded)
+                {
+                    Console.WriteLine($"  EXCLUDED {x}");
+                }
+
                 foreach (string m in kit.Missing)
                 {
                     Console.WriteLine($"  MISSING {m}");

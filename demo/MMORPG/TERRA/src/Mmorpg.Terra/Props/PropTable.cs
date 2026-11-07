@@ -2,11 +2,11 @@ namespace Mmorpg.Terra.Props;
 
 /// <summary>One shape of a (class, biome) slot and its colour variants as global asset indices.</summary>
 /// <remarks>
-/// Dressing models: <see cref="FootprintM"/> and <see cref="HeightM"/> already include <see cref="ScaleFix"/>; an instance's
-/// scale is its layout scale × ScaleFix.
+/// MinX..MaxZ: the model's local XZ bounding box, the union over its variants (metres, unscaled; all 0 when the source has no
+/// bounds). Building contact shade follows it, oriented by the instance yaw.
 /// </remarks>
 internal sealed record PropModel(string Model, double Weight, double FootprintM, double HeightM, double ScaleMin, double ScaleMax,
-    IReadOnlyDictionary<string, ushort> Variants, ushort Fallback, double ScaleFix = 1);
+    IReadOnlyDictionary<string, ushort> Variants, ushort Fallback, double MinX = 0, double MinZ = 0, double MaxX = 0, double MaxZ = 0);
 
 /// <summary>
 /// The props a plan can scatter, resolved once from the prop source: the global asset table (world.json <c>assets[]</c>,
@@ -78,7 +78,7 @@ internal sealed class PropTable
         foreach (string role in DressingRoles.Buildings.Concat(DressingRoles.Props))
         {
             (double hMin, double hMax) = DressingRoles.HeightRange(role);
-            IReadOnlyList<PropChoice> q = [.. source.Dressing(role).Where(c => c.HeightM * c.ScaleFix >= hMin && c.HeightM * c.ScaleFix <= hMax)];
+            IReadOnlyList<PropChoice> q = [.. source.Dressing(role).Where(c => c.HeightM >= hMin && c.HeightM <= hMax)];
             dressRaw[role] = q;
             ScatterClass dc = DressingRoles.IsBuilding(role) ? ScatterClass.Building : ScatterClass.Dressing;
             foreach (PropChoice p in q)
@@ -124,7 +124,8 @@ internal sealed class PropTable
 
                 double fp = vs.Max(v => v.FootprintRadiusM), h = vs.Max(v => v.HeightM);
                 double smin = vs.Min(v => v.ScaleMin), smax = vs.Max(v => v.ScaleMax);
-                models.Add(new PropModel(g.Key, vs[0].Weight, fp, h, smin, smax, variants, index[vs[0].AssetId]));
+                models.Add(new PropModel(g.Key, vs[0].Weight, fp, h, smin, smax, variants, index[vs[0].AssetId], vs.Min(v => v.MinXM), vs.Min(v => v.MinZM),
+                    vs.Max(v => v.MaxXM), vs.Max(v => v.MaxZM)));
                 maxReach = Math.Max(maxReach, fp * smax);
                 classReach[(int)c] = Math.Max(classReach[(int)c], fp * smax);
             }
@@ -140,6 +141,8 @@ internal sealed class PropTable
             foreach (PropModel m in _dress[role])
             {
                 DressingFootprintM = Math.Max(DressingFootprintM, m.FootprintM);
+                DressingBoxReachM = Math.Max(DressingBoxReachM, Math.Sqrt(Math.Max(m.MinX * m.MinX, m.MaxX * m.MaxX)
+                    + Math.Max(m.MinZ * m.MinZ, m.MaxZ * m.MaxZ)));
             }
         }
     }
@@ -170,6 +173,9 @@ internal sealed class PropTable
     /// <summary>Largest dressing footprint at scale 1 (sizes the dressing's road index reach; kept out of the scatter reaches).</summary>
     public double DressingFootprintM { get; }
 
+    /// <summary>Farthest corner of any dressing model's XZ bounds from its origin, at scale 1 (sizes the contact margin).</summary>
+    public double DressingBoxReachM { get; }
+
     /// <summary>Models of a dressing role, variants keyed by the <c>variant:</c> value (blue, green, red, yellow, neutral, …).</summary>
     public PropModel[] DressingModels(string role) => _dress.TryGetValue(role, out PropModel[] m) ? m : [];
 
@@ -184,9 +190,9 @@ internal sealed class PropTable
                 variants.TryAdd(v.Variant, index[v.AssetId]);
             }
 
-            double fix = vs[0].ScaleFix;
-            yield return new PropModel(g.Key, vs[0].Weight, vs.Max(v => v.FootprintRadiusM) * fix, vs.Max(v => v.HeightM) * fix, vs.Min(v => v.ScaleMin),
-                vs.Max(v => v.ScaleMax), variants, index[vs[0].AssetId], fix);
+            yield return new PropModel(g.Key, vs[0].Weight, vs.Max(v => v.FootprintRadiusM), vs.Max(v => v.HeightM), vs.Min(v => v.ScaleMin),
+                vs.Max(v => v.ScaleMax), variants, index[vs[0].AssetId], vs.Min(v => v.MinXM), vs.Min(v => v.MinZM), vs.Max(v => v.MaxXM),
+                vs.Max(v => v.MaxZM));
         }
     }
 

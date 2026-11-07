@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 37** (2026-11-07). Every change to what is published gets a revision and an entry in the
+**Format revision 40** (2026-11-07). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -72,7 +72,7 @@ catalogue directly, so a new publish never changes what a connected client sees.
 ```json
 { "schema": 1,
   "version": 3,
-  "format_revision": 37,
+  "format_revision": 40,
   "assets": {
     "<id>": { "rev": 1, "kind": "prop", "tags": ["pack:forest", "variant:color2", "kind:prop"],
               "descriptor": "<id>-1.json", "glb": "<id>-1.glb", "textures": ["kk.forest.forest_texture-1.png"],
@@ -158,9 +158,9 @@ catalogue directly, so a new publish never changes what a connected client sees.
 | `rig.rest_differs` | both | Joints whose rest translation differs from the rig's animation files. Today `["head"]` on 9 Rig_Large characters (0.115 m higher) |
 | `parts` | character | Mesh node names (KayKit characters are modular: arms, legs, body, head, accessories) |
 | `part_slots` | character (curated, revision 20) | `[{node, slot, replaces?, requires?}]`, one entry per part node (the nodes of `parts`); several nodes may share a slot. `slot` ∈ `body` · `head` · `arm.l` · `arm.r` · `leg.l` · `leg.r` · `headwear` · `face` · `neck` · `back` · `shoulder.l` · `shoulder.r` · `waist` · `tail` · `extra`. `head` holds the anatomy that swaps with it (skeleton eyes and jaw, a skull); `extra` = no rule matched (listed in the build report). `replaces`: slots this node stands in for (headwear on a character with no head node: `[head]`). `requires`: slots that must be present (a helmet visor requires `headwear`). Assigned by node-name suffix (`curation/characters.json` `slot_rules`) |
-| `sockets` | character (curated, revision 20) | `{name: {joint, pos, rot, socket_verified}}`: an attachment frame as an offset from a rig joint in its bind frame (`pos` metres, `rot` quaternion `[x, y, z, w]`). `hand.r` / `hand.l` (the hand slot joints, identity: `weapon.grip` is relative to them), `back` (on `chest`, on the outermost back surface: a cape or backpack pushes it out; faces −Z), `hip.r` / `hip.l` (on `hips`, side surfaces, +X = the character's left), `overhead` (on `head`, 0.25 m above the head top). Measured per character on its bind-pose mesh; the build checks that `chest`, `hips` and `head` are unrotated at bind (1e-4), so the offsets are in glTF world axes. `socket_verified`: AVATR's visual check |
+| `sockets` | character (curated, revision 20) | `{name: {joint, pos, rot, socket_verified}}`: an attachment frame as an offset from a rig joint in its bind frame (`pos` metres, `rot` quaternion `[x, y, z, w]`). `hand.r` / `hand.l` (the hand slot joints, identity: `weapon.grip` is relative to them), `back` (on `chest`, on the outermost back surface: a cape or backpack pushes it out; faces −Z), `hip.r` / `hip.l` (on `hips`, side surfaces, +X = the character's left), `overhead` (on `head`, 0.25 m above the head top), revision 39: `head_top` (on `head`, at the top of the head part, headwear excluded: where a hat swap sits), `chest` (on `chest`, at the body's front surface: spell origin, hit FX), `feet` (on `hips`, on the ground below: ground FX). Measured per character on its bind-pose mesh; the build checks that `chest`, `hips` and `head` are unrotated at bind (1e-4), so the offsets are in glTF world axes. `socket_verified`: AVATR's visual check |
 | `regions` | character (curated, revision 14) | `{atlas, grid_px, cells: [{rect, region, painted?, base_lum, top, bottom}]}`: the colour cells of the atlas the merged levels sample (same UV space as lod0's texture), each labelled `skin` · `hair` · `shirt` · `pants` · `accent` · `metal` · `fixed`. `rect` `[u0, v0, u1, v1]` (v down, as glTF UVs), covering a whole swatch cell (thin highlight strips inside it share its region). `grid_px`: the swatch cell size in pixels (`[128, 256]` on most 1024² atlases), `null` when the atlas has no grid. `painted`: a reserved cell holding an untextured material's colour (merged levels), always `fixed`. Every cell the character's UVs sample is listed; a recolour (region remap) changes listed regions and leaves `fixed` untouched. Revision 15, measured on `atlas`: `base_lum` = mean **linear** Rec. 709 luminance over the whole cell (strips included), `top` / `bottom` = linear RGB of its first / last pixel row over the central half of the cell (the gradient's ends): a remap needs no atlas fetch |
-| `clips` | animset | `[{name, duration_s, channels, loop?, contacts?, locomotion?, natural_speed_mps?, direction?, speed_source?, speed_note?}]`. Clips play in place. Revision 26 (AVATR's measurements on each rig's mannequin, `curation/clips.json`): `loop`; `contacts` `{l, r}`: per foot, the phase intervals `[[start, end]]` (0..1 of the cycle) the foot is planted; `locomotion: true` on looping travel clips (walk, run, crawl, crouch, sneak, strafe), which alone carry `natural_speed_mps` (in-place travel speed of the rig at its mannequin size, m/s), `direction` `[x, z]` (unit, x = the character's left, z = forward: strafes travel at 60°, not 90°) and `speed_source`: `contacts` (measured from planted feet) or `stride` (flight-phase runs with no measurable contact: estimated from the feet's fore-aft excursion, calibrated on Medium Running_A; Large Running_A ±~13 %). A locomotion clip without a known speed has none (never 0) and a `speed_note`. **Revision 37** (AVATR A4, every clip): `category` ∈ locomotion · combat_melee · combat_ranged · magic · react · death · idle · emote · tool · sit_lie · special · pose, with `category_source` (`rule`: from the clip name; `avatr`: AVATR's value); `upper_ok` (playable on the upper body while the legs run the locomotion blend space) with `upper_ok_source`; `events` `[{type, phase, source, foot?, joint?}]` sorted by `phase` (0..1 of the clip, rate independent): `footstep` (each contact start, `source: contacts`, `foot`), `hit` (melee strikes: the peak speed of the striking end, `joint` handslot.r / foot.r for kicks / the faster hand for dual wield, `source: peak_speed`), `release` (shots, spells, throws, bow releases: peak speed of the casting hand, `peak_speed`), `cancel` (the combo window opens: halfway between the hit and the end, `source: rule`, a guess). AVATR overrides any of the three per clip in `curation/clips.json` (`source: avatr`) |
+| `clips` | animset | `[{name, duration_s, channels, loop?, contacts?, locomotion?, natural_speed_mps?, direction?, speed_source?, speed_note?}]`. Clips play in place. Revision 26 (AVATR's measurements on each rig's mannequin, `curation/clips.json`): `loop`; `contacts` `{l, r}`: per foot, the phase intervals `[[start, end]]` (0..1 of the cycle) the foot is planted; `locomotion: true` on looping travel clips (walk, run, crawl, crouch, sneak, strafe), which alone carry `natural_speed_mps` (in-place travel speed of the rig at its mannequin size, m/s), `direction` `[x, z]` (unit, x = the character's left, z = forward: strafes travel at 60°, not 90°) and `speed_source`: `contacts` (measured from planted feet) or `stride` (flight-phase runs with no measurable contact: estimated from the feet's fore-aft excursion, calibrated on Medium Running_A; Large Running_A ±~13 %). A locomotion clip without a known speed has none (never 0) and a `speed_note`. **Revision 37** (AVATR A4, every clip): `category` ∈ locomotion · combat_melee · combat_ranged · magic · react · death · idle · emote · tool · sit_lie · special · pose, with `category_source` (`rule`: from the clip name; `avatr`: AVATR's value); `upper_ok` (playable on the upper body while the legs run the locomotion blend space) with `upper_ok_source`; `events` `[{type, phase, source, foot?, joint?}]` sorted by `phase` (0..1 of the clip, rate independent): `footstep` (each contact start, `source: contacts`, `foot`), `hit` (melee strikes: the peak speed of the striking end, `joint` handslot.r / foot.r for kicks / the faster hand for dual wield, `source: peak_speed`), `release` (shots, spells, throws, bow releases: peak speed of the casting hand, `peak_speed`), `cancel` (the combo window opens: halfway between the hit and the end, `source: rule`, a guess). AVATR overrides any of the three per clip in `curation/clips.json` (`source: avatr`). **Revision 39** (AVATR A4 item 2): `excluded` (never played: `T-Pose`, `EXPERIMENTAL_*` transforms), `additive_ok` (usable as an additive layer: the `react` clips), `displacement` (non-looping clips whose hips travel ≥ 0.2 m horizontally: `[[phase, dx, dz]]`, 9 samples from the first frame, x = the character's left, z = forward; clips play in place, so this is the motion the game applies, measured on the rig's mannequin). AVATR overrides these per clip too |
 
 An `animset` GLB as shipped also holds KayKit's mannequin mesh; draw nothing from it, take only its animations.
 
@@ -217,6 +217,7 @@ the glTF right-handed frame. One quarter turn maps +Z → +X and +X → −Z. Ev
 | `faces` | `both` · `+z`: one-sided pieces, room side = local +Z |
 | `joint_overlap_m` | 0.5: overlap with a perpendicular wall at a vertex, exempt from AABB overlap checks |
 | `side_overlap_m` | Stairs wider than the cell: how far they reach into each side wall (`stairs`, `stairs_long` 0.5 m; `stairs_wide` 1.5 m). `stairs_narrow` and `stairs_modular_*` are 4 m: prefer them |
+| `opening_part` | Revision 38 (DUNGN door layer), on opening pieces with a moving part, its own GLB node: `{node, motion: swing, hinge: [x, y, z], axis: [0, 1, 0], open_deg: [-90, 90]}` (door leaves: KayKit pivots the leaf at its hinge, so `hinge` is the leaf node's origin, measured: `wall_doorway(_scaffold)` x −0.82) or `{node, motion: lift, travel_m}` (`wall_gated`: the portcullis bars split off the piece's single mesh into `wall_gated_portcullis` by mesh islands inside the opening; travel = the opening height, 2.94 m). The piece's `door` collider (§5.6) is the part's closed volume: open = remove it (or move it with the part). Opening pieces WITHOUT a moving part (`wall_doorway_sides`, `wall_doorway_tsplit`, arches) are free passages: no `door` collider |
 | `walk` | `{kind: flat, height_m}` · `{kind: ramp, axis, from_m, to_m}` (`axis` points up the stairs) · `{kind: blocked}` · `{kind: none}`: walk surface until colliders with roles exist |
 
 | Field (any piece) | Content |
@@ -259,7 +260,8 @@ Curated props carry measured collision data (A2, agreed with mmo-main); gates an
 two skewed KayKit bridges: use their `_road` copies).
 
 **Walk contract (revision 35, for MOTOR and DUNGN).** Walkable surfaces are `floor` colliders: flat `box`es (their top
-face) and `ramp`s (a linear surface). Consecutive walk surfaces of one asset meet within **0.2 m** vertically (ramp to
+face) and `ramp`s (a linear surface). Consecutive walk surfaces of one asset meet within **0.2 m** vertically (exception, revision 40: a door or gate
+sill, ≤ 0.4 m) (ramp to
 ramp: exactly, they share their end points; ramp to box: at most 0.2 m), so a mover with a step-up of at least 0.25 m
 walks them (an assumption until MOTOR defines its own). Stairs are ramps through the step **nosings** (the front edge
 of each tread): a mover on a stair ramp stands up to one riser above the tread behind it, and a stair ramp starts up
@@ -397,6 +399,36 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
 
+### Revision 40: 2026-11-07 (fixes + reader)
+- **Impostor shimmer (TERRA):** the bake dilates colour into EVERY transparent texel at EVERY mip level (it filled 4
+  rings at level 0 only: deeper transparent texels kept black and lower mips pulled it into foliage edges: dark
+  speckles at 300–800 m); all 840 impostors re-baked. The TS reader's impostor shader writes sharpened coverage
+  (`(a − 0.5) / fwidth(a) + 0.5`) and `enableAlphaToCoverage(mesh, material)` turns alpha-to-coverage on around its
+  draws (MSAA engines): foliage edges antialias instead of flipping per pixel. Materials derived from the impostor
+  shader (TERRA's array variant) call `enableAlphaToCoverage` too.
+- Sockets: `feet` moves to `root` at [0, 0, 0] (on `hips` it bobbed 5–16 cm under the ground walking; a build check
+  keeps each rig's root on the ground ±1 cm through idle and walk); `chest` and `head_top` verified (AVATR, 39/39 and
+  37/39: monstrosity / orcbrute sit 4.5–7.5 cm above their posed head, accepted).
+- DUNGN: `wall_arched` is a blind (relief) arch: `opening` removed, `class:wall_deco`, one solid wall collider (the
+  recessed panel left a 2.2 m gap). A sill under an opening (`wall_gated`'s base moulding, 0.376 m) is `floor`, not
+  `wall`: a step over the threshold. **Walk contract exception:** door and gate sills step up to 0.4 m (MOTOR /
+  DUNGN decide the step-up; the other walk surfaces keep the 0.2 m guarantee). Structure colliders fill every gap
+  inside a column of a `walk: blocked` piece without an opening, gaps lower than a passage (2 m) in the others, and
+  gaps a vertical panel spans.
+
+### Revision 39: 2026-11-07 (additive)
+- Clip `excluded`, `additive_ok`, `displacement` (§5.2, AVATR A4 item 2). C# `ClipInfo.Excluded/AdditiveOk/Displacement`,
+  TS `Clip.excluded/additive_ok/displacement`.
+- Sockets `head_top` (top of the head part, headwear excluded), `chest` (the body's front surface at the chest),
+  `feet` (the ground under the hips) on the 39 characters (§5.2 sockets; AVATR A4 item 3); `socket_verified: false`
+  until AVATR checks them.
+
+### Revision 38: 2026-11-07 (additive + fix)
+- `tile.opening_part` (§5.4): door leaves swing about their measured hinge; the `wall_gated` portcullis is split into its
+  own node `wall_gated_portcullis` and lifts by the opening height. C# `TileInfo.OpeningPart`, TS `Tile.opening_part`.
+- Fix: a `door` collider only where a moving part fills the opening. `wall_doorway_sides` (a 5 × 4 m door box over a free
+  junction passage) and `wall_doorway_tsplit` (a free passage) had door boxes blocking them; both are passable now.
+
 ### Revision 37: 2026-11-07 (additive + fixes)
 - Clip `category`, `upper_ok`, `events` on every animset clip (§5.2, AVATR A4 item 1): 161 clips; footsteps measured
   from contacts, hits and releases from peak speeds, the `cancel` window a rule. C# `ClipInfo.Category/UpperOk/Events`,
@@ -409,6 +441,16 @@ Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning o
   tools, torches, banners, tableware, candles, keys) gain colliders or `blocking: false`; derived transforms on a `.glb`
   source fail instead of publishing it unchanged; a derived asset of an excluded source stays uncurated; no `-0.0`.
   TS `Collider.role` gains `door`.
+- **World scale per object class (D15), TERRA's find:** every Hex non-building prop carried the Hex BUILDING scale
+  (×8.9: barrel 1.88 m, cart 6.86 m tall). `curation/scale.json` gains ordered `rules` (regex per id, last match over the
+  pack): Hex small props ×4.73 (barrel 1.0 m), carts and siege ×3.11 (cart 2.4 m), wood / stone fences ×2.72 / ×4.84
+  (1.5 / 1.3 m); map-scale Hex pieces keep 8.9. A **plausible height range per class** (`props.json`
+  `height_m_by_class`, chibi-world sizes: KayKit props are ~1.5–2× real next to its 2.2–2.5 m chibis) is checked on
+  every curated prop of every pack after the scale: out of range, or a class without a range, fails the build.
+- Dungeon dressing (curated by the tile rules: barrels, tables, beds, chests, shelves…) takes the same class collider
+  rules as props (DUNGN/MOTOR: they had none); grid pieces with `walk: none` too (scaffolds: structure colliders).
+- Structure colliders see posts under beams: vertical faces running from the floor up to a floating solid's underside
+  fill it down to the floor (scaffold pillars had no collider: the beam hid their top face).
 
 ### Revision 36: 2026-11-07 (additive)
 - Colliders on the Hex buildings (§5.6 buildings): 116 buildings, exterior shells, no door gaps (no interiors).

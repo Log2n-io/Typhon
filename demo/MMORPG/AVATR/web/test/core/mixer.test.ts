@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Path, bindClip, type Clip } from '../../src/core/clip';
-import { Mixer, type ClipRef } from '../../src/core/mixer';
+import { COMBO_CANCEL, Mixer, type ClipRef } from '../../src/core/mixer';
 import { Pose, jointSet } from '../../src/core/pose';
 
 // A small rig: lower body (hips, upperleg.l) and upper body (chest, upperarm.r, head).
@@ -40,6 +40,17 @@ const clips: Record<string, Clip> = {
   'hit.heavy': rot('heavy', 'chest', -30, 0.6),
   death: rot('death', 'hips', 80, 1),
   'cast.channel': rot('channel', 'chest', 15, 1),
+  'sit.chair.down': rot('sitdown', 'hips', 40, 0.8),
+  'sit.chair.idle': rot('sitidle', 'hips', 45, 1),
+  'sit.chair.up': rot('situp', 'hips', 20, 0.8),
+  'jump.start': rot('jstart', 'upperleg.l', 20, 0.3),
+  'jump.air': rot('jair', 'upperleg.l', 30, 0.5),
+  'jump.land': rot('jland', 'upperleg.l', 10, 0.4),
+  'tool.chop': rot('chop', 'upperarm.r', 50, 1),
+  'attack.1@1h': rot('swing1', 'upperarm.r', 60, 1),
+  'attack.2@1h': rot('swing2', 'upperarm.r', -60, 1),
+  'attack.3@1h': rot('swing3', 'upperarm.r', 30, 1),
+  'idle@2h': constRot('idle2h', 'upperarm.r', 40, 1),
 };
 
 const resolver = (role: string): ClipRef | null => {
@@ -157,6 +168,113 @@ describe('mixer', () => {
     expect(m.event('cast_end')).toBe(true);
     run(m, 0.5);
     expect(m.active('action')).toEqual([]);
+  });
+
+  it('sequences: sit chains down → idle until stand, which plays the matching getting-up clip, then locomotion', () => {
+    const m = mixer();
+    expect(m.event('stand')).toBe(false); // standing already
+    expect(m.event('sit', { kind: 'chair' })).toBe(true);
+    expect(m.active('base')).toEqual(['sit_chair']);
+    run(m, 1.5);
+    expect(m.active('base')).toEqual(['sit_chair_idle']);
+    run(m, 3); // the idle loops
+    expect(m.active('base')).toEqual(['sit_chair_idle']);
+    expect(m.event('stand')).toBe(true);
+    run(m, 0.3);
+    expect(m.active('base')).toContain('sit_chair_up');
+    run(m, 1.5);
+    expect(m.active('base')).toEqual([]);
+  });
+
+  it('jump: start chains into the air loop, land plays once; a tool loops until tool_end', () => {
+    const m = mixer();
+    expect(m.event('jump', { phase: 'start' })).toBe(true);
+    run(m, 0.6);
+    expect(m.active('base')).toEqual(['jump_air']);
+    expect(m.event('jump', { phase: 'land' })).toBe(true);
+    run(m, 1);
+    expect(m.active('base')).toEqual([]);
+    expect(m.event('tool', { kind: 'chop' })).toBe(true);
+    run(m, 3);
+    expect(m.active('base')).toEqual(['tool_chop']);
+    expect(m.event('tool_end')).toBe(true);
+    run(m, 0.5);
+    expect(m.active('base')).toEqual([]);
+  });
+
+  it('unknown parameter values and non-contract names are refused', () => {
+    const m = mixer();
+    expect(m.event('dodge', { direction: 'up' })).toBe(false);
+    expect(m.event('tool', { kind: 'juggle' })).toBe(false);
+    expect(m.event('emote', { name: 'moonwalk' })).toBe(false);
+    expect(m.event('sit_chair_idle')).toBe(false);
+    expect(m.event('jump_air')).toBe(false);
+  });
+
+  it('root motion: a dodge hands its published travel to the host and keeps the hips over the root', () => {
+    // dodge back: hips travel 0.6 m backwards (−z) over 0.6 s, published as displacement at 3 samples
+    const dodge: Clip = { name: 'dodge', duration: 0.6, channels: [{ joint: 'hips', path: Path.Translation, times: new Float32Array([0, 0.3, 0.6]), values: new Float32Array([0, 0, 0, 0, 0, -0.3, 0, 0, -0.6]) }] };
+    const disp = new Float32Array([0, 0, 0, 0.5, 0, -0.3, 1, 0, -0.6]);
+    const m = new Mixer(joints, rest, (r) => (r === 'dodge.back' ? { bound: bindClip(dodge, joints), duration: 0.6, displacement: disp } : resolver(r)), { walkSpeed: 1.5, runSpeed: 4 });
+    expect(m.event('dodge', { direction: 'back' })).toBe(true);
+    const out = { dx: 0, dz: 0 };
+    let travel = 0;
+    let drift = 0;
+    const h = (joints.index.get('hips') ?? 0) * 3;
+    run(m, 1, () => {
+      m.rootMotion(out);
+      travel += out.dz;
+      drift = Math.max(drift, Math.abs((m.pose.t[h + 2] ?? 0) - (rest.t[h + 2] ?? 0)));
+    });
+    m.rootMotion(out);
+    travel += out.dz;
+    expect(travel).toBeCloseTo(-0.6, 2);
+    expect(drift).toBeLessThan(0.02); // the clip's own hips travel is removed (weighted: fade in/out included)
+  });
+
+  it('combo: a press inside the cancel window starts the next swing; earlier presses queue one; the combo wraps', () => {
+    const m = mixer();
+    m.setStance('1h');
+    expect(m.event('attack')).toBe(true);
+    expect(m.swingIndex).toBe(1);
+    run(m, 0.2); // before the window (0.6 of 1 s)
+    expect(m.event('attack')).toBe(true); // queued
+    expect(m.event('attack')).toBe(true); // still one queued
+    expect(m.swingIndex).toBe(1);
+    run(m, COMBO_CANCEL - 0.2 + 0.05); // the window opens: the queued press starts swing 2
+    expect(m.swingIndex).toBe(2);
+    run(m, 0.3);
+    expect(m.swingIndex).toBe(2); // no second queued press
+    run(m, 0.35);
+    expect(m.event('attack')).toBe(true); // inside swing 2's window: swing 3 at once
+    expect(m.swingIndex).toBe(3);
+    run(m, 0.65);
+    expect(m.event('attack')).toBe(true);
+    expect(m.swingIndex).toBe(1); // wraps
+    run(m, 2);
+    expect(m.swingIndex).toBe(0);
+    expect(m.event('attack')).toBe(true); // a fresh press after the combo ended starts at swing 1
+    expect(m.swingIndex).toBe(1);
+  });
+
+  it('stance: swaps the idle of the locomotion set with a cross-fade (no pop), and the swings', () => {
+    const m = mixer();
+    run(m, 0.5);
+    const a0 = angleOf(m.pose, 'upperarm.r');
+    m.setStance('2h');
+    let prev = a0;
+    let maxStep = 0;
+    run(m, 0.6, () => {
+      const a = angleOf(m.pose, 'upperarm.r');
+      maxStep = Math.max(maxStep, Math.abs(a - prev));
+      prev = a;
+    });
+    expect(angleOf(m.pose, 'upperarm.r')).toBeCloseTo(40, 0); // idle@2h holds the arm at 40 deg
+    expect(maxStep).toBeLessThan(5); // 40 deg over a 0.3 s smoothstep: no one-frame jump
+    expect(m.currentStance).toBe('2h');
+    // no 2h swings in this rig's table: the plain attack role
+    expect(m.event('attack')).toBe(true);
+    expect(m.swingIndex).toBe(1);
   });
 
   it('a hit with a direction drives the impulse even on a rig with no hit clip', () => {

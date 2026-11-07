@@ -297,7 +297,7 @@ export function bindClipsByName(
   return out;
 }
 
-export { createImpostor, type Impostor } from './impostor';
+export { createImpostor, enableAlphaToCoverage, type Impostor } from './impostor';
 
 export { FlagsMaterialPlugin, applyFlagsShading } from './flags-material';
 export { loadCharacterArrays, loadImpostorArray, characterLayer, textureTransformOf, srgbFormat } from './arrays';

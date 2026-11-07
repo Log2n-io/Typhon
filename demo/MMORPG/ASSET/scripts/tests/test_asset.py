@@ -505,6 +505,29 @@ class SlotTests(unittest.TestCase):
         world["chest"] = flipped
         self.assertEqual(slots.rest_rotation_error(world), 2)
 
+    def test_head_top_chest_and_feet_sockets(self):
+        import charlod
+        import slots
+        doc = {"nodes": [{"name": "body", "mesh": 0}, {"name": "head", "mesh": 1}], "meshes": [], "accessors": [],
+               "bufferViews": [], "buffers": [{"byteLength": 0}]}
+        binary = bytearray()
+        for lo, hi in (((-0.4, 0.0, -0.3), (0.4, 1.5, 0.25)), ((-0.3, 1.5, -0.3), (0.3, 2.2, 0.3))):
+            pts = [(x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+            doc["meshes"].append({"primitives": [{"attributes": {"POSITION": charlod.append_accessor(doc, binary, pts, 5126, "VEC3")}}]})
+        world = {j: [[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z], [0, 0, 0, 1]] for j, (x, y, z) in
+                 {"root": (0, 0, 0), "chest": (0, 1.2, 0), "hips": (0, 0.8, 0), "head": (0, 1.6, 0), "handslot.r": (-0.5, 1, 0),
+                  "handslot.l": (0.5, 1, 0)}.items()}
+        sk = slots.sockets(doc, bytes(binary), [{"node": "body", "slot": "body"}, {"node": "head", "slot": "head"}], world)
+        self.assertEqual(sk["head_top"], {"joint": "head", "pos": [0, 0.6, 0], "rot": [0, 0, 0, 1]})  # 2.2 - 1.6
+        self.assertEqual(sk["chest"]["pos"], [0, 0, 0.25])  # the body's front surface
+        self.assertEqual(sk["feet"], {"joint": "root", "pos": [0, 0, 0], "rot": [0, 0, 0, 1]})  # the root never bobs
+
+    def test_root_on_ground_check(self):
+        entries = [{"id": aid, "source": "x"} for aid in asset.ROOT_CHECK]
+        self.assertEqual(asset.check_root_on_ground("", entries, lambda aid, clip: [0.0, 0.004, -0.003]), [])
+        bad = asset.check_root_on_ground("", entries, lambda aid, clip: [0.0, 0.08])
+        self.assertEqual(len(bad), 4)
+
     def test_sheath_by_family_and_hand(self):
         import slots
         self.assertEqual([slots.sheath(h, f) for h, f in [("both", "2h"), ("both", "rifle"), ("main", "crossbow"), ("both", "crossbow"),
@@ -557,7 +580,12 @@ class ClipMetadataTests(unittest.TestCase):
             "Melee_Kick": {"duration_s": 1.0, "loop": True, "natural_speed_mps": 0.23, "direction": [0, -1], "gait": "gait", "contacts": None,
                            "events": [{"type": "hit", "phase": 0.4}]},  # AVATR's own events: nothing to measure
             "Walking_C": {"duration_s": 1.0, "loop": False, "natural_speed_mps": 0, "direction": None, "gait": "not a loop", "contacts": None}}}
-        out = {c["name"]: c for c in asset.clip_metadata(e, clips, meta, "", [])}
+        from unittest import mock
+        import clipstride
+        still = ([(0.0, 0.9, 0.0)] * 96, 1.0)  # hips that never move: no displacement
+        with mock.patch.object(clipstride, "joint_tracks", lambda *a, **k: ({"hips": still[0]}, 1.0)),                 mock.patch.object(asset.gltfio, "load", lambda path: ({}, b"", {})):
+            out = {c["name"]: c for c in asset.clip_metadata(e, clips, meta, "", [])}
+        self.assertNotIn("displacement", out["Walking_C"])
         self.assertEqual(out["Walking_A"]["natural_speed_mps"], 0.85)
         self.assertEqual(out["Walking_A"]["speed_source"], "contacts")
         self.assertEqual(out["Walking_A"]["contacts"]["l"], [[0, 0.5]])
@@ -571,6 +599,17 @@ class ClipMetadataTests(unittest.TestCase):
         meta["kk.anim.rig_medium_x"]["Ghost"] = meta["kk.anim.rig_medium_x"]["Walking_A"]
         with self.assertRaises(asset.IndexError_):
             asset.clip_metadata(e, clips, meta, "", [])
+
+    def test_excluded_additive_and_displacement(self):
+        import clipmeta
+        moving = [(0.0, 0.9, k * 0.02) for k in range(96)]  # the hips travel 1.9 m forward
+        out = clipmeta.annotate({"name": "Dodge_Forward", "loop": False}, None, lambda j: {"hips": moving}, None)
+        self.assertEqual(out["displacement"][0], [0.0, 0.0, 0.0])
+        self.assertAlmostEqual(out["displacement"][-1][2], 1.9, places=2)
+        self.assertFalse(out["excluded"])
+        self.assertTrue(clipmeta.annotate({"name": "T-Pose", "loop": True}, None, lambda j: {}, None)["excluded"])
+        self.assertTrue(clipmeta.annotate({"name": "Hit_A", "loop": False}, None, lambda j: {"hips": [(0, 0.9, 0)] * 9}, None)["additive_ok"])
+        self.assertIsNone(clipmeta.displacement([(0, 0.9, 0.01 * k) for k in range(10)]))  # 9 cm: in place
 
 
 class ReleaseTests(unittest.TestCase):
@@ -792,8 +831,24 @@ class StructureColliderTests(unittest.TestCase):
                 + slab_tris((-2, 0, -0.5), (2, 0.0001, 0.5)))
         out = colliders.structure_colliders(tris, 0.0, "window")
         self.assertNotIn("door", self.roles(out))
-        sill = [c for c in out if abs(c["center"][1] + c["size"][1] / 2 - 1.3) < 0.01]
-        self.assertTrue(sill and all(abs(c["center"][1] - c["size"][1] / 2) < 0.01 for c in sill))  # from the floor
+        # the window span: one wall from the floor to the top (a 1.3 m gap under a lintel passes no body, revision 39)
+        mid = [c for c in out if abs(c["center"][0]) < 0.6 and c["role"] == "wall"]
+        self.assertTrue(mid and all(abs(c["center"][1] - c["size"][1] / 2) < 0.01 and abs(c["center"][1] + c["size"][1] / 2 - 4) < 0.01
+                                    for c in mid))
+
+    def test_a_blind_arch_panel_has_no_gap_and_a_gate_sill_is_floor(self):
+        import colliders
+        blind = (slab_tris((-2, 0, -0.25), (2, 0.5, 0.25)) + slab_tris((-2, 2.7, -0.25), (2, 4, 0.25), bottom=True)
+                 + slab_tris((-2, 0, -0.5), (2, 0.0001, 0.5)))  # plinth and arch, the panel between is only vertical faces
+        out = colliders.structure_colliders(blind, 0.0, None, solid=True)  # a blocked piece without an opening
+        self.assertTrue(all(c["center"][1] + c["size"][1] / 2 > 3.9 or c["role"] == "floor" for c in out
+                            if abs(c["center"][2]) < 0.3), out)
+        gate = (slab_tris((-2, 0, -0.25), (-1.5, 4, 0.25)) + slab_tris((1.5, 0, -0.25), (2, 4, 0.25))
+                + slab_tris((-1.5, 3, -0.25), (1.5, 4, 0.25), bottom=True)
+                + slab_tris((-2, 0, 0.25), (2, 0.38, 0.5)) + slab_tris((-2, 0, -0.5), (2, 0.0001, 0.5)))
+        out = colliders.structure_colliders(gate, 0.0, "gate")
+        sill = [c for c in out if c["role"] == "floor" and abs(c["center"][1] + c["size"][1] / 2 - 0.38) < 0.01]
+        self.assertTrue(sill and all(abs(c["center"][0]) < 1.6 for c in sill))  # walkable sill under the opening
 
     def test_stairs_are_one_ramp_on_the_nosings_and_a_landing(self):
         import colliders
@@ -915,6 +970,101 @@ class ScaleTests(unittest.TestCase):
         for aid, h in raw.items():
             self.assertTrue(0.3 < h * asset.scale_of(scales, aid, "hex") < 3.0, aid)
         self.assertEqual(asset.scale_of(scales, "kk.hex.building_home_a.blue", "hex"), 8.9)
+
+
+def mesh_doc(tris, name="piece"):
+    """A one-node glTF whose mesh is `tris` (positions + uint32 indices, one primitive)."""
+    import charlod
+    pos, idx = [], []
+    for t in tris:
+        for v in t:
+            idx.append(len(pos))
+            pos.append(tuple(float(x) for x in v))
+    doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"name": name, "mesh": 0}],
+           "meshes": [{"primitives": [{"attributes": {}}]}], "accessors": [], "bufferViews": [], "buffers": [{"byteLength": 0}]}
+    binary = bytearray()
+    doc["meshes"][0]["primitives"][0]["attributes"]["POSITION"] = charlod.append_accessor(doc, binary, pos, 5126, "VEC3")
+    doc["meshes"][0]["primitives"][0]["indices"] = charlod.append_accessor(doc, binary, idx, 5125, "SCALAR")
+    doc["buffers"] = [{"byteLength": len(binary)}]
+    return doc, bytes(binary)
+
+
+class OpeningPartTests(unittest.TestCase):
+    """Revision 38 (DUNGN door layer): moving parts as their own nodes, with their motion."""
+
+    def test_split_part_moves_the_islands_inside_the_door_box(self):
+        frame = (slab_tris((-2, 0, -0.25), (-1.5, 4, 0.25)) + slab_tris((1.5, 0, -0.25), (2, 4, 0.25))
+                 + slab_tris((-1.5, 3, -0.25), (1.5, 4, 0.25), bottom=True)
+                 + [((-1.5, 3, -0.25), (1.5, 3, -0.25), (-1.5, 4, -0.25))]  # a side face: the lintel is ONE island
+                 + [((-2, 0, -0.25), (2, 0, -0.25), (-2, 0, 0.25))])  # a floor-level vertex: the ground is 0 (KayKit pieces)
+        bars = slab_tris((-1.4, 0.5, -0.12), (1.4, 0.7, 0.12), bottom=True) + slab_tris((-1.4, 2.0, -0.12), (1.4, 2.2, 0.12), bottom=True)
+        doc, binary = mesh_doc(frame + bars, "gate")
+        doc, binary, door = asset.split_part(doc, binary, "gate_portcullis")
+        self.assertEqual([n["name"] for n in doc["nodes"]], ["gate", "gate_portcullis"])
+        self.assertEqual(doc["nodes"][0]["children"], [1])
+        n_frame = len(gltfio.read_accessor(doc, binary, doc["meshes"][0]["primitives"][0]["indices"]))
+        n_part = len(gltfio.read_accessor(doc, binary, doc["meshes"][1]["primitives"][0]["indices"]))
+        self.assertEqual((n_frame, n_part), (len(frame) * 3, len(bars) * 3))
+        self.assertAlmostEqual(door["size"][1], 3.0, places=2)  # the lift travel = the opening height
+
+    def test_opening_part_swing_hinge_is_the_leaf_node_origin(self):
+        doc = {"nodes": [{"name": "wall_doorway_door", "mesh": 0, "translation": [-0.82, 0, 0]},
+                         {"name": "wall_doorway", "mesh": 1, "children": [0]}]}
+        self.assertEqual(asset.opening_part(doc), {"node": "wall_doorway_door", "motion": "swing", "hinge": [-0.82, 0.0, 0.0],
+                                                   "axis": [0, 1, 0], "open_deg": [-90, 90]})
+        self.assertIsNone(asset.opening_part({"nodes": [{"name": "wall", "mesh": 0}]}))
+
+
+class VarietyDeriveTests(unittest.TestCase):
+    """Revision 41 (TERRA variety): canopy drop (snags), face-filtered recolour (blossoms), lean."""
+
+    def doc_with_uv(self, tris, uvs):
+        import charlod
+        doc, binary = mesh_doc(tris)
+        binary = bytearray(binary)
+        flat = [uv for tri in uvs for uv in tri]
+        doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = charlod.append_accessor(doc, binary, flat, 5126, "VEC2")
+        doc["buffers"] = [{"byteLength": len(binary)}]
+        return doc, bytes(binary)
+
+    def test_drop_uv_removes_the_canopy_and_keeps_the_trunk(self):
+        trunk = [((0, 0, 0), (0.2, 0, 0), (0, 2, 0))]
+        leaves = [((0, 2, 0), (1, 2, 0), (0, 3, 0)), ((0, 2, 1), (1, 2, 1), (0, 3, 1))]
+        doc, binary = self.doc_with_uv(trunk + leaves, [[(0.05, 0.35)] * 3, [(0.05, 0.1)] * 3, [(0.06, 0.2)] * 3])
+        doc, binary = asset.drop_uv_faces(doc, binary, [[0, 0, 1, 0.25]])
+        self.assertEqual(len(gltfio.read_accessor(doc, binary, doc["meshes"][0]["primitives"][0]["indices"])), 3)
+        with self.assertRaises(asset.IndexError_):
+            asset.drop_uv_faces(doc, binary, [[0, 0, 1, 0.25]])  # nothing left to drop
+
+    def test_face_filtered_remap_moves_only_upward_faces(self):
+        up = ((0, 1, 0), (0, 1, 1), (1, 1, 0))  # normal +Y
+        side = ((0, 0, 0), (1, 0, 0), (0, 1, 0))  # normal +Z
+        doc, binary = self.doc_with_uv([up, side], [[(0.05, 0.1)] * 3, [(0.05, 0.1)] * 3])
+        doc, binary = asset.apply_uv_remap(doc, binary, {"rect": [0, 0, 0.125, 0.25], "offset": [0.875, 0],
+                                                         "faces": {"normal_min_y": 0.6, "share": 1.0}})
+        p = doc["meshes"][0]["primitives"][0]
+        uv = gltfio.read_accessor(doc, binary, p["attributes"]["TEXCOORD_0"])
+        idx = [k[0] for k in gltfio.read_accessor(doc, binary, p["indices"])]
+        us = [round(sum(uv[i][0] for i in idx[t:t + 3]) / 3, 3) for t in range(0, 6, 3)]
+        self.assertEqual(sorted(us), [0.05, 0.925])  # the up face moved to the pink column, the side face kept green
+
+
+class ImpostorBakeTests(unittest.TestCase):
+    """Revision 40 (TERRA's distant shimmer): no transparent texel keeps black, at any mip level."""
+
+    def test_dilate_fills_every_transparent_texel_and_mips_stay_filled(self):
+        import impostor
+        img = [[[0.0, 0.0, 0.0, 0.0] for _ in range(16)] for _ in range(8)]  # 2 x 1 cells of 8 px, black transparent
+        for y in range(3, 5):
+            for x in range(2, 4):
+                img[y][x] = [0.2, 0.8, 0.1, 1.0]  # a green leaf in cell 0
+            for x in range(11, 13):
+                img[y][x] = [0.1, 0.6, 0.3, 1.0]  # another in cell 1
+        img = impostor.dilate(img)
+        self.assertTrue(all(t[1] > 0.5 for row in img for t in row))  # every texel took a leaf colour
+        self.assertTrue(all(t[3] == 0.0 or t[3] == 1.0 for row in img for t in row))  # alpha untouched
+        for level in impostor.mip_chain(img, 2, 1):
+            self.assertTrue(all(t[1] > 0.5 for row in level for t in row), level)  # never darkened by the box filter
 
 
 class ClipMetaTests(unittest.TestCase):

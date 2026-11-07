@@ -14,6 +14,12 @@ public class ChunkCodecTests
         {
             c.Heights[k] = k * 0.37f - 5f;
             c.Ground[k] = (ushort)(0xF800 - k * 97);
+            c.Ao[k] = (byte)(255 - k % 251);
+        }
+
+        for (int k = 0; k < c.Horizon.Length; k++)
+        {
+            c.Horizon[k] = (byte)(k * 13 % 256);
         }
 
         ChunkData.SetBit(c.DiagonalBits, 5, true);
@@ -38,6 +44,8 @@ public class ChunkCodecTests
             Assert.That(d.HoleBits, Is.EqualTo(c.HoleBits));
             Assert.That(d.Surface, Is.EqualTo(c.Surface));
             Assert.That(d.Ground, Is.EqualTo(c.Ground));
+            Assert.That(d.Ao, Is.EqualTo(c.Ao));
+            Assert.That(d.Horizon, Is.EqualTo(c.Horizon));
             Assert.That(d.Water, Is.EqualTo(c.Water));
             Assert.That(d.WetBits, Is.EqualTo(c.WetBits));
             Assert.That(d.Assets, Is.EqualTo(c.Assets));
@@ -50,7 +58,7 @@ public class ChunkCodecTests
     {
         var c = new ChunkData(0, 0, 0, 0, 4, 64);
         byte[] bytes = ChunkCodec.Encode(c);
-        Assert.That(bytes.Length, Is.EqualTo((64 + 65 * 65 * 4 + 512 * 2 + 4096 + 65 * 65 * 2 + 3) & ~3));
+        Assert.That(bytes.Length, Is.EqualTo((64 + 65 * 65 * 4 + 512 * 2 + 4096 + 65 * 65 * 2 + 65 * 65 * 9 + 3) & ~3));
         Assert.That(ChunkCodec.Decode(bytes).Water, Is.Null);
     }
 

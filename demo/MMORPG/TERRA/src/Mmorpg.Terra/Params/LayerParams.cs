@@ -171,7 +171,7 @@ public sealed record ZoneParams
 {
     public bool Enabled { get; init; } = true;
 
-    /// <summary>Farmland rings towns: within this distance of a town centre, outside its pad.</summary>
+    /// <summary>Farmland rings towns: within about this distance of a town centre (±25 % noise), the pad's grass included.</summary>
     public double FarmRadiusM { get; init; } = 360;
 
     /// <summary>Steepest cell slope (rise/run) farmland takes.</summary>

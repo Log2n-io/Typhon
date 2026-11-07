@@ -48,29 +48,44 @@ def write_png_rgba(img, path):
         f.write(png)
 
 
-def dilate(img, passes=4):
-    """Give transparent texels the average colour of their opaque neighbours (alpha untouched), `passes` rings deep."""
+def dilate(img, passes=None):
+    """Give every transparent texel the colour of its nearest opaque ones (alpha untouched): a multi-source flood fill,
+    ring by ring, the average of the already-filled 8-neighbours. `passes` limits the rings (None = until every texel is
+    filled). Revision 40: the whole image, at EVERY mip level (it was 4 rings at level 0 only: deeper transparent
+    texels kept the renderer's black and lower mips pulled it into foliage edges, TERRA's dark speckles at distance)."""
     h, w = len(img), len(img[0])
     filled = [[img[y][x][3] > 0 for x in range(w)] for y in range(h)]
-    for _ in range(passes):
+    frontier = [(y, x) for y in range(h) for x in range(w) if not filled[y][x]
+                and any(0 <= y + dy < h and 0 <= x + dx < w and filled[y + dy][x + dx]
+                        for dy in (-1, 0, 1) for dx in (-1, 0, 1))]
+    if not any(filled[y][x] for y in range(h) for x in range(w)):
+        return img
+    ring = 0
+    while frontier and (passes is None or ring < passes):
         updates = []
-        for y in range(h):
-            for x in range(w):
-                if filled[y][x]:
-                    continue
-                acc, n = [0.0, 0.0, 0.0], 0
-                for dy in (-1, 0, 1):
-                    for dx in (-1, 0, 1):
-                        yy, xx = y + dy, x + dx
-                        if 0 <= yy < h and 0 <= xx < w and filled[yy][xx]:
-                            for c in range(3):
-                                acc[c] += img[yy][xx][c]
-                            n += 1
-                if n:
-                    updates.append((y, x, [v / n for v in acc]))
+        for y, x in frontier:
+            acc, n = [0.0, 0.0, 0.0], 0
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    yy, xx = y + dy, x + dx
+                    if 0 <= yy < h and 0 <= xx < w and filled[yy][xx]:
+                        for c in range(3):
+                            acc[c] += img[yy][xx][c]
+                        n += 1
+            if n:
+                updates.append((y, x, [v / n for v in acc]))
+        nxt = set()
         for y, x, rgb in updates:
             img[y][x][:3] = rgb
             filled[y][x] = True
+        for y, x, _ in updates:
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    yy, xx = y + dy, x + dx
+                    if 0 <= yy < h and 0 <= xx < w and not filled[yy][xx]:
+                        nxt.add((yy, xx))
+        frontier = sorted(nxt)
+        ring += 1
     return img
 
 
@@ -127,7 +142,7 @@ def mip_chain(img, cols, rows, preserve=True):
                 for c in range(cols):
                     preserve_coverage(nxt, targets[r][c], r * lh // rows, (r + 1) * lh // rows,
                                       c * lw // cols, (c + 1) * lw // cols)
-        levels.append(nxt)
+        levels.append(dilate(nxt))  # revision 40: re-fill the transparent texels the box filter averaged with black
     return levels
 
 

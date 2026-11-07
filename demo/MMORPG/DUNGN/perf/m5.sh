@@ -7,7 +7,7 @@
 #   sh perf/m5.sh gen [--force]      CLI generation series — OUTSIDE windows, when the CPU is calm (checked, recorded)
 #
 # Prerequisites for `window` (checked): asset serve on 5300; DUNGN host on 5320 started with the pinned catalogue
-# (`dotnet run --project src/Mmorpg.Dungn.Host -c Release -- --CatalogueVersion 19`); the PRODUCTION viewer on 5321
+# (`dotnet run --project src/Mmorpg.Dungn.Host -c Release -- --CatalogueVersion 47`); the PRODUCTION viewer on 5321
 # (`npm run build && npx vite preview`, never the dev server: an edit must not reload the page mid-run). No other viewer
 # tab or Playwright browser open. Results: DUNGN/generated/m5/*.json, plus the wall time of each invocation.
 #
@@ -26,7 +26,7 @@ OUT="$DUNGN/generated/m5"
 mkdir -p "$OUT"
 WHAT=${1:-}
 FLAG=${2:-}
-CAT_VERSION=${CAT_VERSION:-19}   # pinned: every series on one catalogue
+CAT_VERSION=${CAT_VERSION:-47}   # pinned: every series on one catalogue (47: colliders, opening parts)
 SEED=${SEED:-7}
 SIZE=1920x1080
 now() { node -e "console.log(Date.now())"; }

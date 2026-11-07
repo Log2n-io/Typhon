@@ -72,6 +72,9 @@ public sealed class CatalogueTileSource : ITileSource
     /// <summary>Asset ids a recipe class or slot asks for that the catalogue does not have: kit gaps (report §missing pieces).</summary>
     public List<string> Missing { get; } = [];
 
+    /// <summary>Pieces present in the catalogue but not placed, with the reason (the <c>dungn kit</c> report; not a failure).</summary>
+    public SortedSet<string> Excluded { get; } = new(StringComparer.Ordinal);
+
     public static async Task<CatalogueTileSource> LoadAsync(IAssetSource source, int version = 0, CancellationToken ct = default)
     {
         AssetCatalogue cat = await AssetCatalogue.LoadAsync(source, version).ConfigureAwait(false);
@@ -128,14 +131,15 @@ public sealed class CatalogueTileSource : ITileSource
 
     /// <summary>
     /// Every slot the generator can ask for must have a piece in every theme (half walls and 2-, 3-, 4-arm joints
-    /// included); an empty one is a kit gap, listed in <see cref="Missing"/> so <c>dungn kit</c> fails on it.
+    /// included); an empty one is a kit gap, listed in <see cref="Missing"/> so <c>dungn kit</c> fails on it. Arches are
+    /// optional: without an open arch piece in a theme, the generator places doors there.
     /// </summary>
     private void CheckSlots()
     {
         (SlotKind, EdgeKind)[] required =
         [
             (SlotKind.Cell, EdgeKind.None), (SlotKind.Edge, EdgeKind.Wall), (SlotKind.Edge, EdgeKind.Door), (SlotKind.Edge, EdgeKind.Gate),
-            (SlotKind.Edge, EdgeKind.Secret), (SlotKind.Edge, EdgeKind.Window), (SlotKind.Edge, EdgeKind.Arch), (SlotKind.Vertex, EdgeKind.Wall),
+            (SlotKind.Edge, EdgeKind.Secret), (SlotKind.Edge, EdgeKind.Window), (SlotKind.Vertex, EdgeKind.Wall),
             (SlotKind.Vertex, EdgeKind.None), (SlotKind.Stair, EdgeKind.None),
         ];
         foreach (string theme in DungeonParams.Themes)
@@ -227,7 +231,9 @@ public sealed class CatalogueTileSource : ITileSource
         {
             switch (t.Slot)
             {
-                case "cell" when Footprint(t, 1, 1, 1) && t.Walk?.Kind == "flat" && FloorClassOf(theme) == cls:
+                // A floor's colliders must cover its whole cell (floor, or an obstacle standing on it): a hole would be a
+                // walk-grid hole (S2). floor_tile_large_rocks (catalogue 44) has holes: excluded until ASSET fills them (S3).
+                case "cell" when Footprint(t, 1, 1, 1) && t.Walk?.Kind == "flat" && FloorClassOf(theme) == cls && CoversCell(geo, a.Id):
                     // Floor variants (rocks, dark wood) cover a whole 4 m cell: rarer than wall variants, or rooms look strewn.
                     Add(SlotKind.Cell, EdgeKind.None, theme, a, geo, weight >= 1 ? 1.0 : 0.08);
                     break;
@@ -298,6 +304,8 @@ public sealed class CatalogueTileSource : ITileSource
             LightX = d.Light?.X ?? 0,
             LightY = d.Light?.Y ?? 0,
             LightZ = d.Light?.Z ?? 0,
+            Colliders = Colliders(d),
+            Blocking = d.Blocking ?? a.Blocking,
         };
         return new TileChoice(a.Id, a.Rev, 1.0, geo);
     }
@@ -311,6 +319,48 @@ public sealed class CatalogueTileSource : ITileSource
 
     /// <summary>A joint's arms are full half-edges (2 m) when its bounds reach ≥ 1.9 m from the origin on each covered axis.</summary>
     private static bool FullArms(AssetAabb b) => Math.Max(-b.MinX, b.MaxX) >= 1.9 && Math.Max(-b.MinZ, b.MaxZ) >= 1.9;
+
+    /// <summary>
+    /// True when the piece's colliders cover its 4 × 4 m cell on a 0.25 m raster (asset frame, cell-centred): every sample
+    /// lies under a floor surface or an obstacle box. A piece without colliders, or with a hole, is listed in
+    /// <see cref="Excluded"/>.
+    /// </summary>
+    private bool CoversCell(TileGeometry g, string id)
+    {
+        if (g.Colliders.Count == 0)
+        {
+            Excluded.Add($"{id}: no colliders");
+            return false;
+        }
+
+        int holes = 0;
+        for (int zi = 0; zi < 16; zi++)
+        {
+            for (int xi = 0; xi < 16; xi++)
+            {
+                double x = -2 + 0.125 + xi * 0.25;
+                double z = -2 + 0.125 + zi * 0.25;
+                bool covered = false;
+                foreach (Collider c in g.Colliders)
+                {
+                    if (x > c.Box.MinX && x < c.Box.MaxX && z > c.Box.MinZ && z < c.Box.MaxZ)
+                    {
+                        covered = true;
+                        break;
+                    }
+                }
+
+                holes += covered ? 0 : 1;
+            }
+        }
+
+        if (holes > 0)
+        {
+            Excluded.Add($"{id}: colliders leave {holes} of 256 samples (0.25 m) of its cell uncovered");
+        }
+
+        return holes == 0;
+    }
 
     /// <summary>ASSET §5.6 colliders → DUNGN colliders (asset frame). Unknown roles or shapes are skipped (rule 2).</summary>
     private static Collider[] Colliders(AssetDescriptor d)

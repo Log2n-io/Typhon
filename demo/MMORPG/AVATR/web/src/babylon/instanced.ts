@@ -34,6 +34,7 @@ import {
 import { applyFlagsShading, characterLayer, type CharacterArray } from '@mmorpg/asset/babylon';
 import type { AssetCatalogue } from '@mmorpg/asset';
 import type { BaseTexture } from '@babylonjs/core';
+import { MD_SAMPLERS, MD_VERTEX_DEFINITIONS, MD_VERTEX_MAIN_BEGIN, bindMultiDraw, isMultiDrawMesh, multiDrawDefines } from '@mmorpg/rendr';
 import { mul, type Topology } from '../core/skeleton';
 import type { Pose, JointSet } from '../core/pose';
 import type { RestMap } from '../core/retarget';
@@ -152,12 +153,8 @@ uniform float dynRegionDebug;
  */
 let arrayState: { readonly catalogue: AssetCatalogue; readonly arrays: ReadonlyMap<string, CharacterArray> } | null = null;
 
-/**
- * Multi-draw meshes (spike, `babylon/multidraw.ts`): a merged class mesh drawn with ONE WEBGL_multi_draw call. Its
- * instance data lives in textures (`dynInstTex`: 11 texels per slot; `dynBaseTex`: the first slot of each sub-draw),
- * because WebGL2 has no baseInstance: slot = base[gl_DrawID] + gl_InstanceID.
- */
-export const multiDrawTextures = new WeakMap<AbstractMesh, { readonly inst: BaseTexture; readonly base: BaseTexture; readonly idx: BaseTexture }>();
+/** Multi-draw (RENDR core, `babylon/multidraw.ts`): the instance layout DynSkin reads through RENDR's chunks. */
+const MD_DEFS = multiDrawDefines({ texelsPerSlot: 11 });
 /** The VAT atlas (babylon/vat.ts) sampled by DYNMULTI instances whose VAT flag is set; null = no VAT tier. */
 export const vatState: { texture: BaseTexture | null } = { texture: null };
 const sharedMaterials = new Map<string, Material>();
@@ -188,7 +185,8 @@ export class DynSkinPlugin extends MaterialPluginBase {
     /** Array mode: the class's 2D-array albedo (the material's own albedo texture is dropped). */
     private readonly array: BaseTexture | null = null,
   ) {
-    super(material, 'DynSkin', 200, { DYNSKIN: false, DYNARRAY: false, DYNMULTI: false }); // every define must be declared here, or toString() drops it
+    // every define must be declared here, or toString() drops it (RENDR's MDRAW* included)
+    super(material, 'DynSkin', 200, { DYNSKIN: false, DYNARRAY: false, DYNMULTI: false, MDRAW: false, MDRAW_SPR: MD_DEFS.MDRAW_SPR, MDRAW_TPS: MD_DEFS.MDRAW_TPS });
     this._enable(true);
   }
 
@@ -199,12 +197,16 @@ export class DynSkinPlugin extends MaterialPluginBase {
   override prepareDefines(defines: Record<string, unknown>, _scene: Scene, mesh: AbstractMesh): void {
     defines['DYNSKIN'] = true;
     defines['DYNARRAY'] = this.array !== null;
-    defines['DYNMULTI'] = multiDrawTextures.has(mesh);
+    const md = isMultiDrawMesh(mesh);
+    defines['DYNMULTI'] = md;
+    defines['MDRAW'] = md;
+    defines['MDRAW_SPR'] = MD_DEFS.MDRAW_SPR;
+    defines['MDRAW_TPS'] = MD_DEFS.MDRAW_TPS;
   }
 
   override getAttributes(attributes: string[], _scene: Scene, mesh: AbstractMesh): void {
     attributes.push('dynBones', 'dynWeights', 'dynRegion');
-    if (!multiDrawTextures.has(mesh)) {
+    if (!isMultiDrawMesh(mesh)) {
       attributes.push('dynRow', 'dynTint', 'dynCol0', 'dynCol1', 'dynCol2');
     }
     if (this.array) {
@@ -216,7 +218,7 @@ export class DynSkinPlugin extends MaterialPluginBase {
   }
 
   override getSamplers(samplers: string[]): void {
-    samplers.push('dynRowsTex', 'dynArray', 'dynInstTex', 'dynBaseTex', 'dynVatTex', 'dynIdxTex');
+    samplers.push('dynRowsTex', 'dynArray', 'dynVatTex', ...MD_SAMPLERS);
   }
 
   override getUniforms(): { ubo: { name: string; size: number; type: string }[]; vertex: string; fragment: string } {
@@ -239,11 +241,7 @@ export class DynSkinPlugin extends MaterialPluginBase {
     if (this.array) {
       subMesh.effect?.setTexture('dynArray', this.array);
     }
-    const md = multiDrawTextures.get(subMesh.getMesh());
-    if (md) {
-      subMesh.effect?.setTexture('dynInstTex', md.inst);
-      subMesh.effect?.setTexture('dynBaseTex', md.base);
-      subMesh.effect?.setTexture('dynIdxTex', md.idx);
+    if (bindMultiDraw(subMesh.effect, subMesh.getMesh())) {
       // without a VAT atlas the sampler still needs a float texture bound (never sampled: every VAT flag is 0)
       subMesh.effect?.setTexture('dynVatTex', vatState.texture ?? this.rows.texture);
     }
@@ -318,10 +316,8 @@ uniform highp sampler2D dynRowsTex;
 attribute vec4 dynBones;
 attribute vec4 dynWeights;
 attribute vec2 dynRegion;
+${MD_VERTEX_DEFINITIONS}
 #ifdef DYNMULTI
-uniform highp sampler2D dynInstTex;
-uniform highp sampler2D dynBaseTex;
-uniform highp sampler2D dynIdxTex;
 float dynRow;
 vec4 dynTint;
 vec4 dynCol0;
@@ -372,31 +368,20 @@ mat4 dynBone(float bone) {
 }
 #endif
 `,
-      CUSTOM_VERTEX_MAIN_BEGIN: `
+      CUSTOM_VERTEX_MAIN_BEGIN: `${MD_VERTEX_MAIN_BEGIN}
 #ifdef DYNMULTI
 {
-  // base.r = first slot (direct sub-draw) or first index entry (indexed sub-draw, base.g = 1: part assemblies, whose
-  // parts all read ONE character record through an index list; 4 indices per texel, 1024 texels per row)
-  vec4 dynB = texelFetch(dynBaseTex, ivec2(gl_DrawID, 0), 0);
-  int dynSlot = int(dynB.r) + gl_InstanceID;
-  if (dynB.g > 0.5) {
-    int e = dynSlot >> 2;
-    vec4 ix = texelFetch(dynIdxTex, ivec2(e % 1024, e / 1024), 0);
-    int c = dynSlot & 3;
-    dynSlot = int(c == 0 ? ix.r : c == 1 ? ix.g : c == 2 ? ix.b : ix.a);
-  }
-  ivec2 q = ivec2((dynSlot % 128) * 11, dynSlot / 128);
-  dynPlace = mat4(texelFetch(dynInstTex, q, 0), texelFetch(dynInstTex, q + ivec2(1, 0), 0),
-                  texelFetch(dynInstTex, q + ivec2(2, 0), 0), texelFetch(dynInstTex, q + ivec2(3, 0), 0));
-  vec4 t4 = texelFetch(dynInstTex, q + ivec2(4, 0), 0);
+  // RENDR resolved mdSlot (direct or through the index list); AVATR's 11 texels: placement 4, tint + row, colours 3, VAT 3
+  dynPlace = mdPlacement();
+  vec4 t4 = mdTexel(4);
   dynTint = vec4(t4.rgb, 1.0);
   dynRow = t4.a;
-  dynCol0 = texelFetch(dynInstTex, q + ivec2(5, 0), 0);
-  dynCol1 = texelFetch(dynInstTex, q + ivec2(6, 0), 0);
-  dynCol2 = texelFetch(dynInstTex, q + ivec2(7, 0), 0);
-  dynVatA = texelFetch(dynInstTex, q + ivec2(8, 0), 0);
-  dynVatB = texelFetch(dynInstTex, q + ivec2(9, 0), 0);
-  dynVatH = texelFetch(dynInstTex, q + ivec2(10, 0), 0);
+  dynCol0 = mdTexel(5);
+  dynCol1 = mdTexel(6);
+  dynCol2 = mdTexel(7);
+  dynVatA = mdTexel(8);
+  dynVatB = mdTexel(9);
+  dynVatH = mdTexel(10);
 }
 #endif
 `,

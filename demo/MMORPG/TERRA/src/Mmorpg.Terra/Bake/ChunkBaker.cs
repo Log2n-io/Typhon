@@ -79,7 +79,10 @@ internal static class ChunkBaker
         }
 
         Dictionary<(int, int), CellInfo> halo = GroundColours(plan, c, gx0, gz0, cells);
-        c.Instances = [.. Scatter.Bake(plan, gx0, gz0, n, cells, halo), .. Dressing.Bake(plan, gx0, gz0, n)];
+        var contacts = new List<TerrainLight.Contact>();
+        c.Instances = [.. Scatter.Bake(plan, gx0, gz0, n, cells, halo, contacts), .. Dressing.Bake(plan, gx0, gz0, n)];
+        Dressing.Contacts(plan, gx0, gz0, n, contacts);
+        TerrainLight.Bake(plan, c, gx0, gz0, contacts);
         c.Assets = [.. c.Instances.Select(q => q.Asset).Distinct().Order()];
         return c;
     }
@@ -91,10 +94,9 @@ internal static class ChunkBaker
     /// Everything about global post <c>(gx, gz)</c>, computed in double and rounded to float once (D4). Depends only on the
     /// plan and the global index, which is what makes border posts — ground AND water — bit-identical between chunks (D7).
     /// </summary>
-    internal static PostSample SamplePost(WorldPlan plan, int gx, int gz)
+    /// <summary>The terrain before pads, roads and water (coarse cubic + detail noise): what a far horizon sample needs.</summary>
+    internal static double BaseHeight(WorldPlan plan, double x, double z)
     {
-        WorldGrid g = plan.Grid;
-        double x = g.PostCoord(gx), z = g.PostCoord(gz);
         double h = plan.Water.Height.SampleCubic(x, z);
         ContinentParams cp = plan.Params.Continent;
         if (cp.Enabled && cp.DetailAmplitudeM > 0)
@@ -103,6 +105,15 @@ internal static class ChunkBaker
             double wl = cp.DetailWavelengthM;
             h += cp.DetailAmplitudeM * land * Noise.Fbm(plan.Keys.Detail, x / wl, z / wl, 3);
         }
+
+        return h;
+    }
+
+    internal static PostSample SamplePost(WorldPlan plan, int gx, int gz)
+    {
+        WorldGrid g = plan.Grid;
+        double x = g.PostCoord(gx), z = g.PostCoord(gz);
+        double h = BaseHeight(plan, x, z);
 
         // Layer 5: POI pads, flattened to their pad height with a blend ring. Candidates come in ascending id order.
         bool inPad = false;

@@ -204,7 +204,7 @@
    ]
   },
   {
-   "match": "^kk\\.dungeon\\.wall_(arched|open_scaffold)$",
+   "match": "^kk\\.dungeon\\.wall_open_scaffold$",
    "tile": {
     "opening": "arch"
    },
@@ -214,6 +214,16 @@
    "drop_tags": [
     "class:wall_plain"
    ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_arched$",
+   "tags": [
+    "class:wall_deco"
+   ],
+   "drop_tags": [
+    "class:wall_plain"
+   ],
+   "_why": "a blind (relief) arch: the recessed panel is solid, no passage (DUNGN, revision 39 check)"
   },
   {
    "match": "^kk\\.dungeon\\.wall_.*scaffold",

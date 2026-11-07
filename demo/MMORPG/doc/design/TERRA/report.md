@@ -4,6 +4,74 @@
 
 ---
 
+## M4 step 10, lighting item 3: terrain AO + horizon, chunk schema 3 (2026-11-07)
+
+| Before | After |
+|---|---|
+| ![](img/m4-ao-before-town.png) | ![](img/m4-ao-after-town.png) |
+| ![](img/m4-ao-before-vista.png) | ![](img/m4-ao-after-vista.png) |
+| ![](img/m4-ao-before-street.png) | ![](img/m4-ao-after-street.png) |
+
+- **Bake (C#, `TerrainLight`).**
+  - Per post: 8 horizon bytes (the sine of the max elevation angle per 45° direction, ring of 4 fine posts plus a far
+    lattice anchored to world multiples of 8 m, out to 96 m).
+  - One AO byte: 1 − 0.85 × mean(horizon sines), times the contact darkening.
+  - Contacts come in two channels.
+    - Natural (trees, rocks, bushes, logs): discs that multiply, floored at 0.62. This keeps the forest-floor depth of
+      the vista.
+    - Built (dressing): a post takes the strongest contact, never a product, floored at 0.78. Buildings use their
+      model's real XZ bounds (union over variants, × scale) as a rectangle oriented by the yaw, full inside and fading
+      over 5 m outside. Small clutter uses discs at 0.12; fences, posts, lanterns and signposts have no contact.
+    - First pass (single channel, building 0.45, product floored at 0.62): mmo-main read the town contacts as soot.
+      Overlaps stacked into irregular blobs darker than the buildings' own shade. The channels and the shade tint
+      below are the fix.
+  - Contact margin: from the prop table (largest dressing box reach × MaxScale + falloff, largest disc). A real-catalogue
+    stables model reached 17.6 m, past a fixed 17 m guess; gathering asserts every reach fits, since a miss would break
+    the seams silently.
+  - Schema 3 adds +9 B/post after the ground section.
+- **Seams.** `AssertLightSeams`: 0 mismatches (1 km world and 16 km). Border posts read global data only.
+- **Shader.**
+  - AO is a per-vertex varying. Each triangle has its own vertices, so the value interpolates between posts and stays
+    continuous across facets: contact shadows are round, not 4 m stains.
+  - Sun visibility is per facet (the horizon angle in the sun's octant, blended with the next octant), so terrain
+    self-shadowing keeps the faceted look. `terraSunShare` = 0.6.
+  - The lit colour is multiplied by mix(`SHADE_COLOR`, 1, light): shade tends to a cool sky ambient (0.30, 0.37, 0.50),
+    not black, so it reads as shade, not dirt. Item 4 will drive the colour from the sky.
+  - Light atlas: RGBA8, 2 texels per post; `upload()` picks RGBA or RED from the texture format.
+  - Not covered: the thin dark line where walls meet the ground. Posts are 4 m apart, so the bake cannot draw it. It
+    goes into the prop shader with item 7 (foundations).
+- **Cost.** Vertex-only: 7 texel fetches per terrain vertex. To measure in the next perf window.
+- **GPU parity caught a packing bug.** The shader read the packed ground float as `int(v + 0.5)`, but above 2^23 float32 has no `.5`, so it rounded to even: one blue step (255/31) wherever AO ≥ 128, and a carry into AO when the colour was 0xFFFF. It now truncates (the value is an exact integer). Test: every AO byte × extreme colours exact, plus a source guard. Parity green: 3 chunks × 4 LODs × 2 atlas modes, real AO and AO = 255.
+- `GeneratorVersion` 0.7.2-m4. C# 87/87 (Slow included; `TerrainLightTests`: box orientation against the renderer's rotation, built contacts do not stack, mutation-checked), TS 38/38.
+
+## M4 step 9: catalogue 41–46, town kit, size classes (2026-11-07)
+
+- **Catalogue 46:** ASSET fixed the Hex prop scale (barrel 1.0 m, cart 2.4 m, merchant cart 3.3 m with its canopy). The ×0.5
+  interim and its whole `ScaleFix` mechanism are gone (README removal item ✅). The per-role height filter stays as a
+  permanent guard; street clutter is now 0.2–3.4 m, so carts and merchant carts are back and the 3.6 m freestanding ladder
+  stays out.
+- **D19:** dressing now requires `style:fantasy` (every curated id carries one style since catalogue 42); the pack deny
+  list is gone.
+- **Pebbles (catalogue 41):** a new scatter class (value 10; the dressing classes moved to 11/12), rank last, clustered near
+  the rocks; rock fields and shores mostly.
+- **Shore:** beaches map to catalogue biome `shore`: sand-hued beach rocks (`RockPalettes["shore"]`), pebbles and driftwood
+  only, in clusters (×3 density). Not yet checked on screen.
+- **Flowers:** flax colours are separate models, so the model now follows a ~14 m noise: colour patches instead of
+  confetti. White flax is the fifth colour.
+- **Town kit (catalogue 42/43):**
+  - Signposts where main streets enter the built area.
+  - Fenced gardens behind 45 % of the outer half's homes and stables: panels on three sides, posts at the corners, a
+    gate. Fence pieces may touch each other, never other items.
+- **Size classes (mmo-main item 6):**
+  - Hamlet 30 % (builds on 55 % of the pad, no gate towers), village 45 % (80 %), town 25 % (all of it, tighter lanes,
+    fewer empty yards).
+  - The class comes from a POI-only hash. The first version drew it from the layout stream, so the real catalogue's kit
+    size changed which towns were hamlets.
+  - Seed 1: 3 hamlets (13–19 buildings), 4 villages (26–57), 1 town (35, placeholder sizes).
+- **Checks:** C# 84/84, TS 36/36. New tests: `Towns_ComeInSizeClasses_WithSignpostsAndGardens` and
+  `DressingRoles_DropImplausibleSizes`; class tables pinned at 13 classes (golden JSON). Town-class view: 122 draws.
+- **Images:** `img/m4-town3-town-class.png` (the town class), `img/m4-town3-150m.png` (a hamlet).
+
 ## M4 step 8: towns pass 2, bridges, draw budget (2026-11-07)
 
 **Ask (mmo-main on the step 7 shots):** "a field of houses scattered on a parking lot, not a town". Wanted: a street graph,

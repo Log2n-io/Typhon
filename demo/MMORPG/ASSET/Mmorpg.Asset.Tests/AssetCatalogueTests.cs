@@ -207,6 +207,14 @@ public class AssetCatalogueTests
         Assert.That(cat.TagValues("shape"), Does.Contain("conifer_stacked"));
         Assert.That(cat.Get("kk.city.building_a").Scale, Is.GreaterThan(1));
 
+        // Revision 38: opening parts (DUNGN door layer).
+        var doorway = await cat.DescriptorAsync("kk.dungeon.wall_doorway");
+        Assert.That(doorway.Tile.OpeningPart.Motion, Is.EqualTo("swing"));
+        Assert.That(doorway.Tile.OpeningPart.Hinge[0], Is.EqualTo(-0.82).Within(0.01));
+        var gated = await cat.DescriptorAsync("kk.dungeon.wall_gated");
+        Assert.That(gated.Tile.OpeningPart.Motion, Is.EqualTo("lift"));
+        Assert.That(gated.Tile.OpeningPart.TravelM, Is.GreaterThan(2.5));
+
         // Revision 37: clip category / upper_ok / events (AVATR A4).
         var melee = await cat.DescriptorAsync("kk.anim.rig_medium_combatmelee");
         var chop = melee.Clips.Single(c => c.Name == "Melee_1H_Attack_Chop");

@@ -46,6 +46,7 @@ public static class ColliderRaster
     private const double CellM = 4.0;
     private const double LevelM = 4.0;
     private const double Inset = 0.01; // a box touching a cell edge does not occupy the cell
+    private const double Edge = 1e-6;
 
     public static ColliderRasterResult Build(IReadOnlyList<LevelGrid> grids, TilePlacement placement, WalkGrid layout)
     {
@@ -155,9 +156,16 @@ public static class ColliderRaster
             levels.Add(w);
         }
 
+        // Links keep only the cells the real geometry leaves walkable (a door jamb may clip the layout's 2 m strip).
+        var links = new List<WalkLink>(layout.Links.Count);
+        foreach (WalkLink l in layout.Links)
+        {
+            links.Add(l with { Cells = [.. l.Cells.Where(c => (levels[c.Level].Flags[c.Z * levels[c.Level].Width + c.X] & WalkFlags.Walkable) != 0)] });
+        }
+
         return new ColliderRasterResult
         {
-            Walk = new WalkGrid { Levels = levels, Links = layout.Links },
+            Walk = new WalkGrid { Levels = levels, Links = links },
             Differing = differing,
             LayoutWalkable = layoutWalkable,
             DoorBoxes = doorBoxes,
@@ -203,7 +211,9 @@ public static class ColliderRaster
         ForCells(w, b.MinX, b.MinZ, b.MaxX, b.MaxZ, k =>
         {
             (double cx, double cz) = Centre(w, k);
-            if (cx > b.MinX && cx < b.MaxX && cz > b.MinZ && cz < b.MaxZ && !(b.MaxY <= top[k]))
+            // Inclusive (± Edge): ASSET measures on a 0.25 m raster, so floor boxes tile the cell edge to edge and their
+            // shared edges fall exactly on walk-cell centres; a strict test sees a hole along every seam.
+            if (cx >= b.MinX - Edge && cx <= b.MaxX + Edge && cz >= b.MinZ - Edge && cz <= b.MaxZ + Edge && !(b.MaxY <= top[k]))
             {
                 top[k] = b.MaxY;
             }
@@ -240,6 +250,49 @@ public static class ColliderRaster
                 top[k] = y;
             }
         });
+    }
+
+    /// <summary>
+    /// A placed prop's wall / obstacle colliders block the walk cells they overlap inside the body band above each cell's
+    /// floor (props are free pieces: origin at (X, Y, Z) in the frame, yaw = rot · 90°).
+    /// </summary>
+    public static void BlockProp(WalkLevel w, Bundle.FreePiece p, TileGeometry g, int level)
+    {
+        double cr = (p.Rot & 3) switch { 0 => 1, 2 => -1, _ => 0 };
+        double sr = (p.Rot & 3) switch { 1 => 1, 3 => -1, _ => 0 };
+        double baseY = -level * LevelM;
+        foreach (Collider c in g.Colliders)
+        {
+            if (c.Role == ColliderRole.Floor)
+            {
+                continue;
+            }
+
+            double x0 = double.MaxValue, z0 = double.MaxValue, x1 = double.MinValue, z1 = double.MinValue;
+            foreach (double bx in new[] { c.Box.MinX, c.Box.MaxX })
+            {
+                foreach (double bz in new[] { c.Box.MinZ, c.Box.MaxZ })
+                {
+                    double wx = p.X + bx * cr + bz * sr;
+                    double wz = p.Z - bx * sr + bz * cr;
+                    x0 = Math.Min(x0, wx);
+                    z0 = Math.Min(z0, wz);
+                    x1 = Math.Max(x1, wx);
+                    z1 = Math.Max(z1, wz);
+                }
+            }
+
+            double y0 = p.Y + c.Box.MinY - baseY;
+            double y1 = p.Y + c.Box.MaxY - baseY;
+            ForCells(w, x0 + Inset, z0 + Inset, x1 - Inset, z1 - Inset, k =>
+            {
+                double h = w.HeightMm[k] / 1000.0;
+                if ((w.Flags[k] & WalkFlags.Walkable) != 0 && y1 > h + StepM && y0 < h + BodyM)
+                {
+                    w.Flags[k] &= ~WalkFlags.Walkable;
+                }
+            });
+        }
     }
 
     private static (double X, double Z) Centre(WalkLevel w, int k) =>

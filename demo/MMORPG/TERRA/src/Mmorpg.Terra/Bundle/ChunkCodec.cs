@@ -12,7 +12,7 @@ namespace Mmorpg.Terra.Bundle;
 public static class ChunkCodec
 {
     public const uint Magic = 0x4843_5254; // "TRCH" little-endian
-    public const ushort Schema = 2; // 2: per-post ground colour (RGB565) after the surface bytes
+    public const ushort Schema = 3; // 2: per-post ground colour (RGB565) after the surface bytes; 3: AO + 8 horizon bytes per post after it
     public const int HeaderBytes = 64;
     public const int InstanceBytes = 20;
 
@@ -25,7 +25,7 @@ public static class ChunkCodec
         int posts = c.PostsPerSide * c.PostsPerSide;
         int cells = c.CellsPerChunk * c.CellsPerChunk;
         int bits = ChunkData.BitBytes(cells);
-        int size = HeaderBytes + posts * 4 + bits * 2 + cells + posts * 2;
+        int size = HeaderBytes + posts * 4 + bits * 2 + cells + posts * 2 + posts * 9;
         if (c.Water != null)
         {
             size += posts * 4 + bits;
@@ -71,6 +71,8 @@ public static class ChunkCodec
         o = Put(s, o, c.HoleBits);
         o = Put(s, o, c.Surface);
         o = Put(s, o, MemoryMarshal.AsBytes(c.Ground.AsSpan()));
+        o = Put(s, o, c.Ao);
+        o = Put(s, o, c.Horizon);
         if (c.Water != null)
         {
             o = Put(s, o, MemoryMarshal.AsBytes(c.Water.AsSpan()));
@@ -145,7 +147,7 @@ public static class ChunkCodec
         long posts = (long)(cells + 1) * (cells + 1);
         long cellCount = (long)cells * cells;
         long bitBytes = (cellCount + 7) >> 3;
-        long expected = HeaderBytes + posts * 4 + bitBytes * 2 + cellCount + posts * 2;
+        long expected = HeaderBytes + posts * 4 + bitBytes * 2 + cellCount + posts * 2 + posts * 9;
         if ((flags & FlagWater) != 0)
         {
             expected += posts * 4 + bitBytes;
@@ -165,6 +167,8 @@ public static class ChunkCodec
         o = Get(s, o, c.HoleBits);
         o = Get(s, o, c.Surface);
         o = Get(s, o, MemoryMarshal.AsBytes(c.Ground.AsSpan()));
+        o = Get(s, o, c.Ao);
+        o = Get(s, o, c.Horizon);
         if ((flags & FlagWater) != 0)
         {
             c.Water = new float[c.Heights.Length];

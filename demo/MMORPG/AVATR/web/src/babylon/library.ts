@@ -19,6 +19,10 @@ export interface ClipRef {
   readonly duration: number;
   /** Published travel speed (ASSET `clips[]`, revision 26) at the rig's mannequin size, m/s; absent when unknown. */
   readonly naturalSpeed?: number;
+  /** Moving one-shots (ASSET catalogue 48): [[phase, dx, dz]] of the hips from the first frame, x left, z forward, mannequin size. */
+  readonly displacement?: readonly (readonly [number, number, number])[];
+  /** ASSET catalogue 46: the combo window's start (clip event `cancel`, phase in [0, 1)). */
+  readonly cancel?: number;
 }
 
 export class AssetLibrary {
@@ -66,6 +70,8 @@ export class AssetLibrary {
             animset: d.id,
             duration: c.duration_s,
             ...(c.locomotion && c.natural_speed_mps !== undefined ? { naturalSpeed: c.natural_speed_mps } : {}),
+            ...(c.displacement && c.displacement.length > 1 ? { displacement: c.displacement } : {}),
+            ...(c.events?.some((e) => e.type === 'cancel') ? { cancel: c.events.find((e) => e.type === 'cancel')?.phase } : {}),
           });
         }
       }

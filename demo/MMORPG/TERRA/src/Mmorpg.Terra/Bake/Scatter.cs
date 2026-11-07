@@ -56,7 +56,8 @@ internal sealed class Scatter
     /// The chunk's instances (chunk-local positions), sorted by class then grid cell. <paramref name="halo"/>: cells of other
     /// chunks already classified by the caller (the ground colour ring), reused and extended here; null starts empty.
     /// </summary>
-    public static PropInstance[] Bake(WorldPlan plan, int gx0, int gz0, int n, CellInfo[] inChunk, Dictionary<(int, int), CellInfo> halo = null)
+    public static PropInstance[] Bake(WorldPlan plan, int gx0, int gz0, int n, CellInfo[] inChunk, Dictionary<(int, int), CellInfo> halo = null,
+        List<TerrainLight.Contact> contacts = null)
     {
         if (!plan.Params.Scatter.Enabled || plan.Props.AssetIds.Length == 0)
         {
@@ -64,26 +65,49 @@ internal sealed class Scatter
         }
 
         var s = new Scatter(plan, gx0, gz0, n, inChunk, halo);
-        return s.Emit();
+        return s.Emit(contacts);
     }
 
-    private PropInstance[] Emit()
+    /// <summary>Contact darkening strength per scatter class (0 = none): the large, grounded props only.</summary>
+    private static double ContactStrength(ScatterClass c) => c switch
+    {
+        ScatterClass.Tree or ScatterClass.TreeAncient => 0.35,
+        ScatterClass.Rock => 0.3,
+        ScatterClass.Bush => 0.2,
+        ScatterClass.Log => 0.15,
+        _ => 0,
+    };
+
+    private PropInstance[] Emit(List<TerrainLight.Contact> contacts)
     {
         double x0 = _plan.Grid.PostCoord(_gx0), z0 = _plan.Grid.PostCoord(_gz0), size = _n * _spacing;
         var result = new List<PropInstance>();
         for (int k = 0; k < _classes.Length; k++)
         {
-            double c = _classes[k].CellM;
+            double c = _classes[k].CellM, strength = contacts == null ? 0 : ContactStrength((ScatterClass)k);
+            // Contact darkening reaches posts beyond the chunk: candidates within the margin of the chunk contribute (decided
+            // by the same pure Eval, so a border post sees the same contacts from both chunks).
+            double m = strength > 0 ? _plan.ContactMarginM : 0;
             // Jitter ≤ 0.8 keeps every candidate inside its own grid cell, so only cells overlapping the chunk can hold one of
             // its instances (the former ±1 ring was always discarded, review 2026-11-06).
-            int a0 = (int)Math.Floor((x0 - _origin) / c), a1 = (int)Math.Floor((x0 + size - _origin) / c);
-            int b0 = (int)Math.Floor((z0 - _origin) / c), b1 = (int)Math.Floor((z0 + size - _origin) / c);
+            int a0 = (int)Math.Floor((x0 - m - _origin) / c), a1 = (int)Math.Floor((x0 + size + m - _origin) / c);
+            int b0 = (int)Math.Floor((z0 - m - _origin) / c), b1 = (int)Math.Floor((z0 + size + m - _origin) / c);
             for (int b = b0; b <= b1; b++)
             {
                 for (int a = a0; a <= a1; a++)
                 {
                     Cand q = Eval(k, a, b);
-                    if (!q.Kept || q.X < x0 || q.X >= x0 + size || q.Z < z0 || q.Z >= z0 + size)
+                    if (!q.Kept)
+                    {
+                        continue;
+                    }
+
+                    if (strength > 0 && q.X >= x0 - m && q.X < x0 + size + m && q.Z >= z0 - m && q.Z < z0 + size + m)
+                    {
+                        contacts.Add(TerrainLight.Contact.Disc(q.X, q.Z, q.Fp, strength, false));
+                    }
+
+                    if (q.X < x0 || q.X >= x0 + size || q.Z < z0 || q.Z >= z0 + size)
                     {
                         continue;
                     }

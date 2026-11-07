@@ -48,6 +48,26 @@ UPPER_OK = re.compile(r"^(Melee_(1H|Dualwield)_(Attack_)?(Chop|Slice|Slash|Stab)
 NOT_UPPER = re.compile(r"(Jump|Spin|Slam|Smash|Kick)")
 
 
+EXCLUDED = re.compile(r"^(T-Pose|EXPERIMENTAL_\w+)$")  # rig test poses and KayKit's experimental transforms
+DISPLACEMENT_MIN = 0.2  # m: a one-shot whose hips travel at least this far horizontally carries a displacement curve
+DISPLACEMENT_SAMPLES = 8
+
+
+def displacement(track):
+    """[[phase, dx, dz]] of the hips' horizontal travel from the clip's first frame (DISPLACEMENT_SAMPLES + 1 points,
+    asset frame: x = the character's left, z = forward), or None when it never reaches DISPLACEMENT_MIN."""
+    x0, _, z0 = track[0]
+    far = max(((p[0] - x0) ** 2 + (p[2] - z0) ** 2) ** 0.5 for p in track)
+    if far < DISPLACEMENT_MIN:
+        return None
+    n = len(track)
+    out = []
+    for k in range(DISPLACEMENT_SAMPLES + 1):
+        p = track[min(n - 1, round(k * (n - 1) / DISPLACEMENT_SAMPLES))]
+        out.append([round(k / DISPLACEMENT_SAMPLES, 3), round(p[0] - x0, 3) + 0.0, round(p[2] - z0, 3) + 0.0])
+    return out
+
+
 def category(name):
     for rx, cat in CATEGORY_RULES:
         if re.search(rx, name):
@@ -114,6 +134,22 @@ def annotate(clip, contacts, tracks, override):
         out.update(category=override["category"], category_source="avatr")
     if override and "upper_ok" in override:
         out.update(upper_ok=bool(override["upper_ok"]), upper_ok_source="avatr")
+    # revision 39 (AVATR A4 item 2): excluded (never played), additive_ok (usable as an additive layer: reactions),
+    # displacement (moving one-shots: the hips' travel the game applies as root motion, clips play in place)
+    out["excluded"] = bool(EXCLUDED.match(name))
+    out["additive_ok"] = out["category"] == "react"
+    if override and "excluded" in override:
+        out["excluded"] = bool(override["excluded"])
+    if override and "additive_ok" in override:
+        out["additive_ok"] = bool(override["additive_ok"])
+    if override and "displacement" in override:
+        if override["displacement"]:
+            out["displacement"] = override["displacement"]
+    elif not clip.get("loop") and not out["excluded"] and out["category"] not in ("pose", "idle"):
+        hips = tracks(["hips"]).get("hips")
+        d = displacement(hips) if hips else None
+        if d:
+            out["displacement"] = d
     if override and "events" in override:
         out["events"] = [{**ev, "source": "avatr"} for ev in override["events"]]
     else:

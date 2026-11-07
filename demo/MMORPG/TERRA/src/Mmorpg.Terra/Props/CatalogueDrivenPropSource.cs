@@ -23,10 +23,7 @@ public sealed class CatalogueDrivenPropSource : IPropSource
     /// Version of TERRA's own mapping tables below (class tags, <see cref="Roles"/>, <see cref="FantasyStyle"/>): part of the
     /// identity, so a mapping change gives a new bundle id. Bump it with any change to those tables.
     /// </summary>
-    public const int MappingVersion = 7;
-
-    /// <summary>Size correction for the Hex pack's non-building props (see <see cref="Choice"/>).</summary>
-    public const double HexPropScaleFix = 0.5;
+    public const int MappingVersion = 8;
 
     public string Identity => $"catalogue-{_catalogue.Version}-map{MappingVersion}";
 
@@ -125,11 +122,8 @@ public sealed class CatalogueDrivenPropSource : IPropSource
 
         string model = variant.Length > 0 && a.Id.EndsWith("." + variant, StringComparison.Ordinal) ? a.Id[..^(variant.Length + 1)] : a.Id;
         ScatterHints h = a.Scatter;
-        // Interim (2026-11-07, reported to ASSET): the Hex pack's NON-building props carry the Hex building scale, ~×2–2.7
-        // too large (barrel 1.88 m, hammer 1.9 m, cart 6.9 m, merchant cart 9.5 m). ×0.5 brings barrels and crates to
-        // ~0.9 m; the role height ranges drop what is still implausible (the carts). Remove once ASSET re-curates.
-        double fix = a.Tags.Contains("pack:hex") && !a.Tags.Contains("class:building") ? HexPropScaleFix : 1;
-        return new PropChoice(a.Id, model, variant, 1, a.FootprintM, b.SizeY, h?.ScaleMin ?? 1, h?.ScaleMax ?? 1, hue, lightness, fix);
+        return new PropChoice(a.Id, model, variant, 1, a.FootprintM, b.SizeY, h?.ScaleMin ?? 1, h?.ScaleMax ?? 1, hue, lightness, b.MinX, b.MinZ,
+            b.MaxX, b.MaxZ);
     }
 
     public IReadOnlyList<PropChoice> Query(in PropQuery q)

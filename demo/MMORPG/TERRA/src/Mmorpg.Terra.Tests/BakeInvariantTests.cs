@@ -140,6 +140,54 @@ public class BakeInvariantTests
         Assert.That(compared, Is.EqualTo(2L * side * (side - 1) * pps));
         Assert.That(mismatches, Is.Zero);
         AssertGroundSeams(all, side, n);
+        AssertLightSeams(all, side, n);
+    }
+
+    /// <summary>
+    /// AO and horizon bytes (schema 3) obey the seam rule too: computed from global posts, a world-anchored far lattice and
+    /// contacts sorted canonically, so a border post stores identical bytes in both chunks (a mismatch shows as a light step).
+    /// </summary>
+    private static void AssertLightSeams(Dictionary<(int, int), byte[]> all, int side, int n)
+    {
+        int pps = n + 1;
+        var d = all.ToDictionary(kv => kv.Key, kv => ChunkCodec.Decode(kv.Value));
+        long compared = 0, mismatches = 0;
+        var aoValues = new HashSet<byte>();
+        for (int cz = 0; cz < side; cz++)
+        {
+            for (int cx = 0; cx < side; cx++)
+            {
+                ChunkData a = d[(cx, cz)];
+                foreach (byte v in a.Ao)
+                {
+                    aoValues.Add(v);
+                }
+
+                if (cx + 1 < side)
+                {
+                    ChunkData e = d[(cx + 1, cz)];
+                    for (int j = 0; j < pps; j++, compared++)
+                    {
+                        int ka = j * pps + n, kb = j * pps;
+                        mismatches += a.Ao[ka] != e.Ao[kb] || !a.Horizon.AsSpan(ka * 8, 8).SequenceEqual(e.Horizon.AsSpan(kb * 8, 8)) ? 1 : 0;
+                    }
+                }
+
+                if (cz + 1 < side)
+                {
+                    ChunkData sch = d[(cx, cz + 1)];
+                    for (int i = 0; i < pps; i++, compared++)
+                    {
+                        int ka = n * pps + i, kb = i;
+                        mismatches += a.Ao[ka] != sch.Ao[kb] || !a.Horizon.AsSpan(ka * 8, 8).SequenceEqual(sch.Horizon.AsSpan(kb * 8, 8)) ? 1 : 0;
+                    }
+                }
+            }
+        }
+
+        TestContext.Out.WriteLine($"light seam posts compared: {compared}, mismatches: {mismatches}, distinct AO values: {aoValues.Count}");
+        Assert.That(aoValues.Count, Is.GreaterThan(20), "AO must vary for the seam check to bite");
+        Assert.That(mismatches, Is.Zero);
     }
 
     /// <summary>

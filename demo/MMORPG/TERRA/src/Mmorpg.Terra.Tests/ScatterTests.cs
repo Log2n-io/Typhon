@@ -462,20 +462,18 @@ public sealed class ClassTableTests
 
         public IReadOnlyList<P.PropChoice> Query(in P.PropQuery q) => [];
 
-        // The Hex shape of the bug: props curated at building scale; the source's interim fix halves them.
+        // The shape of the catalogue-43 Hex bug: a prop curated at building scale (a 9.46 m cart) next to a sane barrel.
         public IReadOnlyList<P.PropChoice> Dressing(string role) => role == "street"
-            ? [new("hex.cart", "hex.cart", "", 1, 6.2, 9.46, 1, 1, ScaleFix: 0.5), new("hex.barrel", "hex.barrel", "", 1, 0.9, 1.88, 1, 1, ScaleFix: 0.5)]
+            ? [new("hex.cart", "hex.cart", "", 1, 6.2, 9.46, 1, 1), new("hex.barrel", "hex.barrel", "", 1, 0.5, 1.0, 1, 1)]
             : [];
     }
 
     [Test]
-    public void DressingRoles_DropImplausibleSizes_AndCarryTheScaleFix()
+    public void DressingRoles_DropImplausibleSizes()
     {
         var t = new P.PropTable(new OversizedClutter());
         P.PropModel[] street = t.DressingModels("street");
-        Assert.That(street.Select(m => m.Model), Is.EqualTo(new[] { "hex.barrel" }), "a 4.7 m cart (after the fix) is not street clutter");
-        Assert.That(street[0].HeightM, Is.EqualTo(0.94).Within(1e-9), "model sizes include the fix");
-        Assert.That(street[0].ScaleFix, Is.EqualTo(0.5));
-        Assert.That(P.DressingRoles.HeightRange("street").Max, Is.LessThan(3), "street clutter stays under door height");
+        Assert.That(street.Select(m => m.Model), Is.EqualTo(new[] { "hex.barrel" }), "a 9.46 m cart is not street clutter (the permanent guard)");
+        Assert.That(P.DressingRoles.HeightRange("street").Max, Is.LessThan(3.5), "street clutter stays near door height (a canopy cart is 3.3 m)");
     }
 }

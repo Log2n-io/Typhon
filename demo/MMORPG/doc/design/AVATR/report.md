@@ -451,6 +451,57 @@ Guards after the fixes: 56 unit tests, grow-check OK, multidraw-check and vat-ch
 machine load: 5/236 missed vsyncs during the run, CPU 20 % busy). Not changed: the bone-row texture uploads whole when any row is dirty
 (near rows are scattered; a range upload needs row compaction, with no cost seen at 2 048).
 
+## M4 — bench and play scene (in progress)
+
+**Play scene** (lab `?play=1`, `web/src/bench/play.ts`; image `img/m4-play.png`). One keyboard character on the THROWAWAY bench
+terrain (`src/bench/throwaway-terrain.ts`: ramps 10/20/30/40° to a 2 m plateau, stairs 0.2/0.3/0.4 m, a bumpy patch) moved by the
+THROWAWAY mover (`src/bench/throwaway-mover.ts`: fixed 60 Hz, accel/decel, gravity, jump, step-up 0.4 m, slope limit 45° told
+apart from stairs by a two-half gradient probe). Both are imported only by `bench/play.ts`; MOTOR and TERRA own the real ones.
+Third-person camera; Tab cycles the stance. **Guard: `web/scripts/play-check.mjs`** sends real key presses and checks every event,
+its acceptance by the mixer, the request on its layer, sequences, root motion, stances and combos (green).
+- Vocabulary completed in the mixer (README §4.3, all rows ✅): dodge (4 directions), jump start → air loop → land, interact /
+  use_item / pick_up / throw, tool (7 kinds; fish = cast → idle loop) + tool_end, sit chair / floor and lie (down chains into idle,
+  `stand` plays the matching up clip), block_hit (additive, upper), cast raise / summon, emote names. Request-table keys and unknown
+  parameter values are refused. Known rig gap: Flexing has no Medium clip, so `emote flex` is refused on Medium.
+- **Root motion** (catalogue 48 `displacement`, scaled to the character like the speeds): the mixer removes the dodge's hips travel
+  from the pose (weighted) and hands the travel to the host, which moves the root. Knight: back 0.82 m, front 0.33 m, left / right
+  0.69 m, as published; hips stay within 1.6 cm of the root; no snap back at the end (unit test + play-check).
+- **Stances** (`Mixer.setStance`, the `locomotion` event's stance): per-stance roles `role@stance` (idle for unarmed / 2h / bow /
+  rifle, run for bow / rifle, block for shield, swings for unarmed / 1h / 2h / dual / bow / rifle / staff; shield fights 1h), the
+  whole pose cross-fading over 0.3 s (no pop, unit test). Image: `img/m4-stances.png` (none → shield, from behind).
+- **Combos**: `attack` while a swing plays starts the next swing from the clip's published `cancel` phase (catalogue 46; 0.6
+  without one), one press queued; the combo wraps; a fresh press after it ends starts at swing 1. Mashing 1 in 1h plays swings
+  1 → 2 → 3 → 4 (play-check, unit test).
+- Bug found and fixed: the mover strafed the wrong way (local +x is the character's LEFT for a character facing +z), and the play
+  scene negated the lateral velocity for the mixer; both fixed with a unit test on the convention (+ = left everywhere).
+
+**RENDR extraction** (mmo-main, 2026-11-07): the static multi-draw core moved to `demo/MMORPG/RENDR` (`@mmorpg/rendr`, mmo-avatr
+steward, TERRA consumer). AVATR keeps its skinned layer: `web/src/babylon/multidraw.ts` is now an adapter (class grouping, the
+11-texel layout, the untextured group), and DynSkinPlugin reads its texels through RENDR's shader chunks (`mdTexel(k)`).
+Extracting it found three core bugs, fixed in RENDR:
+- The patched draw skipped Babylon's deferred render states (`applyStates`), so a mesh drew with the previous mesh's cull and
+  depth state. AVATR got away with it because its merged meshes and the ground share one orientation; kit meshes drew inside out.
+- The merged mesh did not inherit the side orientation.
+- A material without a `ShadowDepthWrapper` cast shadows untransformed.
+Parity after the switch:
+- multidraw-check and vat-check: the multi-draw images are **byte-identical** to the pre-switch run. The reference images
+  vary run to run: the CPU-skinned VAT reference spans 1 676–2 154 differing pixels over identical code, and the pre-switch
+  1 770 lies inside that band.
+- grow-check OK; partidx-check OK (0.076 %).
+- Allocation guard 138 kB/frame (AC 166.7). The core's per-frame iterators were removed: 151.6 → 138.
+- Engine draw counters now include the multi-draw calls (`_reportDrawCall`): 2 → 5 in those checks.
+
+**Socket check, catalogue 48** (`head_top`, `chest`, `feet`; `web/scripts/socket-report.mjs` numbers, `web/scripts/socket-sheet.mjs`
+→ `img/m4-socket-check.png`; lab `?socketmarks=`). All 39 characters, Idle_A paused, each socket's world position against the
+posed bounds and joints:
+- `chest` OK on all 39: between the chest and head joints, in front of the chest joint, inside the bounds.
+- `head_top` OK on 37: above the head joint, on the head axis, under the hat on hatted characters (0.81–0.94 h). On monstrosity
+  and orcbrute it sits 7.5 / 4.5 cm above the posed bounds (minor).
+- `feet` is **wrong for ground effects**: published on `hips` (pos 0, −0.41 m Medium / −1.04 m Large). At rest it is exactly on the
+  ground; with animation it follows the pelvis. Idle_A: 1.4 cm below ground on Medium, 7–9 cm on the 7 Large characters (soles stay at
+  0); Walking_A on barbarian_large: 5–16 cm below ground, bobbing every step. Proposed to ASSET: `feet` on the `root` joint
+  (pos 0), which carries the character's placement without the pelvis motion.
+
 ## Open for the gate window
 
 M2 CPU series with mixing at 1/10/50 characters; GPU re-measure in a clean window.

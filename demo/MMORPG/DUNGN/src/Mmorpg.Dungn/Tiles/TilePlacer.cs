@@ -202,10 +202,16 @@ public sealed class TilePlacer
         bool aFloor = g.RoomAt(a.I, a.J) != 0;
         bool bFloor = g.RoomAt(b.I, b.J) != 0;
         Dir? front = null;
+        Dir towardsB = e.Axis == EdgeAxis.X ? Dir.S : Dir.E;
         if (aFloor != bFloor)
         {
-            Dir towardsB = e.Axis == EdgeAxis.X ? Dir.S : Dir.E;
             front = bFloor ? towardsB : Dirs.Opposite(towardsB);
+        }
+        else if (aFloor && EdgeKinds.IsOpening(kind))
+        {
+            // An opening between two rooms may show a one-sided face to either (wall_open_scaffold, faces +z): towards B.
+            // Walls keep requiring a single floor side: a one-sided wall's back is not finished.
+            front = towardsB;
         }
 
         ushort room = bFloor ? g.RoomAt(b.I, b.J) : g.RoomAt(a.I, a.J);

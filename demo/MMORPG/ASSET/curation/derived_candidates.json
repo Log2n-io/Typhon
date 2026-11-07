@@ -1,0 +1,88 @@
+{
+ "_doc": "TERRA vegetation variety CANDIDATES (mmo-main 2026-11-07): rendered on preview sheets only (ASSET_DERIVED_EXTRA); TERRA picks, the picked rules move into derived.json. Forest atlas: leaves in the top row (v < 0.25, one column per colour: col 5 orange, col 7 red, col 8 pink), trunks below.",
+ "rules": [
+  {
+   "match": "^kk\\.forest\\.tree_[1-7]_a\\.color1$",
+   "suffix": "snag",
+   "drop_uv": [
+    [
+     0,
+     0,
+     1,
+     0.25
+    ]
+   ],
+   "tags": [
+    "season:dead"
+   ]
+  },
+  {
+   "match": "^kk\\.forest\\.tree_[1-7]_a\\.color1$",
+   "suffix": "fallen",
+   "drop_uv": [
+    [
+     0,
+     0,
+     1,
+     0.25
+    ]
+   ],
+   "tilt": 88,
+   "sink": 0.15,
+   "curate": {
+    "class": "log",
+    "scatter": "log"
+   }
+  },
+  {
+   "match": "^kk\\.forest\\.tree_[1-7]_a\\.color1$",
+   "suffix": "lean",
+   "tilt": 9
+  },
+  {
+   "match": "^kk\\.forest\\.tree_[1-7]_a\\.color1$",
+   "suffix": "young",
+   "scale": 0.6
+  },
+  {
+   "match": "^kk\\.forest\\.bush_[1-4]_[a-c]\\.color1$",
+   "suffix": "blossom",
+   "uv_remap": {
+    "rect": [
+     0,
+     0,
+     0.125,
+     0.25
+    ],
+    "offset": [
+     0.875,
+     0
+    ],
+    "faces": {
+     "normal_min_y": 0.3,
+     "share": 0.45
+    }
+   }
+  },
+  {
+   "match": "^kk\\.forest\\.tree_[1-7]_a\\.color1$",
+   "suffix": "turning",
+   "uv_remap": {
+    "rect": [
+     0,
+     0,
+     0.125,
+     0.25
+    ],
+    "offset": [
+     0.625,
+     0
+    ],
+    "faces": {
+     "normal_min_y": -1.0,
+     "share": 0.35
+    }
+   }
+  }
+ ]
+}

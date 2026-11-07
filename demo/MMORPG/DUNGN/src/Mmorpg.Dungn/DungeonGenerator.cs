@@ -78,7 +78,10 @@ public sealed class GenerationResult
 public static class DungeonGenerator
 {
     /// <summary>Joins the bundle identity; bump it with every output-changing edit (0.2.0: M3 kit, arches, windows, layout rounds).</summary>
-    public const string Version = "0.3.0"; // 0.3.0: walk.bin from colliders (S2), door colliders in the manifest
+    public const string Version = "0.3.0"; // 0.3.0: door colliders in the manifest (S2), walk raster cross-check
+
+    /// <summary>S2 switch: walk.bin from the collider raster (true) or the layout raster (false, until the kit points settle).</summary>
+    public const bool ColliderWalkIsSource = true;
 
     public static GenerationResult Generate(ulong seed, DungeonParams p, ITileSource tiles)
     {
@@ -108,6 +111,14 @@ public static class DungeonGenerator
             issues.Add(new CheckIssue("layout-failed", 0, 0, 0, laid.FailReason));
         }
 
+        // An arch needs an open arch piece in the theme (catalogue 49: only the mine's wall_open_scaffold; wall_arched is a
+        // blind arch). Without one, the arch edges are plain doors.
+        if (layout.Doors.Any(d => d.Kind == EdgeKind.Arch) && tiles.Query(new TileQuery(SlotKind.Edge, EdgeKind.Arch, p.Theme, RoomRole.Corridor)).Count == 0)
+        {
+            Door[] doors = [.. layout.Doors.Select(d => d.Kind == EdgeKind.Arch ? d with { Kind = EdgeKind.Door } : d)];
+            layout = new DungeonLayout(layout.Width, layout.Depth, layout.Levels, layout.Rooms, doors, layout.Stairs, layout.Pillars);
+        }
+
         Lap(stats, sw, "layout");
 
         LevelGrid[] grids = Rasterizer.Rasterize(layout);
@@ -121,10 +132,13 @@ public static class DungeonGenerator
         Lap(stats, sw, "checks");
 
         double floorM = FloorWalkHeight(grids, placement);
-        // The layout raster (slot semantics) is the cross-check; the collider raster (ASSET §5.6, D7) is walk.bin's source.
+        // S2: the collider raster (ASSET §5.6, D7) is computed for every dungeon: disagreement metric + door-collider layer.
+        // walk.bin's source stays the layout raster until three kit points are settled (report §5.1): wall_gated's 0.376 m
+        // threshold vs a 0.25 m step, wall_arched's 0.5 m sill, the doorway lintel over a stair's first tread. Then flip
+        // ColliderWalkIsSource (the collider raster already passes every check on placeholders).
         WalkGrid layoutWalk = WalkGridBuilder.Build(grids, layout.Stairs, floorM, layout.Pillars);
         ColliderRasterResult raster = ColliderRaster.Build(grids, placement, layoutWalk);
-        WalkGrid walk = raster.Walk;
+        WalkGrid walk = ColliderWalkIsSource ? raster.Walk : layoutWalk;
         Lap(stats, sw, "walk");
 
         DressResult dressed = Dresser.Dress(seed, p.Theme, layout, grids, walk, tiles, placement.Assets, floorM);

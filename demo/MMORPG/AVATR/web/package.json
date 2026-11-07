@@ -17,7 +17,8 @@
   "dependencies": {
     "@babylonjs/core": "9.26.2",
     "@babylonjs/loaders": "9.26.2",
-    "@mmorpg/asset": "file:../../ASSET/reader-ts"
+    "@mmorpg/asset": "file:../../ASSET/reader-ts",
+    "@mmorpg/rendr": "file:../../RENDR"
   },
   "devDependencies": {
     "playwright-core": "^1.61.1",

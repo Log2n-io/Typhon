@@ -136,22 +136,22 @@ public static class WalkReachability
                     held.Add(key);
                 }
 
-                if (x + 1 < w.Width)
+                if (x + 1 < w.Width && StepOk(w, c.K, c.K + 1))
                 {
                     Seed(c.L, c.K + 1);
                 }
 
-                if (x > 0)
+                if (x > 0 && StepOk(w, c.K, c.K - 1))
                 {
                     Seed(c.L, c.K - 1);
                 }
 
-                if (z + 1 < w.Depth)
+                if (z + 1 < w.Depth && StepOk(w, c.K, c.K + w.Width))
                 {
                     Seed(c.L, c.K + w.Width);
                 }
 
-                if (z > 0)
+                if (z > 0 && StepOk(w, c.K, c.K - w.Width))
                 {
                     Seed(c.L, c.K - w.Width);
                 }
@@ -314,6 +314,35 @@ public static class WalkReachability
             reached[level][k] = true;
             queue.Enqueue((level, k));
         }
+    }
+
+    /// <summary>Step-up between neighbouring walk cells (ASSET §5.6 walk contract; until MOTOR defines its own).</summary>
+    public const int StepMm = 250;
+
+    /// <summary>Door and gate sills may step up to 0.4 m (ASSET §5.6 exception, catalogue 49).</summary>
+    public const int SillMm = 400;
+
+    /// <summary>
+    /// Can a mover cross from walk cell a to its neighbour b? Height difference ≤ <see cref="StepMm"/>, ≤
+    /// <see cref="SillMm"/> when either cell is a door opening (sill), any when both are ramp cells (a continuous surface
+    /// sampled every 0.5 m: a 45° ramp differs by 0.5 m per cell).
+    /// </summary>
+    private static bool StepOk(WalkLevel w, int a, int b)
+    {
+        int dh = Math.Abs(w.HeightMm[a] - w.HeightMm[b]);
+        if (dh <= StepMm)
+        {
+            return true;
+        }
+
+        WalkFlags fa = w.Flags[a];
+        WalkFlags fb = w.Flags[b];
+        if ((fa & fb & WalkFlags.Stair) != 0)
+        {
+            return true;
+        }
+
+        return dh <= SillMm && ((fa | fb) & WalkFlags.Door) != 0;
     }
 
     /// <summary>The walkable walk cell under a marker; false if outside the grid or not walkable.</summary>

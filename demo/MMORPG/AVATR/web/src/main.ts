@@ -3,7 +3,7 @@
  * each playing a clip through the pose core with the rotation-only retarget; perf panel; URL state; measurement hooks for
  * tools/perf-trace (`window.__avatr`: `ready`, `probe()`, `setCount(n)`).
  */
-import { Camera, DirectionalLight, EngineInstrumentation, TransformNode, Vector3 } from '@babylonjs/core';
+import { Camera, Color3, DirectionalLight, EngineInstrumentation, MeshBuilder, Quaternion, StandardMaterial, TransformNode, Vector3, type Mesh } from '@babylonjs/core';
 import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
 import { bindClip, clipTime, sampleClip, type BoundClip } from './core/clip';
 import { Pose } from './core/pose';
@@ -16,7 +16,9 @@ import { worldMatrices } from './core/skeleton';
 import { DirectSkin } from './babylon/direct-skin';
 import { BoneRows, InstanceBatches, buildTemplate, resetSharedMaterials, setCharacterArrays, splitParts, vatState, type ModelTemplate } from './babylon/instanced';
 import { loadCharacterArrays } from '@mmorpg/asset/babylon';
-import { MultiDraw, instanceParts } from './babylon/multidraw';
+import { MultiDraw } from './babylon/multidraw';
+import { instanceParts } from '@mmorpg/rendr';
+import { PLAY_KEYS, PlayController } from './bench/play';
 import { VatAtlas, type VatRole } from './babylon/vat';
 import { VatPlayer, type VatClip, type VatSample } from './core/vat-player';
 import { createLabScene } from './babylon/scene';
@@ -200,6 +202,15 @@ const USE_ARRAYS = new URLSearchParams(location.search).get('arrays') !== '0';
  * design (b) = multi-draw (default). The merged-per-combination baseline is reported as 2 draws per distinct combination.
  */
 const PARTS = new URLSearchParams(location.search).get('parts') === '1';
+/** `?play=1` (M4 play scene): character 0 driven from the keyboard on the throwaway bench terrain (bench/play.ts). */
+const PLAY = new URLSearchParams(location.search).get('play') === '1';
+/**
+ * `?socketmarks=a,b` (socket check, ASSET catalogue 48): a marker on each named published socket (sphere + local axes,
+ * x red, y green, z blue, drawn over the mesh). Skinned path (`inst=0`).
+ */
+const SOCKET_MARKS = (new URLSearchParams(location.search).get('socketmarks') ?? '').split(',').filter((x) => x.length > 0);
+let play: PlayController | null = null;
+const playLocal: [number, number, number] = [0, 0, 0];
 /**
  * On multi-draw, an assembled character is ONE instance record and each part an index entry pointing at it (one record
  * write per character whatever its part count). `?partidx=0` keeps one full instance per part (parity check).
@@ -394,6 +405,66 @@ const hooks = {
     return measureFootSlide(models, (m) => makeMixer(m as ActorModel), speeds, dirs);
   },
   /** Debug: scene state summary (grow-path vs fresh-load checks). */
+  /** Play scene (`?play=1`): mover state, the mixer's active requests per layer and the event log. */
+  playState(): unknown {
+    const h = actors[0];
+    if (!play || !h?.mixer) {
+      return null;
+    }
+    const m = h.mixer;
+    const mv = play.mover;
+    return {
+      x: mv.x, y: mv.y, z: mv.z, yaw: mv.yaw, grounded: mv.grounded, rootTravel: play.rootTravel, stance: m.currentStance, swing: m.swingIndex,
+      // hips in the character's frame (model space, from the pose): stays near the root during a dodge with root motion
+      hips: ((): number[] | null => {
+        const j = h.inst?.joints.index.get('hips');
+        const node = j === undefined ? undefined : h.inst?.nodes[j];
+        if (!node || !h.inst) {
+          return null;
+        }
+        const p = node.getAbsolutePosition();
+        const c = Math.cos(mv.yaw);
+        const s = Math.sin(mv.yaw);
+        const dx = p.x - mv.x;
+        const dz = p.z - mv.z;
+        return [dx * c - dz * s, p.y - mv.y, dx * s + dz * c];
+      })(),
+      layers: { base: m.active('base'), hold: m.active('hold'), action: m.active('action'), react: m.active('react') },
+      log: play.log,
+    };
+  },
+  /** Socket check: world position of each marked socket, the character's posed bounds and its head joint (actor 0). */
+  socketReport(): unknown {
+    const h = actors[0];
+    if (!h?.inst) {
+      return null;
+    }
+    let min = [Infinity, Infinity, Infinity];
+    let max = [-Infinity, -Infinity, -Infinity];
+    for (const m of h.inst.meshes) {
+      m.refreshBoundingInfo({ applySkeleton: true });
+      const bb = m.getBoundingInfo().boundingBox;
+      min = [Math.min(min[0] as number, bb.minimumWorld.x), Math.min(min[1] as number, bb.minimumWorld.y), Math.min(min[2] as number, bb.minimumWorld.z)];
+      max = [Math.max(max[0] as number, bb.maximumWorld.x), Math.max(max[1] as number, bb.maximumWorld.y), Math.max(max[2] as number, bb.maximumWorld.z)];
+    }
+    const sockets: Record<string, number[]> = {};
+    for (const at of h.attachments) {
+      if (at.id.startsWith('socket:')) {
+        const p = at.root.getAbsolutePosition();
+        sockets[at.id.slice(7)] = [p.x, p.y, p.z];
+      }
+    }
+    const jp = (n: string): number[] | null => {
+      const j = h.inst?.joints.index.get(n);
+      const node = j === undefined ? undefined : h.inst?.nodes[j];
+      if (!node) {
+        return null;
+      }
+      const p = node.getAbsolutePosition();
+      return [p.x, p.y, p.z];
+    };
+    return { min, max, sockets, head: jp('head'), chest: jp('chest') };
+  },
   sceneState(): Record<string, number> {
     const meshes = lab.scene.meshes;
     let visible = 0;
@@ -681,6 +752,29 @@ function stepActor(a: Actor, dt: number, scen: Scenario | undefined, lodView: ((
         a.mixer.event(e.name, e.params);
       }
     }
+  } else if (play && a.mixer && a.inst && a === actors[0]) {
+    // play scene: keys → events and locomotion, the mover places the root; then the same mixer + procedural stage
+    play.frame(dt, a.mixer, a.inst.root);
+    const p = a.mixer.update(adt);
+    play.afterUpdate(a.mixer, a.inst.root);
+    const t = play.aimTarget();
+    if (a.aim) {
+      if (t) {
+        // world → character frame (root at the mover, turned by yaw about +y)
+        const dx = t.x - play.mover.x;
+        const dz = t.z - play.mover.z;
+        const c = Math.cos(play.mover.yaw);
+        const s = Math.sin(play.mover.yaw);
+        playLocal[0] = dx * c - dz * s;
+        playLocal[1] = t.y - play.mover.y;
+        playLocal[2] = dx * s + dz * c;
+      }
+      a.aim.lookAt(p, t ? playLocal : null, adt);
+      if (t) {
+        a.aim.pointAt(p, playLocal, 'r');
+      }
+    }
+    a.pose.copyFrom(p);
   } else if (a.mixer && scen) {
     a.mixer.setLocomotion(speedAt(scen, a.time, a.offset), lateralAt(scen, a.time, a.offset));
     if (!a.twin) {
@@ -1086,6 +1180,62 @@ async function sheathKit(l: AssetLibrary, inst: CharacterInstance, shadows: type
   return out;
 }
 
+const MARK_COLOURS: Readonly<Record<string, Color3>> = {
+  head_top: new Color3(1, 0.85, 0.1),
+  chest: new Color3(1, 0.2, 0.8),
+  feet: new Color3(0.1, 0.9, 1),
+  overhead: new Color3(1, 1, 1),
+};
+
+/** Socket markers: a sphere and its local axes at each named socket, parented to the socket's joint (follows the pose). */
+async function socketMarks(l: AssetLibrary, inst: CharacterInstance, names: readonly string[]): Promise<Attachment[]> {
+  const sockets = (await l.descriptor(inst.id)).sockets;
+  const out: Attachment[] = [];
+  const unlit = (c: Color3, name: string): StandardMaterial => {
+    const m = new StandardMaterial(name, lab.scene);
+    m.disableLighting = true;
+    m.emissiveColor = c;
+    return m;
+  };
+  for (const name of names) {
+    const s = sockets?.[name];
+    const j = s ? inst.joints.index.get(s.joint) : undefined;
+    const node = j === undefined ? undefined : inst.nodes[j];
+    if (!s || !node) {
+      console.warn(`socket ${name}: ${s ? `joint ${s.joint} missing` : 'not published'} on ${inst.id}`);
+      continue;
+    }
+    const root = new TransformNode(`socket:${name}@${inst.id}`, lab.scene);
+    root.parent = node;
+    root.position.set(s.pos[0], s.pos[1], s.pos[2]);
+    root.rotationQuaternion = new Quaternion(s.rot[0], s.rot[1], s.rot[2], s.rot[3]);
+    const sphere = MeshBuilder.CreateSphere(`${root.name}:s`, { diameter: 0.07 }, lab.scene);
+    sphere.material = unlit(MARK_COLOURS[name] ?? new Color3(1, 1, 1), `${root.name}:m`);
+    sphere.parent = root;
+    const axes: Mesh[] = [sphere];
+    for (const [k, c] of [[0, new Color3(1, 0, 0)], [1, new Color3(0, 1, 0)], [2, new Color3(0, 0.3, 1)]] as const) {
+      const ax = MeshBuilder.CreateBox(`${root.name}:a${String(k)}`, { width: k === 0 ? 0.14 : 0.012, height: k === 1 ? 0.14 : 0.012, depth: k === 2 ? 0.14 : 0.012 }, lab.scene);
+      ax.position.set(k === 0 ? 0.07 : 0, k === 1 ? 0.07 : 0, k === 2 ? 0.07 : 0);
+      ax.material = unlit(c, `${root.name}:am${String(k)}`);
+      ax.parent = root;
+      axes.push(ax);
+    }
+    for (const m of axes) {
+      m.renderingGroupId = 1; // over the character: a chest socket sits at or inside the surface
+      m.isPickable = false;
+    }
+    out.push({
+      id: `socket:${name}`,
+      joint: s.joint,
+      root,
+      dispose() {
+        root.dispose(false, true);
+      },
+    });
+  }
+  return out;
+}
+
 /** Grip check (`?weapon=`): the one prop, in the hand its published `weapon` block names (off → left, else right). */
 async function gripKit(l: AssetLibrary, prop: string): Promise<readonly (readonly [string, string])[]> {
   const w = (await l.descriptor(prop)).weapon;
@@ -1132,7 +1282,7 @@ function phase(i: number): number {
  * Role clips for the mixer, per rig: the first ROLE_CLIPS name the rig has; Rig_Large falls back to the Medium clip
  * through the translation-delta retarget (cross-rig, README §4.5) and records it, so the M2 grade can list them.
  */
-const roleClips = new Map<RigName, Map<string, { clip: Clip; rest: RestMap; crossRig: boolean; speed: number; mannequin: RestMap | null }>>();
+const roleClips = new Map<RigName, Map<string, { clip: Clip; rest: RestMap; crossRig: boolean; speed: number; mannequin: RestMap | null; displacement: readonly (readonly [number, number, number])[] | null; cancel: number | undefined }>>();
 /** Rest maps of the rigs' mannequins: ASSET publishes clip speeds at mannequin size (scaled to a character by the hips ratio). */
 const mannequinRest = new Map<RigName, RestMap>();
 const MANNEQUIN: Readonly<Record<RigName, string>> = { medium: 'kk.anim.mannequin_medium', large: 'kk.anim.mannequin_large' };
@@ -1149,7 +1299,7 @@ async function preloadRoles(l: AssetLibrary): Promise<void> {
         m.dispose();
       }
     }
-    const map = new Map<string, { clip: Clip; rest: RestMap; crossRig: boolean; speed: number; mannequin: RestMap | null }>();
+    const map = new Map<string, { clip: Clip; rest: RestMap; crossRig: boolean; speed: number; mannequin: RestMap | null; displacement: readonly (readonly [number, number, number])[] | null; cancel: number | undefined }>();
     for (const [role, names] of Object.entries(ROLE_CLIPS)) {
       let found = false;
       for (const r of rig === 'large' ? (['large', 'medium'] as const) : (['medium'] as const)) {
@@ -1157,7 +1307,8 @@ async function preloadRoles(l: AssetLibrary): Promise<void> {
         if (name) {
           const { clip, rest } = await l.clip(lab.scene, r, name);
           const speed = l.clips.get(r)?.get(name)?.naturalSpeed ?? 0;
-          map.set(role, { clip, rest, crossRig: r !== rig, speed, mannequin: mannequinRest.get(r) ?? null });
+          const displacement = l.clips.get(r)?.get(name)?.displacement ?? null;
+          map.set(role, { clip, rest, crossRig: r !== rig, speed, mannequin: mannequinRest.get(r) ?? null, displacement, cancel: l.clips.get(r)?.get(name)?.cancel });
           found = true;
           break;
         }
@@ -1192,7 +1343,16 @@ function roleResolver(model: ActorModel): (role: string) => ClipRef | null {
       // Cycle roles carry ASSET's published speed (revision 26, AVATR's clip analysis), measured on the source rig's
       // mannequin: scaled to this character by the hips ratio, like the clip's translations (README §4.5).
       const naturalSpeed = LOCO_ROLES.has(role) && src.speed > 0 && src.mannequin ? src.speed * rigRatio(src.mannequin, model.restMap) : 0;
-      ref = { bound, duration: src.clip.duration, naturalSpeed };
+      // moving one-shots: the published hips travel, scaled to this character like the speeds (flat [phase, dx, dz]…)
+      let displacement: Float32Array | undefined;
+      if (src.displacement && src.mannequin) {
+        const k = rigRatio(src.mannequin, model.restMap);
+        displacement = new Float32Array(src.displacement.length * 3);
+        src.displacement.forEach(([ph, dx, dz], i) => {
+          displacement?.set([ph, dx * k, dz * k], i * 3);
+        });
+      }
+      ref = { bound, duration: src.clip.duration, naturalSpeed, ...(displacement ? { displacement } : {}), ...(src.cancel !== undefined ? { cancel: src.cancel } : {}) };
     }
     c.set(role, ref);
     return ref;
@@ -1273,7 +1433,7 @@ async function rebuild(): Promise<void> {
   const spacing = bench?.spacing ?? SPACING_M;
   setStatus(`loading ${String(n)} characters…`);
   const rowsTex = boneRows;
-  if (SCENARIOS[state.scenario]) {
+  if (SCENARIOS[state.scenario] || PLAY) {
     await preloadRoles(l);
   }
   const built = await Promise.all(
@@ -1332,6 +1492,8 @@ async function rebuild(): Promise<void> {
         if (state.direct) {
           worldMatrices(inst.topology, inst.rest, a.world);
           a.skin = new DirectSkin(inst.skeletons, inst.joints, a.world);
+        } else if (SOCKET_MARKS.length > 0) {
+          a.attachments.push(...(await socketMarks(l, inst, SOCKET_MARKS)));
         } else if (state.weapons) {
           if (state.sheath) {
             a.attachments.push(...(await sheathKit(l, inst, state.shadows ? lab.shadows : null)));
@@ -1346,7 +1508,7 @@ async function rebuild(): Promise<void> {
           }
         }
       }
-      if (SCENARIOS[state.scenario]) {
+      if (SCENARIOS[state.scenario] || (PLAY && i === 0)) {
         a.mixer = makeMixer(a.model);
         a.aim = new Aim(a.model.topology, undefined, a.model.rest);
         return a;
@@ -1418,6 +1580,13 @@ async function rebuild(): Promise<void> {
         multi = null;
       }
     }
+  }
+  if (PLAY && !play && actors[0]?.inst && actors[0].mixer) {
+    const h = actors[0];
+    const resolve = roleResolver(h.model);
+    const k = h.model.height / 2.3;
+    play = new PlayController(lab.scene, lab.camera, state.shadows ? lab.shadows : null, resolve('walk')?.naturalSpeed || 1.5 * k, resolve('run')?.naturalSpeed || 4.0 * k);
+    setStatus(PLAY_KEYS);
   }
   const hero = actors[0];
   if (hero) {

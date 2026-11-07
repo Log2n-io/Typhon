@@ -65,6 +65,18 @@ export interface TileBlock {
   readonly joint_overlap_m: number;
   readonly side_overlap_m?: number;
   readonly walk: { readonly kind: 'flat' | 'ramp' | 'blocked' | 'none'; readonly height_m?: number; readonly axis?: HalfEdge; readonly from_m?: number; readonly to_m?: number };
+  /** Revision 38: the moving part filling the opening (its own node); its closed volume is the `door` collider. */
+  readonly opening_part?: OpeningPart;
+}
+export interface OpeningPart {
+  readonly node: string;
+  readonly motion: 'swing' | 'lift' | 'slide';
+  /** swing: the hinge point (asset frame) and axis; open_deg = the allowed range, the consumer picks the side. */
+  readonly hinge?: readonly [number, number, number];
+  readonly axis?: readonly [number, number, number];
+  readonly open_deg?: readonly [number, number];
+  /** lift / slide: the travel in metres (lift: up, the opening's height). */
+  readonly travel_m?: number;
 }
 
 const TURN: Record<HalfEdge, HalfEdge> = { '+z': '+x', '+x': '-z', '-z': '-x', '-x': '+z' };
@@ -120,6 +132,12 @@ export interface Clip {
   readonly upper_ok_source?: 'rule' | 'avatr';
   /** Sorted by phase. `source`: contacts / peak_speed (measured), rule (a guess), avatr (AVATR's value). */
   readonly events?: readonly ClipEvent[];
+  /** Revision 39: never played (rig test poses, experimental transforms). */
+  readonly excluded?: boolean;
+  /** Revision 39: usable as an additive layer (reactions). */
+  readonly additive_ok?: boolean;
+  /** Revision 39: moving one-shots: [[phase, dx, dz]] of the hips' travel from the first frame (x left, z forward). */
+  readonly displacement?: readonly (readonly [number, number, number])[];
 }
 export type ClipCategory = 'locomotion' | 'combat_melee' | 'combat_ranged' | 'magic' | 'react' | 'death' | 'idle' | 'emote' |
   'tool' | 'sit_lie' | 'special' | 'pose';

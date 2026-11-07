@@ -27,6 +27,10 @@ public sealed record TileConnector(string Side, int Index, int Level, string Typ
 /// <summary>A tile's walk surface: <c>Kind</c> flat | ramp | blocked | none.</summary>
 public sealed record TileWalk(string Kind, double HeightM, string Axis, double FromM, double ToM);
 
+/// <summary>Revision 38: <c>Motion</c> swing (Hinge, Axis, OpenDeg) | lift / slide (TravelM); arrays empty when absent.</summary>
+public sealed record OpeningPart(string Node, string Motion, IReadOnlyList<double> Hinge, IReadOnlyList<double> Axis,
+    IReadOnlyList<double> OpenDeg, double TravelM);
+
 /// <summary>The descriptor's <c>tile</c> block (ASSET_FORMAT §5.4). Rotations: q × 90° about +Y, +Z → +X per turn.</summary>
 public sealed record TileInfo
 {
@@ -52,6 +56,8 @@ public sealed record TileInfo
     public required double JointOverlapM { get; init; }
     public double SideOverlapM { get; init; }
     public required TileWalk Walk { get; init; }
+    /// <summary>Revision 38: the moving part filling the opening; <c>null</c> when none.</summary>
+    public OpeningPart OpeningPart { get; init; }
 
     /// <summary>The half-edges after <paramref name="quarterTurns"/> quarter turns (+Z → +X per turn).</summary>
     public static IReadOnlyList<string> RotateCovers(IReadOnlyList<string> covers, int quarterTurns)
@@ -209,6 +215,12 @@ public sealed record ClipInfo
     public bool? UpperOk { get; init; }
     /// <summary>Revision 37: events sorted by phase (footstep, hit, release, cancel).</summary>
     public IReadOnlyList<ClipEvent> Events { get; init; } = [];
+    /// <summary>Revision 39: never played (T-Pose, experimental transforms).</summary>
+    public bool Excluded { get; init; }
+    /// <summary>Revision 39: usable as an additive layer.</summary>
+    public bool AdditiveOk { get; init; }
+    /// <summary>Revision 39: [phase, dx, dz] samples of the hips' travel; empty for in-place clips.</summary>
+    public IReadOnlyList<IReadOnlyList<double>> Displacement { get; init; } = [];
 }
 
 /// <summary>Revision 37: a clip event at <c>Phase</c> in [0, 1); <c>Source</c> contacts | peak_speed | rule | avatr.</summary>
