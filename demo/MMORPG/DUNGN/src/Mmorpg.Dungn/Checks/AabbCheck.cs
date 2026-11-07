@@ -1,3 +1,4 @@
+using Mmorpg.Dungn.Grid;
 using Mmorpg.Dungn.Tiles;
 
 namespace Mmorpg.Dungn.Checks;
@@ -12,7 +13,8 @@ namespace Mmorpg.Dungn.Checks;
 /// its edge (longer on the edge's axis than across it), which catches a piece rotated a quarter turn.
 /// Pairs are compared within a layer only: cells and stairs together, edge pieces on the same axis together. Vertex
 /// joints are L / T shaped, so one AABB also covers the floor square between their arms: comparing them would flag every
-/// corner. They, and pillars, are validated exactly by <see cref="CoverageCheck"/>'s half-edge and vertex rules.
+/// corner. They, and pillars, are validated exactly by <see cref="CoverageCheck"/>'s half-edge and vertex rules; so are diagonal
+/// walls (cell pieces serving a wall: a 45° wall's AABB is its whole cell), checked by its chamfer rules.
 /// Buckets are grid columns across all levels, because a stair spans two levels and its top meets the upper landing.
 /// This assumes every piece stays within about [−0.1, 4.1] m of its own level's floor; the vertical tolerance absorbs
 /// floors under walls. Issues are sorted, so their order never depends on dictionary enumeration.
@@ -34,7 +36,8 @@ public static class AabbCheck
         for (int k = 0; k < n; k++)
         {
             PlacedPiece p = placement.Pieces[k];
-            if (p.Slot == PieceSlot.Vertex)
+            // Vertex joints, and diagonal walls (a 45° wall's AABB is its whole cell): validated exactly by CoverageCheck.
+            if (p.Slot == PieceSlot.Vertex || (p.Slot == PieceSlot.Cell && placement.Assets.Entries[p.Asset].Geometry.Serves == EdgeKind.Wall))
             {
                 continue;
             }
@@ -74,7 +77,11 @@ public static class AabbCheck
                     // Same layer, and for edges the same axis: perpendicular walls meet at vertices (half-edge rules); a
                     // decorated wall's AABB spans its whole length though its bulge is mid-edge (wall_pillar 1.5 m deep).
                     bool sameLayer = placement.Pieces[a].Slot == placement.Pieces[b].Slot;
-                    if (!sameLayer || !Conflict(boxes[a], boxes[b]) || !reported.Add((Math.Min(a, b), Math.Max(a, b))))
+                    // A piece reaching into the level below (a pit edge's rock body) meets that level's pieces by design.
+                    bool reachAcross = placement.Pieces[a].Level != placement.Pieces[b].Level
+                        && (ReachesBelow(placement, a) || ReachesBelow(placement, b));
+                    double allow = Overhang(placement, a) + Overhang(placement, b);
+                    if (!sameLayer || reachAcross || !Conflict(boxes[a], boxes[b], allow) || !reported.Add((Math.Min(a, b), Math.Max(a, b))))
                     {
                         continue;
                     }
@@ -100,12 +107,28 @@ public static class AabbCheck
         return issues;
     }
 
-    private static bool Conflict(Aabb a, Aabb b)
+    private static bool ReachesBelow(TilePlacement placement, int k) =>
+        placement.Assets.Entries[placement.Pieces[k].Asset].Geometry.Bounds.MinY < -Walk.ColliderRaster.ReachBelowM;
+
+    /// <summary>How far an edge piece runs past its edge's ends (its rotation-0 bounds beyond ±2 m on x): 0 for the Dungeon Pack.</summary>
+    private static double Overhang(TilePlacement placement, int k)
+    {
+        PlacedPiece p = placement.Pieces[k];
+        if (p.Slot is not (PieceSlot.EdgeX or PieceSlot.EdgeZ))
+        {
+            return 0;
+        }
+
+        Aabb b = placement.Assets.Entries[p.Asset].Geometry.Bounds;
+        return Math.Max(0, Math.Max(-b.MinX, b.MaxX) - CellM / 2);
+    }
+
+    private static bool Conflict(Aabb a, Aabb b, double allow = 0)
     {
         double ox = Math.Min(a.MaxX, b.MaxX) - Math.Max(a.MinX, b.MinX);
         double oz = Math.Min(a.MaxZ, b.MaxZ) - Math.Max(a.MinZ, b.MinZ);
         double oy = Math.Min(a.MaxY, b.MaxY) - Math.Max(a.MinY, b.MinY);
-        return ox > JointOverlapM && oz > JointOverlapM && oy > VerticalTolM;
+        return ox > JointOverlapM + allow && oz > JointOverlapM + allow && oy > VerticalTolM;
     }
 
     /// <summary>World AABB of a grid piece (see the class comment).</summary>

@@ -34,6 +34,7 @@ export interface StampRules {
 
 interface EditResult {
   accepted: boolean;
+  rules: StampRules;
   reasons: string[];
   bake_ms: number;
   dirty: number;
@@ -61,20 +62,31 @@ export class StampTool {
   /** Id of the stamp the next click moves (0 = the next click places a new one). */
   moving = 0;
   onChange: (status: string) => void = () => {};
+  /** Called after an accepted edit changed chunks (the wear overlay re-drapes on the new heights). */
+  onChunksChanged: () => void = () => {};
 
   private readonly revs = new Map<number, number>();
   private gizmos: LinesMesh[] = [];
+  private gizmosShown = true;
 
   constructor(private readonly scene: Scene, private readonly streamer: ChunkStreamer, private readonly world: () => WorldManifest) {
     streamer.chunkUrlFor = (id, cx, cz, build) => revisionedChunkUrl(id, cx, cz, build, this.revs.get(cz * this.world().chunks_per_side + cx) ?? 0);
   }
 
-  /** Loads the bundle's stamps, rules and revision map (on start and after a world switch). */
+  /** Drops the revision map: call BEFORE the streamer switches world, so no request goes out with another world's revisions. */
+  reset(): void {
+    this.revs.clear();
+    this.stamps = [];
+    this.drawGizmos();
+  }
+
+  /** Loads the bundle's stamps, rules and revision map (on start, after a world switch, after the host lost the bundle). */
   async load(): Promise<void> {
     const w = this.world();
     const r = await fetch(`/api/dyntr/stamps/${w.bundle_id}`);
     if (!r.ok) throw new Error(`stamps: HTTP ${r.status}`);
     const s = (await r.json()) as { stamps: Stamp[]; rules: StampRules; revisions: [number, number, number][] };
+    if (this.world().bundle_id !== w.bundle_id) return; // the world switched while waiting: this answer is stale
     this.stamps = s.stamps;
     this.rules = s.rules;
     const before = new Map(this.revs);
@@ -97,37 +109,57 @@ export class StampTool {
           target_y: groundY + this.liftM, falloff_m: this.falloffM, surface_id: this.surfaceId,
         };
     this.moving = 0;
-    await this.edit(fetch(`/api/dyntr/stamps/${this.world().bundle_id}`, {
+    await this.edit(this.world().bundle_id, fetch(`/api/dyntr/stamps/${this.world().bundle_id}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(stamp),
     }));
   }
 
   async remove(id: number): Promise<void> {
-    await this.edit(fetch(`/api/dyntr/stamps/${this.world().bundle_id}/${id}`, { method: 'DELETE' }));
+    await this.edit(this.world().bundle_id, fetch(`/api/dyntr/stamps/${this.world().bundle_id}/${id}`, { method: 'DELETE' }));
   }
 
   async setRules(rules: StampRules): Promise<void> {
-    await this.edit(fetch(`/api/dyntr/stamps/${this.world().bundle_id}/rules`, {
+    await this.edit(this.world().bundle_id, fetch(`/api/dyntr/stamps/${this.world().bundle_id}/rules`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rules),
     }));
   }
 
-  private async edit(req: Promise<Response>): Promise<void> {
+  private async edit(bundleId: string, req: Promise<Response>): Promise<void> {
     const t0 = performance.now();
-    const r = await req;
-    if (!r.ok) {
-      this.onChange(`edit failed: HTTP ${r.status} ${await r.text()}`);
+    let e: EditResult;
+    try {
+      const r = await req;
+      if (!r.ok) {
+        this.onChange(`edit failed: HTTP ${r.status} ${await r.text()}`);
+        return;
+      }
+      e = (await r.json()) as EditResult;
+    } catch (err) {
+      this.onChange(`edit failed: ${String(err)}`);
       return;
     }
-    const e = (await r.json()) as EditResult;
     const w = this.world();
+    if (w.bundle_id !== bundleId) return; // answer for a world we left
     for (const [cx, cz, rev] of e.changed) {
       const key = cz * w.chunks_per_side + cx;
       if (rev === 0) this.revs.delete(key);
       else this.revs.set(key, rev);
       this.streamer.reload(cx, cz);
     }
+    if (e.changed.length > 0) {
+      // reload() is a no-op for a chunk whose first fetch is still in flight (it would arrive with its old bytes): ask again
+      // once those fetches have landed, which refetches it under the new revision.
+      const again = e.changed.map(([cx, cz]) => [cx, cz] as const);
+      for (const delay of [1500, 4000]) {
+        setTimeout(() => {
+          if (this.world().bundle_id !== bundleId) return;
+          for (const [cx, cz] of again) this.streamer.reload(cx, cz);
+          this.onChunksChanged();
+        }, delay);
+      }
+    }
     this.stamps = e.stamps;
+    this.rules = e.rules;
     this.drawGizmos();
     const rt = performance.now() - t0;
     this.onChange(e.accepted
@@ -151,12 +183,14 @@ export class StampTool {
         const line = MeshBuilder.CreateLines(`stamp${s.id}_${r}`, { points: pts }, this.scene);
         line.color = color;
         line.isPickable = false;
+        line.setEnabled(this.gizmosShown);
         this.gizmos.push(line);
       }
     }
   }
 
   set gizmosVisible(v: boolean) {
+    this.gizmosShown = v;
     for (const g of this.gizmos) g.setEnabled(v);
   }
 }

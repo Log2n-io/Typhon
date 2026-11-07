@@ -4,3 +4,6 @@ generated/
 *.log
 .vite/
 public/region-proposals.json
+
+# throwaway probe scripts (kept scripts live in web/scripts/)
+web/.scratch/

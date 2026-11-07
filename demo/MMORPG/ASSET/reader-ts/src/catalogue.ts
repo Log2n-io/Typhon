@@ -237,7 +237,11 @@ export interface Descriptor {
   /** Revision 6 (§5.4). */
   readonly tile?: TileBlock;
   readonly mount?: { readonly anchor: 'wall_face' | 'edge_mid' | 'vertex'; readonly height_m: number; readonly depth_m: number };
-  readonly light?: { readonly pos: Vec3; readonly radius_m: number; readonly color: Vec3; readonly estimated: boolean };
+  /** Revision 56: `emissive: 'flags'` = the flame's vertices carry `_FLAGS` R = 1 (shade them emissive, e.g.
+   *  FlagsMaterialPlugin); `pos` is then the flame's centre and `estimated` false. */
+  readonly light?: {
+    readonly pos: Vec3; readonly radius_m: number; readonly color: Vec3; readonly estimated: boolean; readonly emissive?: 'flags';
+  };
   readonly rig?: { readonly name: 'medium' | 'large' | null; readonly joints: readonly string[]; readonly rest_differs: readonly string[] };
   readonly parts?: readonly string[];
   /** Revision 17, held props. */

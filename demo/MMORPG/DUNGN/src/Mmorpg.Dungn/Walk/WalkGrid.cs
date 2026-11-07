@@ -69,11 +69,16 @@ public static class WalkGridBuilder
     private const int R = WalkGrid.Resolution;
     private const int LevelMm = 4000;
 
+    /// <summary>Walk cells of a chamfered cell closer than this to the diagonal (room side) are blocked by its wall.</summary>
+    public const double ChamferClearM = 0.5 + 0.25 * 1.4142135623730951;
+
     public static WalkGrid Build(IReadOnlyList<LevelGrid> grids, IReadOnlyList<StairLink> stairs, double floorWalkHeightM, IReadOnlyList<Pillar> pillars = null)
     {
         var levels = new List<WalkLevel>(grids.Count);
         short h = checked((short)Math.Round(floorWalkHeightM * 1000.0));
         var riseAt = stairs.ToDictionary(s => (s.LevelTop + 1, s.I, s.J), s => s.Rise);
+        var openTops = new HashSet<(int, int, int)>(stairs.Where(s => s.Open).Select(s => (s.LevelTop, s.I, s.J)));
+        var landings = new HashSet<(int, int, int)>(stairs.Where(s => s.Open).Select(s => (s.LevelTop, s.I + Dirs.Step(s.Rise).Di, s.J + Dirs.Step(s.Rise).Dj)));
         foreach (LevelGrid g in grids)
         {
             var w = new WalkLevel(g.Level, 0, 0, g.Width * R, g.Depth * R);
@@ -88,6 +93,9 @@ public static class WalkGridBuilder
                     }
 
                     Dir rise = ck == CellKind.StairBottom ? riseAt[(g.Level, i, j)] : Dir.N;
+                    (PitContact pit, _, Dir pitSide) = PitRing.Classify(g, i, j, openTops, landings);
+                    // One level down, under a pit-edge cell, only the dropped strip is open (its kept part is solid rock).
+                    (PitContact under, _, Dir underSide) = g.Level > 0 ? PitRing.Classify(grids[g.Level - 1], i, j, openTops, landings) : (PitContact.None, 0, Dir.N);
                     for (int sz = 0; sz < R; sz++)
                     {
                         for (int sx = 0; sx < R; sx++)
@@ -95,6 +103,25 @@ public static class WalkGridBuilder
                             int k = (j * R + sz) * w.Width + i * R + sx;
                             if (ck == CellKind.Floor)
                             {
+                                // A chamfered cell: walkable on the room side only, clear of the diagonal wall's footprint (its
+                                // 0.5 m half thickness plus half a walk cell's diagonal: a 0.5 m cell touching the band is blocked).
+                                byte corner = g.ChamferAt(i, j);
+                                if (corner != 0 && LevelGrid.ChamferDistance(corner, (sx + 0.5) * 0.5, (sz + 0.5) * 0.5) > -ChamferClearM)
+                                {
+                                    continue;
+                                }
+
+                                // A pit-edge cell: its floor drops LipM before the pit.
+                                if (pit == PitContact.Edge && !PitRing.OnFloor(pitSide, (sx + 0.5) * 0.5, (sz + 0.5) * 0.5))
+                                {
+                                    continue;
+                                }
+
+                                if (under == PitContact.Edge && !PitRing.UnderOpen(underSide, (sx + 0.5) * 0.5, (sz + 0.5) * 0.5))
+                                {
+                                    continue;
+                                }
+
                                 w.Flags[k] = WalkFlags.Walkable;
                                 w.HeightMm[k] = h;
                             }
@@ -194,6 +221,13 @@ public static class WalkGridBuilder
             foreach ((int x, int z) in Strip(li, lj, landingSide, 0))
             {
                 cells.Add((s.LevelTop, x, z));
+                if (s.Open)
+                {
+                    // An open stair (a pit's) has no door: its landing strip is the doorway onto the stair (the flood enters links
+                    // from Door / Stair cells only, and nothing is dressed in a doorway).
+                    WalkLevel up = levels[s.LevelTop];
+                    up.Flags[z * up.Width + x] |= WalkFlags.Door;
+                }
             }
 
             // Ramp top: the second row from the rise edge (the first is the wall strip), centre 2 m.
@@ -227,7 +261,7 @@ public static class WalkGridBuilder
     {
         foreach (Bundle.FreePiece p in pieces)
         {
-            if ((p.Flags & (byte)Dress.FreeFlags.Mount) != 0)
+            if ((p.Flags & (byte)Dress.FreeFlags.Raised) != 0)
             {
                 continue;
             }

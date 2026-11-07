@@ -42,6 +42,7 @@ public sealed class StampWorld
         rules.Validate();
         _baseBytes = baseBytes ?? ((cx, cz) => ChunkCodec.Encode(WorldGenerator.BakeChunk(plan, cx, cz)));
         _state = new ImmutableState([], rules, new Dictionary<(int, int), ChunkRevision>());
+        _revision = RevisionBase.ForThisProcess;
     }
 
     public WorldPlan Plan { get; }
@@ -72,6 +73,12 @@ public sealed class StampWorld
             ImmutableState s = _state;
             Stamp old = s.Stamps.FirstOrDefault(x => x.Id == stamp.Id);
             var reasons = new List<string>();
+            if (old is null && (stamp.Id <= 0 || stamp.Id >= Interlocked.Read(ref _nextId)))
+            {
+                return new StampEditResult(false, [$"no stamp {stamp.Id}: new stamps take an id from NewId()"], [], [], 0,
+                    double.NegativeInfinity);
+            }
+
             try
             {
                 stamp.ValidateShape();
@@ -96,6 +103,10 @@ public sealed class StampWorld
         }
     }
 
+    /// <summary>
+    /// Removes a stamp. Never refused (abandoning a city must always be possible, rnd §2.3), so it is not validated: removing a
+    /// stamp under another one can leave the other's falloff steeper than <see cref="StampRules.MaxSlopeDeg"/>. Known limit.
+    /// </summary>
     public StampEditResult Remove(long id)
     {
         lock (_gate)
@@ -155,11 +166,15 @@ public sealed class StampWorld
         });
         double bakeMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
 
+        // Base bytes once per dirty chunk for this edit (the provider may re-bake on every call).
+        var baseCache = new Dictionary<(int, int), byte[]>();
+        byte[] Base(int cx, int cz) => baseCache.TryGetValue((cx, cz), out byte[] b) ? b : baseCache[(cx, cz)] = _baseBytes(cx, cz);
+
         var reasons = new List<string>();
         double waterLevel = recorder?.MaxWaterLevel ?? double.NegativeInfinity;
         if (validate is not null)
         {
-            Validate(s, rules, validate, recorder, baked, reasons);
+            Validate(s, rules, validate, recorder, baked, Base, reasons);
         }
 
         if (reasons.Count > 0)
@@ -172,13 +187,13 @@ public sealed class StampWorld
         foreach ((int cx, int cz) in order)
         {
             byte[] bytes = baked[(cx, cz)].Bytes;
-            byte[] current = chunks.TryGetValue((cx, cz), out ChunkRevision cur) ? cur.Bytes : _baseBytes(cx, cz);
+            byte[] current = chunks.TryGetValue((cx, cz), out ChunkRevision cur) ? cur.Bytes : Base(cx, cz);
             if (bytes.AsSpan().SequenceEqual(current))
             {
                 continue;
             }
 
-            if (bytes.AsSpan().SequenceEqual(_baseBytes(cx, cz)))
+            if (bytes.AsSpan().SequenceEqual(Base(cx, cz)))
             {
                 chunks.Remove((cx, cz));
                 changed.Add((cx, cz, 0));
@@ -195,29 +210,32 @@ public sealed class StampWorld
     }
 
     /// <summary>
-    /// Placement rules on the bytes the edit produced, against what is published now (so a stamp is judged on what IT changes):
-    /// water (TERRA's facts: wet cells, bordering levels), |Δy|, the falloff slope, hydrology bytes.
+    /// Placement rules on the bytes the edit produced. Water (TERRA's facts: wet cells, bordering levels) and the falloff slope are
+    /// judged against what is published now (a stamp is blamed only for facets IT makes steeper); |Δy| against the BASE terrain,
+    /// so re-placing or stacking stamps cannot ratchet the ground away from it step by step; hydrology against both.
     /// </summary>
-    private void Validate(ImmutableState s, StampRules rules, Stamp st, RecordingOverlay rec,
-        ConcurrentDictionary<(int, int), (ChunkData Data, byte[] Bytes)> baked, List<string> reasons)
+    private static void Validate(ImmutableState s, StampRules rules, Stamp st, RecordingOverlay rec,
+        ConcurrentDictionary<(int, int), (ChunkData Data, byte[] Bytes)> baked, Func<int, int, byte[]> baseBytes, List<string> reasons)
     {
         double slopeLimit = Math.Tan(rules.MaxSlopeDeg * Math.PI / 180);
         double maxDelta = 0, worstSlope = 0;
         int wetInInner = 0, wetUnder = 0, steeper = 0, hydro = 0;
         foreach (((int cx, int cz), (ChunkData now, byte[] _)) in baked)
         {
-            ChunkData prev = ChunkCodec.Decode(s.Chunks.TryGetValue((cx, cz), out ChunkRevision r) ? r.Bytes : _baseBytes(cx, cz));
+            ChunkData baseData = ChunkCodec.Decode(baseBytes(cx, cz));
+            ChunkData prev = s.Chunks.TryGetValue((cx, cz), out ChunkRevision r) ? ChunkCodec.Decode(r.Bytes) : baseData;
             int n = now.CellsPerChunk, pps = n + 1;
             double sp = now.SpacingM;
 
-            if (!SameHydrology(prev, now))
+            if (!SameHydrology(baseData, now))
             {
                 hydro++;
             }
 
             for (int k = 0; k < now.Heights.Length; k++)
             {
-                maxDelta = Math.Max(maxDelta, Math.Abs((double)now.Heights[k] - prev.Heights[k]));
+                double d = Math.Abs((double)now.Heights[k] - baseData.Heights[k]);
+                maxDelta = double.IsNaN(d) ? double.PositiveInfinity : Math.Max(maxDelta, d);
             }
 
             for (int j = 0; j < n; j++)
@@ -317,8 +335,9 @@ public sealed class StampWorld
 
         for (int k = 0; k < prev.Water.Length; k++)
         {
-            bool level = BitConverter.SingleToInt32Bits(prev.Water[k]) != BitConverter.SingleToInt32Bits(prev.Heights[k]);
-            if (level && BitConverter.SingleToInt32Bits(prev.Water[k]) != BitConverter.SingleToInt32Bits(now.Water[k]))
+            bool levelBefore = BitConverter.SingleToInt32Bits(prev.Water[k]) != BitConverter.SingleToInt32Bits(prev.Heights[k]);
+            bool levelNow = BitConverter.SingleToInt32Bits(now.Water[k]) != BitConverter.SingleToInt32Bits(now.Heights[k]);
+            if ((levelBefore || levelNow) && BitConverter.SingleToInt32Bits(prev.Water[k]) != BitConverter.SingleToInt32Bits(now.Water[k]))
             {
                 return false;
             }

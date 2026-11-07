@@ -16,6 +16,9 @@ public enum RoomRole : byte
     Exit,
     Secret,
     Stair,
+
+    /// <summary>The room under a pit: one level below its room, reached by an open stair (PitPlanner).</summary>
+    Pit,
 }
 
 /// <summary>A room: a polyomino of 4 m cells on one level (README §3.2). Ids are 1-based (0 = no room in grids).</summary>
@@ -36,7 +39,11 @@ public sealed record Door(int RoomA, int RoomB, int Level, int I, int J, Dir Sid
 /// and the ramp on <see cref="LevelTop"/> + 1 (room <see cref="BottomRoom"/>). The ramp rises towards <see cref="Rise"/>,
 /// the side of the top room's door; the bottom room's door is on the opposite side.
 /// </summary>
-public sealed record StairLink(ushort Id, int TopRoom, int BottomRoom, int LevelTop, int I, int J, Dir Rise);
+public sealed record StairLink(ushort Id, int TopRoom, int BottomRoom, int LevelTop, int I, int J, Dir Rise)
+{
+    /// <summary>A pit's stair: its top cell is a hole of the room above with no walls and no door (PitPlanner).</summary>
+    public bool Open { get; init; }
+}
 
 /// <summary>Spatial layout: rooms and passages on per-level grids (output of §3.2, input of §3.3).</summary>
 public sealed class DungeonLayout
@@ -68,6 +75,9 @@ public sealed class DungeonLayout
     }
 
     public IReadOnlyList<Pillar> Pillars { get; }
+
+    /// <summary>Pit cells (no floor) of rooms, besides each pit's open stair top (PitPlanner).</summary>
+    public IReadOnlyList<(int Level, int I, int J)> Pits { get; init; } = [];
 
     public IReadOnlyList<StairLink> Stairs { get; }
 

@@ -45,6 +45,9 @@ public static class ColliderRaster
     private const double CellM = 4.0;
     private const double LevelM = 4.0;
     private const double Inset = 0.01; // a box touching a cell edge does not occupy the cell
+
+    /// <summary>A floor collider reaching deeper than this under its level is solid at the level below (a pit edge's rock).</summary>
+    public const double ReachBelowM = 1.0;
     private const double Edge = 1e-6;
 
     public static ColliderRasterResult Build(IReadOnlyList<LevelGrid> grids, TilePlacement placement, WalkGrid layout)
@@ -61,7 +64,7 @@ public static class ColliderRaster
             var top = new double[n];
             Array.Fill(top, double.NaN);
             var onRamp = new bool[n]; // the cell's walk surface is a ramp collider (it may reach past the stair cell)
-            var blockers = new List<(Aabb Box, bool Door, bool Secret)>();
+            var blockers = new List<(Aabb Box, bool Door, bool Secret, Obb Obb)>();
             foreach (PlacedPiece p in placement.Pieces)
             {
                 TileGeometry geo = placement.Assets.Entries[p.Asset].Geometry;
@@ -71,10 +74,13 @@ public static class ColliderRaster
                     // reaches that band, where the upper level's wall stands over the ramp's last row.
                     foreach (Collider c in geo.Colliders)
                     {
-                        if (c.Role is ColliderRole.Wall or ColliderRole.Obstacle)
+                        // Walls and obstacles, and floor colliders reaching more than ReachBelowM under their level (a pit edge's
+                        // rock body, solid down to this level): they occupy this level's band.
+                        if (c.Role is ColliderRole.Wall or ColliderRole.Obstacle || (c.Role == ColliderRole.Floor && c.Box.MinY < -ReachBelowM))
                         {
                             Aabb up = Place(p, geo, c.Box);
-                            blockers.Add((up with { MinY = up.MinY + LevelM, MaxY = up.MaxY + LevelM }, false, false));
+                            Obb upObb = c.Obb.IsSet ? PlaceObb(p, geo, c.Obb) with { Cy = PlaceObb(p, geo, c.Obb).Cy + LevelM } : default;
+                            blockers.Add((up with { MinY = up.MinY + LevelM, MaxY = up.MaxY + LevelM }, false, false, upObb));
                         }
                     }
 
@@ -115,10 +121,12 @@ public static class ColliderRaster
 
                     // A secret passage opens its 2 m opening only: the wall's centre slab becomes openable, its ends and the
                     // debris beside the opening stay wall.
-                    foreach ((Aabb part, bool door) in splitSecret ? SecretParts(c.Box) : [(c.Box, c.Role == ColliderRole.Door)])
+                    // An obb is never split (its pieces carry their own door collider, rev 55+).
+                    bool split = splitSecret && !c.Obb.IsSet;
+                    foreach ((Aabb part, bool door) in split ? SecretParts(c.Box) : [(c.Box, c.Role == ColliderRole.Door)])
                     {
                         Aabb box = Place(p, geo, part);
-                        blockers.Add((box, door, secret && door));
+                        blockers.Add((box, door, secret && door, c.Obb.IsSet ? PlaceObb(p, geo, c.Obb) : default));
                         if (door && edge != null)
                         {
                             openable ??= [];
@@ -133,10 +141,23 @@ public static class ColliderRaster
                 }
             }
 
+            // A chamfered cell's floor piece is a whole 4 m tile: its cut corner (behind the diagonal wall) is outside the room.
+            for (int k = 0; k < n; k++)
+            {
+                int wx = w.I0 + k % w.Width, wz = w.J0 + k / w.Width;
+                int ci = wx / WalkGrid.Resolution, cj = wz / WalkGrid.Resolution;
+                byte corner = g.ChamferAt(ci, cj);
+                if (corner != 0 && LevelGrid.ChamferDistance(corner, (wx - ci * WalkGrid.Resolution + 0.5) * WalkM,
+                        (wz - cj * WalkGrid.Resolution + 0.5) * WalkM, CellM) > 0)
+                {
+                    top[k] = double.NaN;
+                }
+            }
+
             var blocked = new bool[n];
             var doorLayer = new bool[n];
             var secretLayer = new bool[n];
-            foreach ((Aabb b, bool door, bool sec) in blockers)
+            foreach ((Aabb b, bool door, bool sec, Obb obb) in blockers)
             {
                 ForCells(w, b.MinX + Inset, b.MinZ + Inset, b.MaxX - Inset, b.MaxZ - Inset, k =>
                 {
@@ -144,6 +165,16 @@ public static class ColliderRaster
                     if (double.IsNaN(h) || b.MaxY <= h + StepM || b.MinY >= h + BodyM)
                     {
                         return;
+                    }
+
+                    // An obb occupies the cell only where its rotated footprint overlaps the cell's interior (inset like a box).
+                    if (obb.IsSet)
+                    {
+                        double x0 = (w.I0 + k % w.Width) * WalkM, z0 = (w.J0 + k / w.Width) * WalkM;
+                        if (!obb.OverlapsRect(x0 + Inset, z0 + Inset, x0 + WalkM - Inset, z0 + WalkM - Inset))
+                        {
+                            return;
+                        }
                     }
 
                     if (door)
@@ -212,6 +243,13 @@ public static class ColliderRaster
         return new Aabb(
             ax + Math.Min(xa, xb), g.AnchorY + b.MinY, az + Math.Min(za, zb),
             ax + Math.Max(xa, xb), g.AnchorY + b.MaxY, az + Math.Max(za, zb));
+    }
+
+    /// <summary>An obb in the dungeon frame, placed like <see cref="Place"/> (anchor, quarter turn, anchor height).</summary>
+    private static Obb PlaceObb(PlacedPiece p, TileGeometry g, Obb o)
+    {
+        (double ax, double az) = Anchor(p, g, out double cr, out double sr);
+        return o.Placed(cr, sr, ax, g.AnchorY, az);
     }
 
     /// <summary>

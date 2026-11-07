@@ -10,6 +10,9 @@ public enum CellKind : byte
 
     /// <summary>The stair's ramp, on the lower level, rising to the upper level's floor.</summary>
     StairBottom = 3,
+
+    /// <summary>A pit's hole: part of its room, no floor, no walls; the pit room lies one level down.</summary>
+    Pit = 4,
 }
 
 /// <summary>Edge state, stored once per edge so both sides share it (README §3.3).</summary>
@@ -54,6 +57,7 @@ public sealed class LevelGrid
     private readonly EdgeKind[] _zEdges;
     private readonly ushort[] _xEdgeTag;
     private readonly ushort[] _zEdgeTag;
+    private readonly byte[] _chamfer;
 
     public LevelGrid(int level, int width, int depth)
     {
@@ -68,6 +72,26 @@ public sealed class LevelGrid
         _zEdges = new EdgeKind[(width + 1) * depth];
         _xEdgeTag = new ushort[_xEdges.Length];
         _zEdgeTag = new ushort[_zEdges.Length];
+        _chamfer = new byte[width * depth];
+    }
+
+    /// <summary>
+    /// The outer corner a chamfered floor cell cuts (two <see cref="Dirs.Bit"/> bits, e.g. N|W), 0 for none: a 45° wall runs
+    /// across the cell between the two vertices next to that corner; the corner's two outer edges carry no wall.
+    /// </summary>
+    public byte ChamferAt(int i, int j) => InBounds(i, j) ? _chamfer[j * Width + i] : (byte)0;
+
+    public void SetChamfer(int i, int j, byte corner) => _chamfer[j * Width + i] = corner;
+
+    /// <summary>
+    /// Signed distance (m) from the diagonal of a chamfered cell, positive towards the cut corner, at cell-local (x, z) ∈
+    /// [0, 4]² (x east, z south). The diagonal joins the two vertices next to the cut corner (a + b = 4 below).
+    /// </summary>
+    public static double ChamferDistance(byte corner, double x, double z, double cellM = 4)
+    {
+        double a = (corner & Dirs.Bit(Dir.E)) != 0 ? x : cellM - x;
+        double b = (corner & Dirs.Bit(Dir.S)) != 0 ? z : cellM - z;
+        return (a + b - cellM) / Math.Sqrt(2);
     }
 
     public int Level { get; }

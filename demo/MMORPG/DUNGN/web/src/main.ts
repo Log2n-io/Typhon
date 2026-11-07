@@ -1,13 +1,15 @@
 // DUNGN viewer entry (README §6.2). Renders bundles from the dev host; never generates (R3).
 
-import { ArcRotateCamera, Color3, Color4, DirectionalLight, Engine, HemisphericLight, Scene, Vector3 } from '@babylonjs/core';
+import { ArcRotateCamera, Color3, Color4, DirectionalLight, Engine, HemisphericLight, ImageProcessingConfiguration, Scene, Vector3 } from '@babylonjs/core';
 import { type DungeonParams, fetchBin, fetchSchema, generate, type GenerateResponse } from './api';
-import { decodeTiles, decodeWalk, type GridPiece, type TilesBin } from './bundle/codec';
+import { decodeTiles, decodeWalk, type GridPiece, type TilesBin, type WalkBin } from './bundle/codec';
 import { buildPanel } from './editor/panel';
 import { readUrlState, type ViewName, writeUrlState } from './editor/url-state';
 import { PerfPanel } from './perf/perf-panel';
 import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
 import { KitLibrary } from './render/kit';
+import { ContactShadePlugin, contactField } from './render/contact';
+import { FlameField, ShaftField } from './render/flames';
 import { LightPool } from './render/lights';
 import { PlaceholderRenderer } from './render/placeholders';
 import { GraphView } from './views/graph2d';
@@ -34,6 +36,25 @@ async function main(): Promise<void> {
   hemi.groundColor = new Color3(0.25, 0.24, 0.22);
   const sun = new DirectionalLight('key', new Vector3(-0.4, -1, -0.25), scene);
   sun.intensity = 0.8;
+  // Overview (orbit, map): sky + key light, so the whole layout reads. Walk height (fp, tp): underground, no sun; a dim cool
+  // fill keeps unlit stone legible and the torches carry the room (DUNGN V1).
+  // ACES at walk height: torch pools roll off to warm highlights instead of clipping the stone to white.
+  // Fog at walk height: depth falls off into a dark warm haze (corridors read as long, far rooms soften); off from above.
+  const mood = { walkAmbient: 0.4, walkExposure: 1.2, fogDensity: 0.02, fogColor: new Color3(0.045, 0.04, 0.036), walkSky: new Color3(0.66, 0.62, 0.58), walkGround: new Color3(0.16, 0.15, 0.14) };
+  scene.imageProcessingConfiguration.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+  const setMood = (walk: boolean) => {
+    scene.imageProcessingConfiguration.toneMappingEnabled = walk;
+    scene.imageProcessingConfiguration.exposure = walk ? mood.walkExposure : 1;
+    hemi.intensity = walk ? mood.walkAmbient : 0.6;
+    hemi.diffuse = walk ? mood.walkSky : Color3.White();
+    hemi.groundColor = walk ? mood.walkGround : new Color3(0.25, 0.24, 0.22);
+    sun.setEnabled(!walk);
+    scene.fogMode = walk && mood.fogDensity > 0 ? Scene.FOGMODE_EXP2 : Scene.FOGMODE_NONE;
+    scene.fogDensity = mood.fogDensity;
+    scene.fogColor = mood.fogColor;
+    scene.clearColor = walk ? new Color4(mood.fogColor.r, mood.fogColor.g, mood.fogColor.b, 1) : new Color4(0.08, 0.09, 0.1, 1);
+    shafts.setWalk(walk);
+  };
 
   const state = readUrlState();
   const schema = await fetchSchema();
@@ -84,9 +105,11 @@ async function main(): Promise<void> {
   const graph = new GraphView(mapCanvas);
   const perf = new PerfPanel(document.getElementById('perf')!, engine, scene, () => renderer.stats, () => `${view} · lights ${lights.count}/${lights.emitterCount}`);
   const lights = new LightPool(scene);
+  const flames = new FlameField(scene);
+  const shafts = new ShaftField(scene);
   lights.setCount(state.lights ?? 8);
 
-  let current: { r: GenerateResponse; pieces: GridPiece[]; free: TilesBin['free'] } | null = null;
+  let current: { r: GenerateResponse; pieces: GridPiece[]; free: TilesBin['free']; walk: WalkBin } | null = null;
 
   const syncUrl = () =>
     writeUrlState({
@@ -129,6 +152,8 @@ async function main(): Promise<void> {
     canvas.classList.toggle('hidden', !is3d(view));
     panel.setView(view);
     draw2d();
+    renderer.setCeilings(view === 'fp' || view === 'tp');
+    setMood(view === 'fp' || view === 'tp');
     if (view === 'fp' || view === 'tp') {
       if (!walkPlaced && current) placeWalker();
       cam.detachControl(); // the orbit camera's inputs would accumulate inertia while walking
@@ -175,17 +200,24 @@ async function main(): Promise<void> {
       if (!built || superseded(mine)) return;
       // Commit.
       walker.setBundle(walk, r.manifest.frame.level_m, r.manifest.frame.origin);
+      contactField.build(walk, r.manifest.frame.origin, r.manifest.frame.level_m, scene);
+      ContactShadePlugin.installAll(scene);
+      for (const m of scene.materials) m.markAsDirty(1); // the field's define and texture are new: recompile
       walkPlaced = false;
       walkT = 0; // the scripted walk restarts with the bundle (same path per step of a series)
       level = Math.max(0, Math.min(level, r.manifest.levels.length - 1)); // a level the new bundle does not have
       map.level = level;
       seed = s;
       params = p;
-      current = { r, pieces: tiles.grid, free: tiles.free };
+      current = { r, pieces: tiles.grid, free: tiles.free, walk };
       renderer.setLevelCut(level);
       walker.minVisibleLevel = level;
       lights.setBundle(r.manifest);
       lights.minLevel = level;
+      flames.set(renderer.flames, (fp) => lights.seedNear(fp));
+      flames.setMinLevel(level);
+      shafts.set(r.manifest);
+      shafts.setMinLevel(level);
       lights.setCount(lights.count); // new materials learn the light budget
       if (!camFromUrl) frameLevel();
       camFromUrl = false;
@@ -227,6 +259,8 @@ async function main(): Promise<void> {
       renderer.setLevelCut(l);
       walker.minVisibleLevel = l;
       lights.minLevel = l;
+      flames.setMinLevel(l);
+      shafts.setMinLevel(l);
       frameLevel();
       showView();
     },
@@ -285,10 +319,31 @@ async function main(): Promise<void> {
       showView();
     },
     setLights: (n: number) => lights.setCount(n),
+    flames: () => renderer.flames,
+    contact: () => ({ a: [...contactField.a], b: [...contactField.b], w: contactField.texture?.getSize(), tex: contactField.texture, stats: contactField.stats }),
+    /** Debug / shots: the bundle's free pieces with their asset ids (frame-relative positions). */
+    free: () => (current ? current.free.map((f) => ({ id: current!.r.manifest.assets[f.asset]?.id, x: f.x, y: f.y, z: f.z, room: f.room })) : []),
+    /** V1 tuning: torch intensity per m² of radius and the walk-height ambient, applied at once. */
+    tuneLights: (o: { k?: number; ambient?: number; exposure?: number; shaft?: number; shaftAngle?: number; contact?: number; contactM?: number; fog?: number }) => {
+      if (o.shaft !== undefined) lights.shaftIntensityPerM2 = o.shaft;
+      if (o.contact !== undefined) contactField.strength = o.contact;
+      if (o.contactM !== undefined && current) {
+        contactField.falloffM = o.contactM;
+        contactField.build(current.walk, current.r.manifest.frame.origin, current.r.manifest.frame.level_m, scene);
+      }
+      if (o.fog !== undefined) mood.fogDensity = o.fog;
+      if (o.shaftAngle !== undefined) lights.shaftAngle = o.shaftAngle;
+      if (o.k !== undefined) lights.intensityPerM2 = o.k;
+      if (o.exposure !== undefined) mood.walkExposure = o.exposure;
+      if (o.ambient !== undefined) mood.walkAmbient = o.ambient;
+      setMood(view === 'fp' || view === 'tp');
+      lights.update(lightAt.set(walker.x, walker.floorY(), walker.z), true, lights.roomAt(walker.level, walker.x, walker.z));
+    },
     /** Debug / checks: put the walker somewhere and drive it with a fixed command (null = keyboard). */
-    teleport: (x: number, z: number, level: number, yaw: number) => {
+    teleport: (x: number, z: number, level: number, yaw: number, pitch = 0) => {
       walker.place(x, z, level);
       walker.yaw = yaw;
+      walker.pitch = pitch;
       walkPlaced = true;
     },
     drive: (cmd: { forward: number; turn: number } | null) => {
@@ -325,7 +380,12 @@ async function main(): Promise<void> {
         weave.turn = Math.sin(walkT * 0.7) * 0.9;
         walker.update(Math.min(dt, 0.1), walkScript === 'weave' ? weave : walkScript);
       }
-      lights.update(view === 'orbit' ? cam.target : lightAt.set(walker.x, walker.floorY(), walker.z)); // page work: inside the bracket
+      // page work: inside the bracket
+      if (view === 'orbit') lights.update(cam.target);
+      else lights.update(lightAt.set(walker.x, walker.floorY(), walker.z), false, lights.roomAt(walker.level, walker.x, walker.z));
+      const tSec = performance.now() / 1000;
+      lights.flicker(tSec);
+      flames.update(tSec);
       scene.render();
       lastCpu = performance.now() - t0;
       perf.recordCpu(lastCpu); // D17: page CPU per frame, not the frame interval

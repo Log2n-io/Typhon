@@ -286,5 +286,5 @@ public class ReviewRegressionTests
 /// <summary>Golden values; regenerate deliberately (and say why in the commit) when an output-changing edit is intended.</summary>
 internal static class Golden
 {
-    public const string Fixed3Seed42 = "756980D154016EB5F8DAFC5B0FC385EDB3DB8EAB4A3365F65EE7EA3432297733"; // generator 0.5.0 (walk.bin from colliders; landings; door colliders)
+    public const string Fixed3Seed42 = "AB75A3FF04F3BE3844512E960E819BBF251B7BA016240A722394C56B7B6187CF"; // generator 0.6.2 (corner rubble, mount light standoff, chamfered corners, pits, ceilings, obb colliders, wall_secret)
 }

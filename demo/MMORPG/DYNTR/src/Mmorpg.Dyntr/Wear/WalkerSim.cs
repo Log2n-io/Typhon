@@ -149,7 +149,7 @@ public sealed class WalkerSim
                     PlanTrip(w);
                     if (w.Path is null)
                     {
-                        w.Pause = _p.PauseMaxS; // nowhere to go: wait and retry
+                        w.Pause = Math.Max(1, _p.PauseMaxS); // nowhere to go: wait and retry (never 0: no busy loop)
                         continue;
                     }
                 }
@@ -254,7 +254,12 @@ public sealed class WalkerSim
             WalkerKind.Trip => TripPath(w),
             _ => null,
         };
-        path ??= WanderPath(w);
+        bool outAndBack = path is { Length: >= 2 }; // a road or trip leg comes back; a wander leg (also the fallback) does not
+        if (!outAndBack)
+        {
+            path = WanderPath(w);
+        }
+
         if (path is null || path.Length < 2)
         {
             return;
@@ -262,7 +267,7 @@ public sealed class WalkerSim
 
         path[0] = (w.X, w.Z); // start where the walker stands
         w.Path = path;
-        w.Outbound = w.Kind == WalkerKind.Wander ? null : path;
+        w.Outbound = outAndBack ? path : null;
     }
 
     private (double, double)[] RoadPath(Walker w)
@@ -336,19 +341,33 @@ public sealed class WalkerSim
 
     private (double, double)[] WanderPath(Walker w)
     {
-        int to = (int)(w.Rng.Next() * _p.SpotsPerTown);
-        (double x, double z) = Spot(w.Home, to);
-        int from = w.Spot;
-        w.Spot = to;
-        if (from < 0 || from == to)
+        // A few tries for a dry leg (a town spot may sit across a creek); none dry: stay put this time.
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            return [(w.X, w.Z), (x, z)];
+            int to = (int)(w.Rng.Next() * _p.SpotsPerTown);
+            (double x, double z) = Spot(w.Home, to);
+            int from = w.Spot;
+            (double, double)[] path;
+            if (from < 0 || from == to)
+            {
+                path = [(w.X, w.Z), (x, z)];
+            }
+            else
+            {
+                // Between two spots of a town: one shared meandering line per spot pair.
+                int a = Math.Min(from, to), b = Math.Max(from, to);
+                ulong key = 0x8000_0000_0000_0000UL | ((ulong)(uint)w.Home.Id << 32) | ((uint)a << 16) | (uint)b;
+                path = [(w.X, w.Z), .. Meander(Spot(w.Home, from), (x, z), key, a == from).Skip(1)];
+            }
+
+            if (Dry(path))
+            {
+                w.Spot = to;
+                return path;
+            }
         }
 
-        // Between two spots of a town: one shared meandering line per spot pair.
-        int a = Math.Min(from, to), b = Math.Max(from, to);
-        ulong key = 0x8000_0000_0000_0000UL | ((ulong)(uint)w.Home.Id << 32) | ((uint)a << 16) | (uint)b;
-        return [(w.X, w.Z), .. Meander(Spot(w.Home, from), (x, z), key, a == from).Skip(1)];
+        return null;
     }
 
     /// <summary>

@@ -38,7 +38,7 @@ public sealed record WearProfile
     public double WalkSpeedMps { get; init; } = 1.4;
 
     /// <summary>Path width: the deposit kernel's full width (§3.1, ~1.5–2 m).</summary>
-    public double PathWidthM { get; init; } = 1.75;
+    public double PathWidthM { get; init; } = 1.5;
 
     /// <summary>Mount weight relative to a walker (§3.1: mounts weigh more).</summary>
     public double MountWeight { get; init; } = 2.5;
@@ -85,8 +85,8 @@ public sealed record WearProfile
         double k = (255.0 - (TrampledAt - Band)) / FadeS;                      // u8 units per second
         double passesPerS = RefPassesPerHour / 3600;
         double perPass = (EarthAt / FormS + k) / passesPerS;                   // u8 units per pass over the centre cell
-        // A pass along a cell's centre line integrates the tent kernel (1 − d/R) to R metres of full weight: R / speed seconds.
-        double secondsPerPass = KernelRadiusM(cellM) / WalkSpeedMps;
+        // A pass along a cell's centre line integrates the squared tent (1 − d/R)² to 2R/3 metres of full weight.
+        double secondsPerPass = KernelRadiusM(cellM) * 2 / 3 / WalkSpeedMps;
         return new WearRates(perPass / secondsPerPass, k, perPass);
     }
 

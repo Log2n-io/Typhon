@@ -119,8 +119,77 @@ public class DressTests
         (_, _, _, List<FreePiece> free) = TilesCodec.Decode(r.TilesBin);
         int torches = free.Count(p => r.Manifest.Assets[p.Asset].Id == "ph.torch_mounted");
         Assert.That(torches, Is.GreaterThan(0));
-        Assert.That(r.Manifest.Lights, Has.Count.EqualTo(torches + free.Count(p => r.Manifest.Assets[p.Asset].Id == "ph.candle_triple")));
+        // Every torch and candle emits; light shafts (colour 2) come from broken ceilings, never more than one per room.
+        Assert.That(r.Manifest.Lights.Count(l => l.Colour != 2), Is.EqualTo(torches + free.Count(p => r.Manifest.Assets[p.Asset].Id == "ph.candle_triple")));
+        Assert.That(r.Manifest.Lights.Count(l => l.Colour == 2), Is.LessThanOrEqualTo(r.Manifest.Rooms.Count));
         Assert.That(free, Has.Count.EqualTo(r.FreeCount));
+    }
+
+    [Test]
+    public void TorchLights_StandOffTheWall_InFrontOfTheirFlame()
+    {
+        GenerationResult r = Gen(5, "medium");
+        (_, _, _, List<FreePiece> free) = TilesCodec.Decode(r.TilesBin);
+
+        int checkedTorches = 0;
+        foreach (FreePiece t in free.Where(p => r.Manifest.Assets[p.Asset].Id == "ph.torch_mounted"))
+        {
+            // Local +Z (front, into the room) in world: (sin, cos) of rot·90°.
+            double fx = t.Rot switch { 1 => 1, 3 => -1, _ => 0 };
+            double fz = t.Rot switch { 0 => 1, 2 => -1, _ => 0 };
+            LightInfo light = r.Manifest.Lights.Where(l => l.Colour == 0)
+                .MinBy(l => Math.Pow(l.Position[0] - t.X, 2) + Math.Pow(l.Position[2] - t.Z, 2));
+            double ahead = (light.Position[0] - t.X) * fx + (light.Position[2] - t.Z) * fz;
+            // The placeholder flame is 0.4 m in front of the mount; the light a further standoff out.
+            Assert.That(ahead, Is.EqualTo(0.4 + Dresser.MountLightStandoffM).Within(1e-4), $"torch at ({t.X}, {t.Z}) rot {t.Rot}");
+            checkedTorches++;
+        }
+
+        Assert.That(checkedTorches, Is.GreaterThan(0));
+    }
+
+    [Test]
+    public void Tableware_SitsOnItsTable_AndEveryWallHasATorchNearby()
+    {
+        int onTop = 0;
+        for (ulong seed = 1; seed <= 4; seed++)
+        {
+            GenerationResult r = Gen(seed, "large");
+            Assert.That(r.Issues, Is.Empty);
+            (_, _, _, List<FreePiece> free) = TilesCodec.Decode(r.TilesBin);
+            FreePiece[] tables = [.. free.Where(p => r.Manifest.Assets[p.Asset].Id is "ph.table_medium" or "ph.table_long")];
+            foreach (FreePiece w in free.Where(p => (p.Flags & (byte)FreeFlags.OnTop) != 0))
+            {
+                // On a table of its room: within its (rotation-agnostic) half extent, at its top (1 m).
+                Assert.That(tables.Any(t => t.Room == w.Room && Math.Abs(t.X - w.X) <= 2.0 && Math.Abs(t.Z - w.Z) <= 2.0
+                    && Math.Abs(w.Y - (t.Y + 1.0)) < 1e-3), Is.True, $"seed {seed}: tableware at ({w.X}, {w.Z}) has no table under it");
+                onTop++;
+            }
+
+            // Every wall edge of a dressed room has a torch within TorchCoverM (corridors and stairs included).
+            var torches = free.Where(p => r.Manifest.Assets[p.Asset].Id == "ph.torch_mounted").ToList();
+            foreach (RoomInfo room in r.Manifest.Rooms)
+            {
+                var cells = room.Rows.SelectMany(row => Enumerable.Range(row[1], row[2] - row[1] + 1).Select(i => (I: i, J: row[0]))).ToHashSet();
+                foreach ((int i, int j) in cells)
+                {
+                    foreach ((int di, int dj) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+                    {
+                        if (cells.Contains((i + di, j + dj)))
+                        {
+                            continue;
+                        }
+
+                        double mx = (i + 0.5) * 4 + di * 2, mz = (j + 0.5) * 4 + dj * 2;
+                        bool lit = torches.Any(t => t.Room == room.Id && Math.Abs(t.X - mx) + Math.Abs(t.Z - mz) < Recipes.TorchCoverM + 1.5);
+                        bool open = !torches.Any(t => t.Room == room.Id) && cells.Count < 3; // tiny rooms ringed by openings
+                        Assert.That(lit || open, Is.True, $"seed {seed}: room {room.Id} edge ({i}, {j}) {di},{dj} has no torch near");
+                    }
+                }
+            }
+        }
+
+        Assert.That(onTop, Is.GreaterThan(0), "tables carry tableware");
     }
 
     // Non-vacuous: each dressing check fires on a piece moved to violate it.

@@ -32,6 +32,8 @@ export class Walker {
   z = 0;
   level = 0;
   yaw = 0;
+  /** First-person look pitch, radians (+ up); 0 = the default slightly-down gaze. Checks and shots set it. */
+  pitch = 0;
   mode: 'fp' | 'tp' = 'fp';
   /** Third-person pitch from the vertical (the boom flattens it under low ceilings). */
   tpBeta = TP_BETA;
@@ -161,7 +163,12 @@ export class Walker {
     const y = this.floorY();
     if (this.mode === 'fp') {
       this.fp.position.set(this.x, y + EYE_M, this.z);
-      this.fp.setTarget(this.look.set(this.x + Math.sin(this.yaw), y + EYE_M - 0.15, this.z - Math.cos(this.yaw)));
+      if (this.pitch === 0) {
+        this.fp.setTarget(this.look.set(this.x + Math.sin(this.yaw), y + EYE_M - 0.15, this.z - Math.cos(this.yaw)));
+      } else {
+        const cp = Math.cos(this.pitch);
+        this.fp.setTarget(this.look.set(this.x + Math.sin(this.yaw) * cp, y + EYE_M + Math.sin(this.pitch), this.z - Math.cos(this.yaw) * cp));
+      }
     } else {
       this.body.position.set(this.x, y + 1.1, this.z);
       this.body.rotation.y = -this.yaw;

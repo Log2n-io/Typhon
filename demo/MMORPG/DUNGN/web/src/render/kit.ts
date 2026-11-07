@@ -1,8 +1,10 @@
 // Kit pieces (M3): GLBs through ASSET's reader (prototypes.md §1: no other path to an asset). Each asset becomes ONE
-// template mesh (its meshes merged, transforms baked) that the renderer thin-instances; every template shares ONE
-// material (D21: the whole Dungeon Pack uses one atlas, so one program and one texture for all pieces).
+// template mesh (its meshes merged, transforms baked) that the renderer thin-instances. Templates share a material per
+// look: atlas texture plus its KHR_texture_transform (D21: the Dungeon Pack is one atlas, so one material for all its
+// pieces; the cave walls come from the forest atlas, and each colour variant is its base with a UV offset, ASSET_FORMAT
+// revision 24, so each gets its own).
 
-import { type Material, Matrix, Mesh, type Scene } from '@babylonjs/core';
+import { type BaseTexture, type Material, Matrix, Mesh, type Scene, Texture } from '@babylonjs/core';
 import { AssetCatalogue } from '@mmorpg/asset';
 import { loadAssetContainer } from '@mmorpg/asset/babylon';
 
@@ -14,7 +16,7 @@ export class KitLibrary {
   private catalogue: AssetCatalogue | null = null;
   private version = -1;
   private readonly templates = new Map<string, Promise<Mesh | null>>();
-  private shared: Material | null = null;
+  private readonly shared = new Map<string, Material>();
 
   constructor(scene: Scene) {
     this.scene = scene;
@@ -35,13 +37,20 @@ export class KitLibrary {
       this.catalogue = null;
       this.version = -1;
       for (const t of old) (await t.catch(() => null))?.dispose();
-      this.shared?.dispose(false, false); // the next version may bring another atlas: never force it onto the old one
-      this.shared = null;
+      for (const m of this.shared.values()) m.dispose(false, false); // the next version may bring other atlases
+      this.shared.clear();
       this.catalogue = await AssetCatalogue.load(ASSET_SERVER, { version });
       this.version = version;
     });
     this.switching = next.catch(() => undefined); // a failed switch does not wedge the next one
     return next;
+  }
+
+  /** The asset's light (descriptor `light`: flame point in the asset frame, colour), or null; for flame sprites. */
+  async light(id: string): Promise<{ pos: readonly number[]; color: readonly number[] } | null> {
+    if (!this.catalogue) return null;
+    const l = (await this.catalogue.descriptor(id)).light;
+    return l ? { pos: l.pos, color: l.color } : null;
   }
 
   /** A disabled, merged template mesh for `id` (null if the asset has no geometry); one load per id. */
@@ -85,15 +94,26 @@ export class KitLibrary {
     for (const m of container.meshes) if (!m.isDisposed() && m !== merged) m.dispose();
     if (!merged) return null;
     const own = merged.material;
-    if (!this.shared) {
-      this.shared = own;
-    } else if (own && own !== this.shared) {
-      merged.material = this.shared;
-      own.dispose(false, false); // keep the atlas texture: Babylon caches it per URL, the shared material uses it
+    if (own) {
+      const key = lookKey(own);
+      const shared = this.shared.get(key);
+      if (!shared) {
+        this.shared.set(key, own);
+      } else if (own !== shared) {
+        merged.material = shared;
+        own.dispose(false, false); // keep the atlas texture: Babylon caches it per URL, the shared material uses it
+      }
     }
     merged.name = `kit:${id}`;
     merged.isPickable = false;
     merged.setEnabled(false);
     return merged;
   }
+}
+
+/** A material's look: every texture's URL and UV transform (a colour variant differs from its base by the offset only). */
+function lookKey(m: Material): string {
+  const parts = m.getActiveTextures().map((t: BaseTexture) =>
+    t instanceof Texture ? `${t.url}@${t.uOffset},${t.vOffset},${t.uScale},${t.vScale},${t.wAng}` : (t.name ?? ''));
+  return `${m.getClassName()}|${parts.join('|')}`;
 }

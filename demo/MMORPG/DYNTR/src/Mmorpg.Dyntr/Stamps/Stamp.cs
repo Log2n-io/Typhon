@@ -101,9 +101,17 @@ public sealed record Stamp(
     /// <summary>Shape sanity (not the placement rules, which live in <see cref="StampRules"/>).</summary>
     public void ValidateShape()
     {
-        if (!(HalfXM > 0) || !(FalloffM > 0) || !double.IsFinite(X) || !double.IsFinite(Z) || !double.IsFinite(TargetY))
+        if (!Enum.IsDefined(Kind) || !Enum.IsDefined(Shape))
         {
-            throw new ArgumentException($"stamp {Id}: sizes must be > 0 and coordinates finite");
+            throw new ArgumentException($"stamp {Id}: unknown kind {Kind} or shape {Shape}");
+        }
+
+        // Every number finite (NaN fails every comparison below and would bake NaN heights), sizes > 0.
+        if (!double.IsFinite(X) || !double.IsFinite(Z) || !double.IsFinite(TargetY) || !double.IsFinite(HalfXM) || !double.IsFinite(HalfZM)
+            || !double.IsFinite(CornerM) || !double.IsFinite(DirX) || !double.IsFinite(DirZ) || !double.IsFinite(FalloffM)
+            || !(HalfXM > 0) || !(FalloffM > 0))
+        {
+            throw new ArgumentException($"stamp {Id}: sizes must be > 0 and every value finite");
         }
 
         if (Shape == StampShape.RoundedRect && (!(HalfZM > 0) || CornerM < 0 || CornerM > Math.Min(HalfXM, HalfZM)))

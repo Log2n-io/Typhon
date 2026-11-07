@@ -49,6 +49,31 @@ public class KitTests
     }
 
     /// <summary>
+    /// Catalogue 63+: the real secret door (wall_secret, a swinging panel, class:door) is the only secret piece of every theme,
+    /// and a secret door is never offered as an ordinary door (it declares opening: door). Dungeons using it pass every check.
+    /// </summary>
+    [Test]
+    public void SecretDoor_OnTheLatestCatalogue_IsTheSwingingWallSecret_NeverAnOrdinaryDoor()
+    {
+        CatalogueTileSource kit = Kit();
+        Assume.That(kit.CatalogueVersion, Is.GreaterThanOrEqualTo(63), "wall_secret arrives with catalogue 63");
+        foreach (string theme in DungeonParams.Themes)
+        {
+            IReadOnlyList<TileChoice> secret = kit.Query(new TileQuery(SlotKind.Edge, EdgeKind.Secret, theme, RoomRole.Guard));
+            Assert.That(secret.Select(c => c.AssetId), Is.EqualTo(new[] { "mm.dungeon.wall_secret" }), theme);
+            IReadOnlyList<TileChoice> doors = kit.Query(new TileQuery(SlotKind.Edge, EdgeKind.Door, theme, RoomRole.Guard));
+            Assert.That(doors.Select(c => c.AssetId), Has.None.EqualTo("mm.dungeon.wall_secret").And.None.EqualTo("mm.dungeon.wall_cracked"), theme);
+        }
+
+        for (ulong seed = 1; seed <= 3; seed++)
+        {
+            GenerationResult r = DungeonGenerator.Generate(seed, new DungeonParams { Preset = "medium", Tiles = "kit" }, kit);
+            Assert.That(r.Manifest.Doors.Any(d => d.Kind == "secret"), Is.True, $"seed {seed}: no secret door");
+            Assert.That(r.Issues, Is.Empty, $"seed {seed}: {string.Join("; ", r.Issues.Select(i => $"{i.Code} {i.Detail}"))}");
+        }
+    }
+
+    /// <summary>
     /// One truth for covers (A3 addition 7): the placeholder geometry DUNGN tested M0–M4 on declares the same half-edges
     /// as the catalogue's geometry-derived covers, piece by piece.
     /// </summary>
@@ -92,10 +117,17 @@ public class KitTests
                 Assert.That(kit.Query(new TileQuery(slot, edge, theme, RoomRole.Guard)), Is.Not.Empty, $"{theme} {slot} {edge}");
             }
 
-            // Half walls on both sides of a joint, and every joint shape.
+            // Half walls on both sides of a joint, and every joint shape — or, for a capped theme (the cave: joints with no arms
+            // over full walls whose rock runs past the vertex), caps and full walls only.
             IReadOnlyList<TileChoice> walls = kit.Query(new TileQuery(SlotKind.Edge, EdgeKind.Wall, theme, RoomRole.Guard));
-            Assert.That(walls.Any(c => Dirs.Count(c.Geometry.Covers) == 1), Is.True, $"{theme}: a half wall");
             IReadOnlyList<TileChoice> joints = kit.Query(new TileQuery(SlotKind.Vertex, EdgeKind.Wall, theme, RoomRole.Guard));
+            if (joints.All(c => c.Geometry.Covers == 0))
+            {
+                Assert.That(walls.All(c => Dirs.Count(c.Geometry.Covers) == 2), Is.True, $"{theme}: capped theme, full walls");
+                continue;
+            }
+
+            Assert.That(walls.Any(c => Dirs.Count(c.Geometry.Covers) == 1), Is.True, $"{theme}: a half wall");
             foreach (int arms in new[] { 2, 3, 4 })
             {
                 Assert.That(joints.Any(c => Dirs.Count(c.Geometry.Covers) == arms), Is.True, $"{theme}: a {arms}-arm joint");

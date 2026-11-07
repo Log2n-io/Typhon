@@ -22,6 +22,9 @@ public sealed class TilePlacer
     private readonly ulong _key;
     private readonly Dictionary<(int Level, int I, int J), StairLink> _stairAt = [];
     private readonly List<(TileChoice C, int RotMask)> _fits = [];
+    private readonly HashSet<(int Level, int I, int J)> _chamferPillars = [];
+    private readonly HashSet<(int L, int I, int J)> _openTops = [];
+    private readonly HashSet<(int L, int I, int J)> _landings = [];
 
     public TilePlacer(ITileSource source, string theme, ulong seed)
     {
@@ -31,10 +34,47 @@ public sealed class TilePlacer
         _key = Hash.Of(seed, (ulong)Stage.Tiles);
     }
 
+    /// <summary>Colour variant (DungeonParams.Variant): 0 = chosen by the seed.</summary>
+    public int Variant { get; init; }
+
+    /// <summary>Chance in [0, 1] that a room (not a corridor, stair or pit) gets one broken ceiling tile.</summary>
+    public double BrokenCeilings { get; init; }
+
+    /// <summary>The colour variant of this dungeon (catalogue <c>variant:colorN</c>, the cave rock): one per dungeon, no patchwork.</summary>
+    private string _variant;
+
+    /// <summary>The source's candidates; where they come in colour variants (<c>.colorN</c> ids), only this dungeon's colour.</summary>
+    private IReadOnlyList<TileChoice> Q(in TileQuery q)
+    {
+        IReadOnlyList<TileChoice> all = _source.Query(q);
+        if (_variant == null || all.Count == 0 || !all.Any(c => c.AssetId.Contains(".color", StringComparison.Ordinal)))
+        {
+            return all;
+        }
+
+        TileChoice[] mine = [.. all.Where(c => c.AssetId.EndsWith(_variant, StringComparison.Ordinal))];
+        return mine.Length > 0 ? mine : all;
+    }
+
     public TilePlacement Place(IReadOnlyList<LevelGrid> grids, DungeonLayout layout)
     {
+        string[] variants = [.. _source.Query(new TileQuery(SlotKind.Edge, EdgeKind.Wall, _theme, RoomRole.Guard))
+            .Select(c => c.AssetId).Where(id => id.Contains(".color", StringComparison.Ordinal))
+            .Select(id => id[id.LastIndexOf(".color", StringComparison.Ordinal)..]).Distinct().Order(StringComparer.Ordinal)];
+        _variant = variants.Length == 0 ? null
+            : Variant > 0 && variants.Contains($".color{Variant}") ? $".color{Variant}"
+            : variants[(int)(Hash.Of(_key, 31) % (ulong)variants.Length)];
         var result = new TilePlacement { Assets = new AssetTable(), Pieces = [], Gaps = [] };
         _stairAt.Clear();
+        _chamferPillars.Clear();
+        _openTops.Clear();
+        _landings.Clear();
+        foreach (StairLink s in layout.Stairs.Where(s => s.Open))
+        {
+            _openTops.Add((s.LevelTop, s.I, s.J));
+            (int di, int dj) = Dirs.Step(s.Rise);
+            _landings.Add((s.LevelTop, s.I + di, s.J + dj));
+        }
         foreach (StairLink s in layout.Stairs)
         {
             _stairAt[(s.LevelTop + 1, s.I, s.J)] = s;
@@ -45,6 +85,7 @@ public sealed class TilePlacer
             PlaceLevel(g, layout, result);
         }
 
+        PlaceCeilings(grids, layout, result);
         return result;
     }
 
@@ -52,8 +93,27 @@ public sealed class TilePlacer
     {
         var claims = new HalfEdgeClaims(g.Width, g.Depth);
 
-        // 1. Joints.
-        for (int j = 0; j <= g.Depth; j++)
+        // 1. Joints. A theme whose wall joints are caps (no arms: the cave) caps every vertex where a wall meets anything
+        // (another wall, an opening): its walls are full pieces whose rock runs past the vertex, and the cap hides the seam.
+        bool caps = Q(new TileQuery(SlotKind.Vertex, EdgeKind.Wall, _theme, RoomRole.Guard)).Any(c => c.Geometry.Covers == 0);
+        for (int j = 0; j <= g.Depth && caps; j++)
+        {
+            for (int i = 0; i <= g.Width; i++)
+            {
+                if (!CapVertex(g, i, j))
+                {
+                    continue;
+                }
+
+                var cq = new TileQuery(SlotKind.Vertex, EdgeKind.Wall, _theme, RoleNear(g, layout, i, j));
+                if (TryPick(cq, PieceSlot.Vertex, g.Level, i, j, needArms: 0, front: null, out TileChoice cap, out int crot))
+                {
+                    Add(r, cap, PieceSlot.Vertex, crot, i, j, g.Level);
+                }
+            }
+        }
+
+        for (int j = 0; j <= g.Depth && !caps; j++)
         {
             for (int i = 0; i <= g.Width; i++)
             {
@@ -133,13 +193,184 @@ public sealed class TilePlacer
                 }
 
                 var q = new TileQuery(SlotKind.Cell, EdgeKind.None, _theme, RoleOf(layout, g.RoomAt(i, j)));
-                if (!TryPick(q, PieceSlot.Cell, g.Level, i, j, needArms: 0, front: null, out TileChoice c, out int rot))
+                byte corner = g.ChamferAt(i, j);
+                TileChoice c;
+                int rot;
+                (PitContact pit, int pitRot, _) = PitRing.Classify(g, i, j, _openTops, _landings);
+                if (pit == PitContact.Edge)
+                {
+                    IReadOnlyList<TileChoice> ring = Q(new TileQuery(SlotKind.PitEdge, EdgeKind.None, _theme, RoleOf(layout, g.RoomAt(i, j))));
+                    if (ring.Count == 0)
+                    {
+                        r.Gaps.Add(new PlacementGap(g.Level, PieceSlot.Cell, i, j, "no pit-edge piece"));
+                        continue;
+                    }
+
+                    Add(r, ring[(int)(Hash.Of(_key, 13, (ulong)(uint)g.Level, (ulong)(uint)i, (ulong)(uint)j) % (ulong)ring.Count)], PieceSlot.Cell, pitRot, i, j, g.Level);
+                    continue;
+                }
+
+                if (_landings.Contains((g.Level, i, j)) || corner != 0)
+                {
+                    // A chamfered cell, or a pit stair's landing: a floor without obstacles (rocks would stand in the diagonal wall or
+                    // on the stair's arrival), rotation 0.
+                    TileChoice[] plain = [.. Q(q).Where(t => t.Geometry.Colliders.All(k => k.Role is not (ColliderRole.Obstacle or ColliderRole.Wall)))];
+                    if (plain.Length == 0)
+                    {
+                        r.Gaps.Add(new PlacementGap(g.Level, PieceSlot.Cell, i, j, "no plain floor piece for a chamfered cell"));
+                        continue;
+                    }
+
+                    c = plain[(int)(Hash.Of(_key, 12, (ulong)(uint)g.Level, (ulong)(uint)i, (ulong)(uint)j) % (ulong)plain.Length)];
+                    rot = 0;
+                }
+                else if (!TryPick(q, PieceSlot.Cell, g.Level, i, j, needArms: 0, front: null, out c, out rot))
                 {
                     r.Gaps.Add(new PlacementGap(g.Level, PieceSlot.Cell, i, j, "no floor piece"));
                     continue;
                 }
 
                 Add(r, c, PieceSlot.Cell, rot, i, j, g.Level);
+                if (corner != 0)
+                {
+                    PlaceChamfer(g, layout, r, i, j, corner);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ceilings: a tile over every cell of a room whose cell one level up is empty (otherwise that level's floor is the ceiling).
+    /// In a room drawn with <see cref="BrokenCeilings"/> chance, one plain floor cell (not next to a pit, not chamfered) gets a
+    /// broken tile instead: the generator records it for the dressing (rubble below, a light shaft or a dark cap above).
+    /// </summary>
+    private void PlaceCeilings(IReadOnlyList<LevelGrid> grids, DungeonLayout layout, TilePlacement r)
+    {
+        if (Q(new TileQuery(SlotKind.Ceiling, EdgeKind.None, _theme, RoomRole.Guard)).Count == 0)
+        {
+            return; // a theme (or an old catalogue) without ceiling tiles: open-topped, as before
+        }
+
+        var broken = new HashSet<(int, int, int)>();
+        bool hasBroken = Q(new TileQuery(SlotKind.CeilingBroken, EdgeKind.None, _theme, RoomRole.Guard)).Count > 0;
+        foreach (Room room in layout.Rooms)
+        {
+            if (!hasBroken || room.Role is RoomRole.Corridor or RoomRole.Stair or RoomRole.Pit
+                || Hash.Unit(Hash.Of(_key, 21, (ulong)room.Id)) >= BrokenCeilings)
+            {
+                continue;
+            }
+
+            LevelGrid g = grids[room.Level];
+            var plain = room.Cells.Where(c => g.CellKindAt(c.I, c.J) == CellKind.Floor && g.ChamferAt(c.I, c.J) == 0 && !NearPit(g, c.I, c.J)
+                && (room.Level == 0 || grids[room.Level - 1].CellKindAt(c.I, c.J) == CellKind.Empty)).ToArray();
+            if (plain.Length > 0)
+            {
+                (int bi, int bj) = plain[(int)(Hash.Of(_key, 22, (ulong)room.Id) % (ulong)plain.Length)];
+                broken.Add((room.Level, bi, bj));
+            }
+        }
+
+        foreach (LevelGrid g in grids)
+        {
+            LevelGrid above = g.Level > 0 ? grids[g.Level - 1] : null;
+            for (int j = 0; j < g.Depth; j++)
+            {
+                for (int i = 0; i < g.Width; i++)
+                {
+                    if (g.CellKindAt(i, j) == CellKind.Empty || (above != null && above.CellKindAt(i, j) != CellKind.Empty))
+                    {
+                        continue;
+                    }
+
+                    bool isBroken = broken.Contains((g.Level, i, j));
+                    SlotKind slot = isBroken ? SlotKind.CeilingBroken : SlotKind.Ceiling;
+                    IReadOnlyList<TileChoice> all = Q(new TileQuery(slot, EdgeKind.None, _theme, RoleOf(layout, g.RoomAt(i, j))));
+                    if (all.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    ulong h = Hash.Of(_key, 23, (ulong)(uint)g.Level, (ulong)(uint)i, (ulong)(uint)j);
+                    Add(r, all[(int)(h % (ulong)all.Count)], PieceSlot.Cell, (int)((h >> 8) & 3), i, j, g.Level);
+                    if (isBroken)
+                    {
+                        r.BrokenCeilings.Add((g.Level, i, j));
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>A vertex where a wall-class edge meets another edge carrying a piece (wall or opening): it takes a cap.</summary>
+    internal static bool CapVertex(LevelGrid g, int i, int j)
+    {
+        int walls = 0, pieces = 0;
+        foreach (Dir d in Dirs.All)
+        {
+            EdgeRef e = LevelGrid.ArmOfVertex(i, j, d).Edge;
+            if (!g.HasEdge(e))
+            {
+                continue;
+            }
+
+            EdgeKind k = g.EdgeAt(e);
+            walls += EdgeKinds.IsWallClass(k) ? 1 : 0;
+            pieces += k != EdgeKind.None ? 1 : 0;
+        }
+
+        return walls >= 1 && pieces >= 2;
+    }
+
+    private bool NearPit(LevelGrid g, int i, int j)
+    {
+        for (int dj = -1; dj <= 1; dj++)
+        {
+            for (int di = -1; di <= 1; di++)
+            {
+                if (g.CellKindAt(i + di, j + dj) == CellKind.Pit || _openTops.Contains((g.Level, i + di, j + dj)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// A chamfered cell's diagonal wall (cell slot; at rotation 0 it runs (+x,−z) → (−x,+z), i.e. it cuts the NE or SW corner's
+    /// opposite pair: NW / SE), and a pillar on each end vertex (the 135° joint with the straight walls, mmo-asset 2026-11-07).
+    /// </summary>
+    private void PlaceChamfer(LevelGrid g, DungeonLayout layout, TilePlacement r, int i, int j, byte corner)
+    {
+        bool nw = corner == (Dirs.Bit(Dir.N) | Dirs.Bit(Dir.W)), se = corner == (Dirs.Bit(Dir.S) | Dirs.Bit(Dir.E));
+        int rot = nw || se ? 0 : 1;
+        IReadOnlyList<TileChoice> diag = Q(new TileQuery(SlotKind.Cell, EdgeKind.Wall, _theme, RoleOf(layout, g.RoomAt(i, j))));
+        if (diag.Count == 0)
+        {
+            r.Gaps.Add(new PlacementGap(g.Level, PieceSlot.Cell, i, j, "no diagonal wall piece"));
+            return;
+        }
+
+        ulong h = Hash.Of(_key, 11, (ulong)(uint)g.Level, (ulong)(uint)i, (ulong)(uint)j);
+        Add(r, diag[(int)(h % (ulong)diag.Count)], PieceSlot.Cell, rot, i, j, g.Level);
+        // The diagonal's end vertices: the two cell corners next to the cut one.
+        bool east = (corner & Dirs.Bit(Dir.E)) != 0, south = (corner & Dirs.Bit(Dir.S)) != 0;
+        (int vi, int vj) cut = (east ? i + 1 : i, south ? j + 1 : j);
+        foreach ((int vi, int vj) in new[] { (east ? i : i + 1, cut.vj), (cut.vi, south ? j : j + 1) })
+        {
+            // No pillar where a joint already stands (the straight walls meet there), nor twice (two chamfers sharing an end).
+            byte mask = g.WallMask(vi, vj);
+            if ((Dirs.Count(mask) >= 2 && !Dirs.IsStraight(mask)) || !_chamferPillars.Add((g.Level, vi, vj)))
+            {
+                continue;
+            }
+
+            var q = new TileQuery(SlotKind.Vertex, EdgeKind.None, _theme, RoleOf(layout, g.RoomAt(i, j)));
+            if (TryPick(q, PieceSlot.Vertex, g.Level, vi, vj, needArms: 0, front: null, out TileChoice c, out int prot))
+            {
+                Add(r, c, PieceSlot.Vertex, prot, vi, vj, g.Level);
             }
         }
     }
@@ -148,7 +379,7 @@ public sealed class TilePlacer
     private void PlaceStair(LevelGrid g, DungeonLayout layout, TilePlacement r, int i, int j)
     {
         _stairAt.TryGetValue((g.Level, i, j), out StairLink s);
-        IReadOnlyList<TileChoice> all = _source.Query(new TileQuery(SlotKind.Stair, EdgeKind.None, _theme, RoomRole.Stair));
+        IReadOnlyList<TileChoice> all = Q(new TileQuery(SlotKind.Stair, EdgeKind.None, _theme, RoomRole.Stair));
         if (s is null || all.Count == 0)
         {
             r.Gaps.Add(new PlacementGap(g.Level, PieceSlot.Cell, i, j, s is null ? "stair cell without a link" : "no stair piece"));
@@ -250,7 +481,7 @@ public sealed class TilePlacer
         out TileChoice choice,
         out int rot)
     {
-        IReadOnlyList<TileChoice> all = _source.Query(q);
+        IReadOnlyList<TileChoice> all = Q(q);
         Span<int> rots = stackalloc int[4];
         double total = 0;
         List<(TileChoice C, int RotMask)> fits = _fits;

@@ -82,6 +82,24 @@ public static class CoverageCheck
         var halfZ = new byte[(g.Width + 1) * g.Depth * 2];
         var cells = new byte[g.Width * g.Depth];
         var vertices = new byte[(g.Width + 1) * (g.Depth + 1)];
+        var diagonals = new byte[g.Width * g.Depth];
+        var ceilings = new byte[g.Width * g.Depth];
+        // A chamfered cell's two diagonal end vertices take a pillar (the 135° joint with the straight walls).
+        var chamferEnds = new HashSet<(int, int)>();
+        for (int j = 0; j < g.Depth; j++)
+        {
+            for (int i = 0; i < g.Width; i++)
+            {
+                byte c = g.ChamferAt(i, j);
+                if (c != 0)
+                {
+                    foreach ((int, int) v in ChamferEnds(i, j, c))
+                    {
+                        chamferEnds.Add(v);
+                    }
+                }
+            }
+        }
 
         foreach (PlacedPiece piece in pieces)
         {
@@ -90,8 +108,51 @@ public static class CoverageCheck
             byte arms = Dirs.RotateMask(geo.Covers, piece.Rot);
             switch (piece.Slot)
             {
+                case PieceSlot.Cell when geo.Serves == EdgeKind.Wall:
+                    CheckDiagonal(g, piece, id, diagonals, issues);
+                    break;
+
+                case PieceSlot.Cell when geo.Ceiling:
+                    // Over a room cell only, one per cell (the placer skips cells whose level above has a room: its floor).
+                    if (g.CellKindAt(piece.I, piece.J) == CellKind.Empty)
+                    {
+                        issues.Add(new CheckIssue("connector-mismatch", g.Level, piece.I, piece.J, $"ceiling {id} over an empty cell"));
+                    }
+                    else if (++ceilings[piece.J * g.Width + piece.I] > 1)
+                    {
+                        issues.Add(new CheckIssue("overlap", g.Level, piece.I, piece.J, $"second ceiling {id}"));
+                    }
+
+                    break;
+
                 case PieceSlot.Cell:
                     CheckCell(g, piece, geo, id, rise, cells, issues);
+                    break;
+
+                case PieceSlot.Vertex when arms == 0 && geo.Serves == EdgeKind.Wall:
+                    // A wall cap (cave joint): where a wall meets another wall or an opening.
+                    if (!TilePlacer.CapVertex(g, piece.I, piece.J))
+                    {
+                        issues.Add(new CheckIssue("connector-mismatch", g.Level, piece.I, piece.J, $"cap {id} on vertex ({piece.I}, {piece.J}) where no wall meets"));
+                    }
+                    else if (++vertices[piece.J * (g.Width + 1) + piece.I] > 1)
+                    {
+                        issues.Add(new CheckIssue("overlap", g.Level, piece.I, piece.J, $"second piece {id} on a capped vertex"));
+                    }
+
+                    break;
+
+                case PieceSlot.Vertex when arms == 0 && chamferEnds.Contains((piece.I, piece.J)):
+                    // The pillar at a diagonal wall's end (it stands where the diagonal meets the straight wall).
+                    if (geo.Anchor != TileAnchor.Vertex || geo.Serves != EdgeKind.None)
+                    {
+                        issues.Add(new CheckIssue("connector-mismatch", g.Level, piece.I, piece.J, $"{id} on a chamfer end vertex is not a pillar"));
+                    }
+                    else if (++vertices[piece.J * (g.Width + 1) + piece.I] > 1)
+                    {
+                        issues.Add(new CheckIssue("overlap", g.Level, piece.I, piece.J, $"second piece {id} on a chamfer end vertex"));
+                    }
+
                     break;
 
                 case PieceSlot.Vertex when arms == 0:
@@ -207,7 +268,47 @@ public static class CoverageCheck
                 {
                     issues.Add(new CheckIssue("gap", g.Level, i, j, "pillar vertex without a pillar"));
                 }
+                else if (chamferEnds.Contains((i, j)) && vertices[j * (g.Width + 1) + i] == 0)
+                {
+                    issues.Add(new CheckIssue("gap", g.Level, i, j, "chamfer end vertex without a pillar"));
+                }
+
+                if (i < g.Width && j < g.Depth && g.ChamferAt(i, j) != 0 && diagonals[j * g.Width + i] == 0)
+                {
+                    issues.Add(new CheckIssue("gap", g.Level, i, j, "chamfered cell without its diagonal wall"));
+                }
             }
+        }
+    }
+
+    /// <summary>The two vertices a chamfered cell's diagonal joins: the cell corners next to its cut corner.</summary>
+    internal static (int I, int J)[] ChamferEnds(int i, int j, byte corner)
+    {
+        bool east = (corner & Dirs.Bit(Dir.E)) != 0, south = (corner & Dirs.Bit(Dir.S)) != 0;
+        int ci = east ? i + 1 : i, cj = south ? j + 1 : j;
+        return [(east ? i : i + 1, cj), (ci, south ? j : j + 1)];
+    }
+
+    /// <summary>A diagonal wall: only on a chamfered cell, one per cell, turned so it joins the two vertices next to the cut corner.</summary>
+    private static void CheckDiagonal(LevelGrid g, PlacedPiece piece, string id, byte[] diagonals, List<CheckIssue> issues)
+    {
+        byte corner = g.ChamferAt(piece.I, piece.J);
+        if (corner == 0)
+        {
+            issues.Add(new CheckIssue("connector-mismatch", g.Level, piece.I, piece.J, $"diagonal wall {id} on a cell that is not chamfered"));
+            return;
+        }
+
+        // Rotation 0 joins (+x,−z) and (−x,+z): it cuts the NW and SE corners; rotation 1 the NE and SW ones.
+        bool cutsNwOrSe = corner == (Dirs.Bit(Dir.N) | Dirs.Bit(Dir.W)) || corner == (Dirs.Bit(Dir.S) | Dirs.Bit(Dir.E));
+        if ((piece.Rot & 1) != (cutsNwOrSe ? 0 : 1))
+        {
+            issues.Add(new CheckIssue("connector-mismatch", g.Level, piece.I, piece.J, $"diagonal wall {id} rotation {piece.Rot} does not cut corner {corner:b4}"));
+        }
+
+        if (++diagonals[piece.J * g.Width + piece.I] > 1)
+        {
+            issues.Add(new CheckIssue("overlap", g.Level, piece.I, piece.J, $"second diagonal wall {id}"));
         }
     }
 

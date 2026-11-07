@@ -125,10 +125,11 @@ async function main(): Promise<void> {
       seed = s;
       params = p;
       fly.seaLevelM = world.sea_level_m;
+      stamps.reset(); // before setWorld: no request may carry the old world's revisions
+      wear.reset();
       streamer.setWorld(world);
       props.setWorld(world);
-      wear.reset();
-      void stamps.load();
+      stamps.load().catch((err: unknown) => (status.textContent = String(err)));
       roads.setWorld(world, roadWidth(params));
       showStatus();
       syncUrl();
@@ -136,7 +137,10 @@ async function main(): Promise<void> {
       if (mySeq === genSeq) status.textContent = String(e);
     }
   };
-  streamer.onBundleLost = () => void generate(seed, params).catch((e: unknown) => (status.textContent = String(e)));
+  // The host lost the bundle (restart, eviction) or a revision went stale: plan again, then reload the stamps' revision map.
+  streamer.onBundleLost = () => void generate(seed, params)
+    .then(() => stamps.load())
+    .catch((e: unknown) => (status.textContent = String(e)));
 
   buildPanel(document.getElementById('panel')!, schema, seed, params, streamer.viewDistanceM, sky.time, {
     regenerate,
@@ -172,8 +176,8 @@ async function main(): Promise<void> {
     },
     pause: async (p) => void (await fetch(`/api/dyntr/wear/pause/${p}`, { method: 'POST' })),
   };
-  const dpanel = buildDyntrPanel(document.getElementById('dyntr')!, stamps, wear, wc);
-  stamps.onChange = (s) => dpanel.status(s);
+  let dpanel = buildDyntrPanel(document.getElementById('dyntr')!, stamps, wear, wc);
+  stamps.onChunksChanged = () => wear.markGeometryDirty();
   const statsTimer = window.setInterval(async () => {
     const r = await fetch('/api/dyntr/wear/stats').catch(() => null);
     if (r?.ok) {
@@ -188,6 +192,7 @@ async function main(): Promise<void> {
   }, 1000);
   void statsTimer;
   await stamps.load();
+  dpanel = buildDyntrPanel(document.getElementById('dyntr')!, stamps, wear, wc); // controls start from the host's rules
   if (query.get('wearStart') === '1') await wc.start();
   else wear.start();
 
@@ -198,7 +203,7 @@ async function main(): Promise<void> {
     if (!down || !stamps.armed || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
     const ray = scene.createPickingRay(e.offsetX, e.offsetY, null, fly.camera);
     const hit = pickGround((x, z) => streamer.groundAt(x, z), ray.origin, ray.direction);
-    if (hit) void stamps.click(hit.x, hit.z, hit.y);
+    if (hit) stamps.click(hit.x, hit.z, hit.y).catch((err: unknown) => dpanel.status(`click failed: ${String(err)}`));
   });
   window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyT' && !(e.target instanceof HTMLInputElement)) stamps.armed = !stamps.armed;

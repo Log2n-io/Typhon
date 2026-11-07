@@ -81,6 +81,13 @@ public sealed class PlaceholderTileSource : ITileSource
             [(SlotKind.Edge, EdgeKind.Secret)] = [secret],
             [(SlotKind.Stair, EdgeKind.None)] = [stairs],
             [(SlotKind.Vertex, EdgeKind.None)] = [Choice("ph.pillar_structure", TileAnchor.Vertex, EdgeKind.None, 0, [new(-0.75, 0, -0.75, 0.75, H, 0.75)])],
+            [(SlotKind.Cell, EdgeKind.Wall)] = [Diagonal()],
+            [(SlotKind.Ceiling, EdgeKind.None)] = [Ceiling("ph.ceiling", [new(-2, 3.95, -2, 2, 4.1, 2)])],
+            // A broken ceiling: the slab with a 1.5 m hole in its middle.
+            [(SlotKind.CeilingBroken, EdgeKind.None)] = [Ceiling("ph.ceiling_broken",
+                [new(-2, 3.95, -2, 2, 4.1, -0.75), new(-2, 3.95, 0.75, 2, 4.1, 2), new(-2, 3.95, -0.75, -0.75, 4.1, 0.75), new(0.75, 3.95, -0.75, 2, 4.1, 0.75)])],
+            // A pit edge: the floor kept to z = +0.6, solid down to the level below, as catalogue 67's piece.
+            [(SlotKind.PitEdge, EdgeKind.None)] = [Choice("ph.floor_pit_edge", TileAnchor.CellCentre, EdgeKind.None, 0, [new(-2, -3.95, -2, 2, 0.05, 0.6)], walk: 0.05)],
         };
 
         // Themes swap pieces, never geometry classes: same slots, same covers, other ids (A3: theme:keep|mine|quarters).
@@ -108,6 +115,9 @@ public sealed class PlaceholderTileSource : ITileSource
             ["chest_large"] = Prop("ph.chest_large", 2.2, 1.3, 1.85),
             ["coins"] = Prop("ph.coin_stack_medium", 1.0, 0.64, 1.0),
             ["pillar"] = Prop("ph.pillar", 1.5, 4.0, 1.5),
+            ["rubble"] = Prop("ph.rubble", 1.5, 0.6, 1.5),
+            ["clutter"] = Prop("ph.box_small", 0.8, 0.8, 0.8),
+            ["tableware"] = Prop("ph.plate", 0.4, 0.1, 0.4),
             ["candles"] = Prop("ph.candle_triple", 0.5, 0.87, 0.4, light: 3, lightY: 1.0),
             ["rocks_gold"] = Prop("ph.rocks_gold", 2.84, 1.6, 2.74),
             ["pickaxes"] = Prop("ph.bucket_pickaxes", 1.25, 1.39, 1.13),
@@ -129,7 +139,9 @@ public sealed class PlaceholderTileSource : ITileSource
             return q.Class != null && _props.TryGetValue(q.Class, out TileChoice p) && p.Geometry.Mount == (q.Slot == SlotKind.WallMount) ? [p] : [];
         }
 
-        if (_themed.TryGetValue((q.Slot, q.Edge, q.Theme), out TileChoice[] t))
+        // The placeholder cave is the placeholder mine (same fallback as the kit).
+        string theme = Params.DungeonParams.FallbackTheme(q.Theme) ?? q.Theme;
+        if (_themed.TryGetValue((q.Slot, q.Edge, theme), out TileChoice[] t))
         {
             return t;
         }
@@ -166,6 +178,43 @@ public sealed class PlaceholderTileSource : ITileSource
             LightY = lightY,
             LightZ = lightZ,
         });
+    }
+
+    /// <summary>Placeholder ceiling: slabs at 4 m (no anchor offset), no colliders (nothing walks on a ceiling).</summary>
+    private static TileChoice Ceiling(string id, Aabb[] boxes)
+    {
+        Aabb bounds = boxes.Aggregate(Aabb.Union);
+        return new TileChoice(id, 1, 1.0, new TileGeometry
+        {
+            Anchor = TileAnchor.CellCentre,
+            Serves = EdgeKind.None,
+            Bounds = bounds,
+            Boxes = boxes,
+            Colliders = [],
+            Ceiling = true,
+        });
+    }
+
+    /// <summary>
+    /// Placeholder diagonal wall: one obb (rev 55 convention) from (+2, −2) to (−2, +2), 0.5 m thick, as wall_diagonal's core;
+    /// its box is the obb's bounds (coverage / AABB checks), the raster uses the obb.
+    /// </summary>
+    private static TileChoice Diagonal()
+    {
+        double r2 = Math.Sqrt(0.5);
+        var obb = new Obb(0, H / 2, 0, 2.83, H / 2, 0.25, r2, -r2);
+        Aabb bounds = obb.Bounds();
+        var g = new TileGeometry
+        {
+            Anchor = TileAnchor.CellCentre,
+            Serves = EdgeKind.Wall,
+            Covers = 0,
+            RotationMask = 0b0011,
+            Bounds = bounds,
+            Boxes = [bounds],
+            Colliders = [new Collider(ColliderRole.Wall, bounds, Obb: obb)],
+        };
+        return new TileChoice("ph.wall_diagonal", 1, 1.0, g);
     }
 
     private static TileChoice Choice(

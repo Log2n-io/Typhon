@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Flame sheet</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0d0d12; }
+      canvas { width: 100%; height: 100%; display: block; }
+      #labels { position: absolute; inset: 0; pointer-events: none; }
+      .tag { position: absolute; margin: 4px; color: #eee; font: 12px ui-monospace, monospace; background: #0008; padding: 1px 4px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="labels"></div>
+    <script type="module" src="/src/flame-sheet.ts"></script>
+  </body>
+</html>

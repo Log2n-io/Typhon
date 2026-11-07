@@ -133,6 +133,7 @@ static object EditJson(StampEditResult r, StampWorld w) => new
     dirty = r.Dirty.Count,
     changed = r.Changed.Select(c => new[] { c.Cx, c.Cz, c.Revision }).ToArray(),
     max_water_level = double.IsFinite(r.MaxWaterLevel) ? r.MaxWaterLevel : (double?)null,
+    rules = w.Rules,
     stamps = w.Stamps,
 };
 
@@ -200,6 +201,12 @@ app.MapPost("/api/dyntr/wear/pause/{paused:bool}", (bool paused, WearService wea
 
 app.MapGet("/api/dyntr/wear/stats", (WearService wear) => Results.Json(wear.Stats()));
 
+// Dev tool: walk a straight trail by hand (screenshots, checks). Body: { x0, z0, x1, z1, passes }.
+app.MapPost("/api/dyntr/wear/{id}/walk", (string id, WalkRequest r, WearService wear) =>
+    wear.Walk(id, r.X0, r.Z0, r.X1, r.Z1, r.Passes)
+        ? Results.Json(new { walked = r.Passes })
+        : Results.BadRequest(new { error = "wear not started on this bundle, passes outside 1…10 000, or segment over 2 km" }));
+
 // A bundle the simulation is not bound to has no wear: an empty map, not an error (the editor polls before any start).
 app.MapGet("/api/dyntr/wear/{id}/revisions", (string id, WearService wear) =>
     Results.Json(wear.Revisions(id) ?? new { sim_s = 0.0, chunks = Array.Empty<int[]>() }));
@@ -258,6 +265,9 @@ static bool TryParseChunkName(string name, out int cx, out int cz, out int rev)
         && int.TryParse(s[..us], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out cx)
         && int.TryParse(s[(us + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out cz);
 }
+
+/// <summary>Body of <c>POST /api/dyntr/wear/{id}/walk</c>.</summary>
+internal sealed record WalkRequest(double X0, double Z0, double X1, double Z1, int Passes);
 
 /// <summary>Body of <c>POST /api/generate</c> (TERRA's shape). The seed is a decimal string: 64 bits do not survive a JS number.</summary>
 internal sealed record GenerateRequest(string Seed, WorldParams Params);

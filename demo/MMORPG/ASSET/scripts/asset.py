@@ -1688,11 +1688,41 @@ def build_tile(e, doc, binary, cur, cfg):
         m = cur["mount"]
         out["mount"] = {"anchor": m["anchor"], "height_m": m["height_m"], "depth_m": round(max(0.0, b[1][2]), 3)}
     if "light" in cur:
+        import flames
         lt = cur["light"]
-        pos = [round((b[0][0] + b[1][0]) / 2, 3), round(b[1][1] - 0.1, 3), round((b[0][2] + b[1][2]) / 2, 3)] \
-            if lt.get("at", "top") == "top" else lt["offset_m"]
-        out["light"] = {"pos": pos, "radius_m": lt["radius_m"], "color": lt["color"], "estimated": lt.get("at") == "top"}
+        fb = flames.flame_bounds(doc, binary) if lt.get("flame") else None
+        if fb:  # revision 56: at the centre of the flame vertices (`_FLAGS` R; several flames: all of them)
+            out["light"] = {"pos": [round((fb[0][k] + fb[1][k]) / 2, 3) for k in range(3)], "radius_m": lt["radius_m"],
+                            "color": lt["color"], "estimated": False, "emissive": "flags"}
+        else:
+            pos = [round((b[0][0] + b[1][0]) / 2, 3), round(b[1][1] - 0.1, 3), round((b[0][2] + b[1][2]) / 2, 3)] \
+                if lt.get("at", "top") == "top" else lt["offset_m"]
+            out["light"] = {"pos": pos, "radius_m": lt["radius_m"], "color": lt["color"], "estimated": lt.get("at") == "top"}
     return out
+
+
+def flame_node(e, doc, binary, images, spec, source, entries):
+    """Revision 56: `light.flame` = "split" (the piece's own flame triangles) or {"graft": donor id, "anchor": "top" |
+    "wicks"} (the donor's flame set on each receptacle). The flame stays in the one mesh and material (D21), marked
+    `_FLAGS` R = 1; build_tile then places `light.pos` at its centre."""
+    import charlod
+    import flames
+    (uri, data), = images.values()
+    png = charlod._png_rows(data)
+    try:
+        if spec == "split":
+            doc, binary, _ = flames.split(doc, binary, png)
+        else:
+            donor = next(o for o in entries if o["id"] == spec["graft"])
+            ddoc, dbin, dimg = gltfio.load(os.path.join(source, donor["source"]))
+            (duri, ddata), = dimg.values()
+            dpng = charlod._png_rows(ddata)
+            mode = spec["anchor"]
+            flame = flames.donor_flame(ddoc, dbin, dpng, mode)
+            doc, binary, _ = flames.graft(doc, binary, png, flame, mode, sha256(ddata) == sha256(data), dpng)
+    except ValueError as err:
+        raise IndexError_(f"{e['id']}: {err}") from err
+    return doc, binary
 
 
 def load_revisions():
@@ -2510,6 +2540,9 @@ def index(source, gltfpack=None, ktx=None):
             e["opening_part"] = {"node": node, "motion": "slide", "axis": [0, -1, 0], "travel_m": 4.0, "secret": True}
         elif opening_part(doc):
             e["opening_part"] = opening_part(doc)
+        flame = curate_tile(e["id"], tile_rules).get("light", {}).get("flame")
+        if flame:  # revision 56: the flame marked emissive in `_FLAGS` (flames.py)
+            doc, binary = flame_node(e, doc, binary, images, flame, source, entries)
         e["scale"] = (1.0 if e.get("derive", {}).get("build")  # builders emit metres: no pack factor (Hex 8.9 / 3.11)
                       else scale_of(scales, e.get("derived_from", e["id"]), e["pack"]))
         e["scale"] *= e.get("derive", {}).get("scale", 1.0)

@@ -15,6 +15,12 @@ public enum FreeFlags : byte
 
     /// <summary>Wall-mounted: does not block the walk grid.</summary>
     Mount = 2,
+
+    /// <summary>On top of another piece (tableware on a table): does not block the walk grid, inside its support's footprint.</summary>
+    OnTop = 4,
+
+    /// <summary>Pieces that stand on nothing of their own (no footprint on the floor).</summary>
+    Raised = Mount | OnTop,
 }
 
 public sealed record LightPoint(double X, double Y, double Z, double Radius, int Colour, int Level);
@@ -45,6 +51,16 @@ public static class Dresser
     public const int R = WalkGrid.Resolution;
     public const double WalkM = 0.5;
     private const double LevelM = 4.0;
+    private const double CellM = 4.0;
+
+    /// <summary>A light shaft's reach (it lights the room below the broken ceiling).</summary>
+    public const double ShaftRadiusM = 9;
+
+    /// <summary>
+    /// A wall mount's light is emitted this far in front of its flame: the manifest's light is the room's lighting centre,
+    /// not the flame. A 1/d² light 0.3 m from the stone blows the wall out to white around every torch (DUNGN V1).
+    /// </summary>
+    public const double MountLightStandoffM = 0.6;
 
     public static DressResult Dress(
         ulong seed,
@@ -54,8 +70,10 @@ public static class Dresser
         WalkGrid walk,
         ITileSource tiles,
         AssetTable assets,
-        double floorM)
+        double floorM,
+        IReadOnlyList<(int Level, int I, int J)> brokenCeilings = null)
     {
+        var brokenAt = new HashSet<(int, int, int)>(brokenCeilings ?? []);
         var pieces = new List<FreePiece>();
         var lights = new List<LightPoint>();
         var reserved = new bool[grids.Count][];
@@ -84,6 +102,33 @@ public static class Dresser
 
             var rng = new Rng(Hash.Of(seed, (ulong)room.Id), Stage.Dress);
             var ctx = new RoomCtx(room, grids[room.Level], walk.Levels[room.Level], reserved[room.Level], used[room.Level], layout, floorM);
+            // First, under a broken ceiling: rubble on the floor (if it fits), and the void above dressed as a light shaft (a pale
+            // daylight emitter 1.5 m above the hole, colour 2) or left a dark cap (nothing: the void reads black), half and half.
+            foreach ((int ci, int cj) in room.Cells.Where(c => brokenAt.Contains((room.Level, c.I, c.J))))
+            {
+                TileChoice rubble = tiles.Query(new TileQuery(SlotKind.Free, EdgeKind.None, theme, room.Role, "rubble")).FirstOrDefault();
+                // Pushed into a corner of the cell (the four tried from a hashed start), so part of the shaft's pool lands on bare
+                // floor; centred only if no corner fits.
+                FreePiece? rp = null;
+                ulong corner = Hash.Of(seed, (ulong)Stage.Dress, 0x9B1E, (ulong)(uint)ci, (ulong)(uint)cj);
+                for (int k = 0; k < 4 && rubble != null && rp == null; k++)
+                {
+                    int q = (int)((corner + (ulong)k) & 3);
+                    rp = ctx.TryAtCell(rubble, assets, ci, cj, (q & 1) * 2 - 1, (q >> 1) * 2 - 1);
+                }
+
+                rp ??= rubble != null ? ctx.TryAtCell(rubble, assets, ci, cj) : null;
+                if (rp is { } placed)
+                {
+                    pieces.Add(placed with { Room = checked((ushort)room.Id) });
+                }
+
+                if ((Hash.Of(seed, (ulong)Stage.Dress, 0x5AF7, (ulong)room.Id) & 1) == 0)
+                {
+                    lights.Add(new LightPoint((ci + 0.5) * CellM, -room.Level * LevelM + LevelM + 1.5, (cj + 0.5) * CellM, ShaftRadiusM, 2, room.Level));
+                }
+            }
+
             foreach (RecipeItem item in Recipes.For(theme, room.Role))
             {
                 IReadOnlyList<TileChoice> found = tiles.Query(new TileQuery(SlotKind.Free, EdgeKind.None, theme, room.Role, item.Class));
@@ -92,14 +137,25 @@ public static class Dresser
                     continue;
                 }
 
-                TileChoice c = found[rng.NextInt(found.Count)];
+                // Count scales with the room (a 3×3 room is the recipe's size; up to ×3 for halls); loot and pillars never scale. Each piece
+                // picks its own variant, so a room of barrels is not one barrel repeated.
                 int n = item.Min + rng.NextInt(item.Max - item.Min + 1);
+                if (!item.Loot && item.Class != "pillar")
+                {
+                    n = (int)Math.Round(n * Math.Clamp(room.Cells.Count / 9.0, 1.0, 3.0));
+                }
+
                 for (int k = 0; k < n; k++)
                 {
+                    TileChoice c = found[rng.NextInt(found.Count)];
                     FreePiece? p = item.Place == Placement.Wall ? ctx.TryWall(ref rng, c, assets) : ctx.TryCentre(ref rng, c, assets);
                     if (p is { } fp)
                     {
                         pieces.Add(fp with { Flags = (byte)(item.Loot ? FreeFlags.Loot : FreeFlags.None), Room = checked((ushort)room.Id) });
+                        if (item.Class is "table" or "table_long")
+                        {
+                            ctx.Tabletop(ref rng, fp, c, theme, room, tiles, assets, pieces);
+                        }
                         if (c.Geometry.LightRadiusM > 0)
                         {
                             // Light offset in the piece frame, rotated with the piece (x' = x·cos + z·sin, z' = −x·sin + z·cos).
@@ -217,7 +273,18 @@ public static class Dresser
             _seen = new int[_bw * _bd];
             foreach ((int i, int j) in room.Cells)
             {
-                for (int sz = 0; sz < R; sz++)
+                // No free props on a chamfered cell, a pit cell, or around a pit (its ring, landing included: every cell with a pit
+                // cell among its 8 neighbours; an open stair top is always next to one).
+                bool ring = false;
+                for (int dj = -1; dj <= 1; dj++)
+                {
+                    for (int di = -1; di <= 1; di++)
+                    {
+                        ring |= g.CellKindAt(i + di, j + dj) == CellKind.Pit;
+                    }
+                }
+
+                for (int sz = 0; sz < R && g.ChamferAt(i, j) == 0 && !ring; sz++)
                 {
                     for (int sx = 0; sx < R; sx++)
                     {
@@ -290,6 +357,45 @@ public static class Dresser
             return null;
         }
 
+        /// <summary>A piece centred in cell (i, j), rotation 0, if its footprint is free (rubble under a broken ceiling).</summary>
+        /// <summary>1–3 tableware pieces on a table's top (flag OnTop: no floor footprint), inside its rotated bounds.</summary>
+        public void Tabletop(ref Rng rng, FreePiece table, TileChoice t, string theme, Room room, ITileSource tiles, AssetTable assets, List<FreePiece> pieces)
+        {
+            IReadOnlyList<TileChoice> ware = tiles.Query(new TileQuery(SlotKind.Free, EdgeKind.None, theme, room.Role, "tableware"));
+            if (ware.Count == 0)
+            {
+                return;
+            }
+
+            Aabb b = t.Geometry.Bounds;
+            (double cr, double sr) = CosSin(table.Rot);
+            int n = 1 + rng.NextInt(3);
+            for (int k = 0; k < n; k++)
+            {
+                TileChoice w = ware[rng.NextInt(ware.Count)];
+                Aabb wb = w.Geometry.Bounds;
+                double half = Math.Max(wb.MaxX - wb.MinX, wb.MaxZ - wb.MinZ) / 2;
+                double hx = Math.Max(0, (b.MaxX - b.MinX) / 2 - half - 0.1);
+                double hz = Math.Max(0, (b.MaxZ - b.MinZ) / 2 - half - 0.1);
+                // A point on the top in the table frame, rotated with the table (x' = x·cos + z·sin, z' = −x·sin + z·cos).
+                double lx = (b.MinX + b.MaxX) / 2 + (rng.NextInt(1001) / 500.0 - 1) * hx;
+                double lz = (b.MinZ + b.MaxZ) / 2 + (rng.NextInt(1001) / 500.0 - 1) * hz;
+                double x = table.X + lx * cr + lz * sr;
+                double z = table.Z - lx * sr + lz * cr;
+                pieces.Add(new FreePiece(assets.Intern(w), (byte)FreeFlags.OnTop, (byte)rng.NextInt(4), (float)x, (float)(table.Y + b.MaxY), (float)z,
+                    checked((ushort)room.Id)));
+            }
+        }
+
+        /// <summary>The piece in cell (i, j): centred, or against the cell's −/+ side on each axis (cornerX / cornerZ = −1 / +1; 0 = centred).</summary>
+        public FreePiece? TryAtCell(TileChoice c, AssetTable assets, int i, int j, int cornerX = 0, int cornerZ = 0)
+        {
+            (int fw, int fd) = Size(c.Geometry, 0);
+            int x0 = i * R + (cornerX < 0 ? 0 : cornerX > 0 ? R - fw : (R - fw) / 2);
+            int z0 = j * R + (cornerZ < 0 ? 0 : cornerZ > 0 ? R - fd : (R - fd) / 2);
+            return TryCommit(x0, z0, fw, fd) ? Piece(c, assets, 0, x0, z0, fw, fd) : null;
+        }
+
         public FreePiece? TryCentre(ref Rng rng, TileChoice c, AssetTable assets)
         {
             for (int t = 0; t < 40; t++)
@@ -313,6 +419,10 @@ public static class Dresser
             TileChoice torch = tiles.Query(new TileQuery(SlotKind.WallMount, EdgeKind.None, theme, _room.Role, "torch")).FirstOrDefault();
             TileChoice banner = tiles.Query(new TileQuery(SlotKind.WallMount, EdgeKind.None, theme, _room.Role, rng.NextInt(2) == 0 ? "banner" : "shield")).FirstOrDefault();
             int banners = Recipes.HasBanners(_room.Role) ? 1 + rng.NextInt(2) : 0;
+            // Torch coverage: a hashed edge takes a torch unless one already burns within TorchMinGapM; any wall edge with no
+            // torch within TorchCoverM takes one (long walls never go dark between hashed picks).
+            var torches = new List<(double X, double Z)>();
+            bool Near(double x, double z, double r) => torches.Exists(t => (t.X - x) * (t.X - x) + (t.Z - z) * (t.Z - z) < r * r);
             foreach ((int i, int j) in _room.Cells)
             {
                 foreach (Dir side in Dirs.All)
@@ -324,9 +434,12 @@ public static class Dresser
 
                     ulong h = Hash.Of(seed, (ulong)Stage.Dress, (ulong)(uint)_room.Level, (ulong)(uint)(i * 4 + (int)side), (ulong)(uint)j);
                     TileChoice c = null;
-                    if (torch != null && h % Recipes.TorchEvery == 0)
+                    (int ex, int ez) = Dirs.Step(side);
+                    double mx = (i + 0.5) * 4 + ex * 2, mz = (j + 0.5) * 4 + ez * 2;
+                    if (torch != null && ((h % Recipes.TorchEvery == 0 && !Near(mx, mz, Recipes.TorchMinGapM)) || !Near(mx, mz, Recipes.TorchCoverM)))
                     {
                         c = torch;
+                        torches.Add((mx, mz));
                     }
                     else if (banner != null && banners > 0 && h % 5 == 1)
                     {
@@ -356,8 +469,8 @@ public static class Dresser
                         // about +Y with +Z → +X: world = (x·cos + z·sin, −x·sin + z·cos). Local +Z lands on (fx, fz).
                         double cr = (rot & 3) switch { 0 => 1, 2 => -1, _ => 0 };
                         double sr = (rot & 3) switch { 1 => 1, 3 => -1, _ => 0 };
-                        double lx = cx + c.Geometry.LightX * cr + c.Geometry.LightZ * sr;
-                        double lz = cz - c.Geometry.LightX * sr + c.Geometry.LightZ * cr;
+                        double lx = cx + c.Geometry.LightX * cr + c.Geometry.LightZ * sr + fx * MountLightStandoffM;
+                        double lz = cz - c.Geometry.LightX * sr + c.Geometry.LightZ * cr + fz * MountLightStandoffM;
                         lights.Add(new LightPoint(lx, cy + c.Geometry.LightY, lz, c.Geometry.LightRadiusM, 0, _room.Level));
                     }
                 }

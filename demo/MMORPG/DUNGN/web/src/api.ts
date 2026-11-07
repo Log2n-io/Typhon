@@ -52,6 +52,8 @@ export interface AssetInfo {
   bounds: number[][];
   boxes: number[][][];
   anchor_offset: number[];
+  /** "ceiling" for ceiling tiles (hidden when looking from above), absent otherwise. */
+  layer?: string;
 }
 
 export interface RoomInfo {

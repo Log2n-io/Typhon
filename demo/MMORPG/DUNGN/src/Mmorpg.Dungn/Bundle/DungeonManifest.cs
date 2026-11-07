@@ -121,6 +121,9 @@ public sealed record AssetInfo(int Index, string Id, int Rev, string Anchor, str
 {
     /// <summary>Origin offset from the slot anchor at rotation 0 (A3 <c>anchor.offset_m</c>), metres: renderers add it rotated.</summary>
     public double[] AnchorOffset { get; init; } = [0, 0, 0];
+
+    /// <summary>"ceiling" for ceiling tiles (renderers hide them when looking from above); null for everything else.</summary>
+    public string Layer { get; init; }
 }
 
 /// <summary>Emitter; <see cref="Level"/> is explicit (a torch 2 m above the floor is not on the level its height rounds to).</summary>

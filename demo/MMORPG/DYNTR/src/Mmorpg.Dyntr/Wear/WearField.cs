@@ -1,3 +1,5 @@
+using System.IO.Compression;
+
 namespace Mmorpg.Dyntr.Wear;
 
 /// <summary>How the field stores each cell's wear between scans.</summary>
@@ -40,9 +42,17 @@ public sealed class WearField
     private double _radius;
     private int _revision;
 
+    /// <param name="firstRevision">Revisions continue from here (see <see cref="RevisionBase"/>): a re-created field or a restarted
+    /// host must never reuse a revision number, because clients cache revisioned URLs as immutable.</param>
     public WearField(double originM, double chunkSizeM, int chunksPerSide, double cellM, WearProfile profile,
-        WearStorage storage = WearStorage.Compact)
+        WearStorage storage = WearStorage.Compact, int firstRevision = 0)
     {
+        if (firstRevision < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(firstRevision));
+        }
+
+        _revision = firstRevision;
         double perChunk = chunkSizeM / cellM;
         if (!(cellM > 0) || perChunk != Math.Floor(perChunk) || perChunk < 1 || chunksPerSide < 1)
         {
@@ -107,11 +117,26 @@ public sealed class WearField
 
     public WearRates Rates => _rates;
 
-    /// <summary>Server memory per held tile cell: the working store plus the 2-bit state and the published u8 copy.</summary>
-    public double BytesPerCell => (_storage == WearStorage.Compact ? 4 : 12) + 0.25 + 1;
+    /// <summary>The last revision this field handed out (a successor field continues after it).</summary>
+    public int LastRevision => _revision;
 
-    /// <summary>Server memory held by the tiles.</summary>
-    public long HeldBytes => (long)(_tiles.Count * (double)CellsPerChunk * CellsPerChunk * BytesPerCell);
+    /// <summary>Fixed server memory per held cell: the working store plus the 2-bit state (the published copy is deflated, see <see cref="HeldBytes"/>).</summary>
+    public double BytesPerCell => (_storage == WearStorage.Compact ? 4 : 12) + 0.25;
+
+    /// <summary>Server memory held by the tiles: fixed per cell, plus each tile's deflated published copy (mostly zeros: small).</summary>
+    public long HeldBytes
+    {
+        get
+        {
+            long published = 0;
+            foreach (Tile t in _tiles.Values)
+            {
+                published += t.PublishedDeflated?.Length ?? 0;
+            }
+
+            return (long)(_tiles.Count * (double)CellsPerChunk * CellsPerChunk * BytesPerCell) + published;
+        }
+    }
 
     /// <summary>Moves simulated time forward. Decay is lazy, so this is O(1).</summary>
     public void Advance(double seconds)
@@ -126,7 +151,7 @@ public sealed class WearField
 
     /// <summary>
     /// One walker standing at <c>(x, z)</c> for <paramref name="seconds"/> (×<paramref name="weight"/>, mounts heavier): the
-    /// tent kernel over cell centres, centre weight 1 (§3.1).
+    /// squared tent kernel over cell centres, centre weight 1 (§3.1).
     /// </summary>
     public void Deposit(double x, double z, double seconds, double weight = 1)
     {
@@ -151,6 +176,8 @@ public sealed class WearField
                 {
                     continue;
                 }
+
+                w *= w; // squared tent: the trail's core is narrow, its shoulders fall off fast (a desire path, not a road)
 
                 Tile t = TileFor(i / CellsPerChunk, j / CellsPerChunk, create: true);
                 int c = (j % CellsPerChunk) * CellsPerChunk + i % CellsPerChunk;
@@ -193,8 +220,8 @@ public sealed class WearField
 
     /// <summary>
     /// The replication step (§3.2): brings every held cell to now (a new epoch), re-derives states with hysteresis, gives each tile
-    /// whose states changed a new revision (and freezes its u8 bytes), and drops tiles that are back to all-grass and all-zero.
-    /// Returns the tiles that changed.
+    /// whose states changed a new revision (and freezes its u8 bytes), and drops tiles that are back to all-grass and all-zero
+    /// (reported with revision 0). Returns the tiles that changed.
     /// </summary>
     public List<(int Cx, int Cz, int Revision)> Scan()
     {
@@ -218,16 +245,20 @@ public sealed class WearField
                 anyWear |= v > 0 || s != WearState.Grass;
             }
 
-            if (stateChanged)
+            if (!anyWear)
+            {
+                // Back to grass everywhere: dropped, and reported as revision 0 when clients may hold it (they delete it).
+                dropped.Add(key);
+                if (t.Revision > 0)
+                {
+                    changed.Add((t.Cx, t.Cz, 0));
+                }
+            }
+            else if (stateChanged)
             {
                 t.Revision = ++_revision;
                 t.Publish();
                 changed.Add((t.Cx, t.Cz, t.Revision));
-            }
-
-            if (!anyWear)
-            {
-                dropped.Add(key);
             }
         }
 
@@ -252,12 +283,14 @@ public sealed class WearField
     }
 
     /// <summary>The revision a tile was last published at; 0 when it holds no published state (absent ⇒ all grass).</summary>
-    public int RevisionOf(int cx, int cz) => TileFor(cx, cz, create: false)?.Revision ?? 0;
+    public int RevisionOf(int cx, int cz) => Contains(cx, cz) ? TileFor(cx, cz, create: false)?.Revision ?? 0 : 0;
+
+    private bool Contains(int cx, int cz) => (uint)cx < (uint)ChunksPerSide && (uint)cz < (uint)ChunksPerSide;
 
     /// <summary>States as of the last scan, 2 bits per cell, 4 cells per byte, cell order row-major z-outer (§3.2: 4 KB/tile).</summary>
     public byte[] EncodeStates(int cx, int cz)
     {
-        Tile t = TileFor(cx, cz, create: false);
+        Tile t = Contains(cx, cz) ? TileFor(cx, cz, create: false) : null;
         return t is null || t.Revision == 0 ? null : (byte[])t.States.Clone();
     }
 
@@ -267,8 +300,16 @@ public sealed class WearField
     /// </summary>
     public byte[] EncodeU8(int cx, int cz)
     {
-        Tile t = TileFor(cx, cz, create: false);
-        return t is null || t.Revision == 0 ? null : t.Published;
+        Tile t = Contains(cx, cz) ? TileFor(cx, cz, create: false) : null;
+        if (t is null || t.Revision == 0)
+        {
+            return null;
+        }
+
+        var u8 = new byte[t.Cells];
+        using var z = new DeflateStream(new MemoryStream(t.PublishedDeflated), CompressionMode.Decompress);
+        z.ReadExactly(u8);
+        return u8;
     }
 
     private (Tile Tile, int Cell) Locate(double x, double z)
@@ -311,8 +352,8 @@ public sealed class WearField
 
         public int Revision;
 
-        /// <summary>u8 per cell frozen at the scan that published <see cref="Revision"/>.</summary>
-        public byte[] Published;
+        /// <summary>u8 per cell frozen at the scan that published <see cref="Revision"/>, deflated (trails are sparse: mostly zeros).</summary>
+        public byte[] PublishedDeflated;
 
         public WearState GetState(int c) => (WearState)((States[c >> 2] >> ((c & 3) * 2)) & 3);
 
@@ -324,11 +365,19 @@ public sealed class WearField
 
         public void Publish()
         {
-            Published = new byte[Cells];
+            var u8 = new byte[Cells];
             for (int c = 0; c < Cells; c++)
             {
-                Published[c] = (byte)Math.Clamp((int)Value(c), 0, 255);
+                u8[c] = (byte)Math.Clamp((int)Value(c), 0, 255);
             }
+
+            var ms = new MemoryStream();
+            using (var z = new DeflateStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                z.Write(u8);
+            }
+
+            PublishedDeflated = ms.ToArray();
         }
 
         /// <summary>The current value at <paramref name="now"/>, u8 units.</summary>
@@ -404,7 +453,7 @@ public sealed class WearField
             if (q >= ushort.MaxValue)
             {
                 Normalise(now, k);
-                q = 0;
+                q = Quanta(now, k); // the sub-quantum remainder
             }
 
             double qr = Math.Round(q);
@@ -423,7 +472,10 @@ public sealed class WearField
                 _t[c] = 0;
             }
 
-            _epoch = now;
+            // The new epoch is the old one advanced by the WHOLE quanta applied, not "now": the sub-quantum remainder carries to
+            // the next scan. (Setting it to now dropped up to half a quantum per scan, systematically: live profile, 1 s scans at
+            // ×1 never decayed at all.)
+            _epoch += qr / (k * Step);
         }
     }
 }

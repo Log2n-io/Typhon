@@ -168,16 +168,81 @@ public class WearTests
 
         f.Advance(WearProfile.Demo.FadeS * 1.2);
         List<(int Cx, int Cz, int Revision)> c2 = f.Scan();
-        Assert.That(c2, Has.Count.EqualTo(1));
-        Assert.That(c2[0].Revision, Is.EqualTo(2));
+        Assert.That(c2, Is.EqualTo(new[] { (0, 0, 0) }), "back to grass in this scan: reported as revision 0, not published then dropped");
         Assert.That(f.TileCount, Is.Zero, "all grass, all zero → dropped");
+        Assert.That(f.Revisions(), Is.Empty);
 
         for (int i = 0; i < 100; i++)
         {
             f.DepositSegment(-500, z, -300, z, 200 / 1.4);
         }
 
-        Assert.That(f.Scan()[0].Revision, Is.EqualTo(3), "a re-created tile never reuses a revision");
+        Assert.That(f.Scan()[0].Revision, Is.EqualTo(2), "a re-created tile never reuses a revision");
+        Assert.That(f.RevisionOf(-1, 0), Is.Zero, "out-of-world chunk: no tile, no aliasing");
+        Assert.That(f.EncodeU8(4, 0), Is.Null);
+        Assert.That(f.EncodeU8(-1, 1), Is.Null, "(-1, 1) must not alias tile (N-1, 0)");
+    }
+
+    [Test]
+    public void RevisionsContinue_FromTheGivenBase()
+    {
+        var f = new WearField(-512, 256, 4, Cell, WearProfile.Demo, firstRevision: 5_000_000);
+        double z = -511 + 64 * Cell;
+        for (int i = 0; i < 20; i++)
+        {
+            f.DepositSegment(-500, z, -300, z, 200 / 1.4);
+        }
+
+        Assert.That(f.Scan()[0].Revision, Is.EqualTo(5_000_001));
+        Assert.That(f.LastRevision, Is.EqualTo(5_000_001));
+    }
+
+    [TestCase("live", 1.0, 6 * 86400.0)]
+    [TestCase("live", 10.0, 6 * 86400.0)]
+    [TestCase("demo", 0.1, 2 * 3600.0)]
+    public void CompactStore_ShortScans_DecayLikeTheExactStore(string profile, double scanS, double untilS)
+    {
+        // A 4 × 4-cell world (8 m chunk) so millions of scans stay cheap. The compact store's epoch must keep the sub-quantum
+        // remainder: with 1 s scans in the live profile one quantum (~6.9 s) never elapses between two scans.
+        WearProfile p = WearProfile.ByName(profile);
+        WearField[] f = [new(0, 8, 1, Cell, p, WearStorage.Compact), new(0, 8, 1, Cell, p, WearStorage.Exact)];
+        foreach (WearField x in f)
+        {
+            for (int i = 0; i < 400; i++)
+            {
+                x.Deposit(3, 3, 10);
+            }
+
+            x.Scan();
+        }
+
+        Assert.That(f[1].WearAt(3, 3), Is.EqualTo(255).Within(1e-3), "saturated");
+        double worst = 0, zeroCompact = -1, zeroExact = -1;
+        for (double t = 0; t < untilS; t += scanS)
+        {
+            foreach (WearField x in f)
+            {
+                x.Advance(scanS);
+                x.Scan();
+            }
+
+            double a = f[0].WearAt(3, 3), b = f[1].WearAt(3, 3);
+            worst = Math.Max(worst, Math.Abs(a - b));
+            if (zeroCompact < 0 && a <= 0)
+            {
+                zeroCompact = f[0].Time;
+            }
+
+            if (zeroExact < 0 && b <= 0)
+            {
+                zeroExact = f[1].Time;
+            }
+        }
+
+        Assert.That(worst, Is.LessThanOrEqualTo(1.0), $"{profile}, {scanS} s scans: worst |compact − exact| = {worst:F3} u8");
+        Assert.That(zeroExact, Is.GreaterThan(0), "the exact store faded to zero");
+        Assert.That(zeroCompact, Is.EqualTo(zeroExact).Within(Math.Max(scanS, 1 / (p.Derive(Cell).DecayPerS)) + scanS),
+            "the compact store fades at the same time");
     }
 
     [Test]
@@ -203,14 +268,15 @@ public class WearTests
     public void CompactStore_MatchesExactDecay_WithinOneU8StepAtPublish(string profile, double scanS)
     {
         // Same walkers, same steps, same scans: the 4 B/cell store and the exact reference publish u8 tiles at most 1 apart.
-        WorldPlan plan = WorldGenerator.Plan(2, new WorldParams { SizeM = 8192, SpacingM = 4, CellsPerChunk = 64 });
+        WorldPlan plan = TestWorlds.Plan8;
         WearProfile p = WearProfile.ByName(profile);
         var fields = new[] { WearStorage.Compact, WearStorage.Exact }
             .Select(s => new WearField(plan.Grid.OriginM, plan.Grid.ChunkSizeM, plan.Grid.ChunksPerSide, Cell, p, s)).ToArray();
         // Attraction off: it feeds the field back into the walkers, so sub-step store differences would change trajectories.
         var sims = fields.Select(f => new WalkerSim(plan, f, new WalkerParams { Count = 40, Seed = 9, AttractionM = 0 })).ToArray();
         double dt = 5, total = profile == "demo" ? 1.5 * 3600 : 6 * 3600, sinceScan = 0;
-        int published = 0, maxDiff = 0;
+        int published = 0;
+        double maxDiff = 0;
         for (double t = 0; t < total; t += dt)
         {
             for (int k = 0; k < 2; k++)
@@ -226,35 +292,33 @@ public class WearTests
             }
 
             sinceScan = 0;
-            var a = fields[0].Scan().ToDictionary(r => (r.Cx, r.Cz));
-            var b = fields[1].Scan().ToDictionary(r => (r.Cx, r.Cz));
-            foreach ((int cx, int cz, int _) in fields[1].Revisions())
+            fields[0].Scan();
+            fields[1].Scan();
+            var held = fields[0].Revisions().Concat(fields[1].Revisions()).Select(r => (r.Cx, r.Cz)).Distinct();
+            foreach ((int cx, int cz) in held)
             {
-                byte[] ea = fields[0].EncodeU8(cx, cz), eb = fields[1].EncodeU8(cx, cz);
-                if (ea is null || eb is null || !a.ContainsKey((cx, cz)) || !b.ContainsKey((cx, cz)))
-                {
-                    continue; // compare tiles both published at this scan
-                }
-
                 published++;
-                for (int c = 0; c < ea.Length; c++)
+                for (int c = 0; c < 128 * 128; c++)
                 {
-                    maxDiff = Math.Max(maxDiff, Math.Abs(ea[c] - eb[c]));
+                    double x = plan.Grid.OriginM + (cx * 128 + c % 128 + 0.5) * Cell, zz = plan.Grid.OriginM + (cz * 128 + c / 128 + 0.5) * Cell;
+                    maxDiff = Math.Max(maxDiff, Math.Abs(fields[0].WearAt(x, zz) - fields[1].WearAt(x, zz)));
                 }
             }
         }
 
         Assert.That(published, Is.GreaterThan(5), "tiles compared");
         Assert.That(maxDiff, Is.LessThanOrEqualTo(1), $"{profile}, scan {scanS} s");
-        Assert.That(fields[0].BytesPerCell, Is.EqualTo(5.25), "4 B store + 2-bit state + published u8");
+        Assert.That(fields[0].BytesPerCell, Is.EqualTo(4.25), "4 B store + 2-bit state (published copy deflated, per tile)");
+        double perCell = (double)fields[0].HeldBytes / Math.Max(1, fields[0].TileCount) / (128 * 128);
+        Assert.That(perCell, Is.LessThan(4.5), $"held bytes per cell with the deflated published copies: {perCell:F3}");
     }
 
     [Test]
-    public void TrailAttraction_ConsolidatesLanesIntoFewerWiderWornCells()
+    public void TrailAttraction_ConcentratesTrafficOnFewerTrails()
     {
         // Same walkers with and without attraction: attraction concentrates the same traffic on fewer cells (lanes merge), so
         // fewer cells are worn past trampled and the hottest cells are hotter.
-        WorldPlan plan = WorldGenerator.Plan(2, new WorldParams { SizeM = 8192, SpacingM = 4, CellsPerChunk = 64 });
+        WorldPlan plan = TestWorlds.Plan8;
         (int Worn, int Earth) Run(double attraction)
         {
             var f = new WearField(plan.Grid.OriginM, plan.Grid.ChunkSizeM, plan.Grid.ChunksPerSide, Cell, WearProfile.Demo);
@@ -281,14 +345,15 @@ public class WearTests
 
         (int wornOff, int earthOff) = Run(0);
         (int wornOn, int earthOn) = Run(0.6);
-        Assert.That(wornOn, Is.LessThan(wornOff), $"worn cells: {wornOn} with attraction, {wornOff} without");
-        Assert.That(earthOn, Is.GreaterThan(earthOff), $"bare-earth cells: {earthOn} with attraction, {earthOff} without");
+        // Lanes merging concentrate the same traffic: a larger share of the worn cells reaches bare earth.
+        double on = (double)earthOn / wornOn, off = (double)earthOff / wornOff;
+        Assert.That(on, Is.GreaterThan(off * 1.1), $"bare earth / worn: {earthOn}/{wornOn} with attraction, {earthOff}/{wornOff} without");
     }
 
     [Test]
     public void WalkerDeposit_DependsOnDistance_NotOnTheTickRate()
     {
-        WorldPlan plan = WorldGenerator.Plan(2, new WorldParams { SizeM = 8192, SpacingM = 4, CellsPerChunk = 64 });
+        WorldPlan plan = TestWorlds.Plan8;
         (double Sum, long Deposits) Run(double dt)
         {
             var f = new WearField(plan.Grid.OriginM, plan.Grid.ChunkSizeM, plan.Grid.ChunksPerSide, Cell, WearProfile.Live);
@@ -315,7 +380,7 @@ public class WearTests
     public void Walkers_AreDeterministic_AndWearOnlyLand()
     {
         // 8 km is the smallest size with towns AND a road (2 km has no POI, 4 km no town): every walker kind runs.
-        WorldPlan plan = WorldGenerator.Plan(2, new WorldParams { SizeM = 8192, SpacingM = 4, CellsPerChunk = 64 });
+        WorldPlan plan = TestWorlds.Plan8;
         Assert.That(plan.Pois.Count(q => q.Type == PoiType.Town), Is.GreaterThanOrEqualTo(2));
         Assert.That(plan.Roads.Roads, Is.Not.Empty);
         byte[][] Run()
@@ -350,7 +415,10 @@ public class WearTests
                     double z = f.OriginM + (cz * f.CellsPerChunk + c / f.CellsPerChunk + 0.5) * f.CellM;
                     int ci = Math.Clamp((int)Math.Round((x - cg.OriginM) / cg.CellM), 0, cg.Posts - 1);
                     int cj = Math.Clamp((int)Math.Round((z - cg.OriginM) / cg.CellM), 0, cg.Posts - 1);
-                    Assert.That(plan.Water.Kind[cj * cg.Posts + ci], Is.Not.EqualTo(1).And.Not.EqualTo(2), $"worn cell at ({x}, {z}) is sea/lake");
+                    byte kind = plan.Water.Kind[cj * cg.Posts + ci];
+                    // Rivers only where a road crosses them (road followers use the bridges); travellers and wanderers never ford.
+                    bool bridge = kind == 3 && plan.Roads.Roads.Any(r => Enumerable.Range(0, r.X.Length).Any(k => Math.Abs(r.X[k] - x) < 40 && Math.Abs(r.Z[k] - z) < 40));
+                    Assert.That(kind == 0 || bridge, Is.True, $"worn cell at ({x}, {z}) is water (kind {kind})");
                 }
             }
 

@@ -14,10 +14,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
 function slider(n: Num): HTMLElement {
   const out = el('span', { textContent: String(n.get()) });
   const input = el('input', { type: 'range', min: String(n.min), max: String(n.max), step: String(n.step), value: String(n.get()) });
-  input.oninput = () => {
-    n.set(Number(input.value));
-    out.textContent = input.value;
-  };
+  // The value shows while dragging; the setter (often a POST) runs once on release, not hundreds of times out of order.
+  input.oninput = () => (out.textContent = input.value);
+  input.onchange = () => n.set(Number(input.value));
   return el('label', {}, n.label, input, out);
 }
 
@@ -56,9 +55,8 @@ export function buildDyntrPanel(root: HTMLElement, stamps: StampTool, wear: Wear
       return el('div', { className: 'dyntr-row' }, `#${s.id} r${s.half_xm}+${s.falloff_m} y${s.target_y.toFixed(1)}`, move, del);
     }));
   };
-  const prevChange = stamps.onChange;
+  // The panel owns the tool's status hook (a rebuilt panel replaces it: no chain to a detached one).
   stamps.onChange = (s) => {
-    prevChange(s);
     status.textContent = s;
     renderList();
   };

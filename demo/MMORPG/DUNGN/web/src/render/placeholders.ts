@@ -3,6 +3,7 @@
 // for a right-handed scene by Babylon itself (D12: no hand-built triangles here).
 
 import { Color3, Matrix, Mesh, MeshBuilder, Quaternion, type Scene, StandardMaterial, Vector3, VertexBuffer, VertexData } from '@babylonjs/core';
+import type { FlameSource } from './flames';
 import type { Manifest } from '../api';
 import { type GridPiece, slotAnchor, type TilesBin } from '../bundle/codec';
 import type { KitLibrary } from './kit';
@@ -47,7 +48,9 @@ export interface RenderStats {
 
 export class PlaceholderRenderer {
   private readonly scene: Scene;
-  private meshes: { mesh: Mesh; level: number }[] = [];
+  private meshes: { mesh: Mesh; level: number; ceiling?: boolean }[] = [];
+  private levelCut = 0;
+  private ceilings = false;
   private readonly materials = new Map<string, StandardMaterial>();
   stats: RenderStats = { meshes: 0, instances: 0, triangles: 0, gpuBytes: 0 };
 
@@ -56,6 +59,8 @@ export class PlaceholderRenderer {
   }
 
   private generation = 0;
+  /** Kit flame points of the last bundle (emitting free pieces: torches, candles), for the flame sprites. */
+  flames: FlameSource[] = [];
   /** Kit only: grid structure baked into one static mesh per level (default, M5); false = thin instances (`?merge=0`). */
   merge = true;
 
@@ -69,11 +74,13 @@ export class PlaceholderRenderer {
     if (kit && m.catalogue_version > 0) await kit.use(m.catalogue_version);
     if (gen !== this.generation) return false;
     this.dispose();
+    const flames: FlameSource[] = [];
     // Grid pieces at their slot anchor; free pieces (dressing, wall mounts) at their stored position. Both: yaw = rot·90°.
     type Placed = { pos: [number, number, number]; rot: number };
     const byKey = new Map<string, Placed[]>();
-    // Keys: grid (structure) pieces 'g', free pieces (props, mounts) 'f'; `merge` bakes only the structure.
-    const push = (asset: number, level: number, p: Placed, kind: 'g' | 'f' = 'g') => {
+    // Keys: grid (structure) pieces 'g', ceiling tiles 'c' (own meshes: shown only at walk height), free pieces (props,
+    // mounts) 'f'; `merge` bakes only the structure.
+    const push = (asset: number, level: number, p: Placed, kind: 'g' | 'c' | 'f' = 'g') => {
       const key = `${asset}/${level}/${kind}`;
       let list = byKey.get(key);
       if (!list) byKey.set(key, (list = []));
@@ -85,7 +92,8 @@ export class PlaceholderRenderer {
       const off = m.assets[p.asset]?.anchor_offset ?? [0, 0, 0];
       const c = [1, 0, -1, 0][p.rot & 3]!;
       const s = [0, 1, 0, -1][p.rot & 3]!;
-      push(p.asset, p.level, { pos: [ax + off[0]! * c + off[2]! * s, ay + off[1]!, az - off[0]! * s + off[2]! * c], rot: p.rot });
+      const kind = m.assets[p.asset]?.layer === 'ceiling' ? 'c' : 'g';
+      push(p.asset, p.level, { pos: [ax + off[0]! * c + off[2]! * s, ay + off[1]!, az - off[0]! * s + off[2]! * c], rot: p.rot }, kind);
     }
     const o = m.frame.origin;
     for (const f of free) {
@@ -131,9 +139,28 @@ export class PlaceholderRenderer {
         tmp.copyToArray(matrices, k * 16);
       });
       mesh.thinInstanceSetBuffer('matrix', matrices, 16, true);
+      if (kind === 'f' && kit && asset.boxes.length === 0) {
+        const light = await kit.light(asset.id);
+        if (gen !== this.generation) return false;
+        if (light) {
+          // Flame point in the asset frame, rotated with the piece (yaw rot·90°, +Z → +X) and placed at its position.
+          const [lx, ly, lz] = light.pos as [number, number, number];
+          const size = asset.id.includes('candle') ? 0.14 : ly > 2 ? 0.6 : 0.5; // wick, scaffold torch, torch head
+          for (const p of list) {
+            const c = [1, 0, -1, 0][p.rot & 3]!;
+            const s = [0, 1, 0, -1][p.rot & 3]!;
+            flames.push({
+              pos: [p.pos[0] + lx * c + lz * s, p.pos[1] + ly, p.pos[2] - lx * s + lz * c],
+              level,
+              color: light.color as [number, number, number],
+              size,
+            });
+          }
+        }
+      }
       // Bounds must enclose every instance, or the mesh is frustum-culled whenever its template origin is off-screen.
       mesh.thinInstanceRefreshBoundingInfo(false);
-      this.meshes.push({ mesh, level });
+      this.meshes.push({ mesh, level, ceiling: kind === 'c' });
 
       const tris = (mesh.getTotalIndices() / 3) * list.length;
       stats.meshes++;
@@ -149,12 +176,25 @@ export class PlaceholderRenderer {
       stats.gpuBytes += mesh.getTotalVertices() * 32 + mesh.getTotalIndices() * 4;
     }
     this.stats = stats;
+    this.flames = flames;
+    this.apply();
     return true;
   }
 
   /** Level cut-away for the orbit view: hides the levels above (shallower than) the selected one. */
   setLevelCut(selected: number): void {
-    for (const { mesh, level } of this.meshes) mesh.setEnabled(level >= selected);
+    this.levelCut = selected;
+    this.apply();
+  }
+
+  /** Ceiling tiles: shown at walk height (first / third person), hidden when looking from above (orbit, map). */
+  setCeilings(visible: boolean): void {
+    this.ceilings = visible;
+    this.apply();
+  }
+
+  private apply(): void {
+    for (const { mesh, level, ceiling } of this.meshes) mesh.setEnabled(level >= this.levelCut && (!ceiling || this.ceilings));
   }
 
   private buildMesh(asset: Manifest['assets'][number], name: string): Mesh {
@@ -195,9 +235,13 @@ export class PlaceholderRenderer {
 }
 
 
-/** Structure pieces baked per level into one static mesh (the D21 "merged" arm): template geometry × instance matrix. */
+/**
+ * Structure pieces baked per level into static meshes (the D21 "merged" arm): template geometry × instance matrix. One
+ * mesh per (level, material): the Dungeon Pack is one atlas, but the cave walls use the forest atlas and a colour variant
+ * is its own material (UV offset), so a single bucket would draw every piece with the first template's texture.
+ */
 class MergedStructure {
-  private readonly levels = new Map<number, { parts: { data: VertexData; m: Matrix[] }[]; material: Mesh['material']; side: number; instances: number }>();
+  private readonly levels = new Map<string, { level: number; parts: { data: VertexData; m: Matrix[] }[]; material: Mesh['material']; side: number; instances: number }>();
   private readonly cache = new Map<Mesh, VertexData>();
 
   add(level: number, template: Mesh, list: { pos: [number, number, number]; rot: number }[]): void {
@@ -206,10 +250,11 @@ class MergedStructure {
       data = VertexData.ExtractFromMesh(template, true, true);
       this.cache.set(template, data);
     }
-    let lv = this.levels.get(level);
+    const key = `${level}|${template.material?.uniqueId ?? -1}|${template.sideOrientation}`;
+    let lv = this.levels.get(key);
     // Side orientation travels with the template (the glTF loader sets CCW in a right-handed scene); a new Mesh defaults
     // to the other winding, which culls every front face.
-    if (!lv) this.levels.set(level, (lv = { parts: [], material: template.material, side: template.sideOrientation, instances: 0 }));
+    if (!lv) this.levels.set(key, (lv = { level, parts: [], material: template.material, side: template.sideOrientation, instances: 0 }));
     const up = Vector3.Up();
     lv.parts.push({ data, m: list.map((p) => Matrix.Compose(Vector3.One(), Quaternion.RotationAxis(up, (p.rot * Math.PI) / 2), new Vector3(...p.pos))) });
     lv.instances += list.length;
@@ -217,7 +262,8 @@ class MergedStructure {
 
   build(scene: Scene): { level: number; mesh: Mesh; instances: number }[] {
     const out: { level: number; mesh: Mesh; instances: number }[] = [];
-    for (const [level, lv] of this.levels) {
+    for (const lv of this.levels.values()) {
+      const level = lv.level;
       let nv = 0;
       let ni = 0;
       for (const p of lv.parts) {

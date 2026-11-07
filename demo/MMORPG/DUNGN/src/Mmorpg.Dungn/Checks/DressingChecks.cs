@@ -34,7 +34,7 @@ public static class DressingChecks
         for (int n = 0; n < pieces.Count; n++)
         {
             FreePiece p = pieces[n];
-            if ((p.Flags & (byte)FreeFlags.Mount) != 0)
+            if ((p.Flags & (byte)FreeFlags.Raised) != 0)
             {
                 continue;
             }

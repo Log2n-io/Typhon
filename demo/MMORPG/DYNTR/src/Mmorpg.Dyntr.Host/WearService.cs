@@ -22,6 +22,7 @@ public sealed record WearSettings
 
     public int? Band { get; init; }
 
+    /// <summary>Null in a request body means the defaults.</summary>
     public WalkerParams Walkers { get; init; } = new();
 
     /// <summary>Simulated seconds per real second.</summary>
@@ -39,7 +40,7 @@ public sealed record WearSettings
             FadeS = FadeS ?? p.FadeS,
             RefPassesPerHour = RefPassesPerHour ?? p.RefPassesPerHour,
             PathWidthM = PathWidthM ?? p.PathWidthM,
-            Band = (byte)(Band ?? p.Band),
+            Band = Band is null ? p.Band : (byte)Band.Value,
         };
         p.Validate();
         return p;
@@ -47,8 +48,13 @@ public sealed record WearSettings
 
     public void Validate()
     {
+        if (Band is < 1 or > 100)
+        {
+            throw new ArgumentException("band must be 1…100 u8 units");
+        }
+
         ResolveProfile();
-        Walkers.Validate();
+        (Walkers ?? new WalkerParams()).Validate();
         if (!(Acceleration >= 0 && Acceleration <= 100_000) || !(ScanRealS >= 0.05 && ScanRealS <= 600))
         {
             throw new ArgumentException("acceleration must be 0…100 000 and the scan period 0.05…600 s");
@@ -102,8 +108,12 @@ public sealed class WearService : IDisposable
         lock (_gate)
         {
             _plan = plan;
-            _field = new WearField(plan.Grid.OriginM, plan.Grid.ChunkSizeM, plan.Grid.ChunksPerSide, CellM, _settings.ResolveProfile());
-            _sim = new WalkerSim(plan, _field, _settings.Walkers);
+            // Revisions continue after the previous field's (and never below this process's base): a restarted simulation must not
+            // reuse a revision number for other content, clients cache tile URLs as immutable.
+            int first = Math.Max(RevisionBase.ForThisProcess, _field?.LastRevision ?? 0);
+            _field = new WearField(plan.Grid.OriginM, plan.Grid.ChunkSizeM, plan.Grid.ChunksPerSide, CellM, _settings.ResolveProfile(),
+                firstRevision: first);
+            _sim = new WalkerSim(plan, _field, _settings.Walkers ?? new WalkerParams());
             _running = true;
             _sinceScan = 0;
             _scanLog.Clear();
@@ -127,6 +137,7 @@ public sealed class WearService : IDisposable
         s.Validate();
         lock (_gate)
         {
+            s = s with { Walkers = s.Walkers ?? new WalkerParams() };
             bool walkersChanged = s.Walkers != _settings.Walkers;
             _settings = s;
             if (_field is not null)
@@ -207,6 +218,31 @@ public sealed class WearService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Dev tool: <paramref name="passes"/> walkers walk the straight line (x0, z0) → (x1, z1) right now, then a scan publishes the
+    /// result. For screenshots and checks where the simulated walkers do not happen to cross the ground in view.
+    /// </summary>
+    public bool Walk(string bundleId, double x0, double z0, double x1, double z1, int passes)
+    {
+        lock (_gate)
+        {
+            double len = Math.Sqrt((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0));
+            // Bounded work under the lock: ≤ 2 km per segment, ≤ 2 000 km walked per call.
+            if (_plan?.BundleId != bundleId || passes < 1 || passes > 10_000 || !double.IsFinite(len) || len > 2000 || len * passes > 2e6)
+            {
+                return false;
+            }
+
+            for (int k = 0; k < passes; k++)
+            {
+                _field.DepositSegment(x0, z0, x1, z1, len / _field.Profile.WalkSpeedMps);
+            }
+
+            _scanLog.Enqueue((_clock.Elapsed.TotalSeconds, _field.Scan().Count));
+            return true;
+        }
+    }
+
     /// <summary>D2 measurements: rates per real second, bytes, revisions per real minute.</summary>
     public object Stats()
     {
@@ -256,7 +292,8 @@ public sealed class WearService : IDisposable
         while (!_stop.IsCancellationRequested)
         {
             Thread.Sleep(TimeSpan.FromSeconds(TickRealS));
-            double now = _clock.Elapsed.TotalSeconds, real = now - last;
+            // A tick never catches up more than 0.25 s of real time (a GC or debugger pause must not grow the next lock hold).
+            double now = _clock.Elapsed.TotalSeconds, real = Math.Min(now - last, 0.25);
             last = now;
             lock (_gate)
             {
@@ -280,6 +317,10 @@ public sealed class WearService : IDisposable
                 {
                     _sinceScan = 0;
                     _scanLog.Enqueue((now, _field.Scan().Count));
+                    while (_scanLog.Count > 0 && now - _scanLog.Peek().RealS > 60)
+                    {
+                        _scanLog.Dequeue(); // bounded even when nobody polls the stats
+                    }
                 }
 
                 _cpuMsWindow += Stopwatch.GetElapsedTime(t0).TotalMilliseconds;

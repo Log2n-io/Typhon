@@ -78,7 +78,7 @@ public sealed class GenerationResult
 public static class DungeonGenerator
 {
     /// <summary>Joins the bundle identity; bump it with every output-changing edit (0.2.0: M3 kit, arches, windows, layout rounds).</summary>
-    public const string Version = "0.5.0"; // 0.5.0: walk.bin from colliders (S2); 0.4.0: stair landings; 0.3.0: door colliders
+    public const string Version = "0.6.2"; // 0.6.2: broken-ceiling rubble = low rocks, pushed to a cell corner (V1); 0.6.1: wall-mount lights stand 0.6 m off their flame (V1); 0.6.0: chamfered corners, pits, ceilings (broken: rubble, shaft / cap), obb colliders, wall_secret; 0.5.0: walk.bin from colliders (S2); 0.4.0: stair landings; 0.3.0: door colliders
 
     /// <summary>
     /// S2: walk.bin from the collider raster (true) or the layout raster (false: the pre-S2 behaviour). Flipping it changes
@@ -122,12 +122,22 @@ public static class DungeonGenerator
             layout = new DungeonLayout(layout.Width, layout.Depth, layout.Levels, layout.Rooms, doors, layout.Stairs, layout.Pillars);
         }
 
+        // Pits after the arch fallback (which rebuilds the layout): they need both pit-edge pieces and a stair piece in the theme.
+        bool pitPieces = tiles.Query(new TileQuery(SlotKind.PitEdge, EdgeKind.None, p.Theme, RoomRole.Guard)).Count > 0
+            && tiles.Query(new TileQuery(SlotKind.Stair, EdgeKind.None, p.Theme, RoomRole.Stair)).Count > 0;
+        if (pitPieces && laid.Success && p.Preset != "fixed3")
+        {
+            layout = PitPlanner.Plan(layout, seed, p.Pits);
+        }
+
         Lap(stats, sw, "layout");
 
-        LevelGrid[] grids = Rasterizer.Rasterize(layout);
+        // A chamfered corner needs a diagonal wall piece in the theme (catalogue 68+); without one, no corner is chamfered.
+        double chamfers = tiles.Query(new TileQuery(SlotKind.Cell, EdgeKind.Wall, p.Theme, RoomRole.Guard)).Count > 0 ? p.Chamfers : 0;
+        LevelGrid[] grids = Rasterizer.Rasterize(layout, seed, chamfers);
         Lap(stats, sw, "raster");
 
-        TilePlacement placement = new TilePlacer(tiles, p.Theme, seed).Place(grids, layout);
+        TilePlacement placement = new TilePlacer(tiles, p.Theme, seed) { BrokenCeilings = p.BrokenCeilings, Variant = p.Variant }.Place(grids, layout);
         Lap(stats, sw, "tiles");
 
         issues.AddRange(CoverageCheck.Run(grids, placement, layout.Stairs, layout.Pillars));
@@ -143,7 +153,7 @@ public static class DungeonGenerator
         WalkGrid walk = ColliderWalkIsSource ? raster.Walk : layoutWalk;
         Lap(stats, sw, "walk");
 
-        DressResult dressed = Dresser.Dress(seed, p.Theme, layout, grids, walk, tiles, placement.Assets, floorM);
+        DressResult dressed = Dresser.Dress(seed, p.Theme, layout, grids, walk, tiles, placement.Assets, floorM, placement.BrokenCeilings);
         issues.AddRange(DressingChecks.Run(layout, walk, dressed.Pieces, placement.Assets));
         WalkGridBuilder.BlockProps(walk, dressed.Pieces, placement.Assets, layout);
         Lap(stats, sw, "dress");
@@ -249,6 +259,7 @@ public static class DungeonGenerator
                 [.. g.Boxes.Select(Box)])
             {
                 AnchorOffset = [g.AnchorX, g.AnchorY, g.AnchorZ],
+                Layer = g.Ceiling ? "ceiling" : null,
             });
         }
 
@@ -302,7 +313,8 @@ public static class DungeonGenerator
     {
         foreach (PlacedPiece piece in placement.Pieces)
         {
-            if (piece.Slot == PieceSlot.Cell && grids[piece.Level].CellKindAt(piece.I, piece.J) == CellKind.Floor)
+            TileGeometry geo = placement.Assets.Entries[piece.Asset].Geometry;
+            if (piece.Slot == PieceSlot.Cell && grids[piece.Level].CellKindAt(piece.I, piece.J) == CellKind.Floor && geo.Serves == EdgeKind.None && !geo.Ceiling)
             {
                 return placement.Assets.Entries[piece.Asset].Geometry.WalkHeightM;
             }

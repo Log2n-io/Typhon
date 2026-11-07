@@ -13,13 +13,11 @@ namespace Mmorpg.Dyntr.Tests;
 public class StampTests
 {
     // 8 km seed 2: 25 lakes, 3 rivers, 2 towns, a road (the smallest world with all of them; 2 km has no POI).
-    private static readonly Lazy<WorldPlan> World = new(() =>
-        WorldGenerator.Plan(2, new WorldParams { SizeM = 8192, SpacingM = 4, CellsPerChunk = 64 }));
 
     private static readonly ConcurrentDictionary<(int, int), byte[]> BaseCache = new();
     private static readonly ConcurrentDictionary<(int, int), ChunkData> BaseDecoded = new();
 
-    private static WorldPlan Plan => World.Value;
+    private static WorldPlan Plan => TestWorlds.Plan8;
 
     private static byte[] Base(int cx, int cz) => BaseCache.GetOrAdd((cx, cz), k => ChunkCodec.Encode(WorldGenerator.BakeChunk(Plan, k.Item1, k.Item2)));
 
@@ -108,6 +106,23 @@ public class StampTests
                         continue;
                     }
 
+                    CoarseGrid cg = Plan.Water.Height;
+                    double clo = double.MaxValue, chi = double.MinValue;
+                    for (double ox = -clearM / 2; ox <= clearM / 2; ox += 16)
+                    {
+                        for (double oz = -clearM / 2; oz <= clearM / 2; oz += 16)
+                        {
+                            double y = cg.SampleLinear(x + ox, z + oz);
+                            clo = Math.Min(clo, y);
+                            chi = Math.Max(chi, y);
+                        }
+                    }
+
+                    if (chi - clo > maxRelief + 2)
+                    {
+                        continue; // the coarse relief already rules it out: no bake
+                    }
+
                     double lo = double.MaxValue, hi = double.MinValue;
                     for (double ox = -clearM / 2; ox <= clearM / 2; ox += 8)
                     {
@@ -183,10 +198,13 @@ public class StampTests
         }
 
         Assert.That(w.Revisions(), Is.Empty, "every chunk back at revision 0");
+        var empty = new StampOverlay([], RoadMode.RoadsWin);
         foreach ((int cx, int cz) in touched)
         {
-            byte[] fresh = ChunkCodec.Encode(WorldGenerator.BakeChunk(Plan, cx, cz));
-            Assert.That(SHA256.HashData(Base(cx, cz)), Is.EqualTo(SHA256.HashData(fresh)), $"chunk {cx}_{cz}");
+            Assert.That(w.RevisionOf(cx, cz), Is.Zero, $"chunk {cx}_{cz} serves the base URL");
+            // Revision 0 is committed only when the re-baked bytes equal the base; the empty overlay must bake exactly them.
+            byte[] viaOverlay = ChunkCodec.Encode(WorldGenerator.BakeChunk(Plan, cx, cz, empty));
+            Assert.That(SHA256.HashData(viaOverlay), Is.EqualTo(SHA256.HashData(Base(cx, cz))), $"chunk {cx}_{cz}");
         }
     }
 
@@ -253,6 +271,15 @@ public class StampTests
         // building and dressing (town/lair layouts, not scatter).
         string[] names = ["tree", "rock", "log", "bush", "waterplant", "flower", "mushroom", "grass", "tree_ancient", "sapling", "pebbles", "building", "dressing"];
         var notScatter = new HashSet<string> { "waterplant", "building", "dressing" };
+        int inInnerBefore = 0;
+        foreach ((int cx, int cz) in r.Dirty)
+        {
+            ChunkData b0 = BaseChunk(cx, cz);
+            inInnerBefore += b0.Instances.Count(p => !notScatter.Contains(names[p.Flags & 0xF])
+                && s.DistanceToInner(b0.OriginX + p.X, b0.OriginZ + p.Z) <= 0);
+        }
+
+        Assert.That(inInnerBefore, Is.GreaterThan(0), "precondition: the base terrain had scatter inside the inner region");
         int checkedProps = 0, nearStamp = 0;
         foreach ((int cx, int cz) in r.Dirty)
         {
@@ -320,8 +347,9 @@ public class StampTests
     public void Water_InnerNeverOnWater_TargetAboveLevelPlusMargin_ForbiddenModeRefusesAny()
     {
         (double sx, double sz, double level) = LakeShore();
-        // Inner over the lake: rejected in every mode.
-        StampWorld w = NewWorld();
+        // Inner over the lake: rejected in every mode. The slope rule is relaxed here: TERRA stops the falloff at the water edge,
+        // so a stamp above the shore leaves a bank there; the slope rule has its own test.
+        StampWorld w = NewWorld(new StampRules { MaxSlopeDeg = 60 });
         StampEditResult onLake = w.Place(Circle(w, sx, sz, level + 2, r: 40, falloff: 20));
         Assert.That(onLake.Accepted, Is.False);
         Assert.That(onLake.Reasons, Has.Some.Contains("water cells"));
@@ -333,7 +361,12 @@ public class StampTests
         Assert.That(low.MaxWaterLevel, Is.EqualTo(level).Within(0.01));
 
         StampEditResult ok = w.Place(Circle(w, lx, lz, Math.Max(level + 0.6, BaseY(lx, lz)), r: 6, falloff: 48));
-        Assert.That(ok.Reasons, Has.None.Contains("water"), string.Join("; ", ok.Reasons));
+        Assert.That(ok.Accepted, Is.True, string.Join("; ", ok.Reasons));
+        Assert.That(ok.Dirty.Any(d => BaseChunk(d.Cx, d.Cz).WetBits is not null), Is.True, "precondition: water in the dirty set");
+        foreach ((int cx, int cz) in ok.Dirty)
+        {
+            Assert.That(StampWorld.SameHydrology(BaseChunk(cx, cz), Published(w, cx, cz)), Is.True, $"hydrology {cx}_{cz}");
+        }
 
         StampWorld f = NewWorld(new StampRules { Water = WaterMode.Forbidden });
         StampEditResult forbidden = f.Place(Circle(f, lx, lz, Math.Max(level + 0.6, BaseY(lx, lz)), r: 6, falloff: 48));
@@ -406,13 +439,18 @@ public class StampTests
         StampEditResult m = w.Place(a with { X = x + 40 });
         Assert.That(m.Accepted, Is.True, string.Join("; ", m.Reasons));
         var bChunks = WorldGenerator.OverlayDirtyChunks(Plan, b.Bounds().MinX, b.Bounds().MinZ, b.Bounds().MaxX, b.Bounds().MaxZ).ToHashSet();
-        foreach ((int cx, int cz, int rev) in w.Revisions())
+        Assert.That(bChunks.Overlaps(m.Dirty), Is.False, "precondition: the move does not reach b");
+        foreach ((int cx, int cz) in bChunks)
         {
-            if (bChunks.Contains((cx, cz)) && !m.Dirty.Contains((cx, cz)))
-            {
-                Assert.That(rev, Is.EqualTo(before[(cx, cz)]));
-            }
+            Assert.That(w.RevisionOf(cx, cz), Is.EqualTo(before.GetValueOrDefault((cx, cz))), $"b's chunk {cx}_{cz}");
         }
+
+        // A point of a's old inner region that the moved stamp no longer reaches is back at its base height.
+        (double ox, double oz) = (x - 20, z);
+        Assert.That(a.Weight(ox, oz), Is.EqualTo(1), "precondition: inside the old inner region");
+        Assert.That((a with { X = x + 40 }).Weight(ox, oz), Is.Zero, "precondition: outside the moved stamp");
+        (int ocx, int ocz) = ChunkOf(ox, oz);
+        Assert.That(SurfaceY(Published(w, ocx, ocz), ox, oz), Is.EqualTo(BaseY(ox, oz)).Within(1e-3), "old area re-baked");
 
         Assert.That(m.Changed.All(c => c.Revision == 0 || !before.ContainsValue(c.Revision)), Is.True, "new revisions are new numbers");
     }
@@ -430,6 +468,93 @@ public class StampTests
         Assert.That(c.Surface[j * c.CellsPerChunk + i], Is.EqualTo(Terra.Bake.Surfaces.TownGround));
         ChunkData b = ChunkCodec.Decode(Base(cx, cz));
         Assert.That(b.Surface[j * c.CellsPerChunk + i], Is.Not.EqualTo(Terra.Bake.Surfaces.TownGround));
+        // Beyond the dither band (inner + 40 % of the falloff), every dry cell keeps TERRA's surface.
+        double band = 20 + 20 * StampOverlay.PaintDitherBand;
+        int outside = 0;
+        foreach ((int dcx, int dcz) in r.Dirty)
+        {
+            ChunkData now = Published(w, dcx, dcz), was = BaseChunk(dcx, dcz);
+            for (int k = 0; k < now.Surface.Length; k++)
+            {
+                double px = now.OriginX + (k % now.CellsPerChunk + 0.5) * now.SpacingM, pz = now.OriginZ + (k / now.CellsPerChunk + 0.5) * now.SpacingM;
+                if (Math.Sqrt((px - x) * (px - x) + (pz - z) * (pz - z)) > band + 3)
+                {
+                    Assert.That(now.Surface[k], Is.EqualTo(was.Surface[k]), $"cell ({px}, {pz}) outside the paint");
+                    outside++;
+                }
+            }
+        }
+
+        Assert.That(outside, Is.GreaterThan(1000));
+    }
+
+    [Test]
+    public void CellSlope_OfAKnownPlane_IsItsGradient_WhateverTheDiagonal()
+    {
+        var c = new ChunkData(0, 0, 0, 0, 4, 8);
+        for (int k = 0; k < c.Heights.Length; k++)
+        {
+            int i = k % 9, j = k / 9;
+            c.Heights[k] = (float)(0.3 * i * 4 + 0.4 * j * 4); // gradient (0.3, 0.4): slope 0.5
+        }
+
+        for (int cell = 0; cell < 64; cell++)
+        {
+            ChunkData.SetBit(c.DiagonalBits, cell, cell % 3 == 0);
+        }
+
+        for (int j = 0; j < 8; j++)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                Assert.That(StampWorld.CellSlope(c, i, j), Is.EqualTo(0.5).Within(1e-5));
+            }
+        }
+    }
+
+    [Test]
+    public void BadStampsAndRules_AreRefused()
+    {
+        StampWorld w = NewWorld();
+        (double x, double z, double y) = DrySite(80, 4);
+        Assert.That(w.Place(Circle(w, x, z, double.NaN)).Accepted, Is.False, "NaN target");
+        Assert.That(w.Place(Circle(w, x, z, y) with { CornerM = double.NaN, Shape = StampShape.RoundedRect, HalfZM = 5 }).Accepted, Is.False);
+        Assert.That(w.Place(Circle(w, x, z, y) with { FalloffM = double.PositiveInfinity }).Accepted, Is.False);
+        Assert.That(w.Place(Circle(w, x, z, y) with { Shape = (StampShape)5 }).Accepted, Is.False, "unknown shape");
+        Assert.That(w.Place(Circle(w, x, z, y) with { Id = 999_999 }).Accepted, Is.False, "unknown id");
+        Assert.That(w.Revisions(), Is.Empty);
+        Assert.Throws<ArgumentException>(() => new StampRules { Water = (WaterMode)7 }.Validate());
+        Assert.Throws<ArgumentException>(() => new StampRules { Roads = (RoadMode)3 }.Validate());
+    }
+
+    [Test]
+    public void MaxDelta_IsMeasuredFromTheBase_NoRatchetByRePlacing()
+    {
+        (double x, double z, double _) = DrySite(80, 4);
+        // The base range under the stamp's reach sets the rule so that the first placement passes and the re-placement, only
+        // 1.5 m above what is published but beyond the cap from the base, fails.
+        double lo = double.MaxValue, hi = double.MinValue;
+        for (double ox = -24; ox <= 24; ox += 2)
+        {
+            for (double oz = -24; oz <= 24; oz += 2)
+            {
+                if (ox * ox + oz * oz <= 24 * 24) // the inner region, where the weight is 1: the largest |Δy| is there
+                {
+                    double b = BaseY(x + ox, z + oz);
+                    lo = Math.Min(lo, b);
+                    hi = Math.Max(hi, b);
+                }
+            }
+        }
+
+        double cap = hi - lo + 1.5;
+        StampWorld w = NewWorld(new StampRules { MaxDeltaM = cap, MaxSlopeDeg = 60 });
+        Stamp s = Circle(w, x, z, hi + 1, falloff: 60);
+        StampEditResult first = w.Place(s);
+        Assert.That(first.Accepted, Is.True, string.Join("; ", first.Reasons));
+        StampEditResult again = w.Place(s with { TargetY = hi + 2.5 });
+        Assert.That(again.Accepted, Is.False, "1.5 m from what is published, but more than the cap from the base");
+        Assert.That(again.Reasons, Has.Some.Contains("exceeds"));
     }
 
     /// <summary>
@@ -453,7 +578,14 @@ public class StampTests
             samples.Add([lx, lz, SurfaceY(c, c.OriginX + lx, c.OriginZ + lz)]);
         }
 
-        string dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "generated", "fixtures"));
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Dyntr.slnx")))
+        {
+            root = root.Parent;
+        }
+
+        Assert.That(root, Is.Not.Null, "DYNTR root (Dyntr.slnx) above the test binaries");
+        string dir = Path.Combine(root.FullName, "generated", "fixtures");
         Directory.CreateDirectory(dir);
         File.WriteAllBytes(Path.Combine(dir, "edited-chunk.bin"), bytes);
         File.WriteAllText(Path.Combine(dir, "edited-chunk-samples.json"), System.Text.Json.JsonSerializer.Serialize(samples));

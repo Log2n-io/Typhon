@@ -21,7 +21,7 @@ public sealed class StampOverlay : ITerrainOverlay
         _roadsWin = roads == RoadMode.RoadsWin;
     }
 
-    public IReadOnlyList<Stamp> Stamps => _stamps;
+    public IReadOnlyList<Stamp> Stamps => Array.AsReadOnly(_stamps);
 
     public double Height(double x, double z, double h, in PostContext ctx)
     {
@@ -63,9 +63,13 @@ public sealed class StampOverlay : ITerrainOverlay
         return false;
     }
 
+    /// <summary>Fraction of the falloff band the painted surface dithers into (the paint edge is not a cell-stepped line).</summary>
+    public const double PaintDitherBand = 0.4;
+
     public bool TryGetSurface(double x, double z, out byte surface)
     {
-        // The last stamp in application order wins, like the heights.
+        // The last stamp in application order wins, like the heights. Inside the inner region every cell is painted; across the
+        // first PaintDitherBand of the falloff the paint thins out by a hash of the cell (a pure function of its global position).
         for (int k = _stamps.Length - 1; k >= 0; k--)
         {
             Stamp s = _stamps[k];
@@ -75,7 +79,13 @@ public sealed class StampOverlay : ITerrainOverlay
             }
 
             (double x0, double z0, double x1, double z1) = _bounds[k];
-            if (x >= x0 && x <= x1 && z >= z0 && z <= z1 && s.DistanceToInner(x, z) <= 0)
+            if (x < x0 || x > x1 || z < z0 || z > z1)
+            {
+                continue;
+            }
+
+            double d = s.DistanceToInner(x, z), band = s.FalloffM * PaintDitherBand;
+            if (d <= 0 || (d < band && CellHash(x, z) > d / band))
             {
                 surface = s.SurfaceId;
                 return true;
@@ -84,6 +94,16 @@ public sealed class StampOverlay : ITerrainOverlay
 
         surface = 0;
         return false;
+    }
+
+    /// <summary>A uniform [0, 1) value per cell centre from its global position (integer hashing only: same on every machine).</summary>
+    internal static double CellHash(double x, double z)
+    {
+        ulong h = (ulong)(long)Math.Floor(x * 8) * 0x9E37_79B9_7F4A_7C15UL ^ (ulong)(long)Math.Floor(z * 8) * 0xC2B2_AE3D_27D4_EB4FUL;
+        h = (h ^ (h >> 30)) * 0xBF58_476D_1CE4_E5B9UL;
+        h = (h ^ (h >> 27)) * 0x94D0_49BB_1331_11EBUL;
+        h ^= h >> 31;
+        return (h >> 11) * (1.0 / (1UL << 53));
     }
 }
 

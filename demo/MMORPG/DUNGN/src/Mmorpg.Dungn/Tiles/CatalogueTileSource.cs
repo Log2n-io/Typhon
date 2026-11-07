@@ -32,27 +32,42 @@ public sealed class CatalogueTileSource : ITileSource
     private readonly Dictionary<(string Class, string Theme, bool Mount), TileChoice[]> _propsBySlot = [];
 
     /// <summary>Recipe class → kit asset ids (variants are alternatives, picked by the dresser's stream).</summary>
+    /// <summary>Prop classes that dress every theme regardless of the asset's <c>theme:</c> tags.</summary>
+    public static readonly IReadOnlySet<string> NeutralProps = new HashSet<string>(StringComparer.Ordinal) { "rubble" };
+
     public static readonly IReadOnlyDictionary<string, string[]> PropIds = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
-        ["barrel"] = ["kk.dungeon.barrel_small", "kk.dungeon.barrel_large"],
-        ["crate"] = ["kk.dungeon.crate_large", "kk.dungeon.crate_small", "kk.dungeon.crates_stacked"],
-        ["keg"] = ["kk.dungeon.keg"],
-        ["table"] = ["kk.dungeon.table_medium", "kk.dungeon.table_medium_tablecloth", "kk.dungeon.table_round_medium"],
-        ["table_long"] = ["kk.dungeon.table_long", "kk.dungeon.table_long_tablecloth"],
-        ["chair"] = ["kk.dungeon.chair", "kk.dungeon.stool"],
-        ["bed"] = ["kk.dungeon.bed_a_single", "kk.dungeon.bed_b_single", "kk.dungeon.bed_frame"],
+        ["barrel"] = ["kk.dungeon.barrel_small", "kk.dungeon.barrel_large", "kk.dungeon.barrel_large_decorated", "kk.dungeon.barrel_small_stack"],
+        ["crate"] = ["kk.dungeon.crate_large", "kk.dungeon.crate_small", "kk.dungeon.crates_stacked", "kk.dungeon.crate_large_decorated"],
+        ["keg"] = ["kk.dungeon.keg", "kk.dungeon.keg_decorated"],
+        ["table"] = ["kk.dungeon.table_medium", "kk.dungeon.table_medium_tablecloth", "kk.dungeon.table_round_medium", "kk.dungeon.table_medium_broken"],
+        ["table_long"] = ["kk.dungeon.table_long", "kk.dungeon.table_long_tablecloth", "kk.dungeon.table_long_decorated_a",
+            "kk.dungeon.table_long_decorated_b", "kk.dungeon.table_long_tablecloth_decorated_a", "kk.dungeon.table_long_broken"],
+        ["chair"] = ["kk.dungeon.chair", "kk.dungeon.stool", "kk.dungeon.stool_round", "kk.dungeon.bench"],
+        ["bed"] = ["kk.dungeon.bed_a_single", "kk.dungeon.bed_b_single", "kk.dungeon.bed_frame", "kk.dungeon.bed_a_double", "kk.dungeon.bed_decorated",
+            "kk.dungeon.bed_floor"],
         ["trunk"] = ["kk.dungeon.trunk_large_a", "kk.dungeon.trunk_large_b", "kk.dungeon.trunk_medium_a"],
-        ["bookcase"] = ["kk.dungeon.bookcase_single", "kk.dungeon.bookcase_single_decorateda"],
+        ["bookcase"] = ["kk.dungeon.bookcase_single", "kk.dungeon.bookcase_single_decorateda", "kk.dungeon.bookcase_single_decoratedb",
+            "kk.dungeon.bookcase_double", "kk.dungeon.bookcase_double_decorateda", "kk.dungeon.bookcase_double_decoratedb"],
         ["chest"] = ["kk.dungeon.chest"],
-        ["chest_large"] = ["kk.dungeon.chest_large", "kk.dungeon.chest_large_gold"],
-        ["coins"] = ["kk.dungeon.coin_stack_medium", "kk.dungeon.coin_stack_small"],
+        ["chest_large"] = ["kk.dungeon.chest_large", "kk.dungeon.chest_large_gold", "kk.dungeon.chest_gold"],
+        ["coins"] = ["kk.dungeon.coin_stack_medium", "kk.dungeon.coin_stack_small", "kk.dungeon.coin_stack_large"],
         ["pillar"] = ["kk.dungeon.column"],
-        ["candles"] = ["kk.dungeon.candle_triple", "kk.dungeon.candle_lit"],
-        ["rocks_gold"] = ["kk.dungeon.rocks_gold", "kk.dungeon.rocks"],
+        ["candles"] = ["kk.dungeon.candle_triple", "kk.dungeon.candle_lit", "kk.dungeon.candle_thin_lit"],
+        ["rocks_gold"] = ["kk.dungeon.rocks_gold", "kk.dungeon.rocks", "kk.dungeon.rocks_decorated"],
         ["pickaxes"] = ["kk.dungeon.bucket_pickaxes"],
+        // Small storage along walls (V1 dressing variety).
+        ["clutter"] = ["kk.dungeon.box_small", "kk.dungeon.box_small_decorated", "kk.dungeon.box_stacked", "kk.dungeon.box_large", "kk.dungeon.bucket"],
+        // On tables only (FreeFlags.OnTop).
+        ["tableware"] = ["kk.dungeon.plate", "kk.dungeon.plate_food_a", "kk.dungeon.plate_food_b", "kk.dungeon.plate_stack", "kk.dungeon.bottle_a_brown",
+            "kk.dungeon.bottle_b_green", "kk.dungeon.bottle_c_brown", "kk.dungeon.book_brown", "kk.dungeon.book_tan", "kk.dungeon.candle",
+            "kk.dungeon.candle_melted", "kk.dungeon.key", "kk.dungeon.coin"],
         ["torch"] = ["kk.dungeon.torch_mounted"],
         ["banner"] = ["kk.dungeon.banner_patterna_red", "kk.dungeon.banner_patternb_blue", "kk.dungeon.banner_brown"],
         ["shield"] = ["kk.dungeon.sword_shield"],
+        // Debris under a broken ceiling: low and wide (0.81 m high, 2.15 × 1.86 m). rubble_half / rubble_large are 3.5 m wall
+        // collapses: under a 1–2 m hole they read as a monolith (DUNGN V1).
+        ["rubble"] = ["kk.dungeon.rocks_small"],
     };
 
     private static readonly string[] Canonical =
@@ -83,7 +98,9 @@ public sealed class CatalogueTileSource : ITileSource
     {
         AssetCatalogue cat = await AssetCatalogue.LoadAsync(source, version).ConfigureAwait(false);
         var src = new CatalogueTileSource(cat.Version);
-        List<CatalogueAsset> dungeon = cat.Query(new AssetQuery { Tags = ["pack:dungeon"] });
+        // The Dungeon Pack, plus the cave walls and joints (pack:forest, theme:cave, catalogue 54).
+        List<CatalogueAsset> dungeon = [.. cat.Query(new AssetQuery { Tags = ["pack:dungeon"] }),
+            .. cat.Query(new AssetQuery { Tags = ["theme:cave", "class:wall_cave"] }).Where(a => !a.HasTag("pack:dungeon"))];
         // Descriptors fetched concurrently (one round trip each over HTTP), then stored in catalogue order.
         AssetDescriptor[] fetched = await Task.WhenAll(dungeon.Select(a => cat.DescriptorAsync(a.Id, ct))).ConfigureAwait(false);
         var descriptors = new Dictionary<string, AssetDescriptor>(StringComparer.Ordinal);
@@ -96,6 +113,8 @@ public sealed class CatalogueTileSource : ITileSource
         {
             src.AddGridPiece(a, descriptors[a.Id]);
         }
+
+        src.PreferRealSecrets();
 
         foreach ((string cls, string[] ids) in PropIds)
         {
@@ -115,7 +134,8 @@ public sealed class CatalogueTileSource : ITileSource
                 }
 
                 TileChoice c = Prop(a, d);
-                foreach (string theme in DungeonThemes(a))
+                // Theme-neutral classes (fallen ceiling debris is rock in any theme) go to every theme, whatever the asset's tags.
+                foreach (string theme in NeutralProps.Contains(cls) ? Params.DungeonParams.Themes : DungeonThemes(a))
                 {
                     src.Props(cls, theme).Add(c);
                 }
@@ -191,10 +211,26 @@ public sealed class CatalogueTileSource : ITileSource
     {
         if (q.Slot is SlotKind.Free or SlotKind.WallMount)
         {
-            return q.Class != null && _propsBySlot.TryGetValue((q.Class, q.Theme, q.Slot == SlotKind.WallMount), out TileChoice[] list) ? list : [];
+            if (q.Class != null && _propsBySlot.TryGetValue((q.Class, q.Theme, q.Slot == SlotKind.WallMount), out TileChoice[] list) && list.Length > 0)
+            {
+                return list;
+            }
+
+            string pfb = Params.DungeonParams.FallbackTheme(q.Theme);
+            return pfb != null ? Query(q with { Theme = pfb }) : [];
         }
 
-        return _table.TryGetValue((q.Slot, q.Edge, q.Theme), out List<TileChoice> c2) ? c2 : [];
+        if (_table.TryGetValue((q.Slot, q.Edge, q.Theme), out List<TileChoice> c2) && c2.Count > 0)
+        {
+            return c2;
+        }
+
+        // The theme's fallback (cave → mine) for the slots its set lacks, except diagonal walls and pit edges.
+        string fb = Params.DungeonParams.FallbackTheme(q.Theme);
+        // Not for ceilings either: a rock cave has no beam ceiling (it stays open onto the dark).
+        bool fallbackOk = fb != null && !(q.Slot == SlotKind.Cell && q.Edge == EdgeKind.Wall)
+            && q.Slot is not (SlotKind.PitEdge or SlotKind.Ceiling or SlotKind.CeilingBroken);
+        return fallbackOk ? Query(q with { Theme = fb }) : [];
     }
 
     private void AddGridPiece(CatalogueAsset a, AssetDescriptor d)
@@ -250,9 +286,41 @@ public sealed class CatalogueTileSource : ITileSource
             {
                 // A floor's colliders must cover its whole cell (floor, or an obstacle standing on it): a hole would be a
                 // walk-grid hole (S2). floor_tile_large_rocks qualifies: its rocks are obstacles standing on the cell (S3).
+                // Ceiling tiles (class:ceiling, anchored 4 m up): plain, or broken (catalogue 65, a ragged hole).
+                case "cell" when cls == "ceiling":
+                    Add(state == "broken" ? SlotKind.CeilingBroken : SlotKind.Ceiling, EdgeKind.None, theme, a, geo with { Ceiling = true }, 1.0);
+                    break;
+
+                // A diagonal wall (catalogue 68+): a cell piece across its cell, for chamfered room corners.
+                case "cell" when a.HasTag("use:wall_diagonal"):
+                    Add(SlotKind.Cell, EdgeKind.Wall, theme, a, geo with { Serves = EdgeKind.Wall }, weight);
+                    break;
+
+                // Pit edges (use:pit_edge, catalogue 67): floors only in part, never a plain floor. The corner piece (kept only in
+                // its −x −z square) fits a cell touching a pit on two sides, which a 2 × 2 pit never makes: not used yet.
+                case "cell" when a.HasTag("use:pit_edge"):
+                    if (!a.HasTag("family:floor_tile_large_pit_corner"))
+                    {
+                        Add(SlotKind.PitEdge, EdgeKind.None, theme, a, geo, 1.0);
+                    }
+
+                    break;
+
                 case "cell" when Footprint(t, 1, 1, 1) && t.Walk?.Kind == "flat" && FloorClassOf(theme) == cls && CoversCell(geo, a.Id):
                     // Floor variants (rocks, dark wood) cover a whole 4 m cell: rarer than wall variants, or rooms look strewn.
                     Add(SlotKind.Cell, EdgeKind.None, theme, a, geo, weight >= 1 ? 1.0 : 0.08);
+                    break;
+
+                // A secret door (use:secret_door) is never an ordinary door, whatever its opening says: wall_secret (catalogue
+                // 63+, class:door, a swinging panel) and the wall_cracked stopgap (53+, slides down). The real one supersedes
+                // the stopgap and the old wall_broken rule per theme (see PreferRealSecrets).
+                case "edge" when a.HasTag("use:secret_door") && Dirs.Count(covers) == 2:
+                    Add(SlotKind.Edge, EdgeKind.Secret, theme, a, geo with { Serves = EdgeKind.Secret }, 1.0);
+                    if (cls == "door")
+                    {
+                        _realSecrets.Add(a.Id);
+                    }
+
                     break;
 
                 case "edge" when t.Opening != null:
@@ -262,6 +330,16 @@ public sealed class CatalogueTileSource : ITileSource
 
                 case "edge" when cls == "wall_broken" && state == "plain" && Dirs.Count(covers) == 2:
                     Add(SlotKind.Edge, EdgeKind.Secret, theme, a, geo with { Serves = EdgeKind.Secret }, 1.0);
+                    break;
+
+                // Cave walls (catalogue 54): full-edge rock, up to 0.48 m past each vertex; the cave joints cap the seams.
+                case "edge" when cls == "wall_cave" && Dirs.Count(covers) == 2:
+                    Add(SlotKind.Edge, EdgeKind.Wall, theme, a, geo with { Serves = EdgeKind.Wall }, 1.0);
+                    break;
+
+                // A cave joint: a vertex cap with no arms (Serves Wall, Covers 0), placed on every vertex where cave walls meet.
+                case "vertex" when cls == "wall_cave" && a.HasTag("use:joint"):
+                    Add(SlotKind.Vertex, EdgeKind.Wall, theme, a, geo with { Serves = EdgeKind.Wall }, 1.0);
                     break;
 
                 case "edge" when cls is "wall_plain" or "wall_deco" or "wall_pillar" && covers != 0:
@@ -282,6 +360,21 @@ public sealed class CatalogueTileSource : ITileSource
                 case "multi" when geo.Ramp && ClimbsMinusZ(t) && Footprint(t, 1, 1, 2) && t.SideOverlapM <= 0 && b.MaxX - b.MinX is >= 3.9 and <= 4.01:
                     Add(SlotKind.Stair, EdgeKind.None, theme, a, geo, weight);
                     break;
+            }
+        }
+    }
+
+    /// <summary>Secret-door pieces that are real doors (class:door, an opening panel), not a cracked-wall stopgap.</summary>
+    private readonly HashSet<string> _realSecrets = new(StringComparer.Ordinal);
+
+    /// <summary>Per theme: when a real secret door exists, it is the only secret piece (mmo-asset: it replaces the stopgap).</summary>
+    private void PreferRealSecrets()
+    {
+        foreach (string theme in Params.DungeonParams.Themes)
+        {
+            if (_table.TryGetValue((SlotKind.Edge, EdgeKind.Secret, theme), out List<TileChoice> list) && list.Any(c => _realSecrets.Contains(c.AssetId)))
+            {
+                list.RemoveAll(c => !_realSecrets.Contains(c.AssetId));
             }
         }
     }
@@ -360,7 +453,7 @@ public sealed class CatalogueTileSource : ITileSource
                 bool covered = false;
                 foreach (Collider c in g.Colliders)
                 {
-                    if (x > c.Box.MinX && x < c.Box.MaxX && z > c.Box.MinZ && z < c.Box.MaxZ)
+                    if (c.Obb.IsSet ? c.Obb.Contains2D(x, z) : x > c.Box.MinX && x < c.Box.MaxX && z > c.Box.MinZ && z < c.Box.MaxZ)
                     {
                         covered = true;
                         break;
@@ -413,6 +506,12 @@ public sealed class CatalogueTileSource : ITileSource
                 list.Add(new Collider(role.Value, new Aabb(
                     c.Center[0] - c.Size[0] / 2, c.Center[1] - c.Size[1] / 2, c.Center[2] - c.Size[2] / 2,
                     c.Center[0] + c.Size[0] / 2, c.Center[1] + c.Size[1] / 2, c.Center[2] + c.Size[2] / 2)));
+            }
+            else if (c.Shape == "obb" && c.Center.Count == 3 && c.Half.Count == 3 && c.AxisX.Count == 2)
+            {
+                // Rev 55: an upright oriented box. Its Box is the bounds (coarse uses); the raster tests the rotated footprint.
+                var obb = new Obb(c.Center[0], c.Center[1], c.Center[2], c.Half[0], c.Half[1], c.Half[2], c.AxisX[0], c.AxisX[1]);
+                list.Add(new Collider(role.Value, obb.Bounds(), Obb: obb));
             }
             else if (c.Shape == "cylinder" && c.Center.Count == 3)
             {

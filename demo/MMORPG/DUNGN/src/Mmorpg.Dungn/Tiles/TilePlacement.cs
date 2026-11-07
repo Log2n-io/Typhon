@@ -64,4 +64,7 @@ public sealed class TilePlacement
     public required List<PlacedPiece> Pieces { get; init; }
 
     public required List<PlacementGap> Gaps { get; init; }
+
+    /// <summary>Cells under a broken ceiling tile (rubble below, a light shaft or a dark cap above: dressing).</summary>
+    public List<(int Level, int I, int J)> BrokenCeilings { get; init; } = [];
 }

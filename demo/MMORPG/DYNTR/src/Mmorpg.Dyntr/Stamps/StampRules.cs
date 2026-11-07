@@ -43,9 +43,11 @@ public sealed record StampRules
 
     public void Validate()
     {
-        if (!(MaxDeltaM > 0) || !(MaxSlopeDeg > 0 && MaxSlopeDeg < 90) || MaxStamps < 1 || !(WaterMarginM >= 0))
+        if (!(MaxDeltaM > 0) || !double.IsFinite(MaxDeltaM) || !(MaxSlopeDeg > 0 && MaxSlopeDeg < 90) || MaxStamps < 1
+            || !(WaterMarginM >= 0) || !double.IsFinite(WaterMarginM) || !Enum.IsDefined(Water) || !Enum.IsDefined(Roads))
         {
-            throw new ArgumentException("stamp rules out of range (MaxDeltaM > 0, 0 < MaxSlopeDeg < 90, MaxStamps ≥ 1, WaterMarginM ≥ 0)");
+            throw new ArgumentException(
+                "stamp rules out of range (MaxDeltaM > 0, 0 < MaxSlopeDeg < 90, MaxStamps ≥ 1, WaterMarginM ≥ 0, known water and road modes)");
         }
     }
 }

@@ -1,5 +1,5 @@
 {
- "_doc": "Dungeon Pack curation (doc/design/ASSET/06-tiles.md, confirmed by mmo-dungn via mmo-main 2026-11-06). Rules match ids by regex, in order; a later rule's fields override an earlier one's; 'tags' lists are merged. 'tile' fields: slot, anchor_at, offset_m, opening, faces, symmetry, footprint (else from bounds, 4 m cells; 0.5 = a half cell: 2 m floors go 4 to a cell), walk (auto|top|blocked|none|stair), covers (else derived from geometry for edge/vertex slots), side_overlap_m (auto from bounds for stairs). 'mount' {anchor: wall_face|edge_mid, height_m}; 'light' {at: top|offset, offset_m, radius_m, color}. Covers, walk heights and stair rise are measured from the mesh by scripts/tiles.py; declared covers on the shared list must equal the measured ones. Revision 43 (DUNGN's kit picks, 09-dungn-kit-gaps.md): theme:mine on miners' furniture; use:ceiling on the connected scaffold beams; a crypt set (theme:crypt: Halloween coffins, graves, shrines as altars, bones, skulls, candles with lights, Mixed Bag chains); wall_cracked = the secret-door stopgap (use:secret_door, opening_part slide).",
+ "_doc": "Dungeon Pack curation (doc/design/ASSET/06-tiles.md, confirmed by mmo-dungn via mmo-main 2026-11-06). Rules match ids by regex, in order; a later rule's fields override an earlier one's; 'tags' lists are merged. 'tile' fields: slot, anchor_at, offset_m, opening, faces, symmetry, footprint (else from bounds, 4 m cells; 0.5 = a half cell: 2 m floors go 4 to a cell), walk (auto|top|blocked|none|stair), covers (else derived from geometry for edge/vertex slots), side_overlap_m (auto from bounds for stairs). 'mount' {anchor: wall_face|edge_mid, height_m}; 'light' {at: top|offset, offset_m, radius_m, color}. Covers, walk heights and stair rise are measured from the mesh by scripts/tiles.py; declared covers on the shared list must equal the measured ones. Revision 43 (DUNGN's kit picks, 09-dungn-kit-gaps.md): theme:mine on miners' furniture; use:ceiling on the connected scaffold beams; a crypt set (theme:crypt: Halloween coffins, graves, shrines as altars, bones, skulls, candles with lights, Mixed Bag chains); wall_cracked = the secret-door stopgap (use:secret_door, opening_part slide). Revision 56: `light.flame` = 'split' (the piece's flame triangles become the emissive child node `flame`) or {graft: donor id, anchor: top|wicks} (the donor's flame set on each receptacle); `light.pos` is then the flame's centre, `estimated` false, `node` 'flame' (flames.py). Revision 56: kk.dungeon.rocks_small also theme:keep and theme:quarters (broken-ceiling debris in every theme).",
  "grid": {
   "cell_m": 4,
   "level_m": 4
@@ -503,7 +503,11 @@
      1.0,
      0.62,
      0.28
-    ]
+    ],
+    "flame": {
+     "graft": "kk.dungeon.torch_lit",
+     "anchor": "top"
+    }
    },
    "tags": [
     "use:dressing_wall",
@@ -562,7 +566,8 @@
      1.0,
      0.62,
      0.28
-    ]
+    ],
+    "flame": "split"
    }
   },
   {
@@ -582,23 +587,13 @@
      1.0,
      0.7,
      0.35
-    ]
+    ],
+    "flame": "split"
    }
   },
   {
    "match": "^kk\\.dungeon\\.scaffold_.*torch",
-   "light": {
-    "at": "top",
-    "radius_m": 8,
-    "color": [
-     1.0,
-     0.62,
-     0.28
-    ]
-   },
-   "tags": [
-    "use:light"
-   ]
+   "_note": "revision 56: no `light`: the 'torch' is a bracket with no torch head and no flame; DUNGN places kk.dungeon.torch_lit on it (mmo-main 2026-11-07)"
   },
   {
    "match": "^kk\\.dungeon\\.(bed|bench|chair|stool|table|bookcase|bartop|column)",
@@ -664,6 +659,14 @@
    ]
   },
   {
+   "match": "^kk\\.dungeon\\.rocks_small$",
+   "tags": [
+    "theme:keep",
+    "theme:quarters"
+   ],
+   "_note": "revision 56: broken-ceiling debris in every theme (DUNGN via mmo-main 2026-11-07): the mine rule's drop undone"
+  },
+  {
    "match": "^kk\\.dungeon\\.(bed|bench|chair|stool|table)(?!.*cloth)",
    "tags": [
     "theme:mine"
@@ -706,7 +709,11 @@
      1.0,
      0.7,
      0.35
-    ]
+    ],
+    "flame": {
+     "graft": "kk.dungeon.candle_lit",
+     "anchor": "wicks"
+    }
    }
   },
   {
@@ -721,7 +728,11 @@
      1.0,
      0.7,
      0.35
-    ]
+    ],
+    "flame": {
+     "graft": "kk.dungeon.candle_lit",
+     "anchor": "wicks"
+    }
    }
   },
   {

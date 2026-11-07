@@ -503,7 +503,9 @@ public static class WalkReachability
             }
 
             (int di, int dj) = Dirs.Step(s.Rise);
-            bool doorOk = EdgeKinds.IsPassage(grids[s.LevelTop].EdgeAt(LevelGrid.EdgeOfCell(s.I, s.J, s.Rise)));
+            // An open stair (a pit's) arrives with no door: its rise edge is open floor.
+            EdgeKind riseEdge = grids[s.LevelTop].EdgeAt(LevelGrid.EdgeOfCell(s.I, s.J, s.Rise));
+            bool doorOk = s.Open ? riseEdge == EdgeKind.None : EdgeKinds.IsPassage(riseEdge);
             int upper = 0;
             int lower = 0;
             bool bad = !doorOk;
