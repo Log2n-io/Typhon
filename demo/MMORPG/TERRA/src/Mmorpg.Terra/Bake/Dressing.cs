@@ -498,6 +498,7 @@ internal static class Dressing
             Signposts();
             int civic = 0;
             WalkRing(_plaza + 9, () => civic < CivicRoles.Length ? CivicRoles[civic++] : null, 0);
+            MarketStalls();
             SideLanes();
             foreach (Street st in _streets.ToArray())
             {
@@ -1131,6 +1132,23 @@ internal static class Dressing
         // ---- shared ---------------------------------------------------------------------------------------------------------
 
         /// <summary><paramref name="count"/> attempts of a role at random radii in [r0, r1].</summary>
+        /// <summary>
+        /// The market (catalogue 62 stalls, role <c>stall</c>): a ring at 70 % of the plaza radius, each stall's front (+z) facing
+        /// the plaza centre (the well), 3–8 by the ring's length; a stall that does not fit is skipped.
+        /// </summary>
+        private void MarketStalls()
+        {
+            double radius = _plaza * 0.7;
+            int count = Math.Clamp((int)(2 * Math.PI * radius / 7), 3, 8);
+            double theta0 = Next() * 2 * Math.PI;
+            for (int k = 0; k < count; k++)
+            {
+                double a = theta0 + (2 * Math.PI * k / count);
+                double x = _q.X + radius * DetMath.Sin(a), z = _q.Z + radius * DetMath.Cos(a);
+                Try("stall", x, z, DetMath.Atan2(_q.X - x, _q.Z - z) + DoorYawOffset, gap: 0.6);
+            }
+        }
+
         private void Strew(string role, double r0, double r1, int count, double gap)
         {
             for (int k = 0; k < count; k++)

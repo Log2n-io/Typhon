@@ -3,7 +3,8 @@
 // nearest road EDGE (centreline distance − the line's half width), encoded in 1/8 m steps around 128. The terrain material
 // samples it bilinearly per fragment (TerraRoadPlugin): edges resolve far finer than the 4 m facets, overlapping roads
 // merge (min), and roads cost no draw. Bridge decks keep their props: the field stays empty under a deck.
-// Deviation from D25's wording (a per-cell layer in the patch tiles): one world texture, 16 MB at 16 km; DYNTR's wear
+// Deviation from D25's wording (a per-cell layer in the patch tiles): one world texture, RG8 (R roads, G building footprints),
+// 32 MB at 16 km; DYNTR's wear
 // (ask C) can join it as a second channel.
 
 import { type Material, MaterialPluginBase, RawTexture, type Scene, type UniformBuffer, Constants } from '@babylonjs/core';
@@ -55,6 +56,41 @@ export function buildRoadField(lines: readonly Line[], halfDefault: number, deck
       for (let i = i0; i <= i1; i++) {
         const ex = origin + (i + 0.5) * res - d.x, ez = origin + (j + 0.5) * res - d.z;
         if (Math.abs(ex * d.dx + ez * d.dz) <= d.half_length && Math.abs(ex * d.dz - ez * d.dx) <= d.half_width) f[j * side + i] = FAR;
+      }
+    }
+  }
+  return f;
+}
+
+/** A building footprint (world.json `footprints`): centre, yaw (sin, cos), rectangle in the building's frame. */
+export interface Footprint { x: number; z: number; sin: number; cos: number; min_x: number; min_z: number; max_x: number; max_z: number }
+
+/** How far from a wall the footprint field is written, metres (the rim is ~1 m; beyond, the byte stays FAR). */
+const FOOTPRINT_REACH_M = 6;
+
+/**
+ * Pure: the footprint channel (item 7, wall-base line), same grid and encoding as the road field: signed distance from each
+ * texel centre to the nearest footprint rectangle (negative inside), byte = clamp(128 + d / ROAD_STEP_M). Unit-tested.
+ */
+export function buildFootprintField(fps: readonly Footprint[], origin: number, side: number, res = ROAD_RES_M): Uint8Array {
+  const f = new Uint8Array(side * side).fill(FAR);
+  for (const p of fps) {
+    const hx = Math.max(Math.abs(p.min_x), Math.abs(p.max_x)), hz = Math.max(Math.abs(p.min_z), Math.abs(p.max_z));
+    const r = Math.hypot(hx, hz) + FOOTPRINT_REACH_M;
+    const i0 = Math.max(0, Math.floor((p.x - r - origin) / res)), i1 = Math.min(side - 1, Math.floor((p.x + r - origin) / res));
+    const j0 = Math.max(0, Math.floor((p.z - r - origin) / res)), j1 = Math.min(side - 1, Math.floor((p.z + r - origin) / res));
+    for (let j = j0; j <= j1; j++) {
+      const dz = origin + (j + 0.5) * res - p.z;
+      for (let i = i0; i <= i1; i++) {
+        const dx = origin + (i + 0.5) * res - p.x;
+        // World → building frame (as the C# contact AO): x' = x cos − z sin, z' = x sin + z cos.
+        const lx = dx * p.cos - dz * p.sin, lz = dx * p.sin + dz * p.cos;
+        const ox = Math.max(p.min_x - lx, lx - p.max_x), oz = Math.max(p.min_z - lz, lz - p.max_z);
+        const d = ox > 0 || oz > 0 ? Math.hypot(Math.max(ox, 0), Math.max(oz, 0)) : Math.max(ox, oz);
+        const q = Math.round(128 + d / ROAD_STEP_M);
+        const v = q < 0 ? 0 : q > 254 ? 254 : q;
+        const o = j * side + i;
+        if (v < f[o]!) f[o] = v;
       }
     }
   }
@@ -118,18 +154,21 @@ class TerraRoadPlugin extends MaterialPluginBase {
       CUSTOM_FRAGMENT_DEFINITIONS: `#ifdef TERRA_ROAD
 varying vec2 vTerraXZ;
 uniform highp sampler2D terraRoad;
-float terraRoadHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float terraRoadHash(vec2 p) { p = mod(p, 1024.0); return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float terraRoadNoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(terraRoadHash(i), terraRoadHash(i + vec2(1.0, 0.0)), f.x), mix(terraRoadHash(i + vec2(0.0, 1.0)), terraRoadHash(i + vec2(1.0, 1.0)), f.x), f.y);
+  float a = mix(terraRoadHash(i), terraRoadHash(i + vec2(1.0, 0.0)), f.x);
+  float b = mix(terraRoadHash(i + vec2(0.0, 1.0)), terraRoadHash(i + vec2(1.0, 1.0)), f.x);
+  return mix(a, b, f.y);
 }
 #endif
 `,
       CUSTOM_FRAGMENT_UPDATE_DIFFUSE: `#ifdef TERRA_ROAD
 {
   vec2 ruv = (vTerraXZ - vec2(terraRoadMap.x)) / terraRoadMap.y;
-  float rd = (texture(terraRoad, ruv).r * 255.0 - 128.0) * ${ROAD_STEP_M.toFixed(3)};
+  vec2 rField = (texture(terraRoad, ruv).rg * 255.0 - 128.0) * ${ROAD_STEP_M.toFixed(3)};
+  float rd = rField.x;
   float rn = terraRoadNoise(vTerraXZ * 0.7) + 0.5 * terraRoadNoise(vTerraXZ * 2.3);
   float rEdge = rd + (rn - 0.75) * 0.5;
   float rMask = 1.0 - smoothstep(-0.12, 0.12, rEdge);
@@ -137,6 +176,11 @@ float terraRoadNoise(vec2 p) {
   vec3 rCol = vec3(0.74, 0.63, 0.47) * rWear;
   rCol = mix(rCol * 0.9, rCol, smoothstep(-1.2, -0.1, rEdge));
   baseColor.rgb = mix(baseColor.rgb, rCol, rMask);
+  float fd = rField.y + 0.7;
+  float rim = (1.0 - smoothstep(0.0, 0.9, fd)) * smoothstep(-0.6, 0.0, fd);
+  rim += 0.35 * (1.0 - smoothstep(0.9, 1.4, fd)) * step(0.0, fd);
+  rim *= 1.0 - 0.5 * rMask;
+  baseColor.rgb *= 1.0 - 0.5 * clamp(rim, 0.0, 1.0);
 }
 #endif
 `,
@@ -161,8 +205,16 @@ export class RoadLayer {
     while (world.size_m / res > 8192) res *= 2; // texture side cap (desktop-safe)
     const side = Math.ceil(world.size_m / res);
     const lines = [...world.roads, ...(world.lanes ?? [])] as Line[];
-    const field = buildRoadField(lines, widthM / 2, (world.bridges ?? []) as Deck[], world.origin_m, side, res);
-    const tex = new RawTexture(field, side, side, Constants.TEXTUREFORMAT_RED, this.scene, false, false, Constants.TEXTURE_BILINEAR_SAMPLINGMODE,
+    const roads = buildRoadField(lines, widthM / 2, (world.bridges ?? []) as Deck[], world.origin_m, side, res);
+    // G: building footprints (item 7): a dark rim at the wall base, ~0.9 m, plus a faint falloff to 1.4 m; halved on roads. The
+    // footprint is the model's full XZ bounds (eaves, porches): the rim is centred 0.7 m inside it, on the wall line.
+    const fps = buildFootprintField(world.footprints ?? [], world.origin_m, side, res);
+    const field = new Uint8Array(side * side * 2);
+    for (let k = 0; k < side * side; k++) {
+      field[k * 2] = roads[k]!;
+      field[k * 2 + 1] = fps[k]!;
+    }
+    const tex = new RawTexture(field, side, side, Constants.TEXTUREFORMAT_RG, this.scene, false, false, Constants.TEXTURE_BILINEAR_SAMPLINGMODE,
       Constants.TEXTURETYPE_UNSIGNED_BYTE);
     tex.wrapU = tex.wrapV = Constants.TEXTURE_CLAMP_ADDRESSMODE;
     this.tex = tex;

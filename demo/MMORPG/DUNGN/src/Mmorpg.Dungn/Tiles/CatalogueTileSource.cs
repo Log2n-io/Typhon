@@ -32,8 +32,6 @@ public sealed class CatalogueTileSource : ITileSource
     private readonly Dictionary<(string Class, string Theme, bool Mount), TileChoice[]> _propsBySlot = [];
 
     /// <summary>Recipe class → kit asset ids (variants are alternatives, picked by the dresser's stream).</summary>
-    /// <summary>Prop classes that dress every theme regardless of the asset's <c>theme:</c> tags.</summary>
-    public static readonly IReadOnlySet<string> NeutralProps = new HashSet<string>(StringComparer.Ordinal) { "rubble" };
 
     public static readonly IReadOnlyDictionary<string, string[]> PropIds = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
@@ -135,7 +133,7 @@ public sealed class CatalogueTileSource : ITileSource
 
                 TileChoice c = Prop(a, d);
                 // Theme-neutral classes (fallen ceiling debris is rock in any theme) go to every theme, whatever the asset's tags.
-                foreach (string theme in NeutralProps.Contains(cls) ? Params.DungeonParams.Themes : DungeonThemes(a))
+                foreach (string theme in DungeonThemes(a))
                 {
                     src.Props(cls, theme).Add(c);
                 }

@@ -7,6 +7,7 @@ import { fetchSchema, generate, type WorldManifest, type WorldParams } from './a
 import { FlyCamera } from './cameras/fly-camera';
 import { fetchMapRaster, Map2D } from './editor/map2d';
 import { buildPanel, mergeParams } from './editor/panel';
+import { isMobile, setupMobile } from './editor/mobile';
 import { readUrlState, writeUrlState } from './editor/url-state';
 import { PerfPanel } from './perf/perf-panel';
 import { GrassLayer } from './render/grass-layer';
@@ -15,8 +16,9 @@ import { PropLayer } from './render/prop-layer';
 import { AssetCatalogue } from '@mmorpg/asset';
 import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
 
-const ASSET_SERVE = new URLSearchParams(location.search).get('assets') ?? 'http://127.0.0.1:5300/';
+const ASSET_SERVE = new URLSearchParams(location.search).get('assets') ?? `${location.origin}/asset-serve/`; // proxied to 5300 (vite.config)
 import { RoadLayer } from './render/road-layer';
+import { LanternLights, MAX_LIGHTS } from './render/lantern-lights';
 import { Sky } from './render/sky';
 import { TerrainPatches } from './render/terrain-patch';
 import { ChunkStreamer } from './stream/streamer';
@@ -55,6 +57,7 @@ async function main(): Promise<void> {
   const terrainMat = new StandardMaterial('terrain', scene);
   terrainMat.diffuseColor = Color3.White();
   terrainMat.specularColor = Color3.Black();
+  terrainMat.maxSimultaneousLights = MAX_LIGHTS; // 4c: sun + hemisphere + the lantern pool
 
   const schema = await fetchSchema();
   let params: WorldParams = mergeParams(schema.defaults, state.params);
@@ -85,6 +88,9 @@ async function main(): Promise<void> {
   // KayKit props through the ASSET reader, from asset serve (5300; never C:\media). Without it, placeholders stay.
   registerBuiltInLoaders();
   // Item 4b: near-camera grass, tinted from the ground; `?grass=0` turns it off (A/B switch for perf windows).
+  // 4c: the nearest lanterns light the ground at night (pool of point lights), all of them glow (kit-draw GlowPlugin).
+  const lanterns = new LanternLights(scene);
+  props.lanterns = lanterns;
   const grass = new GrassLayer(scene);
   grass.enabled = new URLSearchParams(location.search).get('grass') !== '0';
   grass.setWorld(world, roadWidth(params));
@@ -120,7 +126,10 @@ async function main(): Promise<void> {
     scene.fogEnd = m;
     sea.scaling.set(m * 2.2, 1, m * 2.2);
   };
-  setViewDistance(state.viewDistanceM ?? 1500);
+  // Mobile: touch layout + controls, and a shorter default view (phone GPUs) unless the URL sets one.
+  const mobile = isMobile();
+  if (mobile) setupMobile(fly, canvas);
+  setViewDistance(state.viewDistanceM ?? (mobile ? 800 : 1500));
 
   const perf = new PerfPanel(document.getElementById('perf')!, engine, scene, streamer, () => fly.camera.position);
   perf.props = props;
@@ -149,9 +158,15 @@ async function main(): Promise<void> {
   const showStatus = () => {
     const t = world.stats.map((s) => `${s.stage} ${s.ms.toFixed(1)} ms`).join(', ');
     const mode = fly.walking ? 'WALK' : 'FLY';
-    status.textContent = `${mode} · bundle ${world.bundle_id} · seed ${world.seed} · ${world.size_m / 1000} km · ${world.spacing_m} m facets · ${world.chunks_per_side}² chunks · ${t}`;
+    status.textContent = `${mode} · bundle ${world.bundle_id} · seed ${world.seed} · ${world.size_m / 1000} km · `
+      + `${world.spacing_m} m facets · ${world.chunks_per_side}² chunks · ${t}`;
   };
-  fly.onModeChange = showStatus;
+  // Chained, not replaced: the mobile UI (setupMobile, earlier) also listens (review 2026-11-07: its walk/fly button broke).
+  const prevMode = fly.onModeChange;
+  fly.onModeChange = (w) => {
+    prevMode(w);
+    showStatus();
+  };
   showStatus();
 
   const syncUrl = () =>
@@ -194,6 +209,7 @@ async function main(): Promise<void> {
     regenerate,
     viewDistance: setViewDistance,
     timeOfDay: (h) => sky.setTime(h),
+    waterDetail: (l) => (patches.waterDetail = l),
   });
 
   // GPU frame time (D17, perf-trace >= 0.4): OFF unless the URL says perfGpu=1. A timer query inflates page CPU, so the
@@ -270,6 +286,7 @@ async function main(): Promise<void> {
     streamer.update(c.x, c.y, c.z);
     sea.position.set(c.x, world.sea_level_m, c.z);
     props.update(streamer, c.x, c.y, c.z);
+    lanterns.update();
     grass.update(streamer, c.x, c.y, c.z);
     // Depth precision (z-fight fix): a 24-bit depth buffer resolves ~d² / (near · 2²⁴); near = 0.25 m against a 9 km far plane
     // left ~0.24 m at 1 km and ~15 m at 8 km. The near plane follows the eye's height above the ground (walking keeps 0.25 m).

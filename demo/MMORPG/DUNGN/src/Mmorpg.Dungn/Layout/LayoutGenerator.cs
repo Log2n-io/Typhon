@@ -288,6 +288,14 @@ public static class LayoutGenerator
                 (int I, int J) landing = (stairCell.I + di, stairCell.J + dj);
                 (int I, int J) attach = stair ? (landing.I + di, landing.J + dj) : stairCell;
 
+                // Stair-top landing (MOTOR, 2026-11-07): a gate's sill (0.38 m) right at a stair top is a ~0.73 m step off the
+                // 45° ramp, one-way for a body. A gated stair edge gets a corridor cell first: the gate opens onto flat floor
+                // and the stair top keeps a plain (sill-free) door.
+                if (stair && len == 0 && edge.Kind == GraphEdgeKind.Lock)
+                {
+                    continue;
+                }
+
                 RoomShape picked = RoomTemplates.Pick(ref _rng, child.Role);
                 List<(int I, int J)> shape = picked.Cells;
                 Dir back = Dirs.Opposite(d);

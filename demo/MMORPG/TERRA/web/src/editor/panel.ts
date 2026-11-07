@@ -7,6 +7,8 @@ export interface PanelCallbacks {
   regenerate(seed: string, params: WorldParams): Promise<void>;
   viewDistance(m: number): void;
   timeOfDay(hours: number): void;
+  /** Water shading detail 1–4. */
+  waterDetail(level: number): void;
 }
 
 export function getPath(o: WorldParams, path: string): ParamValue | undefined {
@@ -173,6 +175,20 @@ export function buildPanel(
   };
   row(root, 'Time', tod);
   root.append(todLabel);
+
+  const wd = document.createElement('input');
+  wd.type = 'range';
+  wd.min = '1';
+  wd.max = '4';
+  wd.step = '1';
+  wd.value = '2';
+  const wdLabel = h('span', wd.value);
+  wd.oninput = () => {
+    wdLabel.textContent = wd.value;
+    cb.waterDetail(Number(wd.value));
+  };
+  row(root, 'Water detail', wd);
+  root.append(wdLabel);
 
   const copy = h('button', 'Copy link') as HTMLButtonElement;
   copy.onclick = () => void navigator.clipboard.writeText(location.href);

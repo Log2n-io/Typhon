@@ -480,8 +480,9 @@ internal static class WaterStage
             double lambda = Math.Clamp(10 * rw[i], 90, 200);
             double amp = Math.Min((0.6 * rw[i]) + 4, 0.45 * cellM);
             double taper = Math.Clamp(Math.Min(t, len - t) / TaperM, 0, 1);
-            double n = (0.6 * Math.Sin((2 * Math.PI * t / lambda) + phi1)) + (0.25 * Math.Sin((2 * Math.PI * t / (0.43 * lambda)) + phi2))
-                + (0.25 * Math.Sin((2 * Math.PI * t / (1.73 * lambda)) + phi1 + phi2));
+            // Weights sum to 1: the peak offset never exceeds amp, so the 0.45-cell cap holds (review 2026-11-07: 1.1 broke it).
+            double n = (0.6 * Math.Sin((2 * Math.PI * t / lambda) + phi1)) + (0.2 * Math.Sin((2 * Math.PI * t / (0.43 * lambda)) + phi2))
+                + (0.2 * Math.Sin((2 * Math.PI * t / (1.73 * lambda)) + phi1 + phi2));
             double off = amp * taper * n;
             ox[i] = rx[i] - (tz / tl * off);
             oz[i] = rz[i] + (tx / tl * off);
@@ -505,7 +506,7 @@ internal static class WaterStage
             }
 
             double ex = t.X[^1], ez = t.Z[^1];
-            double best = reachM * reachM, bx = ex, bz = ez;
+            double best = reachM * reachM, bx = ex, bz = ez, bs = t.S[^1];
             for (int o = 0; o < rivers.Count; o++)
             {
                 if (o == r)
@@ -525,12 +526,15 @@ internal static class WaterStage
                         best = d2;
                         bx = px;
                         bz = pz;
+                        bs = q.S[k] + ((q.S[k + 1] - q.S[k]) * f);
                     }
                 }
             }
 
             t.X[^1] = bx;
             t.Z[^1] = bz;
+            // The end meets the target's surface there (never above it: still non-increasing downstream; review 2026-11-07).
+            t.S[^1] = Math.Min(t.S[^1], bs);
         }
     }
 

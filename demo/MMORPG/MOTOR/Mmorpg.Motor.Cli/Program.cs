@@ -30,6 +30,7 @@ return args.Length == 0 ? Usage()
     : args[0] == "perf" ? Perf()
     : args[0] == "export-dungeon" ? ExportDungeon()
     : args[0] == "baseline" ? Baseline()
+    : args[0] == "probe" ? Probe()
     : Usage();
 
 static int Usage()
@@ -78,7 +79,8 @@ int Dungeons()
         GenerationResult g = DungeonGenerator.Generate(seed, new DungeonParams { Preset = preset, Tiles = "kit" }, tiles);
         DungeonManifest m = g.Manifest;
         var sources = new List<string>();
-        List<PlacedCollider> cols = DungnSource.Colliders(m, g.TilesBin, resolver.Get, 1, sources);
+        List<PlacedCollider> cols = DungnSource.Colliders(m, g.TilesBin, resolver.Get, 0, out int unmatched, sources);
+        if (unmatched > 0) { Console.WriteLine($"seed {seed}: {unmatched} door colliders match no door record"); }
         MotorWorld w = Worlds.Collider(cols);
         WalkGrid walk = WalkCodec.Decode(g.WalkBin);
         CrossCheck.Result check = CrossCheck.Run(w, m, walk, sources);
@@ -90,7 +92,7 @@ int Dungeons()
         {
             starts[i] = cells[r.Next(cells.Count)];
         }
-        Soak.Report soak = Soak.Run(w, starts, double.Parse(Environment.GetEnvironmentVariable("MOTOR_RADIUS") ?? "20"), steps, [1u << 1], quiet: true, startY: check.StartYs(starts));
+        Soak.Report soak = Soak.Run(w, starts, double.Parse(Environment.GetEnvironmentVariable("MOTOR_RADIUS") ?? "20"), steps, Enumerable.Repeat(uint.MaxValue, 64).ToArray(), quiet: true, startY: check.StartYs(starts));
         results.Add(((int)seed, preset, check, soak));
     });
     var all = results.OrderBy(t => t.Seed).ToList();
@@ -255,6 +257,57 @@ int Baseline()
         starts[i] = (rng.NextDouble() * 3000 - 1500, rng.NextDouble() * 3000 - 1500);
     }
     Soak.Run(w, starts, double.Parse(Opt("--radius", "100000")), 18000, []).Print("baseline: 512 wanderers x 10 min on flat open ground");
+    return 0;
+}
+
+// motor probe --catalogue <dir> --seed <n> --preset <p> --x --z --level [--tox --toz]: body at a point (overlaps, exact boxes), then a walk.
+int Probe()
+{
+    var src = new DirectoryAssetSource(Opt("--catalogue", null));
+    var tiles = CatalogueTileSource.LoadAsync(src).GetAwaiter().GetResult();
+    AssetCatalogue cat = AssetCatalogue.LoadAsync(src).GetAwaiter().GetResult();
+    GenerationResult g = DungeonGenerator.Generate(ulong.Parse(Opt("--seed", "5077")), new DungeonParams { Preset = Opt("--preset", "large"), Tiles = "kit" }, tiles);
+    var sources = new List<string>();
+    List<PlacedCollider> cols = DungnSource.Colliders(g.Manifest, g.TilesBin, new TileResolver(cat).Get, 0, out _, sources);
+    MotorWorld w = Worlds.Collider(cols);
+    double x = double.Parse(Opt("--x", "0")), z = double.Parse(Opt("--z", "0"));
+    double fy = g.Manifest.Frame.Origin[1] - g.Manifest.Frame.LevelM * int.Parse(Opt("--level", "0"));
+    MotorParams p = MotorParams.Default;
+    uint[] all = Enumerable.Repeat(uint.MaxValue, 64).ToArray();
+    Console.WriteLine($"origin ({g.Manifest.Frame.Origin[0]},{g.Manifest.Frame.Origin[1]},{g.Manifest.Frame.Origin[2]}), floor y {fy}");
+    int[] buf = new int[Motor.MaxCandidates];
+    int n = w.Gather(x - 2, z - 2, x + 2, z + 2, buf);
+    var seen = new HashSet<int>();
+    for (int k = 0; k < n; k++)
+    {
+        if (!seen.Add(buf[k])) { continue; }
+        ref readonly PlacedCollider c = ref w.Collider(buf[k]);
+        if (!Contact.Solid(in c, all) || !(c.Y1 > fy + p.StepUp && c.Y0 < fy + p.Height - Contact.HeadTolerance)) { continue; }
+        bool hit = Contact.Penetration(in c, x, z, p.Radius, out _, out _, out double depth);
+        double ex = Math.Abs(c.Ax) * c.Hx + Math.Abs(c.Az) * c.Hz, ez = Math.Abs(c.Az) * c.Hx + Math.Abs(c.Ax) * c.Hz;
+        double dist = c.Shape == ColliderShape.Cylinder ? Math.Sqrt((x - c.Cx) * (x - c.Cx) + (z - c.Cz) * (z - c.Cz)) - c.Radius : Math.Max(Math.Abs(x - c.Cx) - ex, Math.Abs(z - c.Cz) - ez);
+        if (dist < 1.0)
+        {
+            Console.WriteLine($"  {(hit ? "OVERLAP" : "near   ")} {c.Role} {c.Shape} x {c.Cx - ex:F3}..{c.Cx + ex:F3} z {c.Cz - ez:F3}..{c.Cz + ez:F3} y {c.Y0 - fy:F2}..{c.Y1 - fy:F2} gap {dist:F3}{(hit ? $" depth {depth:F3}" : "")}  {sources[buf[k]]}");
+        }
+    }
+    if (opts.ContainsKey("--tox"))
+    {
+        double tx = double.Parse(Opt("--tox", "0")), tz = double.Parse(Opt("--toz", "0"));
+        foreach (var (sx, sz, ex2, ez2) in new[] { (x, z, tx, tz), (tx, tz, x, z) })
+        {
+            var s = new MoverState { X = (float)sx, Y = (float)(fy + 0.3), Z = (float)sz, Fz = -1, Mode = MoveMode.Air };
+            for (int k = 0; k < 20; k++) { Motor.Step(w, in p, ref s, default, all); }
+            StepFlags f = 0;
+            for (int k = 0; k < 150; k++)
+            {
+                var input = new MoveInput { Forward = 1, Fx = (float)(ex2 - s.X), Fz = (float)(ez2 - s.Z) };
+                f |= Motor.Step(w, in p, ref s, in input, all).Flags;
+                if ((ex2 - s.X) * (ex2 - s.X) + (ez2 - s.Z) * (ez2 - s.Z) < 0.04) { break; }
+            }
+            Console.WriteLine($"  walk ({sx:F2},{sz:F2}) -> ({ex2:F2},{ez2:F2}): ends ({s.X:F2},{s.Y - fy:F2},{s.Z:F2}) {s.Mode}, flags seen {f}");
+        }
+    }
     return 0;
 }
 
@@ -551,7 +604,7 @@ namespace Mmorpg.Motor.Cli
         {
             var res = new Result();
             double ox = m.Frame.Origin[0], oy = m.Frame.Origin[1], oz = m.Frame.Origin[2];
-            uint[] doors = [1u << 1];
+            uint[] doors = Enumerable.Repeat(uint.MaxValue, 64).ToArray();
             MotorParams p = MotorParams.Default;
             var walkable = new HashSet<(int L, int X, int Z)>();
             var floorY = new Dictionary<(int L, int X, int Z), double>();
@@ -630,9 +683,16 @@ namespace Mmorpg.Motor.Cli
                     }
                     double cx = ox + (Math.Floor((from.X - ox) / Cell) + 0.5) * Cell;
                     double cz = oz + (Math.Floor((from.Z - oz) / Cell) + 0.5) * Cell;
-                    for (int d = 0; d < 4; d++)
+                    // Moves toward the 4 neighbour centres, and 4 more of one cell from the body's actual position: a gap off the
+                    // cell grid (1.06 m between a table face at 45.5 and a trunk at 46.56: both centres within body radius) is only
+                    // threaded at the body's own x (seed 5077, mmo-dungn).
+                    // ... plus the neighbour centre shifted half a cell sideways (both ways): gaps centred between two cell centres.
+                    for (int d = 0; d < 16; d++)
                     {
-                        double tx = cx + dx[d] * Cell, tz = cz + dz[d] * Cell;
+                        int dd = d & 3;
+                        double side = d < 8 ? 0 : (d < 12 ? 0.5 : -0.5) * Cell;
+                        double tx = d < 4 || d >= 8 ? cx + dx[dd] * Cell + dz[dd] * side : from.X + dx[dd] * Cell;
+                        double tz = d < 4 || d >= 8 ? cz + dz[dd] * Cell + dx[dd] * side : from.Z + dz[dd] * Cell;
                         MoverState s = from;
                         s.Vx = s.Vz = 0;
                         for (int k = 0; k < 12; k++)
@@ -905,6 +965,48 @@ namespace Mmorpg.Motor.Cli
                 {
                     kind = $"closed: {from.Count} cells reachable inside, no way out";
                     kind = "closed (no way out either)";
+                    if (Environment.GetEnvironmentVariable("MOTOR_BORDER") == "1" && comp.Count > 1000)
+                    {
+                        // Where the bodies from both sides come closest (same level): the real barrier.
+                        (double D, MoverState A, MoverState B) best = (double.MaxValue, default, default);
+                        foreach (MoverState ia in from.Values)
+                        {
+                            foreach (var kv in reached)
+                            {
+                                if (kv.Key.Item1 != c0.L) { continue; }
+                                MoverState mb = kv.Value;
+                                double dd = (ia.X - mb.X) * (ia.X - mb.X) + (ia.Z - mb.Z) * (ia.Z - mb.Z) + (ia.Y - mb.Y) * (ia.Y - mb.Y);
+                                if (dd < best.D) { best = (dd, ia, mb); }
+                            }
+                        }
+                        lock (Console.Out)
+                        {
+                            Console.WriteLine($"NEAREST island {comp.Count} cells L{c0.L}: inside body ({best.A.X:F2},{best.A.Y:F2},{best.A.Z:F2}) vs main body ({best.B.X:F2},{best.B.Y:F2},{best.B.Z:F2}), {Math.Sqrt(best.D):F2} m apart");
+                        }
+                    }
+                    if (Environment.GetEnvironmentVariable("MOTOR_BORDER") == "2")
+                    {
+                        // Border of the island: island cells next to a walkable cell outside it (reached, or a clearance cell).
+                        var compSet = new HashSet<(int, int, int)>(comp);
+                        int shown = 0;
+                        foreach (var ic in comp)
+                        {
+                            for (int d = 0; d < 4 && shown < 6; d++)
+                            {
+                                var nb = (ic.L, ic.X + dx[d], ic.Z + dz[d]);
+                                if (compSet.Contains(nb) || !walkable.Contains(nb))
+                                {
+                                    continue;
+                                }
+                                string what = reached.ContainsKey(nb) ? "REACHED" : clearance.Contains(nb) ? "clearance" : "other-unreached";
+                                lock (Console.Out)
+                                {
+                                    Console.WriteLine($"BORDER L{ic.L} island ({ox + (ic.X + 0.5) * Cell:F2},{oz + (ic.Z + 0.5) * Cell:F2}) -> {what} ({ox + (nb.Item2 + 0.5) * Cell:F2},{oz + (nb.Item3 + 0.5) * Cell:F2})");
+                                }
+                                shown++;
+                            }
+                        }
+                    }
                     {
                         double x0 = comp.Min(c => c.X) * Cell + ox, x1 = (comp.Max(c => c.X) + 1) * Cell + ox;
                         double z0 = comp.Min(c => c.Z) * Cell + oz, z1 = (comp.Max(c => c.Z) + 1) * Cell + oz;
@@ -994,7 +1096,7 @@ namespace Mmorpg.Motor.Cli
                 s[m] = new MoverState { X = (float)starts[m].X, Y = y, Z = (float)starts[m].Z, Fz = -1, Mode = MoveMode.Air };
                 wd[m] = new Wanderer((uint)(m + 1), starts[m].X, starts[m].Z, 50, 37);
             }
-            uint[] doors = [1u << 1];
+            uint[] doors = Enumerable.Repeat(uint.MaxValue, 64).ToArray();
             var inputs = new MoveInput[n];
             var ticks = new List<double>();
             long alloc = 0;

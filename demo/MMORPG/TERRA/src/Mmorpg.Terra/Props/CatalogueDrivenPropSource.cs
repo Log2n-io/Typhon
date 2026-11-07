@@ -47,7 +47,7 @@ public sealed class CatalogueDrivenPropSource : IPropSource
         r["building:bridge_road"] = (["class:building"], [], "_road.");
         r["street"] = (["kit:street"],
             ["class:building", "class:fence", "class:gate", "class:lantern", "class:bench", "class:signpost", "class:stall"], null);
-        r["stall"] = (["kit:street", "class:stall"], [], null); // catalogue 62 market stalls: front +z faces the street (placement pending)
+        r["stall"] = (["kit:street", "class:stall"], [], null); // catalogue 62 market stalls: a ring on the plaza, front +z to the centre
         r["fence"] = (["kit:street", "class:fence"], [], "fence"); // 4 m panels (the ids say "fence"); posts below
         r["fence_post"] = (["kit:street", "class:fence"], [], "pillar");
         r["gate"] = (["kit:street", "class:gate"], [], null);

@@ -133,17 +133,23 @@ export class ImpostorPool {
     material.setTexture('normalTex', atlases.normal.texture);
     material.setTexture('impTable', this.tableTex);
     material.backFaceCulling = false;
+    // Lights resolved once (the scene's sun and hemisphere live for the session) and scratch values reused: no search and no
+    // allocation per bind (review 2026-11-07).
+    const sun = scene.lights.find((l) => l instanceof DirectionalLight) as DirectionalLight | undefined;
+    const hemi = scene.lights.find((l) => l instanceof HemisphericLight) as HemisphericLight | undefined;
+    const v3 = new Vector3(), v3b = new Vector3(), c3 = new Color3();
     material.onBindObservable.add(() => {
       const view = scene.getViewMatrix();
-      const sun = scene.lights.find((l) => l instanceof DirectionalLight && l.isEnabled()) as DirectionalLight | undefined;
-      const hemi = scene.lights.find((l) => l instanceof HemisphericLight && l.isEnabled()) as HemisphericLight | undefined;
       const effect = material.getEffect();
-      const dirW = sun ? sun.direction.normalizeToNew() : new Vector3(0, -1, 0);
-      effect.setVector3('sunDirV', Vector3.TransformNormal(dirW, view).normalize());
-      effect.setColor3('sunColor', sun ? sun.diffuse.scale(sun.intensity) : Color3.Black());
-      effect.setVector3('upV', Vector3.TransformNormal(hemi ? hemi.direction : Vector3.Up(), view).normalize());
-      effect.setColor3('skyColor', hemi ? hemi.diffuse.scale(hemi.intensity) : new Color3(0.3, 0.3, 0.3));
-      effect.setColor3('groundColor', hemi ? hemi.groundColor.scale(hemi.intensity) : new Color3(0.1, 0.1, 0.1));
+      const sunOn = !!sun && sun.isEnabled(), hemiOn = !!hemi && hemi.isEnabled();
+      if (sunOn) v3b.copyFrom(sun!.direction).normalize();
+      else v3b.set(0, -1, 0);
+      effect.setVector3('sunDirV', Vector3.TransformNormalToRef(v3b, view, v3).normalize());
+      effect.setColor3('sunColor', sunOn ? sun!.diffuse.scaleToRef(sun!.intensity, c3) : c3.set(0, 0, 0));
+      v3b.copyFrom(hemiOn ? hemi!.direction : Vector3.UpReadOnly);
+      effect.setVector3('upV', Vector3.TransformNormalToRef(v3b, view, v3).normalize());
+      effect.setColor3('skyColor', hemiOn ? hemi!.diffuse.scaleToRef(hemi!.intensity, c3) : c3.set(0.3, 0.3, 0.3));
+      effect.setColor3('groundColor', hemiOn ? hemi!.groundColor.scaleToRef(hemi!.intensity, c3) : c3.set(0.1, 0.1, 0.1));
       effect.setFloat('perErr', this.perErr);
       effect.setFloat('gain', GAIN);
       bindSky(effect);
@@ -278,6 +284,7 @@ export class ImpostorPools {
     this.catalogue = catalogue;
     const gl = (scene.getEngine() as unknown as { _gl?: WebGL2RenderingContext })._gl;
     const max = gl ? (gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) as number) : 256;
+    if (!gl) console.warn('[TERRA] impostor pool: no WebGL2 context found, assuming 256 array layers (WebGL2 minimum)');
     this.albedoCap = Math.min(BLOCK_ALBEDO, max);
     this.normalCap = Math.min(BLOCK_NORMAL, max);
   }

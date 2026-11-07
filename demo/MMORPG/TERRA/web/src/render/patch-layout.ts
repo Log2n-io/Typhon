@@ -15,7 +15,7 @@ export function packCellFlags(surface: Uint8Array, diagonal: Uint8Array, wet: Ui
 /** Terrain patch vertex codes for one LOD, in draw order: (I, J, t·3 + k) per cell, then skirts (segment, edge, 6 + t·3 + k). */
 export function buildPatchPositions(n: number, lod: number): Float32Array {
   const st = 1 << lod, m = n / st;
-  const pos = new Float32Array((m * m * 6 + (lod === 0 ? 0 : 4 * m * 6)) * 3);
+  const pos = new Float32Array((m * m * 6 + 4 * m * 6) * 3);
   let p = 0;
   for (let J = 0; J < m; J++) {
     for (let I = 0; I < m; I++) {
@@ -26,7 +26,9 @@ export function buildPatchPositions(n: number, lod: number): Float32Array {
       }
     }
   }
-  if (lod > 0) {
+  // Skirts at EVERY LOD, LOD 0 included: at a LOD 0 | LOD 1 border on convex ground the fine edge rises above the coarse one,
+  // and only a skirt hanging from the fine edge closes that sliver (dashed cracks on slopes, Loïc 2026-11-07).
+  {
     for (let edge = 0; edge < 4; edge++) {
       for (let seg = 0; seg < m; seg++) {
         for (let code = 6; code < 12; code++) {
@@ -60,7 +62,7 @@ export function buildWaterPatchPositions(n: number, lod: number): Float32Array {
 /** Triangles of one terrain patch instance at a LOD (cells + skirts), for the stats. */
 export function patchTriangles(n: number, lod: number): number {
   const m = n >> lod;
-  return m * m * 2 + (lod ? 8 * m : 0);
+  return m * m * 2 + 8 * m;
 }
 
 /** Water is drawn up to this LOD (~3 km with the default rings). */

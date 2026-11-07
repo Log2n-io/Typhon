@@ -32,14 +32,15 @@ export const SKY_UNIFORM_DECL = 'uniform vec3 terraSunW;\nuniform vec3 terraZeni
  * terraFogQ = (eye height, base height). Must not contain the word "c-o-l-o-r": Babylon's include arguments
  * (`#include<fogFragment>(color,finalColor)`) are substituted as a plain regex over the include's text.
  */
+// terraSky: a zero-slope horizon gradient (no Mach band where the dome clamps), half way to the zenith by ~10 deg (4c: haze
+// only near the horizon), plus a broad glow hugging the horizon (sunset band) and a tight halo round the sun. No // comments
+// inside the GLSL (Babylon splits shader lines on ';').
 export const SKY_FOG_GLSL = `
 vec3 terraSky(vec3 d) {
   float up = max(d.y, 0.0);
-  // Zero slope at the horizon (no Mach band where the dome clamps below it), most of the way to the zenith by ~30°.
   float up2 = up * up;
-  vec3 c = mix(terraHorizon, terraZenith, up2 * 1.09 / (up2 + 0.09));
+  vec3 c = mix(terraHorizon, terraZenith, up2 * 1.03 / (up2 + 0.03));
   float s = max(dot(d, terraSunW), 0.0);
-  // A broad glow that hugs the horizon (sunset band) and a tight halo round the sun.
   float band = (1.0 - up) * (1.0 - up) * (1.0 - up);
   return min(c + terraGlow * (0.5 * pow(s, 4.0) * band + 0.5 * pow(s, 64.0)), vec3(1.0));
 }
@@ -88,6 +89,8 @@ export const skyState = {
   density: 1 / 4000,
   /** Height over which the aerial density falls by e. */
   falloffM: 400,
+  /** Lantern glow and point-light level, 0 by day → 1 at night (4c; set by Sky.setTime). */
+  lampGlow: 0,
   eyeY: 0,
   baseY: 0,
 };
@@ -168,9 +171,9 @@ interface Key {
 // The two day keys (30°, 60°) reproduce the pre-item-4 look: hemisphere white × 0.55 over (0.35, 0.33, 0.3), white sun × 0.95,
 // shade (0.3, 0.37, 0.5).
 const RAMP: readonly Key[] = [
-  { elev: -18, zenith: [0.03, 0.04, 0.1], horizon: [0.06, 0.08, 0.15], glow: [0, 0, 0], sun: [1, 0.4, 0.2], sunI: 0, moonI: 0.35,
-    hemi: [0.45, 0.55, 0.9], hemiI: 0.26, ground: [0.08, 0.08, 0.1], shade: [0.1, 0.12, 0.24] },
-  { elev: -8, zenith: [0.1, 0.13, 0.27], horizon: [0.24, 0.23, 0.36], glow: [0.1, 0.05, 0.06], sun: [1, 0.4, 0.2], sunI: 0, moonI: 0.14,
+  { elev: -18, zenith: [0.02, 0.03, 0.08], horizon: [0.06, 0.08, 0.15], glow: [0, 0, 0], sun: [1, 0.4, 0.2], sunI: 0, moonI: 0.55,
+    hemi: [0.4, 0.5, 0.85], hemiI: 0.17, ground: [0.06, 0.06, 0.08], shade: [0.06, 0.08, 0.18] },
+  { elev: -8, zenith: [0.08, 0.11, 0.24], horizon: [0.24, 0.23, 0.36], glow: [0.1, 0.05, 0.06], sun: [1, 0.4, 0.2], sunI: 0, moonI: 0.25,
     hemi: [0.6, 0.62, 0.85], hemiI: 0.24, ground: [0.14, 0.13, 0.14], shade: [0.18, 0.18, 0.32] },
   { elev: -2, zenith: [0.2, 0.27, 0.45], horizon: [0.78, 0.52, 0.42], glow: [0.45, 0.2, 0.08], sun: [1, 0.45, 0.2], sunI: 0, moonI: 0,
     hemi: [0.95, 0.78, 0.7], hemiI: 0.4, ground: [0.3, 0.25, 0.22], shade: [0.32, 0.26, 0.34] },
@@ -178,9 +181,9 @@ const RAMP: readonly Key[] = [
     hemi: [1, 0.9, 0.82], hemiI: 0.48, ground: [0.33, 0.3, 0.27], shade: [0.32, 0.32, 0.42] },
   { elev: 12, zenith: [0.32, 0.5, 0.78], horizon: [0.82, 0.8, 0.78], glow: [0.3, 0.22, 0.12], sun: [1, 0.84, 0.66], sunI: 0.8, moonI: 0,
     hemi: [1, 0.97, 0.95], hemiI: 0.5, ground: [0.35, 0.33, 0.3], shade: [0.3, 0.36, 0.48] },
-  { elev: 30, zenith: [0.34, 0.54, 0.84], horizon: [0.7, 0.8, 0.9], glow: [0.18, 0.16, 0.12], sun: [1, 0.96, 0.9], sunI: 0.93, moonI: 0,
+  { elev: 30, zenith: [0.22, 0.45, 0.82], horizon: [0.72, 0.82, 0.92], glow: [0.28, 0.24, 0.17], sun: [1, 0.96, 0.9], sunI: 0.93, moonI: 0,
     hemi: [1, 1, 1], hemiI: 0.55, ground: [0.35, 0.33, 0.3], shade: [0.3, 0.37, 0.5] },
-  { elev: 60, zenith: [0.32, 0.53, 0.85], horizon: [0.64, 0.76, 0.88], glow: [0.12, 0.12, 0.1], sun: [1, 1, 1], sunI: 0.95, moonI: 0,
+  { elev: 60, zenith: [0.19, 0.41, 0.8], horizon: [0.7, 0.8, 0.92], glow: [0.22, 0.2, 0.15], sun: [1, 1, 1], sunI: 0.95, moonI: 0,
     hemi: [1, 1, 1], hemiI: 0.55, ground: [0.35, 0.33, 0.3], shade: [0.3, 0.37, 0.5] },
 ];
 
@@ -222,14 +225,30 @@ void main(void) {
 const DOME_FS = `precision highp float;
 ${SKY_UNIFORM_DECL}
 uniform vec3 terraSunDisc;
+uniform vec4 terraMoon;
+uniform float terraStars;
 varying vec3 vDir;
 ${SKY_FOG_GLSL}
+float terraStarHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
 void main(void) {
   vec3 d = normalize(vDir);
   // Below the horizon the dome shows the horizon's own colour, as fully fogged terrain does: no seam where the terrain ends.
   vec3 c = terraSky(d); // the same call as the fog (terraSky clamps the gradient below the horizon itself)
   float s = dot(d, terraSunW);
   c += terraSunDisc * smoothstep(0.99994, 0.99997, s) * step(0.0, d.y);
+  // 4c night: a hash star field (dome only: never in the fog) and the moon disc, both fading in after dusk.
+  if (terraStars > 0.0 && d.y > 0.0) {
+    vec3 sp = d * 260.0;
+    vec3 cell = floor(sp);
+    float h = terraStarHash(cell);
+    if (h > 0.9955) {
+      float r = length(fract(sp) - 0.5);
+      float b = (h - 0.9955) / 0.0045;
+      c += vec3(0.85, 0.9, 1.0) * terraStars * (0.35 + 0.65 * b) * smoothstep(0.32, 0.0, r) * smoothstep(0.0, 0.2, d.y);
+    }
+  }
+  float ms = dot(d, terraMoon.xyz);
+  c += vec3(0.75, 0.82, 1.0) * terraMoon.w * (smoothstep(0.99955, 0.99975, ms) + 0.12 * pow(max(ms, 0.0), 300.0)) * step(0.0, d.y);
   gl_FragColor = vec4(c, 1.0);
 }`;
 
@@ -240,6 +259,10 @@ export class Sky {
   private readonly sun: DirectionalLight;
   private readonly hemi: HemisphericLight;
   private readonly disc = new Color3();
+  /** Night sky (4c): direction to the moon, its disc brightness, the star-field strength. */
+  private readonly moonW = new Vector3(0, 1, 0);
+  private moonDisc = 0;
+  private stars = 0;
   private hours = 11;
   private readonly dimmed: { mat: StandardMaterial; base: Color3 }[] = [];
 
@@ -251,7 +274,7 @@ export class Sky {
     ShaderStore.ShadersStore['terraSkyFragmentShader'] = DOME_FS;
     const mat = new ShaderMaterial('terraSky', scene, 'terraSky', {
       attributes: ['position'],
-      uniforms: ['world', 'viewProjection', ...SKY_UNIFORMS, 'terraSunDisc'],
+      uniforms: ['world', 'viewProjection', ...SKY_UNIFORMS, 'terraSunDisc', 'terraMoon', 'terraStars'],
     });
     mat.backFaceCulling = false;
     mat.disableDepthWrite = true;
@@ -260,6 +283,8 @@ export class Sky {
       const e = mat.getEffect();
       bindSky(e);
       e.setColor3('terraSunDisc', this.disc);
+      e.setFloat4('terraMoon', this.moonW.x, this.moonW.y, this.moonW.z, this.moonDisc);
+      e.setFloat('terraStars', this.stars);
     });
     this.dome = MeshBuilder.CreateSphere('sky', { diameter: 100, segments: 48 }, scene);
     this.dome.material = mat;
@@ -290,13 +315,20 @@ export class Sky {
     skyState.horizon.set(...k.horizon);
     skyState.glow.set(...k.glow);
     this.disc.set(k.sun[0] * k.sunI * 1.5, k.sun[1] * k.sunI * 1.5, k.sun[2] * k.sunI * 1.5);
+    // Lanterns light up through dusk: off above 4°, full from 3° below the horizon.
+    const sunElev = (Math.asin(s.y) * 180) / Math.PI;
+    skyState.lampGlow = Math.min(1, Math.max(0, (4 - sunElev) / 7));
     // The directional light is the sun by day and a moon (opposite azimuth, never low) at night; both fade out around dusk.
+    const elev = (Math.asin(s.y) * 180) / Math.PI;
+    this.moonW.set(-s.x, Math.abs(s.y) * 0.6 + 0.35, -s.z).normalize();
+    this.stars = Math.min(1, Math.max(0, (-elev - 4) / 10));
+    this.moonDisc = Math.min(1, Math.max(0, (-elev - 2) / 8));
     if (k.sunI >= k.moonI) {
       this.sun.direction.set(-s.x, -s.y, -s.z);
       this.sun.diffuse.set(...k.sun);
       this.sun.intensity = k.sunI;
     } else {
-      const m = new Vector3(-s.x, Math.abs(s.y) * 0.6 + 0.35, -s.z).normalize();
+      const m = this.moonW;
       this.sun.direction.set(-m.x, -m.y, -m.z);
       this.sun.diffuse.set(...MOON);
       this.sun.intensity = k.moonI;
@@ -318,7 +350,7 @@ export class Sky {
   update(eyeY: number, baseY: number, viewDistanceM: number): void {
     skyState.eyeY = eyeY;
     skyState.baseY = baseY;
-    skyState.fogStart = viewDistanceM * 0.6;
+    skyState.fogStart = viewDistanceM * 0.8; // 4c: a narrower band (0.6 smeared big slopes near hill crests); aerial does the rest
     skyState.fogEnd = viewDistanceM;
   }
 }

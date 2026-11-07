@@ -34,6 +34,8 @@ export interface WorldManifest {
   lanes?: { points: number[]; height: number[]; half: number; poi: number }[];
   /** Bridge decks (layer 8b): the road ribbon stops under them. */
   bridges?: { x: number; z: number; dx: number; dz: number; half_length: number; half_width: number }[];
+  /** Building footprints (item 7): centre, yaw (sin, cos), rectangle in the building's frame. */
+  footprints?: { x: number; z: number; sin: number; cos: number; min_x: number; min_z: number; max_x: number; max_z: number }[];
   zones: { id: number; name: string }[];
   /** placeholder-1 | catalogue-N: part of the bundle id. */
   prop_source: string;

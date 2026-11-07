@@ -93,7 +93,7 @@ public static class DressingRoles
     public static readonly string[] Props =
     [
         "street", "camp", "campfire", "ruin_wall", "ruin_pillar", "ruin_floor", "ruin_debris", "lair_loot", "lair_mine", "lair_rock",
-        "lair_tree", "lair_debris", "lantern", "bench", "fence", "fence_post", "gate", "signpost",
+        "lair_tree", "lair_debris", "lantern", "bench", "fence", "fence_post", "gate", "signpost", "stall",
     ];
 
     public static bool IsBuilding(string role) => role.StartsWith("building:", StringComparison.Ordinal);
@@ -111,6 +111,7 @@ public static class DressingRoles
         "gate" => (2.0, 5.0),
         "signpost" => (1.5, 3.5),
         "bench" => (0.3, 1.4),
+        "stall" => (1.5, 4.0), // catalogue 62 market stalls (awning included)
         "campfire" => (0.1, 1.5),
         "ruin_wall" or "ruin_pillar" => (1.0, 6.0),
         "ruin_floor" => (0.0, 0.6),
@@ -169,6 +170,7 @@ public sealed class PlaceholderPropSource : IPropSource
             "fence_post" => (0.35, 2.2),
             "gate" => (2.0, 3.0),
             "signpost" => (1.0, 2.5),
+            "stall" => (1.6, 2.8),
             "ruin_floor" => (2.0, 0.1),
             "lair_rock" => (1.2, 1.4),
             "lair_tree" => (1.5, 5.0),

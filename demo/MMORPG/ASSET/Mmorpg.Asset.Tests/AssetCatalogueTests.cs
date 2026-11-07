@@ -243,7 +243,7 @@ public class AssetCatalogueTests
         }
 
         Assert.That((await cat.DescriptorAsync("kk.dungeon.scaffold_pillar_wall_torch")).Light, Is.Null);
-        Assert.That(cat.Get("kk.dungeon.rocks_small").Tags, Does.Contain("theme:keep").And.Contain("theme:quarters"));
+        Assert.That(cat.Get("kk.dungeon.rocks_small").Tags, Does.Contain("theme:keep").And.Contain("theme:quarters").And.Contain("theme:cave"));
 
         // Revision 55: the diagonal wall's oriented boxes, the raster kept as the fallback.
         var diagonal = await cat.DescriptorAsync("mm.dungeon.wall_diagonal");

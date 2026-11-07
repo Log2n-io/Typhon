@@ -23,6 +23,12 @@ public sealed record LaneInfo(double[] Points, double[] Height, double Half, int
 /// <summary>A bridge deck: centre, span direction (unit), half length along it, half width across. The road ribbon stops under it.</summary>
 public sealed record BridgeInfo(double X, double Z, double Dx, double Dz, double HalfLength, double HalfWidth);
 
+/// <summary>
+/// A building's footprint in world.json (item 7, wall-base line): centre, yaw (sin, cos) and the rectangle in the building's
+/// frame (the same box as the contact AO). The client rasterises a distance field from it (render/road-layer.ts).
+/// </summary>
+public sealed record FootprintInfo(double X, double Z, double Sin, double Cos, double MinX, double MinZ, double MaxX, double MaxZ);
+
 /// <summary>A lake in world.json.</summary>
 public sealed record LakeInfo(int Id, double Level, int Cells, double MaxDepth);
 
@@ -96,6 +102,8 @@ public sealed record WorldManifest
 
     public BridgeInfo[] Bridges { get; init; } = [];
 
+    public FootprintInfo[] Footprints { get; init; } = [];
+
     public string[] MapLayers { get; init; } = [];
 
     /// <summary>Only in a fully baked bundle (BundleWriter); absent from the dev host's lazy manifest.</summary>
@@ -156,6 +164,16 @@ public sealed record WorldManifest
                 (double s, double c) = Core.DetMath.SinCos(b.Item.Yaw);
                 return new BridgeInfo(b.Item.X, b.Item.Z, s, c, Bake.Dressing.BridgeSpanM / 2 + 1.5, 3);
             }),
+        ],
+        Footprints =
+        [
+            .. plan.Pois.SelectMany(q => Bake.Dressing.Layout(plan, q))
+                .Where(it => it.IsBuilding && it.BoxMaxX > it.BoxMinX && it.BoxMaxZ > it.BoxMinZ)
+                .Select(it =>
+                {
+                    (double s, double c) = Core.DetMath.SinCos(it.Yaw);
+                    return new FootprintInfo(it.X, it.Z, s, c, it.BoxMinX, it.BoxMinZ, it.BoxMaxX, it.BoxMaxZ);
+                }),
         ],
         Lanes =
         [

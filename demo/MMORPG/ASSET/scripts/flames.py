@@ -45,12 +45,14 @@ def _verts(doc, binary, p):
     return [{a: data[a][i] for a in names} for i in range(len(data["POSITION"]))], idx
 
 
-def classify(doc, binary, png):
-    """Per primitive of the mesh node: (vertices, flame triangle list, other triangle list), triangles as index
-    triples, a triangle being flame when the texel under its UV centroid is warm."""
-    node_i = _mesh_node(doc, "flame")
+def classify(doc, binary, png, mesh=None):
+    """Per primitive of a mesh (default: the one mesh node's, which must carry no transform): (vertices, flame
+    triangle list, other triangle list), triangles as index triples, a triangle being flame when the texel under its
+    UV centroid is warm."""
+    if mesh is None:
+        mesh = doc["nodes"][_mesh_node(doc, "flame")]["mesh"]
     out = []
-    for p in doc["meshes"][doc["nodes"][node_i]["mesh"]]["primitives"]:
+    for p in doc["meshes"][mesh]["primitives"]:
         vs, idx = _verts(doc, binary, p)
         fl, rest = [], []
         for t in range(0, len(idx), 3):
@@ -164,20 +166,26 @@ def _set_prims(doc, binary, node_i, prims):
 
 
 def split(doc, binary, png):
-    """Marks the piece's own flame triangles (`_FLAGS` R = 1). Returns (doc, binary, flame triangle count)."""
-    node_i = _mesh_node(doc, "flame split")
+    """Marks the piece's own flame triangles (`_FLAGS` R = 1) in every mesh (revision 60: the post lantern's lantern
+    is a child node with a translation; marking moves nothing, so node transforms do not matter). Primitives without a
+    flame are left as they are. Returns (doc, binary, flame triangle count)."""
     binary = bytearray(binary)
-    prims, n = [], 0
-    for p, vs, fl, rest in classify(doc, binary, png):
-        fv = {i for t in fl for i in t}
-        if fv & {i for t in rest for i in t}:
-            raise ValueError("flame split: a flame vertex is shared with the body")
-        n += len(fl)
-        idx = [i for t in fl + rest for i in t]
-        prims.append(_rebuild(doc, binary, p, vs, idx, [], fv))
+    n = 0
+    for m in sorted({nd["mesh"] for nd in doc["nodes"] if "mesh" in nd}):
+        prims = []
+        for p, vs, fl, rest in classify(doc, binary, png, m):
+            if not fl:
+                prims.append(p)
+                continue
+            fv = {i for t in fl for i in t}
+            if fv & {i for t in rest for i in t}:
+                raise ValueError("flame split: a flame vertex is shared with the body")
+            n += len(fl)
+            prims.append(_rebuild(doc, binary, p, vs, [i for t in fl + rest for i in t], [], fv))
+        doc["meshes"][m]["primitives"] = prims
     if not n:
         raise ValueError("flame split: no warm triangle (no flame in this piece)")
-    _set_prims(doc, binary, node_i, prims)
+    doc["buffers"] = [{**doc["buffers"][0], "byteLength": len(binary)}]
     return doc, bytes(binary), n
 
 

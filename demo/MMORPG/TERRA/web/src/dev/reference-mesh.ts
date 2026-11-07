@@ -34,7 +34,7 @@ export function buildTerrainArrays(c: ChunkData, lod: number): TerrainArrays {
   const stride = Math.min(1 << lod, n);
   const m = n / stride; // coarse cells per side
   const s = c.spacing;
-  const skirtTris = lod === 0 ? 0 : 4 * m * 2;
+  const skirtTris = 4 * m * 2; // every LOD, LOD 0 included (the patch shader's LOD-border crack fix)
   const triangles = m * m * 2 + skirtTris;
   const positions = new Float32Array(triangles * 9);
   const normals = new Float32Array(triangles * 9);
@@ -152,7 +152,6 @@ export function buildWaterPositions(c: ChunkData, lod: number, seaLevel = 0): Fl
   // so the flat surface runs under the shore and the terrain's depth test cuts the shoreline along the facets — at every
   // LOD (M3 note: far LODs used the corner's ground height, which slanted the water up the bank in grid steps).
   const blocks: number[] = [];
-  const levels: number[] = [];
   for (let J = 0; J < m; J++) {
     for (let I = 0; I < m; I++) {
       let level = -Infinity;
@@ -172,27 +171,45 @@ export function buildWaterPositions(c: ChunkData, lod: number, seaLevel = 0): Fl
       if (Math.max(w[k00]!, w[k10]!, w[k01]!, w[k11]!) <= seaLevel + 0.05 || Math.max(h[k00]!, h[k10]!, h[k01]!, h[k11]!) <= seaLevel) wet = false;
       if (wet) {
         blocks.push(I, J);
-        levels.push(level);
       }
     }
   }
   if (blocks.length === 0) return null;
   const out = new Float32Array((blocks.length / 2) * 18);
   let p = 0;
-  let level = 0;
+  // A dry corner takes the highest wet level among its neighbouring posts at this stride, the same for every block that
+  // shares it (no crack, no depth jump along block edges; review 2026-11-07); on a chunk edge only the posts along the edge
+  // (shared by both chunks), a corner none: then it sinks 0.3 m under its bank. Same rule as the patch shader.
   const v = (i: number, j: number) => {
     const k = j * pps + i;
     out[p++] = i * s;
-    // A dry corner takes the shore level (lakes) or sinks 0.3 m under its bank (rivers): never coplanar with the terrain.
-    out[p++] = w[k] !== h[k] ? w[k]! : level !== -Infinity ? level : Math.fround(w[k]! - Math.fround(0.3));
+    let y = w[k]!;
+    if (w[k] === h[k]) {
+      let lvl = -Infinity;
+      const eI = i === 0 || i === n, eJ = j === 0 || j === n;
+      for (let dj = -1; dj <= 1; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          if ((eI && di !== 0) || (eJ && dj !== 0)) continue;
+          const ni = Math.min(n, Math.max(0, i + di * stride)), nj = Math.min(n, Math.max(0, j + dj * stride)), q = nj * pps + ni;
+          if (w[q] !== h[q]) lvl = Math.max(lvl, w[q]!);
+        }
+      }
+      y = lvl > -Infinity ? lvl : Math.fround(w[k]! - Math.fround(0.3));
+    }
+    out[p++] = y;
     out[p++] = j * s;
   };
   for (let b = 0; b < blocks.length; b += 2) {
     const i0 = blocks[b]! * stride, j0 = blocks[b + 1]! * stride, i1 = i0 + stride, j1 = j0 + stride;
-    level = levels[b / 2]!;
-    // Listed counter-clockwise from +Y, emitted reversed (see header): (00, 11, 01) and (00, 10, 11).
-    v(i0, j0); v(i1, j1); v(i0, j1);
-    v(i0, j0); v(i1, j0); v(i1, j1);
+    // The terrain's diagonal (stored bit at LOD 0, chooseFlip beyond), so the depth crosses zero where the ground does.
+    const flip = lod === 0 ? getBit(c.diagonal, j0 * n + i0) : chooseFlip(h[j0 * pps + i0]!, h[j0 * pps + i1]!, h[j1 * pps + i0]!, h[j1 * pps + i1]!);
+    if (!flip) {
+      v(i0, j0); v(i1, j1); v(i0, j1);
+      v(i0, j0); v(i1, j0); v(i1, j1);
+    } else {
+      v(i0, j0); v(i1, j0); v(i0, j1);
+      v(i1, j0); v(i0, j1); v(i1, j1);
+    }
   }
   return out;
 }

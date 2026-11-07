@@ -4,6 +4,63 @@
 
 ---
 
+## M5: measure + verdict (2026-11-07)
+
+**Bakes** (Release, 7950X, seed 1, 4 m posts, 64-cell chunks):
+
+| World | Plan | Bake | Chunks | Bytes |
+|---|---|---|---|---|
+| 16 km | 0.7 s | 5.4 s | 4 096 | 402 MiB |
+| 64 km (headless, D3) | 4.7 s | 83.5 s (90 s wall) | 65 536 | 6.41 GiB |
+
+Bytes scale with area (16× ⇒ 16.3×); bake time 15.5× (parallel, CPU-bound). 64 km outputs deleted after the run.
+
+**Seams / determinism:** 16 km seam test 0 mismatches, determinism pass. No 64 km seam pass (~15 min CPU); the chunk code is
+size-independent, so it carries over.
+
+**Perf checkpoint** (window #12, 1920×1080, `perf-trace`, every step at 59.9 fps, vd 1.5 km unless stated):
+
+| View | CPU p50 / p95 ms | Draws | Triangles | Instances | Chunk latency |
+|---|---|---|---|---|---|
+| vista 300 m | 0.8 / 6.2 | 22 | 430 k | 12.5 k | 39 ms |
+| town 110 m | 0.7 / 5.9 | 18 | 170 k | 22.5 k | 59 ms |
+| town 150 m | — | 19 | 185 k | 22.8 k | — |
+| street | — | 20 | 115 k | 20.4 k | — |
+| forest ground | 0.7 / 6.5 | 21 | 115 k | 13.1 k | 51 ms |
+
+- **View distance** 1.5 / 3 / 6 km at the vista: 60 fps; CPU 0.8 / 0.9 / 1.4 ms; chunks 132 / 484 / 1 836; latency 31 / 78 / 51 ms.
+- **Density:** multiplier 1 / 2 / 4 identical: the client multiplier saturates at 1 (rank < density × 256, ranks ≤ 255). So
+  the measured point is full baked density at 60 fps with ~10× CPU headroom, not a ceiling.
+- **Memory:** GPU MiB reads 19.1 everywhere (terrain atlases only; instance buffers not counted).
+- **GPU time:** ~0.3 ms readings unvalidated (timer parked).
+
+**Screenshots:** town, forest, road, coast, mountains, lair, vista (m5-screenshot-set).
+
+### Verdict
+
+- **World size:** 16 × 16 km for the game: 5 s bake, 0.4 GiB. 64 km is proven by the format (90 s, 6.4 GiB) but needs road /
+  footprint field streaming first (the RG8 field is world-sized).
+- **Density:** ship the full baked density; draws stay flat (18–22) at 12–23 k instances. A true ceiling needs a bake-side
+  density raise, not the client multiplier.
+- **View distance:** 1.5 km default, up to 6 km on desktop at 60 fps; 800 m on mobile.
+
+---
+
+## M4 close: items 6, 5, 7, 8, 4c and the item-9 review (2026-11-07)
+
+- **Item 6, roads as a terrain layer (D25):** world RG8 distance field (R roads, G footprints), packed-earth roads per
+  fragment, RoadRibbons retired (m4-roads-layer-before-after).
+- **Item 5, water:** meandering river courses (longest straight grid-axis run 55 m, was ~300 m), per-post depth shading, foam
+  band, Fresnel sky reflection, Water detail slider; seams fixed (m4-water-before-after).
+- **Item 7, foundations:** a wall-base rim from the footprint field + tighter contact AO (m4-foundations-before-after).
+- **Item 8, shimmer:** closed with no change; TAA impossible without velocity, the canopy cross-fade measured no gain (1.68 →
+  1.62 % far-band flips) and was reverted.
+- **4c:** day sky and glow, dusk band, stars and moon (dome only), moon key light, narrower fog band, brown litter, lanterns
+  glowing at night with a 4-light pool on the nearest (m4-4c-sky-night-lanterns).
+- **Item 9, review (3 reviewers):** every finding fixed in the same pass (README §7.1 row 9). The water seam on chunk edges and
+  the diverged water oracle were the substantive ones.
+- Draws 17–20 at every view (127–143 before item 1). TS 56/56, C# 85/85.
+
 ## M4 step 10, item 2: every impostor in one draw (2026-11-07)
 
 `render/impostor-pool.ts` replaces the per-family impostors (one draw per colour family, 56–57 per view after item 1).

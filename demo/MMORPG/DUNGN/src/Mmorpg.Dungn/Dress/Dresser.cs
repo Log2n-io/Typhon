@@ -564,10 +564,10 @@ public static class Dresser
             q.Enqueue(s0);
             while (q.TryDequeue(out (int X, int Z) c))
             {
-                Visit(c.X + 1, c.Z, ref reachedCount);
-                Visit(c.X - 1, c.Z, ref reachedCount);
-                Visit(c.X, c.Z + 1, ref reachedCount);
-                Visit(c.X, c.Z - 1, ref reachedCount);
+                Visit(c.X, c.Z, 1, 0, ref reachedCount);
+                Visit(c.X, c.Z, -1, 0, ref reachedCount);
+                Visit(c.X, c.Z, 0, 1, ref reachedCount);
+                Visit(c.X, c.Z, 0, -1, ref reachedCount);
             }
 
             foreach ((int X, int Z) c in _doorCells)
@@ -594,8 +594,9 @@ public static class Dresser
             return reachedCount == free;
         }
 
-        private void Visit(int nx, int nz, ref int reachedCount)
+        private void Visit(int x, int z, int dx, int dz, ref int reachedCount)
         {
+            int nx = x + dx, nz = z + dz;
             if (!InRoom(nx, nz))
             {
                 return;
@@ -603,7 +604,8 @@ public static class Dresser
 
             int local = (nz - _bz0) * _bw + nx - _bx0;
             int n = nz * _w.Width + nx;
-            if (_seen[local] != _stamp && Body(n))
+            // A body passes: the neighbour holds one and the shared edge is not a pinch (two prop corners < 0.7 m apart).
+            if (_seen[local] != _stamp && Body(n) && BodyClearance.Passable(_w.Flags, _used, _w.Width, _w.Depth, x, z, dx, dz))
             {
                 _seen[local] = _stamp;
                 reachedCount++;

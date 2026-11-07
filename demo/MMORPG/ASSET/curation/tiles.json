@@ -1,5 +1,5 @@
 {
- "_doc": "Dungeon Pack curation (doc/design/ASSET/06-tiles.md, confirmed by mmo-dungn via mmo-main 2026-11-06). Rules match ids by regex, in order; a later rule's fields override an earlier one's; 'tags' lists are merged. 'tile' fields: slot, anchor_at, offset_m, opening, faces, symmetry, footprint (else from bounds, 4 m cells; 0.5 = a half cell: 2 m floors go 4 to a cell), walk (auto|top|blocked|none|stair), covers (else derived from geometry for edge/vertex slots), side_overlap_m (auto from bounds for stairs). 'mount' {anchor: wall_face|edge_mid, height_m}; 'light' {at: top|offset, offset_m, radius_m, color}. Covers, walk heights and stair rise are measured from the mesh by scripts/tiles.py; declared covers on the shared list must equal the measured ones. Revision 43 (DUNGN's kit picks, 09-dungn-kit-gaps.md): theme:mine on miners' furniture; use:ceiling on the connected scaffold beams; a crypt set (theme:crypt: Halloween coffins, graves, shrines as altars, bones, skulls, candles with lights, Mixed Bag chains); wall_cracked = the secret-door stopgap (use:secret_door, opening_part slide). Revision 56: `light.flame` = 'split' (the piece's flame triangles become the emissive child node `flame`) or {graft: donor id, anchor: top|wicks} (the donor's flame set on each receptacle); `light.pos` is then the flame's centre, `estimated` false, `node` 'flame' (flames.py). Revision 56: kk.dungeon.rocks_small also theme:keep and theme:quarters (broken-ceiling debris in every theme).",
+ "_doc": "Dungeon Pack curation (doc/design/ASSET/06-tiles.md, confirmed by mmo-dungn via mmo-main 2026-11-06). Rules match ids by regex, in order; a later rule's fields override an earlier one's; 'tags' lists are merged. 'tile' fields: slot, anchor_at, offset_m, opening, faces, symmetry, footprint (else from bounds, 4 m cells; 0.5 = a half cell: 2 m floors go 4 to a cell), walk (auto|top|blocked|none|stair), covers (else derived from geometry for edge/vertex slots), side_overlap_m (auto from bounds for stairs). 'mount' {anchor: wall_face|edge_mid, height_m}; 'light' {at: top|offset, offset_m, radius_m, color}. Covers, walk heights and stair rise are measured from the mesh by scripts/tiles.py; declared covers on the shared list must equal the measured ones. Revision 43 (DUNGN's kit picks, 09-dungn-kit-gaps.md): theme:mine on miners' furniture; use:ceiling on the connected scaffold beams; a crypt set (theme:crypt: Halloween coffins, graves, shrines as altars, bones, skulls, candles with lights, Mixed Bag chains); wall_cracked = the secret-door stopgap (use:secret_door, opening_part slide). Revision 56: `light.flame` = 'split' (the piece's flame triangles become the emissive child node `flame`) or {graft: donor id, anchor: top|wicks} (the donor's flame set on each receptacle); `light.pos` is then the flame's centre, `estimated` false, `node` 'flame' (flames.py). Revision 56: kk.dungeon.rocks_small also theme:keep and theme:quarters (broken-ceiling debris in every theme). Revision 59: kk.dungeon.rocks_small also theme:cave. Revision 60: the curated street lanterns (Halloween lantern_hanging, lantern_standing, post_lantern) carry `light` + the flags mask.",
  "grid": {
   "cell_m": 4,
   "level_m": 4
@@ -674,9 +674,10 @@
    "match": "^kk\\.dungeon\\.rocks_small$",
    "tags": [
     "theme:keep",
-    "theme:quarters"
+    "theme:quarters",
+    "theme:cave"
    ],
-   "_note": "revision 56: broken-ceiling debris in every theme (DUNGN via mmo-main 2026-11-07): the mine rule's drop undone"
+   "_note": "revision 56 (+ theme:cave, revision 59): broken-ceiling debris in every theme (DUNGN via mmo-main 2026-11-07): the mine rule's drop undone"
   },
   {
    "match": "^kk\\.dungeon\\.(bed|bench|chair|stool|table)(?!.*cloth)",
@@ -895,6 +896,19 @@
     "use:wall_diagonal",
     "class:wall_plain"
    ]
+  },
+  {
+   "match": "^kk\\.halloween\\.(lantern_hanging|lantern_standing|post_lantern)$",
+   "light": {
+    "radius_m": 8,
+    "color": [
+     1.0,
+     0.72,
+     0.4
+    ],
+    "flame": "split"
+   },
+   "_note": "revision 60 (Loic via mmo-main): road and town lanterns glow: their warm core (40 tris) marked, the light at its centre"
   }
  ]
 }

@@ -455,5 +455,12 @@ Test gaps closed:
   - gated sill at stair ends (landing rule);
   - dressing placement.
 - PATHS: walk on MOTOR's probe, not `walk.bin` (low tops and clearance differ by design).
-- MOTOR next, when asked: `MotorQuery` (sweep / overlap / walkability probe) for PATHS; DUNGN door id mapping (today
-  every door collider gets id 1).
+- MOTOR next, when PATHS asks: `MotorQuery` (sweep / overlap / walkability probe).
+
+**Door ids (closed after M5, at mmo-main's request).** `DungnSource.Colliders` maps every `door` collider to its DUNGN
+door record: door id = record index + 1, matched by the record's openable boxes on the same level. The step's
+`doorsOpen` bit `id` opens exactly that door.
+- Over 100 dungeons: 0 door colliders unmatched.
+- `DoorIdTests` (fixture `golden/fixtures/dungeon-doors.json`, seed 5002): with only door A open the body walks through
+  A but not B, and the reverse.
+- The CLI cross-check and soak open every id.

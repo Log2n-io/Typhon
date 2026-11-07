@@ -12,8 +12,9 @@ import { buildTerrainArrays } from '../src/dev/reference-mesh';
 import { buildPatchPositions, packCellFlags } from '../src/render/patch-layout';
 import { downsample, fullTile, NO_SHORE, NOT_DRAWN } from '../src/render/patch-tile';
 import { CLASS_NAMES, packProps, PROP_STRIDE, selectLevels } from '../src/render/prop-layer-stride';
-import { buildRoadField, ROAD_RES_M, roadEdgeDistance } from '../src/render/road-layer';
+import { buildFootprintField, buildRoadField, ROAD_RES_M, roadEdgeDistance } from '../src/render/road-layer';
 import { rampAt, SKY_FOG_GLSL, sunDirection } from '../src/render/sky';
+import { DEFINITIONS, MAIN, WATER_DEFINITIONS, WATER_FRAGMENT_DEFINITIONS, WATER_FRAGMENT_MAIN, WATER_MAIN } from '../src/render/terrain-patch';
 import { candidate, clump, GRID_M, grassTint, SURFACE_CLUMP, SURFACE_DENSITY, SURFACE_HEIGHT_M } from '../src/render/grass-layer';
 import { bakeUvArray, TINT_MAX } from '../src/render/kit-draw';
 import { derivePoolShaders, fitsPool } from '../src/render/impostor-pool';
@@ -110,7 +111,8 @@ describe('D7: the walk sampler reads the triangles the mesh draws', () => {
   it('every LOD-0 terrain triangle has an up-facing normal and is emitted clockwise from above (D12 rule)', () => {
     const c = syntheticChunk(9);
     const m = buildTerrainArrays(c, 0);
-    for (let t = 0; t < m.triangles; t++) {
+    const cellTris = c.cells * c.cells * 2; // the skirts that follow (every LOD since the crack fix) are vertical
+    for (let t = 0; t < cellTris; t++) {
       const o = t * 9, p = m.positions;
       // emitted order (a, c, b) of a CCW-from-+Y triangle ⇒ the emitted cross product points DOWN
       const ux = p[o + 3]! - p[o]!, uz = p[o + 5]! - p[o + 2]!, vx = p[o + 6]! - p[o]!, vz = p[o + 8]! - p[o + 2]!;
@@ -628,5 +630,28 @@ describe('impostor pool (item 2: every impostor in one draw)', () => {
     expect(fitsPool(ok)).toBe(true);
     expect(fitsPool({ grid: [8, 4], yaws: 8, elevations_deg: [0, 40], top: true } as never)).toBe(false);
     expect(fitsPool({ grid: [8, 3], yaws: 8, elevations_deg: [0, 30], top: true } as never)).toBe(false);
+  });
+});
+
+describe('building footprint field (item 7, wall-base line)', () => {
+  const at = (f: Uint8Array, x: number, z: number) => roadEdgeDistance(f[Math.floor(z / ROAD_RES_M) * 16 + Math.floor(x / ROAD_RES_M)]!);
+  it('stores the signed distance to the nearest footprint rectangle (negative inside), rotated by the yaw', () => {
+    const box = { x: 34, z: 34, sin: 0, cos: 1, min_x: -6, min_z: -2, max_x: 6, max_z: 2 };
+    const f = buildFootprintField([box], 0, 16);
+    expect(at(f, 30, 34)).toBeCloseTo(-2, 1); // texel centre (30, 34) inside, 2 m from the long walls
+    expect(at(f, 30, 42)).toBeCloseTo(6, 1); // 8 m from the centre on z, half depth 2
+    expect(at(f, 46, 34)).toBeCloseTo(6, 1); // 12 m on x, half width 6
+    const r = buildFootprintField([{ ...box, sin: 1, cos: 0 }], 0, 16); // a quarter turn swaps the extents
+    expect(at(r, 30, 42)).toBeCloseTo(Math.SQRT2 * 2, 1); // off a corner: 2 m beyond on each axis
+    expect(at(r, 46, 34)).toBeCloseTo(10, 1);
+  });
+});
+
+describe('injected GLSL (review 2026-11-07)', () => {
+  it('has no // comments: Babylon splits shader lines on ";", a comment tail can become code', () => {
+    const glsl = { SKY_FOG_GLSL, DEFINITIONS, MAIN, WATER_DEFINITIONS, WATER_MAIN, WATER_FRAGMENT_DEFINITIONS, WATER_FRAGMENT_MAIN };
+    for (const [name, src] of Object.entries(glsl)) {
+      expect(src.includes('//'), name).toBe(false);
+    }
   });
 });

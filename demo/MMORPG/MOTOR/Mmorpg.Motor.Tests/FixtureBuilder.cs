@@ -195,6 +195,48 @@ public class FixtureBuilder
         Write("lake", -128, -128, 1, 1, [c]);
     }
 
+    /// <summary>
+    /// A generated DUNGN dungeon (seed 5002, large, catalogue in ASSET/build/assets) as placed colliders with per-record door ids, plus
+    /// each door's id, level floor y and openable boxes in world space: the door-id test walks through two of them.
+    /// </summary>
+    [Test]
+    public async Task DungeonDoors()
+    {
+        string assetDir = Path.GetFullPath(Path.Combine(Golden.Root, "..", "..", "ASSET", "build", "assets"));
+        var source = new Mmorpg.Asset.DirectoryAssetSource(assetDir);
+        Mmorpg.Asset.AssetCatalogue cat = await Mmorpg.Asset.AssetCatalogue.LoadAsync(source);
+        var tiles = await Mmorpg.Dungn.Tiles.CatalogueTileSource.LoadAsync(source);
+        Mmorpg.Dungn.GenerationResult g = Mmorpg.Dungn.DungeonGenerator.Generate(5002, new Mmorpg.Dungn.Params.DungeonParams { Preset = "large", Tiles = "kit" }, tiles);
+        Mmorpg.Dungn.Bundle.DungeonManifest m = g.Manifest;
+        List<PlacedCollider> cols = Mmorpg.Motor.Sources.DungnSource.Colliders(m, g.TilesBin, id =>
+        {
+            Mmorpg.Asset.AssetDescriptor d = cat.DescriptorAsync(id).GetAwaiter().GetResult();
+            IReadOnlyList<double> off = d.Tile?.AnchorOffsetM ?? [];
+            return new Mmorpg.Motor.Sources.TileColliders(Mmorpg.Motor.Sources.AssetSource.ToLocal(d.Colliders), off.Count > 0 ? off[0] : 0,
+                off.Count > 1 ? off[1] : 0, off.Count > 2 ? off[2] : 0);
+        }, 0, out int unmatched);
+        Assert.That(unmatched, Is.Zero);
+        double ox = m.Frame.Origin[0], oy = m.Frame.Origin[1], oz = m.Frame.Origin[2];
+        var doors = m.Doors.Select((d, k) => new
+        {
+            id = k + 1,
+            floorY = oy - m.Frame.LevelM * d.Level,
+            boxes = d.Colliders.Select(b => new[] { b[0] + ox, b[2] + oz, b[3] + ox, b[5] + oz }).ToArray(),
+        }).Where(d => d.boxes.Length > 0).ToArray();
+        var json = new
+        {
+            catalogue = cat.Version,
+            seed = 5002,
+            colliders = cols.Select(c => new
+            {
+                shape = (int)c.Shape, role = (int)c.Role, doorId = (int)c.DoorId, cx = c.Cx, cz = c.Cz, y0 = c.Y0, y1 = c.Y1, hx = c.Hx, hz = c.Hz,
+                ax = c.Ax, az = c.Az, radius = c.Radius, fx = c.Fx, fy = c.Fy, fz = c.Fz, tx = c.Tx, ty = c.Ty, tz = c.Tz, halfWidth = c.HalfWidth,
+            }),
+            doors,
+        };
+        File.WriteAllText(Path.Combine(Golden.Root, "fixtures", "dungeon-doors.json"), JsonSerializer.Serialize(json) + "\n");
+    }
+
     private static double SyntheticHeight(double x, double z)
     {
         double h = 10;

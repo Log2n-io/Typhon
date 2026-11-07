@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 58** (2026-11-07). Every change to what is published gets a revision and an entry in the
+**Format revision 60** (2026-11-07). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -401,6 +401,16 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
+
+### Revision 60: 2026-11-07 (curation, Loïc via mmo-main)
+- **Street lanterns glow**: the curated road and town lanterns (`kk.halloween.lantern_hanging`, `lantern_standing`,
+  `post_lantern`: every curated `class:lantern`) carry `light` `{pos, radius_m: 8, color: [1, 0.72, 0.4],
+  estimated: false, emissive: "flags"}`, their warm glowing core (40 triangles) marked `_FLAGS` R = 1 as the
+  revision 56 flames; `pos` = the core's centre. `post_lantern`'s lantern is a child node with a translation: the
+  flags sit on that node's primitive (the post's carries none).
+
+### Revision 59: 2026-11-07 (tags)
+- `kk.dungeon.rocks_small`: + `theme:cave` (DUNGN's broken-ceiling rubble in caves too).
 
 ### Revision 58: 2026-11-07 (colliders, MOTOR's dungeon soak via mmo-main)
 - **Ceilings block**: `kk.dungeon.ceiling_tile`, `mm.dungeon.ceiling_tile_broken_a/b` carry one `wall` box, the slab's

@@ -134,6 +134,9 @@ export function grassTint(r: number, g: number, b: number, out: Float32Array, o:
 }
 
 const GAIN = 1.4;
+/** Litter tints (4c): multipliers over the model's pink / red leaves, giving dry browns. */
+const LITTER_BROWN_A = [0.92, 0.66, 0.42] as const;
+const LITTER_BROWN_B = [0.8, 0.62, 0.4] as const;
 
 /** Model of an instance: index into GrassLayer's batches. */
 const enum Kind {
@@ -373,7 +376,7 @@ export class GrassLayer {
     const t0z = Math.floor((camZ - R - this.origin) / TILE_M), t1z = Math.floor((camZ + R - this.origin) / TILE_M);
     const stampNo = this.rebuildNo;
     let built = 0;
-    const seen = new Map<number, number>();
+    const seen = this.popStats ? new Map<number, number>() : NO_SEEN; // a Map only for the opt-in motion check
     for (let tz = Math.max(0, t0z); tz <= Math.min(this.side - 1, t1z); tz++) {
       for (let tx = Math.max(0, t0x); tx <= Math.min(this.side - 1, t1x); tx++) {
         const x0 = this.origin + tx * TILE_M, z0 = this.origin + tz * TILE_M;
@@ -414,7 +417,7 @@ export class GrassLayer {
           const fadeIn = r * 0.7;
           if (d > fadeIn) s *= 1 - (d - fadeIn) / (r - fadeIn);
           if (s < 0.03) continue;
-          if (kind === Kind.GrassNear && d > nearM) {
+          if (kind === Kind.GrassNear && d > nearM && bs[Kind.GrassFar]) {
             kind = Kind.GrassFar;
             b = bs[kind]!;
           }
@@ -521,9 +524,11 @@ export class GrassLayer {
         const k = add(kind, g.y, scale, c.rank);
         // Accents keep their own colours; a light ground-tinted value jitter stops identical copies reading as stamps.
         const v = 0.85 + 0.25 * c.vary;
-        t.tint[k * 4] = v;
-        t.tint[k * 4 + 1] = v;
-        t.tint[k * 4 + 2] = v;
+        // 4c: the litter model's pink / red leaves read as confetti: pulled to dry browns (two shades by the pick).
+        const lb = kind === Kind.Litter ? (c.pick < 0.5 ? LITTER_BROWN_A : LITTER_BROWN_B) : null;
+        t.tint[k * 4] = lb ? v * lb[0] : v;
+        t.tint[k * 4 + 1] = lb ? v * lb[1] : v;
+        t.tint[k * 4 + 2] = lb ? v * lb[2] : v;
         t.tint[k * 4 + 3] = 1;
         if (kind === Kind.Fern) {
           const f = c.pick < 0.21 ? 0 : 1;
@@ -566,6 +571,7 @@ export class GrassLayer {
 }
 
 const EMPTY = new Float64Array(0);
+const NO_SEEN = new Map<number, number>();
 const NO_ROADS: Float64Array[] = [];
 /** Road bucket edge, metres: a multiple of TILE_M, so a tile lies in one bucket. */
 const ROAD_BUCKET_M = 64;

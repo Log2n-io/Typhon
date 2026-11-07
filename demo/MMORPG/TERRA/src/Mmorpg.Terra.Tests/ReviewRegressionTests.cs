@@ -195,7 +195,7 @@ public class ReviewRegressionTests
     /// <see cref="WorldPlan.GeneratorVersion"/> in the same commit and update this constant. Catches a silent change and
     /// x64/arm64 drift.
     /// </summary>
-    private const string GoldenSmallWorldSha256 = "e34ac699d420463bebcae024999ba5669094f3c730d3d811bfb54021a76121c0";
+    private const string GoldenSmallWorldSha256 = "c87e18ffd1e1249e460394216719cc2b57c983b72be811e54f105ec1a1a9f3b0"; // 0.7.4: market stalls
 
     [Test]
     public void GoldenBytes_SmallWorld()

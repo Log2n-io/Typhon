@@ -78,4 +78,29 @@ public sealed class RiverCourseTests
 
         Assert.That(mz.Max(v => Math.Abs(v)), Is.GreaterThan(3).And.LessThanOrEqualTo(0.45 * 32 + 1e-9));
     }
+
+    [Test]
+    public void Meander_NeverExceedsTheCorridorCap_ForAWideRiver()
+    {
+        // Width 30 m: 0.6 × 30 + 4 = 22 m > the 0.45-cell cap (14.4 m at 32 m cells), so the cap is the binding term.
+        double[] x = [0, 500, 1000, 1500, 2000], z = [0, 0, 0, 0, 0], s = [10, 9, 8, 7, 6], w = [30, 30, 30, 30, 30], d = [2, 2, 2, 2, 2];
+        foreach (int seed in new[] { 1, 7, 12345, 99991 })
+        {
+            var (_, mz, _, _, _) = WaterStage.Meander(x, z, s, w, d, seed, 32);
+            Assert.That(mz.Max(v => Math.Abs(v)), Is.LessThanOrEqualTo(0.45 * 32 + 1e-9), $"seed {seed}");
+        }
+    }
+
+    [Test]
+    public void SnapJunctions_PutsTheEndOnTheTarget_AndNeverRaisesItsSurface()
+    {
+        var main = new River([0, 100], [0, 0], [5, 3], [8, 8], [1, 1], RiverEnd.Sea);
+        var trib = new River([50, 50], [40, 6], [9, 8], [4, 4], [1, 1], RiverEnd.Junction);
+        var rivers = new List<River> { main, trib };
+        WaterStage.SnapJunctions(rivers, 32);
+        Assert.That(trib.X[^1], Is.EqualTo(50).Within(1e-9));
+        Assert.That(trib.Z[^1], Is.EqualTo(0).Within(1e-9));
+        Assert.That(trib.S[^1], Is.EqualTo(4).Within(1e-9)); // the target's surface at x = 50
+        Assert.That(trib.S[^1], Is.LessThanOrEqualTo(trib.S[0]));
+    }
 }

@@ -17,12 +17,12 @@ internal static class TerrainLight
 
     /// <summary>
     /// Built contacts (buildings, town clutter) do not accumulate: a post takes the strongest one, never below this. A subtle
-    /// shade, not soot (mmo-main 2026-11-07).
+    /// shade, not soot (mmo-main 2026-11-07); 0.68 since item 7 (foundations: buildings read pasted at 0.78).
     /// </summary>
-    internal const double BuiltFloor = 0.78;
+    internal const double BuiltFloor = 0.68;
 
     /// <summary>Soft edge of a building's shade outside its footprint rectangle, metres (posts are 4 m apart at LOD 0).</summary>
-    internal const double BoxFalloffM = 5;
+    internal const double BoxFalloffM = 3; // item 7: tighter, so the shade hugs the walls (was 5)
 
     /// <summary>
     /// A grounded object darkening the posts around it, <see cref="Strength"/> = darkening at its core. A disc (radius
@@ -48,13 +48,30 @@ internal static class TerrainLight
                 return 1 - Shape.SmoothStep(0.3 * R, R + 2, Math.Sqrt(dx * dx + dz * dz));
             }
 
-            // World → object frame: the inverse of the instance rotation (x' = x cos + z sin, z' = −x sin + z cos).
+            // World → object frame: the inverse of the instance rotation (x' = x cos − z sin, z' = x sin + z cos).
             double lx = dx * Cos - dz * Sin, lz = dx * Sin + dz * Cos;
             double ex = Math.Max(Math.Max(MinX - lx, lx - MaxX), 0), ez = Math.Max(Math.Max(MinZ - lz, lz - MaxZ), 0);
             return 1 - Shape.SmoothStep(0, BoxFalloffM, Math.Sqrt(ex * ex + ez * ez));
         }
     }
 
+
+    private static int CompareContacts(Contact a, Contact b)
+    {
+        int c = a.X.CompareTo(b.X);
+        if (c == 0) { c = a.Z.CompareTo(b.Z); }
+        if (c == 0) { c = a.R.CompareTo(b.R); }
+        if (c == 0) { c = a.Strength.CompareTo(b.Strength); }
+        if (c == 0) { c = a.Built.CompareTo(b.Built); }
+        if (c == 0) { c = a.Box.CompareTo(b.Box); }
+        if (c == 0) { c = a.Cos.CompareTo(b.Cos); }
+        if (c == 0) { c = a.Sin.CompareTo(b.Sin); }
+        if (c == 0) { c = a.MinX.CompareTo(b.MinX); }
+        if (c == 0) { c = a.MinZ.CompareTo(b.MinZ); }
+        if (c == 0) { c = a.MaxX.CompareTo(b.MaxX); }
+        if (c == 0) { c = a.MaxZ.CompareTo(b.MaxZ); }
+        return c;
+    }
 
     /// <summary>Fine ring around the chunk, in posts: the near horizon samples (≤ 4 posts away) read exact post heights.</summary>
     private const int Ring = 4;
@@ -152,7 +169,9 @@ internal static class TerrainLight
         var built = new double[pps * pps];
         Array.Fill(natural, 1.0);
         Array.Fill(built, 1.0);
-        contacts.Sort((a, b) => a.X != b.X ? a.X.CompareTo(b.X) : a.Z != b.Z ? a.Z.CompareTo(b.Z) : a.R.CompareTo(b.R));
+        // A total order (List.Sort is unstable): the natural product must multiply in the same order in every chunk, or float
+        // rounding could make border AO bytes differ (review 2026-11-07).
+        contacts.Sort(CompareContacts);
         foreach (Contact ct in contacts)
         {
             double outer = ct.Reach;

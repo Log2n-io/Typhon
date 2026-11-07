@@ -12,11 +12,76 @@
 //    the class meshes (D6).
 //  - Tints above 1 (props ±10 % brightness × warm 4 %, grass accents 1.1): RENDR's tintMax (0.1.2) at TINT_MAX on both sides.
 
-import { type Material, type Mesh, PBRMaterial, type Scene, StandardMaterial, type Texture, VertexBuffer } from '@babylonjs/core';
+import { type Material, MaterialPluginBase, type Mesh, PBRMaterial, type Scene, StandardMaterial, type Texture, type UniformBuffer,
+  VertexBuffer } from '@babylonjs/core';
+import { MAX_LIGHTS } from './lantern-lights';
+import { skyState } from './sky';
 import { type FrameView, MultiDraw, STATIC_LAYOUT, StaticInstancePlugin, multiDrawSupported, packTint } from '@mmorpg/rendr';
 
 /** Tint range of RENDR's packed 24-bit tint: each channel 0…TINT_MAX in 255 steps (0.8 % at 2). */
 export const TINT_MAX = 2;
+
+const NO_FLAGS = [0, 0, 0, 1] as const;
+
+/**
+ * 4c lanterns: the glowing parts (ASSET `_FLAGS` R, per vertex) add their albedo to the emissive, scaled by the night
+ * (skyState.lampGlow): unlit by day, warm at night. Only R is read (the reader's FlagsMaterialPlugin also drives metallic
+ * and opacity from G / A, which these props do not use).
+ */
+class GlowPlugin extends MaterialPluginBase {
+  constructor(material: Material) {
+    super(material, 'TerraGlow', 270, { TERRA_GLOW: false });
+    this._enable(true);
+  }
+
+  override getClassName(): string {
+    return 'TerraGlowPlugin';
+  }
+
+  override prepareDefines(defines: Record<string, unknown>): void {
+    defines['TERRA_GLOW'] = true;
+  }
+
+  override getAttributes(attributes: string[]): void {
+    attributes.push('flags');
+  }
+
+  override getUniforms() {
+    return { ubo: [{ name: 'terraLampGlow', size: 1, type: 'float' }] };
+  }
+
+  override bindForSubMesh(ubo: UniformBuffer): void {
+    ubo.updateFloat('terraLampGlow', skyState.lampGlow);
+  }
+
+  override getCustomCode(shaderType: string): Record<string, string> | null {
+    if (shaderType === 'vertex') {
+      return {
+        CUSTOM_VERTEX_DEFINITIONS: `#ifdef TERRA_GLOW
+attribute vec4 flags;
+varying float vTerraGlow;
+#endif
+`,
+        CUSTOM_VERTEX_MAIN_END: `#ifdef TERRA_GLOW
+vTerraGlow = flags.r;
+#endif
+`,
+      };
+    }
+    if (shaderType !== 'fragment') return null;
+    return {
+      CUSTOM_FRAGMENT_DEFINITIONS: `#ifdef TERRA_GLOW
+varying float vTerraGlow;
+#endif
+`,
+      '!vec3 finalEmissive=vEmissiveColor;': `vec3 finalEmissive=vEmissiveColor;
+#ifdef TERRA_GLOW
+finalEmissive+=surfaceAlbedo*vTerraGlow*terraLampGlow*2.5;
+#endif
+`,
+    };
+  }
+}
 
 /** One drawable mesh (a LOD level's mesh) and its instances since the last begin(). */
 export interface KitTemplate {
@@ -44,6 +109,13 @@ function albedoOf(m: Material | null): Texture | null {
   if (m instanceof PBRMaterial) return m.albedoTexture as Texture | null;
   if (m instanceof StandardMaterial) return m.diffuseTexture as Texture | null;
   return null;
+}
+
+/** Whether a material samples maps besides the albedo (their transforms are not baked). */
+function hasOtherMaps(m: Material): boolean {
+  if (m instanceof PBRMaterial) return !!(m.bumpTexture || m.metallicTexture || m.ambientTexture || m.emissiveTexture || m.opacityTexture);
+  if (m instanceof StandardMaterial) return !!(m.bumpTexture || m.specularTexture || m.ambientTexture || m.emissiveTexture || m.opacityTexture);
+  return true;
 }
 
 /** Everything that must match for two materials to share a draw, the texture transform excepted. */
@@ -102,7 +174,9 @@ export class KitDraw {
   add(mesh: Mesh): KitTemplate {
     const mat = mesh.material;
     if (!mat) throw new Error(`kit mesh ${mesh.name} has no material`);
-    const tex = albedoOf(mat);
+    // Only the albedo transform is baked into the UVs: a material with other maps (normal, ORM, AO, emissive) keeps its own
+    // group, unbaked, or the shared material would sample them through the wrong transform (review 2026-11-07).
+    const tex = hasOtherMaps(mat) ? null : albedoOf(mat);
     const key = atlasKey(mat, tex, mesh);
     let g = this.groups.get(key);
     if (!g) {
@@ -135,6 +209,14 @@ export class KitDraw {
       else if (m instanceof StandardMaterial) m.diffuseTexture = own;
     }
     new StaticInstancePlugin(m, STATIC_LAYOUT, { tintMax: TINT_MAX });
+    new GlowPlugin(m);
+    // The glow is a text replacement in Babylon's PBR fragment: say so loudly if it no longer matches (review 2026-11-07).
+    m.onCompiled = (effect) => {
+      if (m instanceof PBRMaterial && !effect.fragmentSourceCode.includes('terraLampGlow*2.5')) {
+        console.error(`[TERRA] lantern glow not injected in ${m.name}: Babylon's PBR fragment changed`);
+      }
+    };
+    if (m instanceof PBRMaterial || m instanceof StandardMaterial) m.maxSimultaneousLights = MAX_LIGHTS; // sun + hemi + lantern pool
     return m;
   }
 
@@ -175,7 +257,8 @@ export class KitDraw {
   };
 
   private readonly write = (t: KitTemplate, i: number, dst: Float32Array, o: number): void => {
-    dst.set(t.data.subarray(i * F, i * F + F), o);
+    const d = t.data, s = i * F; // a copy loop: no subarray view per instance (review 2026-11-07)
+    for (let k = 0; k < F; k++) dst[o + k] = d[s + k]!;
   };
 
   private readonly source = { frame: this.frame, write: this.write };
@@ -194,7 +277,9 @@ export class KitDraw {
           templates: g.templates,
           layout: STATIC_LAYOUT,
           slots: Math.max(g.slots, n),
-          attributes: [['position', 3], ['normal', 3], ['uv', 2]],
+          // flags (ASSET _FLAGS, catalogue 75 lanterns): R = glow; parts without it get (0, 0, 0, 1)
+          attributes: [['position', 3], ['normal', 3], ['uv', 2], ['flags', 4]],
+          fallback: (kind) => (kind === 'flags' ? NO_FLAGS : null),
           groupKey: () => key,
         });
         g.dirty = false;

@@ -22,6 +22,7 @@ import { type AssetCatalogue } from '@mmorpg/asset';
 import { loadAssetContainer, lodLevels, pixelsPerMetreAtOneMetre } from '@mmorpg/asset/babylon';
 import { ImpostorPools, type PooledImpostor } from './impostor-pool';
 import { KitDraw, type KitTemplate } from './kit-draw';
+import type { LanternLights } from './lantern-lights';
 import type { WorldManifest } from '../api';
 import { CLASSES, CLASS_NAMES, PROP_STRIDE } from './prop-layer-stride';
 
@@ -117,10 +118,12 @@ interface KitBase {
   errors: number[]; // levels[k].errorM, for selectLevels without a per-instance map
   failedAt: number;
   live: boolean; // every template merged into KitDraw (until then: the placeholder)
+  light: { pos: readonly number[]; radius_m: number; color: readonly number[] } | null; // catalogue 75 lanterns (4c)
 }
 
 interface KitImpostor {
   state: 'loading' | 'ready' | 'none';
+  failedAt: number; // a load error (descriptor or layer upload): retried after RETRY_MS, as the bases (0 = no failure)
   pooled: PooledImpostor | null; // ready when pooled.state is
 }
 
@@ -142,6 +145,8 @@ export class PropLayer {
   private readonly d2 = new Array<number>(CLASSES).fill(0);
   /** Draws issued by kit meshes, impostors and placeholders (one per batch with instances). */
   kitDraws = 0;
+  /** Impostor loads that failed (descriptor or layer upload), each retried after RETRY_MS. */
+  impostorFailed = 0;
   impostorDraws = 0;
   placeholderDraws = 0;
   /** Rebuild diagnostics: count and the last / max cost in ms (main thread). */
@@ -152,9 +157,11 @@ export class PropLayer {
   private readonly placeholders: Batch[] = [];
   /** Kit meshes (RENDR multi-draw, one draw per atlas). */
   readonly kit: KitDraw;
+  /** Lantern lights (4c): the nearest few lanterns get a real point light; set by main. */
+  lanterns: LanternLights | null = null;
   private readonly bases = new Map<string, KitBase>();
   /**
-   * Keyed by the colour family's impostor array (ASSET revision 30: one instanced impostor per family, a per-instance
+   * Keyed by asset id (a colour variant: its own albedo layer in the impostor pool; the family base gives the shape)
    * layer), or by the variant id for assets without one. World-independent: kept across worlds.
    */
   private readonly imps = new Map<string, KitImpostor>();
@@ -320,6 +327,7 @@ export class PropLayer {
 
     for (const b of this.placeholders) b.count = 0;
     this.kit.begin();
+    this.lanterns?.begin();
     const counts = this.counts;
     counts.fill(0);
     let maxD = 0;
@@ -387,6 +395,12 @@ export class PropLayer {
           for (const t of base.levels[lv]!.templates) {
             this.kit.put(t, wx - this.groupX, wy, wz - this.groupZ, co, sn, s, uvOff[a * 2]!, uvOff[a * 2 + 1]!, p[o + 10]!, p[o + 11]!, p[o + 12]!);
           }
+          const lt = base.light;
+          if (lt && this.lanterns) {
+            // The light's offset in the model frame, scaled and turned like the instance (row-vector S · R_y, as put()).
+            const lx = lt.pos[0] * s, ly = lt.pos[1] * s, lz = lt.pos[2] * s;
+            this.lanterns.add(wx + lx * co - lz * sn, wy + ly, wz + lx * sn + lz * co, lt.radius_m, lt.color[0], lt.color[1], lt.color[2]);
+          }
         }
         }
       }
@@ -394,6 +408,7 @@ export class PropLayer {
     let kitDraws = 0, impDraws = 0, phDraws = 0;
     for (const b of this.placeholders) phDraws += this.flush(b);
     kitDraws += this.kit.flush(this.groupX, this.groupZ);
+    this.lanterns?.place(camX, camY, camZ);
     if (this.kit.merged) this.dirty = true; // templates just merged: rebuild once more (debounced) to draw them, not placeholders
     if (this.pools) impDraws = this.pools.flush(this.groupX, this.groupZ);
     this.kitDraws = kitDraws;
@@ -410,7 +425,7 @@ export class PropLayer {
     if (hit && !(hit.state === 'failed' && performance.now() - hit.failedAt > RETRY_MS)) return hit;
     const cat = this.catalogue;
     if (!cat || !cat.has(id) || this.loads >= MAX_LOADS) return null;
-    const entry: KitBase = { state: 'loading', levels: [], errors: [], failedAt: 0, live: false };
+    const entry: KitBase = { state: 'loading', levels: [], errors: [], failedAt: 0, live: false, light: null };
     this.bases.set(id, entry);
     this.track(this.loadBase(cat, id, entry), () => (entry.state = 'ready'), (e) => {
       entry.state = 'failed';
@@ -428,7 +443,12 @@ export class PropLayer {
     const cat = this.catalogue, id = this.assetIds[a], key = this.impKey[a];
     if (!id || !key) return null;
     const hit = this.imps.get(id);
-    if (hit) return hit.pooled?.state === 'ready' ? hit.pooled : null;
+    if (hit && hit.pooled?.state === 'none' && hit.failedAt === 0) {
+      hit.failedAt = performance.now(); // a layer upload failed in the pool
+      this.impostorFailed++;
+    }
+    if (hit && !(hit.failedAt > 0 && performance.now() - hit.failedAt > RETRY_MS)) return hit.pooled?.state === 'ready' ? hit.pooled : null;
+    if (hit) this.imps.delete(id); // retry a failed load
     const last = base.levels[base.levels.length - 1]!;
     if (!cat || d < last.errorM * perErr || this.loads >= MAX_LOADS || this.poolsFailed) return null;
     if (!this.pools) {
@@ -442,7 +462,7 @@ export class PropLayer {
       }
     }
     const pools = this.pools;
-    const entry: KitImpostor = { state: 'loading', pooled: null };
+    const entry: KitImpostor = { state: 'loading', pooled: null, failedAt: 0 };
     this.imps.set(id, entry);
     const family = key !== id || cat.impostorArrays.has(key);
     this.track((async () => {
@@ -465,6 +485,8 @@ export class PropLayer {
       if (entry.state === 'loading') entry.state = 'ready';
     }, (e) => {
       entry.state = 'none';
+      entry.failedAt = performance.now();
+      this.impostorFailed++;
       console.warn(`[TERRA] impostor ${id}: ${String(e)}`);
     });
     return null;
@@ -481,7 +503,9 @@ export class PropLayer {
   private async loadBase(cat: AssetCatalogue, id: string, entry: KitBase): Promise<void> {
     const [container, descriptor] = await Promise.all([loadAssetContainer(this.scene, cat, id), cat.descriptor(id)]);
     const levels = lodLevels(container, descriptor, this.pixelsFactor(), this.thresholdPx);
-    const src = levels.length > 0 ? levels : [{ node: 'lod0', meshes: container.meshes.filter((m) => m.getTotalVertices() > 0) as Mesh[], errorM: 0, switchM: 0 }];
+    entry.light = descriptor.light ?? null;
+    const src = levels.length > 0 ? levels
+      : [{ node: 'lod0', meshes: container.meshes.filter((m) => m.getTotalVertices() > 0) as Mesh[], errorM: 0, switchM: 0 }];
     entry.levels = src.map((l, k) => ({
       errorM: l.errorM,
       templates: l.meshes.map((m) => {
