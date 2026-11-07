@@ -12,7 +12,7 @@ import { buildTerrainArrays } from '../src/dev/reference-mesh';
 import { buildPatchPositions, packCellFlags } from '../src/render/patch-layout';
 import { downsample, fullTile, NO_SHORE, NOT_DRAWN } from '../src/render/patch-tile';
 import { CLASS_NAMES, packProps, PROP_STRIDE, selectLevels } from '../src/render/prop-layer-stride';
-import { buildFootprintField, buildRoadField, ROAD_RES_M, roadEdgeDistance } from '../src/render/road-layer';
+import { buildFootprintField, buildRoadField, ROAD_RES_M, roadEdgeDistance, sampleRoadEdge } from '../src/render/road-layer';
 import { rampAt, SKY_FOG_GLSL, sunDirection } from '../src/render/sky';
 import { DEFINITIONS, MAIN, WATER_DEFINITIONS, WATER_FRAGMENT_DEFINITIONS, WATER_FRAGMENT_MAIN, WATER_MAIN } from '../src/render/terrain-patch';
 import { candidate, clump, GRID_M, grassTint, SURFACE_CLUMP, SURFACE_DENSITY, SURFACE_HEIGHT_M } from '../src/render/grass-layer';
@@ -414,25 +414,61 @@ describe('reference water rules (the oracle the water shader is checked against)
     expect(out.length).toBe(18);
     for (let k = 1; k < out.length; k += 3) expect(out[k]).toBe(Math.fround(10 - Math.fround(0.3)));
   });
-  it('blocks whose ground is all under the sea are not drawn (the sea plane covers them)', () => {
-    const c = mk((i) => (i < 4 ? -2 : 10), (i) => (i < 4 ? 0.5 : null), (i) => i < 4);
-    const out = buildWaterPositions(c, 0, 0)!;
-    // Cells 0..2 (all four corners under the sea) are dropped; column 3 straddles the coast (a corner on land) and stays.
+  it('near-sea-level water touching ground under the sea is not drawn (the sea plane takes over at a river mouth)', () => {
+    // Ground under the sea for i < 4, river water at 0.5 m on i < 5: columns 0..3 touch an under-sea corner (column 3 straddles
+    // the coast) and are dropped; column 4 has all corners on land and stays.
+    const c = mk((i) => (i < 4 ? -2 : 10), (i) => (i < 5 ? 10.5 : null), (i) => i < 5);
+    const lowWater = mk((i) => (i < 4 ? -2 : 0.2), (i) => (i < 5 ? 0.5 : null), (i) => i < 5);
+    const out = buildWaterPositions(lowWater, 0, 0)!;
     expect(out.length).toBe(n * 18);
-    for (let k = 0; k < out.length; k += 3) expect(out[k]! >= 3 * 4 && out[k]! <= 4 * 4).toBe(true);
+    for (let k = 0; k < out.length; k += 3) expect(out[k]! >= 4 * 4 && out[k]! <= 5 * 4).toBe(true);
+    // The same layout with the water 10 m up (a lake, not a mouth) draws every wet column.
+    expect(buildWaterPositions(c, 0, 0)!.length).toBe(5 * n * 18);
+  });
+  it('a block holding river water AT sea level is the hand-over to the sea and is not drawn, even with a high corner', () => {
+    // Bake output at a mouth: water at sea level over under-sea ground (i < 4), the river's coarse profile 8 m up just inland.
+    const c = mk((i) => (i < 4 ? -5 : 0.7), (i) => (i < 4 ? 0 : i < 6 ? 8.4 : null), (i) => i < 6);
+    const out = buildWaterPositions(c, 0, 0)!;
+    // Columns 0..3 (sea-level corners) are dropped; columns 4 and 5 (all corners at 8.4 m over land) stay.
+    expect(out.length).toBe(2 * n * 18);
+    for (let k = 0; k < out.length; k += 3) expect(out[k]! >= 4 * 4).toBe(true);
+    // A DRY corner on ground under the sea is sea too: the river at 3.9 m beside it must not stretch over it.
+    const dry = mk((i) => (i < 4 ? -1 : 2.3), (i) => (i >= 4 && i < 6 ? 3.9 : null), (i) => i >= 4 && i < 6);
+    const d = buildWaterPositions(dry, 0, 0)!;
+    expect(d.length).toBe(2 * n * 18); // column 3 (dry under-sea corner + river corner) dropped; columns 4, 5 (all land) kept
+    for (let k = 0; k < d.length; k += 3) expect(d[k]! >= 4 * 4).toBe(true);
+  });
+  it('a lake standing well above the sea draws even where its bed dips under sea level', () => {
+    const c = mk((i) => (i < 4 ? -40 : 10), (i) => (i < 4 ? 21 : null), (i) => i < 4);
+    const out = buildWaterPositions(c, 0, 0)!;
+    expect(out.length).toBe(4 * n * 18); // columns 0..3: the under-sea cells too
   });
 });
 
 describe('roads as a terrain layer (item 6, D25)', () => {
   const field = (decks: { x: number; z: number; dx: number; dz: number; half_length: number; half_width: number }[] = []) =>
     buildRoadField([{ points: [0, 18, 64, 18] }], 2.5, decks, 0, 16);
-  const at = (f: Uint8Array, x: number, z: number) => roadEdgeDistance(f[Math.floor(z / ROAD_RES_M) * 16 + Math.floor(x / ROAD_RES_M)]!);
+  const at = (f: Uint8Array, x: number, z: number, side = 16, res = ROAD_RES_M) => sampleRoadEdge(f, 0, side, res, x, z);
 
-  it('stores the distance to the road edge per texel (negative on the road, saturating far away)', () => {
+  it('stores the offset to the centreline + half width: the edge distance per texel (negative on the road, far away beyond reach)', () => {
     const f = field();
     expect(at(f, 30, 18)).toBeCloseTo(-2.5, 1); // texel centre (30, 18) on the centreline, half width 2.5
     expect(at(f, 30, 26)).toBeCloseTo(8 - 2.5, 1); // texel centre z 26: 8 m away → 5.5 m from the edge
-    expect(at(f, 30, 62)).toBe(15.875); // saturated (byte 254)
+    expect(at(f, 30, 62)).toBeGreaterThan(15); // beyond reach: FAR
+  });
+
+  it('bilinear reads stay exact between texels at 8 m (worlds > 32 km): the road never breaks into per-texel blobs', () => {
+    // Centreline at z = 20 lies midway between texel centres 16 and 24: a scalar field reads +1.5 m there (off the road).
+    const side = 16, res = 8;
+    const f = buildRoadField([{ points: [0, 20, 128, 20] }], 2.5, [], 0, side, res);
+    for (let x = 10; x < 118; x += 1.7) {
+      expect(at(f, x, 20, side, res)).toBeCloseTo(-2.5, 0);
+      expect(at(f, x, 22.5, side, res)).toBeCloseTo(0, 0);
+      expect(at(f, x, 26, side, res)).toBeGreaterThan(2);
+    }
+    // A diagonal road too (the offset is affine in position for any direction).
+    const g = buildRoadField([{ points: [0, 0, 128, 128] }], 2.5, [], 0, side, res);
+    for (let s = 12; s < 116; s += 3.1) expect(at(g, s, s, side, res)).toBeCloseTo(-2.5, 0);
   });
 
   it('merges overlapping lines (min) and keeps the half width of each lane', () => {

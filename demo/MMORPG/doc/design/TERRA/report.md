@@ -36,10 +36,27 @@ size-independent, so it carries over.
 
 **Screenshots:** town, forest, road, coast, mountains, lair, vista (m5-screenshot-set).
 
+**Post-review fixes (mmo-main, 2026-11-07):** POI debug pillars are off by default (key M or URL `markers=1` shows them). The river-mouth tint fix (river water taking the sea's tint within 4 m of sea level) was reverted: it painted a light, staircase-edged sheet over low lakes and lagoons. The real fix is below (river mouths and the sea).
+
+**River mouths and the sea (2026-11-07, closes the two water items left after M5):**
+- Cause: the river's profile comes from the coarse grid, and where the fine terrain dips under it — the fine coastline running
+  inland of the coarse one — the river hung metres above its own bed (8 m at the seed 1 mouth (−4032, 2624)), drawn in coarse
+  blocks out over the sea: the dark, blocky patch of the M5 coast shot.
+- Bake (generator 0.7.6-m5): the river surface never stands more than one channel depth above the uncarved ground or the sea
+  (`RiverIndex.Carve`), and over ground under sea level it is the sea's (`ChunkBaker`; lakes keep their level).
+- Renderer: a block with a sea corner (water at sea level, or dry ground under it) is not drawn — the sea plane itself shows,
+  one tint and lighting; a dry corner never lifts the sheet more than 0.5 m above its own ground; water writes depth and draws
+  before the sea, so the sea plane never shows through standing water (the faint under-sea outline in lake 26 is gone).
+  Shader and reference mesh share the rules; three new web tests.
+
+**Lake over an under-sea bed (Loïc, 2026-11-07):** seed 1 lake 26 (level 21 m, bed down to −40 m) showed the sea plane through its middle in a light sheet with staircase edges. Two causes: the water vertex dropped every block whose ground was all under sea level (meant for river mouths on the sea), and the camera-centred transparent sea plane sorted after the lake water and blended over it. Fixes: such a block is dropped only when its water is within 3 m of sea level (shader and reference mesh, plus a test), and the sea draws first (`alphaIndex` 0).
+
+**Roads on worlds > 32 km (Loïc, 2026-11-07):** the road field's texel grows to 8 m there (the texture side stays ≤ 8192), and its scalar edge distance is V-shaped across the road: bilinear filtering cannot rebuild the tip, so a 5 m road broke into one blob per texel. The field now stores, per texel, the offset to the nearest centreline point plus that line's half width (RGBA8, A = footprints); the offset to a straight segment is affine in position, so bilinear filtering rebuilds it exactly at any texel size. Checked on seed 10 at 65 km (continuous road) and seed 1 at 16 km (junctions, lanes, bridge deck unchanged); a test covers 8 m texels, straight and diagonal. Cost: the field doubles, 32 → 64 MB at 16 km.
+
 ### Verdict
 
 - **World size:** 16 × 16 km for the game: 5 s bake, 0.4 GiB. 64 km is proven by the format (90 s, 6.4 GiB) but needs road /
-  footprint field streaming first (the RG8 field is world-sized).
+  footprint field streaming first (the RGBA8 field is world-sized).
 - **Density:** ship the full baked density; draws stay flat (18–22) at 12–23 k instances. A true ceiling needs a bake-side
   density raise, not the client multiplier.
 - **View distance:** 1.5 km default, up to 6 km on desktop at 60 fps; 800 m on mobile.

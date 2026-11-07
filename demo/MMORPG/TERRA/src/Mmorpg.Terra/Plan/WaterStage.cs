@@ -57,7 +57,7 @@ public sealed class WaterResult
 internal static class WaterStage
 {
     public const byte Land = 0, Sea = 1, LakeCell = 2, RiverCell = 3;
-    private const double SeaLevel = 0;
+    internal const double SeaLevel = 0;
 
     private static ReadOnlySpan<int> Dx => [1, -1, 0, 0, 1, -1, 1, -1];
 
@@ -667,10 +667,13 @@ public sealed class RiverIndex
                 continue;
             }
 
-            double s = rv.S[k] + (rv.S[k + 1] - rv.S[k]) * t;
+            // The surface never stands more than one channel depth above the uncarved ground (or the sea): the profile comes
+            // from the coarse grid, and where the fine terrain dips under it — the fine coastline running inland of the coarse
+            // one — the river hung metres above its own bed, 8 m at a seed 1 mouth (2026-11-07).
+            double depth = rv.Depth[k] + (rv.Depth[k + 1] - rv.Depth[k]) * t;
+            double s = Math.Min(rv.S[k] + (rv.S[k + 1] - rv.S[k]) * t, Math.Max(h0, WaterStage.SeaLevel) + depth);
             if (d < halfW)
             {
-                double depth = rv.Depth[k] + (rv.Depth[k + 1] - rv.Depth[k]) * t;
                 double u = d / halfW;
                 ground = Math.Min(ground, s - depth * (1 - u * u));
                 waterLevel = Math.Max(waterLevel, s);

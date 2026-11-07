@@ -73,13 +73,14 @@ async function main(): Promise<void> {
   // Z-fight fix (2026-11-06): lakes and rivers win near-coplanar ties against the terrain (polygon offset towards the camera).
   waterMat.zOffset = -2;
   waterMat.zOffsetUnits = -4;
+  waterMat.forceDepthWrite = true; // hides the sea plane under standing water (see the sea's alphaIndex below)
   sky.dimEmissive(waterMat);
 
   const patches = new TerrainPatches(scene, terrainMat, waterMat);
   const streamer = new ChunkStreamer(scene, world, patches);
   const markers = new PoiMarkers(scene);
   markers.setWorld(world);
-  markers.visible = new URLSearchParams(location.search).get('markers') !== '0';
+  markers.visible = new URLSearchParams(location.search).get('markers') === '1';
   window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyM' && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLSelectElement)) markers.visible = !markers.visible;
   });
@@ -118,6 +119,10 @@ async function main(): Promise<void> {
   seaMat.zOffsetUnits = 4;
   sea.material = seaMat;
   sea.isPickable = false;
+  // Transparent meshes sort by alphaIndex first (default MAX_VALUE): lake and river water (alphaIndex 0, writing depth) draw
+  // before the sea, so the sea plane fails the depth test under any water standing above it — a lake whose bed dips under sea
+  // level shows only its own water (2026-11-07).
+  sea.alphaIndex = 1;
 
   const setViewDistance = (m: number) => {
     streamer.viewDistanceM = m;

@@ -1,11 +1,12 @@
-// Roads as a terrain layer (item 6, D25: roads are terrain texturing, never extra geometry). One world-space distance field
-// (R8, ROAD_RES_M per texel) built from the road and lane polylines: each texel holds the distance from its centre to the
-// nearest road EDGE (centreline distance − the line's half width), encoded in 1/8 m steps around 128. The terrain material
-// samples it bilinearly per fragment (TerraRoadPlugin): edges resolve far finer than the 4 m facets, overlapping roads
-// merge (min), and roads cost no draw. Bridge decks keep their props: the field stays empty under a deck.
-// Deviation from D25's wording (a per-cell layer in the patch tiles): one world texture, RG8 (R roads, G building footprints),
-// 32 MB at 16 km; DYNTR's wear
-// (ask C) can join it as a second channel.
+// Roads as a terrain layer (item 6, D25: roads are terrain texturing, never extra geometry). One world-space field
+// (ROAD_RES_M per texel, coarser on big worlds) built from the road and lane polylines: each texel holds the OFFSET from its
+// centre to the nearest centreline point (RG, 1/8 m steps around 128) and that line's half width (B). The terrain material
+// samples it bilinearly per fragment (TerraRoadPlugin) and takes |offset| − half: the offset to a straight segment is affine
+// in position, so bilinear filtering rebuilds it exactly at any texel size. A scalar distance field (the first version) is
+// V-shaped across the road and bilinear filtering cannot rebuild the tip: at 8 m texels (worlds > 32 km) a 5 m road broke into
+// per-texel blobs (2026-11-07). Overlapping roads merge (the nearest edge wins), roads cost no draw, and the field stays empty
+// under a bridge deck. Deviation from D25's wording (a per-cell layer in the patch tiles): one world texture, RGBA8 (A =
+// building footprints), 64 MB at 16 km.
 
 import { type Material, MaterialPluginBase, RawTexture, type Scene, type UniformBuffer, Constants } from '@babylonjs/core';
 import type { WorldManifest } from '../api';
@@ -18,32 +19,49 @@ const FAR = 255;
 interface Line { points: number[]; half?: number }
 interface Deck { x: number; z: number; dx: number; dz: number; half_length: number; half_width: number }
 
+/** Bytes per texel of the road field: offset x, offset z, half width. */
+export const ROAD_TEXEL = 3;
+
 /**
- * Pure: the field, `side` × `side` texels from (origin, origin), row = z. Distance to the nearest road edge per texel centre,
- * byte = clamp(128 + d / ROAD_STEP_M); texels under a bridge deck stay FAR. Unit-tested.
+ * Pure: the road field, `side` × `side` texels from (origin, origin), row = z, ROAD_TEXEL bytes each: the offset from the texel
+ * centre to the nearest point of the line whose EDGE is nearest (byte = clamp(128 + o / ROAD_STEP_M) per axis) and that line's
+ * half width (byte = half / ROAD_STEP_M). Texels with no road within reach, or under a bridge deck, hold FAR (offset (255, 255),
+ * ~22 m, half 0). Unit-tested.
  */
 export function buildRoadField(lines: readonly Line[], halfDefault: number, decks: readonly Deck[], origin: number, side: number,
   res = ROAD_RES_M): Uint8Array {
-  const f = new Uint8Array(side * side).fill(FAR);
-  const reach = 128 * ROAD_STEP_M; // beyond this the byte saturates
+  const n = side * side;
+  const f = new Uint8Array(n * ROAD_TEXEL);
+  const best = new Float32Array(n).fill(Infinity); // edge distance of the stored line
+  for (let o = 0; o < n; o++) {
+    f[o * 3] = FAR;
+    f[o * 3 + 1] = FAR;
+  }
+  // Reach: the texels around any road fragment lie within res·√2 of the centreline; 16 m covers it up to 8 m texels with margin.
+  const reach = 127 * ROAD_STEP_M;
   for (const l of lines) {
     const half = l.half ?? halfDefault, p = l.points;
+    const hb = Math.min(255, Math.round(half / ROAD_STEP_M));
     for (let k = 0; k + 3 < p.length; k += 2) {
       const ax = p[k]!, az = p[k + 1]!, bx = p[k + 2]!, bz = p[k + 3]!;
       const vx = bx - ax, vz = bz - az, l2 = vx * vx + vz * vz;
-      const m = half + reach;
-      const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - m - origin) / res)), i1 = Math.min(side - 1, Math.floor((Math.max(ax, bx) + m - origin) / res));
-      const j0 = Math.max(0, Math.floor((Math.min(az, bz) - m - origin) / res)), j1 = Math.min(side - 1, Math.floor((Math.max(az, bz) + m - origin) / res));
+      const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - origin) / res));
+      const i1 = Math.min(side - 1, Math.floor((Math.max(ax, bx) + reach - origin) / res));
+      const j0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - origin) / res));
+      const j1 = Math.min(side - 1, Math.floor((Math.max(az, bz) + reach - origin) / res));
       for (let j = j0; j <= j1; j++) {
         const z = origin + (j + 0.5) * res;
         for (let i = i0; i <= i1; i++) {
           const x = origin + (i + 0.5) * res;
           const t = l2 > 0 ? Math.min(1, Math.max(0, ((x - ax) * vx + (z - az) * vz) / l2)) : 0;
           const dx = ax + vx * t - x, dz = az + vz * t - z;
-          const q = Math.round(128 + (Math.sqrt(dx * dx + dz * dz) - half) / ROAD_STEP_M);
-          const v = q < 0 ? 0 : q > 254 ? 254 : q;
+          const d = Math.sqrt(dx * dx + dz * dz);
           const o = j * side + i;
-          if (v < f[o]!) f[o] = v;
+          if (d > reach || d - half >= best[o]!) continue;
+          best[o] = d - half;
+          f[o * 3] = Math.max(0, Math.min(254, Math.round(128 + dx / ROAD_STEP_M)));
+          f[o * 3 + 1] = Math.max(0, Math.min(254, Math.round(128 + dz / ROAD_STEP_M)));
+          f[o * 3 + 2] = hb;
         }
       }
     }
@@ -55,11 +73,32 @@ export function buildRoadField(lines: readonly Line[], halfDefault: number, deck
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
         const ex = origin + (i + 0.5) * res - d.x, ez = origin + (j + 0.5) * res - d.z;
-        if (Math.abs(ex * d.dx + ez * d.dz) <= d.half_length && Math.abs(ex * d.dz - ez * d.dx) <= d.half_width) f[j * side + i] = FAR;
+        if (Math.abs(ex * d.dx + ez * d.dz) <= d.half_length && Math.abs(ex * d.dz - ez * d.dx) <= d.half_width) {
+          const o = (j * side + i) * 3;
+          f[o] = FAR;
+          f[o + 1] = FAR;
+          f[o + 2] = 0;
+        }
       }
     }
   }
   return f;
+}
+
+/**
+ * Pure: the shader's road read on the CPU — bilinear sample of the field at world (x, z) (texel centres at origin + (i + 0.5)·res,
+ * clamped at the border), then |offset| − half: metres from the road edge, negative on the road. Unit-tested.
+ */
+export function sampleRoadEdge(f: Uint8Array, origin: number, side: number, res: number, x: number, z: number): number {
+  const u = (x - origin) / res - 0.5, v = (z - origin) / res - 0.5;
+  const i0 = Math.floor(u), j0 = Math.floor(v), tu = u - i0, tv = v - j0;
+  const acc = [0, 0, 0];
+  for (let q = 0; q < 4; q++) {
+    const i = Math.max(0, Math.min(side - 1, i0 + (q & 1))), j = Math.max(0, Math.min(side - 1, j0 + (q >> 1)));
+    const w = ((q & 1) ? tu : 1 - tu) * ((q >> 1) ? tv : 1 - tv);
+    for (let c = 0; c < 3; c++) acc[c]! += w * f[(j * side + i) * 3 + c]!;
+  }
+  return Math.hypot((acc[0]! - 128) * ROAD_STEP_M, (acc[1]! - 128) * ROAD_STEP_M) - acc[2]! * ROAD_STEP_M;
 }
 
 /** A building footprint (world.json `footprints`): centre, yaw (sin, cos), rectangle in the building's frame. */
@@ -167,8 +206,9 @@ float terraRoadNoise(vec2 p) {
       CUSTOM_FRAGMENT_UPDATE_DIFFUSE: `#ifdef TERRA_ROAD
 {
   vec2 ruv = (vTerraXZ - vec2(terraRoadMap.x)) / terraRoadMap.y;
-  vec2 rField = (texture(terraRoad, ruv).rg * 255.0 - 128.0) * ${ROAD_STEP_M.toFixed(3)};
-  float rd = rField.x;
+  vec4 rTex = texture(terraRoad, ruv) * 255.0;
+  float rd = length(rTex.rg - 128.0) * ${ROAD_STEP_M.toFixed(3)} - rTex.b * ${ROAD_STEP_M.toFixed(3)};
+  vec2 rField = vec2(rd, (rTex.a - 128.0) * ${ROAD_STEP_M.toFixed(3)});
   float rn = terraRoadNoise(vTerraXZ * 0.7) + 0.5 * terraRoadNoise(vTerraXZ * 2.3);
   float rEdge = rd + (rn - 0.75) * 0.5;
   float rMask = 1.0 - smoothstep(-0.12, 0.12, rEdge);
@@ -206,15 +246,17 @@ export class RoadLayer {
     const side = Math.ceil(world.size_m / res);
     const lines = [...world.roads, ...(world.lanes ?? [])] as Line[];
     const roads = buildRoadField(lines, widthM / 2, (world.bridges ?? []) as Deck[], world.origin_m, side, res);
-    // G: building footprints (item 7): a dark rim at the wall base, ~0.9 m, plus a faint falloff to 1.4 m; halved on roads. The
+    // A: building footprints (item 7): a dark rim at the wall base, ~0.9 m, plus a faint falloff to 1.4 m; halved on roads. The
     // footprint is the model's full XZ bounds (eaves, porches): the rim is centred 0.7 m inside it, on the wall line.
     const fps = buildFootprintField(world.footprints ?? [], world.origin_m, side, res);
-    const field = new Uint8Array(side * side * 2);
+    const field = new Uint8Array(side * side * 4);
     for (let k = 0; k < side * side; k++) {
-      field[k * 2] = roads[k]!;
-      field[k * 2 + 1] = fps[k]!;
+      field[k * 4] = roads[k * 3]!;
+      field[k * 4 + 1] = roads[k * 3 + 1]!;
+      field[k * 4 + 2] = roads[k * 3 + 2]!;
+      field[k * 4 + 3] = fps[k]!;
     }
-    const tex = new RawTexture(field, side, side, Constants.TEXTUREFORMAT_RG, this.scene, false, false, Constants.TEXTURE_BILINEAR_SAMPLINGMODE,
+    const tex = new RawTexture(field, side, side, Constants.TEXTUREFORMAT_RGBA, this.scene, false, false, Constants.TEXTURE_BILINEAR_SAMPLINGMODE,
       Constants.TEXTURETYPE_UNSIGNED_BYTE);
     tex.wrapU = tex.wrapV = Constants.TEXTURE_CLAMP_ADDRESSMODE;
     this.tex = tex;

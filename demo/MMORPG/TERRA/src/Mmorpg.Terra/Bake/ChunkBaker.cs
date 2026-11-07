@@ -189,7 +189,17 @@ internal static class ChunkBaker
             }
 
             // Rivers: every channel within reach carves (min) and wets (max), order-independent.
+            double lakeWater = waterLevel;
             plan.Water.Index.Carve(x, z, wp.BankWidthM, ref h, ref waterLevel);
+
+            // A river never stands above the sea over ground under sea level: the coarse coastline can call a cell land where
+            // the fine ground is already under the sea, and the river's profile then hung ~5 m above the sea plane at its mouth
+            // (seed 1, 2026-11-07). There the river surface is the sea's; lakes keep their level (a basin under sea level can
+            // hold a lake above it).
+            if (waterLevel > lakeWater && h < WaterStage.SeaLevel)
+            {
+                waterLevel = Math.Max(lakeWater, WaterStage.SeaLevel);
+            }
         }
 
         // DYNTR's overlay (ask A): after pads, roads and water, on dry posts only; water stays the base terrain's (see

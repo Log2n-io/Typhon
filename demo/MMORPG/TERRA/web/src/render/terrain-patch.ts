@@ -316,6 +316,15 @@ varying vec2 vTerraWXZ;
 float terraW(int i, int j) { return texelFetch(terraWater, terraOrgW + ivec2(i, j), 0).r; }
 `;
 
+/**
+ * Water vertex: a block with a SEA corner — a water-carrying post at sea level (the bake puts river water over under-sea ground at
+ * sea level) or a dry post on ground under sea level — is where a river hands over to the sea, and is not drawn, even when its
+ * other corners carry the river metres higher (a dry corner would otherwise take that level and stretch the sheet over the sea).
+ * Lakes never have one: their posts over an under-sea bed are wet at the lake level. Likewise a block whose level is within 3 m of sea level and that has ANY corner on ground under sea level is not drawn:
+ * the sea plane covers it (a river mouth hands over to the sea itself, one tint and lighting, instead of a darker, coarse-LOD
+ * copy of the sea stacked on it — mmo-main's M5 coast shot, 2026-11-07). A lake standing well above the sea draws even where
+ * its bed dips under sea level (seed 1 lake 26, level 21 m over a -40 m bed).
+ */
 export const WATER_MAIN = /* glsl */ `
 {
   int tA = int(position.x + 0.5), tB = int(position.y + 0.5), k = int(position.z + 0.5);
@@ -345,9 +354,16 @@ export const WATER_MAIN = /* glsl */ `
         if (nw != terraH(ni, nj)) lvl = max(lvl, nw);
       }
     }
-    y = lvl > -1e29 ? lvl : w - 0.3;
+    y = lvl > -1e29 ? min(lvl, w + 0.5) : w - 0.3;
   }
-  bool drawn = block < 1e29 && wmax > terraSeaLevel + 0.05 && hmax > terraSeaLevel;
+  float hmin = min(min(terraH(tA, tB), terraH(tA + 1, tB)), min(terraH(tA, tB + 1), terraH(tA + 1, tB + 1)));
+  bool seaJ = false;
+  for (int q = 0; q < 4; q++) {
+    int qi = tA + (q & 1), qj = tB + (q >> 1);
+    float qw = terraW(qi, qj), qh = terraH(qi, qj);
+    seaJ = seaJ || (qw != qh ? qw <= terraSeaLevel + 0.05 : qh < terraSeaLevel);
+  }
+  bool drawn = block < 1e29 && wmax > terraSeaLevel + 0.05 && !seaJ && (hmin > terraSeaLevel || block > terraSeaLevel + 3.0);
   positionUpdated = drawn ? vec3(terraChunk.x + float(ci) * cs, y, terraChunk.y + float(cj) * cs) : vec3(terraChunk.x, -10000.0, terraChunk.y);
   vTerraDepth = y - terraH(ci, cj);
   vTerraWY = y;
@@ -361,6 +377,9 @@ export const WATER_MAIN = /* glsl */ `
  * sampling it made the ripples and foam follow the camera); shallow → deep tint, an animated foam band under 0.25 m,
  * alpha fading to zero at the shore and as the surface nears sea level, and the colour turning to the sea's lit tone within
  * 3 m above it (river mouths blend into the sea plane instead of reading as a dark wedge stacked on it), the sky reflected with a Fresnel term (terraSky: the dome's and the fog's function).
+ * Sea hand-off (2026-11-07): see WATER_MAIN — blocks of near-sea-level water touching ground under sea level are not drawn, so
+ * the sea plane itself shows there. Water writes depth and draws before the sea (main.ts), so the sea plane never shows through
+ * water standing above it (a lake whose bed dips under sea level).
  */
 export const WATER_FRAGMENT_DEFINITIONS = /* glsl */ `
 varying float vTerraDepth;
@@ -653,6 +672,7 @@ export class TerrainPatches {
     mesh.isUnIndexed = true;
     mesh.material = material;
     mesh.isPickable = false;
+    if (!lit) mesh.alphaIndex = 0; // water draws before the sea (alphaIndex 1, main.ts): see WATER_FRAGMENT_DEFINITIONS' doc
     mesh.alwaysSelectAsActiveMesh = true; // culled per chunk on the CPU in update(), not by Babylon's per-mesh box
     mesh.doNotSyncBoundingInfo = true;
     // Identity matrices (the chunk origin rides in terraChunk, see header) and the per-chunk attribute buffer.

@@ -12,7 +12,7 @@ export class PoiMarkers {
   private readonly meshes = new Map<PoiType, Mesh>();
   private shown = true;
 
-  /** Debug pillars on/off (key M, URL `markers=0`): off in screenshots (mmo-main look notes, 2026-11-07). */
+  /** Debug pillars on/off (key M, URL `markers=1`): off by default (mmo-main look notes, 2026-11-07). */
   get visible(): boolean {
     return this.shown;
   }

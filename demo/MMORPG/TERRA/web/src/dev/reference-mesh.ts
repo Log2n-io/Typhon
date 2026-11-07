@@ -166,9 +166,13 @@ export function buildWaterPositions(c: ChunkData, lod: number, seaLevel = 0): Fl
         for (let i = I * stride; i < (I + 1) * stride && !wet; i++) wet = getBit(c.wet, j * n + i);
       }
       // Not drawn where the sea plane already is: water at sea level (coplanar transparent surfaces z-fight) or over a
-      // block whose ground is all under the sea (a river mouth stacked on the sea), 2026-11-06.
+      // block of near-sea-level water (level within 3 m) with any corner on ground under the sea: a river mouth hands over to
+      // the sea plane instead of stacking a darker copy on it. A lake standing higher draws even over an under-sea bed (2026-11-07).
       const k00 = J * stride * pps + I * stride, k10 = k00 + stride, k01 = k00 + stride * pps, k11 = k01 + stride;
-      if (Math.max(w[k00]!, w[k10]!, w[k01]!, w[k11]!) <= seaLevel + 0.05 || Math.max(h[k00]!, h[k10]!, h[k01]!, h[k11]!) <= seaLevel) wet = false;
+      const wmax = Math.max(w[k00]!, w[k10]!, w[k01]!, w[k11]!);
+      // A sea corner (water at sea level, or dry ground under it): the river hands over to the sea here.
+      const seaJunction = [k00, k10, k01, k11].some((k) => (w[k] !== h[k] ? w[k]! <= seaLevel + 0.05 : h[k]! < seaLevel));
+      if (wmax <= seaLevel + 0.05 || seaJunction || (Math.min(h[k00]!, h[k10]!, h[k01]!, h[k11]!) <= seaLevel && !(level > seaLevel + 3))) wet = false;
       if (wet) {
         blocks.push(I, J);
       }
@@ -178,7 +182,7 @@ export function buildWaterPositions(c: ChunkData, lod: number, seaLevel = 0): Fl
   const out = new Float32Array((blocks.length / 2) * 18);
   let p = 0;
   // A dry corner takes the highest wet level among its neighbouring posts at this stride, the same for every block that
-  // shares it (no crack, no depth jump along block edges; review 2026-11-07); on a chunk edge only the posts along the edge
+  // shares it, capped at its ground + 0.5 m (no crack, no depth jump along block edges; review 2026-11-07); on a chunk edge only the posts along the edge
   // (shared by both chunks), a corner none: then it sinks 0.3 m under its bank. Same rule as the patch shader.
   const v = (i: number, j: number) => {
     const k = j * pps + i;
@@ -194,7 +198,9 @@ export function buildWaterPositions(c: ChunkData, lod: number, seaLevel = 0): Fl
           if (w[q] !== h[q]) lvl = Math.max(lvl, w[q]!);
         }
       }
-      y = lvl > -Infinity ? lvl : Math.fround(w[k]! - Math.fround(0.3));
+      // Capped at its own ground + 0.5 m: a corner DOWNHILL of the water (a river's last metres at a coastal drop) would otherwise
+      // lift the sheet metres into the air (2026-11-07); a bank above the water keeps the level (flat under the bank).
+      y = lvl > -Infinity ? Math.min(lvl, Math.fround(w[k]! + Math.fround(0.5))) : Math.fround(w[k]! - Math.fround(0.3));
     }
     out[p++] = y;
     out[p++] = j * s;
