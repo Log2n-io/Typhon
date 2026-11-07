@@ -92,7 +92,11 @@ public class LayoutTests
                 Assert.That(grids[s.LevelTop + 1].CellKindAt(s.I, s.J), Is.EqualTo(CellKind.StairBottom));
                 // The upper door is on the rise side, the lower door on the opposite side.
                 Assert.That(EdgeKinds.IsPassage(grids[s.LevelTop].EdgeAt(LevelGrid.EdgeOfCell(s.I, s.J, s.Rise))), Is.True);
-                Assert.That(EdgeKinds.IsPassage(grids[s.LevelTop + 1].EdgeAt(LevelGrid.EdgeOfCell(s.I, s.J, Dirs.Opposite(s.Rise)))), Is.True);
+                // The foot opens onto the stair room's landing (internal edge); the landing's far edge is the door.
+                Dir foot = Dirs.Opposite(s.Rise);
+                (int fi, int fj) = Dirs.Step(foot);
+                Assert.That(grids[s.LevelTop + 1].EdgeAt(LevelGrid.EdgeOfCell(s.I, s.J, foot)), Is.EqualTo(EdgeKind.None));
+                Assert.That(EdgeKinds.IsPassage(grids[s.LevelTop + 1].EdgeAt(LevelGrid.EdgeOfCell(s.I + fi, s.J + fj, foot))), Is.True);
                 Assert.That(grids[s.LevelTop + 1].EdgeAt(LevelGrid.EdgeOfCell(s.I, s.J, s.Rise)), Is.EqualTo(EdgeKind.Wall));
             }
         }

@@ -16,7 +16,7 @@ import math
 import gltfio
 
 WALK_THROUGH = {"flower", "grass", "mushroom", "water_plant", "weapon", "effect", "sapling", "ground_cover", "pebbles",
-                "banner", "tableware", "candle", "key"}  # banners hang on walls; tableware, candles, keys sit on tables
+                "banner", "tableware", "candle", "key", "chain"}  # banners hang on walls; tableware, candles, keys sit on tables
 SMALL_WALK = {"bush", "mushroom", "mine", "torch", "debris"}  # walk-through under SMALL_M, an obstacle box above
 SMALL_M = 0.5  # footprint (largest horizontal side) under which a bush/mushroom is walk-through
 BOX_CLASSES = {"rock", "bush", "log", "clutter", "signpost", "bench", "lantern", "furniture", "storage", "loot", "debris",
@@ -245,21 +245,40 @@ def _stair_ramp(cols, x0, z0, nx, nz, level, axis, extent):
 
 
 def vertical_extent(tris, x0, z0, nx, nz, column=COLUMN):
-    """Per raster cell, the (min y, max y) of the VERTICAL faces crossing it (sampled every half cell). A vertical ray
-    never sees them, so a post whose top face is hidden under a beam is invisible to `column_solids`: its side faces
-    are what show it (review 2026-11-07: dungeon scaffold pillars had no collider)."""
-    out = {}
+    """Per raster cell, the y INTERVALS covered by the VERTICAL faces crossing it (each face's own y range inside the
+    cell, overlapping ranges merged). A vertical ray never sees these faces, so a post whose top face is hidden under a
+    beam is invisible to `column_solids`: its side faces show it. Intervals, not one min-max: a plinth face (0-0.38)
+    and a cornice face (3.3-4) in the same cell are two faces with the opening between them (revision 41: one min-max
+    filled wall_gated's opening solid, DUNGN)."""
+    raw = {}
     for a, b, c in tris:
         ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])
         area2 = math.dist(a, b) * math.dist(a, c)
         if area2 < 1e-12 or abs(ny) > 0.05 * area2:
             continue  # not vertical
+        per_cell = {}
         for p in dense_points([(a, b, c)], column / 2):
             i, j = int((p[0] - x0) / column), int((p[2] - z0) / column)
             if 0 <= i < nx and 0 <= j < nz:
-                lo, hi = out.get((i, j), (p[1], p[1]))
-                out[(i, j)] = (min(lo, p[1]), max(hi, p[1]))
+                lo, hi = per_cell.get((i, j), (p[1], p[1]))
+                per_cell[(i, j)] = (min(lo, p[1]), max(hi, p[1]))
+        for cell, iv in per_cell.items():
+            raw.setdefault(cell, []).append(iv)
+    out = {}
+    for cell, ivs in raw.items():
+        merged = []
+        for lo, hi in sorted(ivs):
+            if merged and lo <= merged[-1][1] + column / 2 + 0.01:  # samples are half a cell apart: touching = one face
+                merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+            else:
+                merged.append((lo, hi))
+        out[cell] = merged
     return out
+
+
+def _covers(intervals, lo, hi, tol=0.05):
+    """True when one merged vertical-face interval spans [lo, hi] (tolerance at both ends)."""
+    return any(a <= lo + tol and b >= hi - tol for a, b in intervals)
 
 
 def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=COLUMN, merge_tol=MERGE_TOL, ignore_above=None,
@@ -328,12 +347,12 @@ def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=CO
             continue
         merged = sorted(ss)
         b0, t0 = merged[0]
-        if c in vert and b0 > level + FLOOR_TOP and vert[c][0] <= ground + FLOOR_TOP and vert[c][1] >= b0 - 0.1:
+        if c in vert and b0 > level + FLOOR_TOP and _covers(vert[c], ground + FLOOR_TOP, b0 - 0.1):
             merged[0] = (ground, t0)
         out_ss = [merged[0]]
         for b, t in merged[1:]:
             pb, pt = out_ss[-1]
-            panel = c in vert and vert[c][0] <= pt + 0.05 and vert[c][1] >= b - 0.05
+            panel = c in vert and _covers(vert[c], pt, b)
             if solid or panel or b - pt < PASSAGE:  # no body passes: a blocked piece, a vertical panel, or a low slot
                 out_ss[-1] = (pb, max(pt, t))
             else:
@@ -375,6 +394,55 @@ def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=CO
             boxes.append({"role": role, **_box((x0 + i * column, lo_y, z0 + j * column),
                                                 (x0 + (i + w) * column, hi_y, z0 + (j + h) * column))})
     return boxes
+
+
+def secret_door(boxes, half=1.0):
+    """Revision 43 (DUNGN's secret-door stopgap): a plain wall whose middle 2 m opens: every `wall` box crossing x = -half
+    or +half is cut there, and the pieces inside |x| < half become `door` (the passage the sliding wall frees)."""
+    out = []
+    for c in boxes:
+        if c["role"] != "wall" or c.get("shape") != "box":
+            out.append(c)
+            continue
+        x0, x1 = c["center"][0] - c["size"][0] / 2, c["center"][0] + c["size"][0] / 2
+        cuts = sorted({x0, x1} | {x for x in (-half, half) if x0 < x < x1})
+        for a, b in zip(cuts, cuts[1:]):
+            role = "door" if -half - 1e-9 <= a and b <= half + 1e-9 else "wall"
+            out.append({**c, "role": role, "center": [round((a + b) / 2, 3) + 0.0, c["center"][1], c["center"][2]],
+                        "size": [round(b - a, 3), c["size"][1], c["size"][2]]})
+    return out
+
+
+SILL_STEP = 0.4  # m: the walk contract's sill exception (ASSET_FORMAT §5.6)
+
+
+def opening_check(colliders, z_range, level=0.0):
+    """Revision 41 (mmo-main, after the wall_gated and doorway_sides regressions): on a door / gate / arch piece the
+    opening must be passable. Probe lines at x = -0.4, 0, +0.4 crossing the piece along z (KayKit edge pieces centre
+    their opening on x = 0): between the walk surface + 0.05 m and PASSAGE no collider but a `door` may stand, and the
+    walk height (the highest floor top under 0.5 m, else the level) changes by at most SILL_STEP between samples.
+    Returns the violations (empty = passable)."""
+    bad = []
+    z0, z1 = z_range
+    for x in (-0.4, 0.0, 0.4):
+        prev = None
+        z = z0
+        while z <= z1 + 1e-9:
+            here = [c for c in colliders if c.get("shape") == "box"
+                    and abs(x - c["center"][0]) <= c["size"][0] / 2 and abs(z - c["center"][2]) <= c["size"][2] / 2]
+            floors = [c["center"][1] + c["size"][1] / 2 for c in here if c["role"] == "floor"
+                      and c["center"][1] + c["size"][1] / 2 <= level + 0.5]
+            walk = max(floors + [level])
+            for c in here:
+                lo, hi = c["center"][1] - c["size"][1] / 2, c["center"][1] + c["size"][1] / 2
+                if c["role"] in ("wall", "obstacle") and lo < level + PASSAGE and hi > walk + 0.05:
+                    bad.append(f"x {x:+.1f} z {z:+.2f}: {c['role']} {lo:.2f}-{hi:.2f} m in the opening")
+                    break
+            if prev is not None and abs(walk - prev) > SILL_STEP + 1e-6:
+                bad.append(f"x {x:+.1f} z {z:+.2f}: walk steps {abs(walk - prev):.2f} m")
+            prev = walk
+            z += 0.125
+    return bad
 
 
 BUILDING_COLUMN = 1.0  # m: buildings are exterior dressing: +-0.5 m on the footprint, 10-110 boxes each

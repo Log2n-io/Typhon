@@ -836,6 +836,37 @@ class StructureColliderTests(unittest.TestCase):
         self.assertTrue(mid and all(abs(c["center"][1] - c["size"][1] / 2) < 0.01 and abs(c["center"][1] + c["size"][1] / 2 - 4) < 0.01
                                     for c in mid))
 
+    def test_secret_door_cuts_the_middle_two_metres_into_a_door(self):
+        import colliders
+        wall = {"role": "wall", "shape": "box", "center": [0.0, 2.0, 0.0], "size": [4.0, 4.0, 0.5]}
+        out = colliders.secret_door([wall])
+        self.assertEqual(sorted((c["role"], c["center"][0], c["size"][0]) for c in out),
+                         [("door", 0.0, 2.0), ("wall", -1.5, 1.0), ("wall", 1.5, 1.0)])
+
+    def test_opening_check_flags_a_filled_opening_and_a_tall_step(self):
+        import colliders
+        box = lambda role, lo, hi: {"role": role, "shape": "box", "center": [(lo[k] + hi[k]) / 2 for k in range(3)],
+                                    "size": [hi[k] - lo[k] for k in range(3)]}
+        ok = [box("door", (-1.5, 0, -0.25), (1.5, 2.9, 0.25)), box("floor", (-1.5, 0, 0.25), (1.5, 0.38, 0.5)),
+              box("wall", (-1.5, 2.9, -0.25), (1.5, 4, 0.25)), box("wall", (-2, 0, -0.25), (-1.5, 4, 0.25))]
+        self.assertEqual(colliders.opening_check(ok, (-0.5, 0.5)), [])
+        filled = ok + [box("wall", (-2, 0, 0.25), (2, 4, 0.5))]  # catalogue 49's wall_gated
+        self.assertTrue(colliders.opening_check(filled, (-0.5, 0.5)))
+        tall = ok[:1] + [box("floor", (-1.5, 0, 0.25), (1.5, 0.48, 0.5))] + ok[2:]  # a 0.48 m sill: over the 0.4 m rule
+        self.assertTrue(any("walk steps" in m for m in colliders.opening_check(tall, (-0.5, 0.5))))
+
+    def test_the_plinth_and_cornice_faces_are_not_a_panel(self):
+        import colliders
+        def quad(x0, x1, y0, y1, z):  # a vertical face at z
+            return [((x0, y0, z), (x1, y0, z), (x0, y1, z)), ((x1, y0, z), (x1, y1, z), (x0, y1, z))]
+        gate = (slab_tris((-2, 0, -0.25), (-1.5, 4, 0.25)) + slab_tris((1.5, 0, -0.25), (2, 4, 0.25))
+                + slab_tris((-1.5, 2.9, -0.25), (1.5, 4, 0.25), bottom=True)
+                + slab_tris((-2, 0, 0.25), (2, 0.38, 0.5)) + quad(-2, 2, 0, 0.38, 0.5)  # plinth + its front face
+                + slab_tris((-2, 3.3, 0.25), (2, 4, 0.5), bottom=True) + quad(-2, 2, 3.3, 4, 0.5)  # cornice + its face
+                + slab_tris((-2, 0, -0.5), (2, 0.0001, 0.5)))
+        out = colliders.structure_colliders(gate, 0.0, "gate")
+        self.assertEqual(colliders.opening_check(out, (-0.5, 0.5)), [])
+
     def test_a_blind_arch_panel_has_no_gap_and_a_gate_sill_is_floor(self):
         import colliders
         blind = (slab_tris((-2, 0, -0.25), (2, 0.5, 0.25)) + slab_tris((-2, 2.7, -0.25), (2, 4, 0.25), bottom=True)
@@ -1065,6 +1096,22 @@ class ImpostorBakeTests(unittest.TestCase):
         self.assertTrue(all(t[3] == 0.0 or t[3] == 1.0 for row in img for t in row))  # alpha untouched
         for level in impostor.mip_chain(img, 2, 1):
             self.assertTrue(all(t[1] > 0.5 for row in level for t in row), level)  # never darkened by the box filter
+
+
+class TileRuleOrderTests(unittest.TestCase):
+    """Revision 43: a later tile rule re-adds a tag an earlier rule dropped (theme:mine on miners' furniture)."""
+
+    def test_later_rule_wins_per_tag(self):
+        import re
+        cfg = {"rules": [{"match": r"^kk\.dungeon\.", "tags": ["theme:keep", "theme:mine", "theme:quarters"]},
+                         {"match": r"^kk\.dungeon\.table", "tags": ["class:furniture"], "drop_tags": ["theme:mine"]},
+                         {"match": r"^kk\.dungeon\.table(?!.*cloth)", "tags": ["theme:mine"]}]}
+        for r in cfg["rules"]:
+            r["_re"] = re.compile(r["match"])
+        plain = asset.curate_tile("kk.dungeon.table_medium", cfg)
+        self.assertIn("theme:mine", asset.merge_tags([], plain, "kk.dungeon.table_medium"))
+        cloth = asset.curate_tile("kk.dungeon.table_medium_tablecloth", cfg)
+        self.assertNotIn("theme:mine", asset.merge_tags([], cloth, "kk.dungeon.table_medium_tablecloth"))
 
 
 class ClipMetaTests(unittest.TestCase):

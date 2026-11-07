@@ -207,10 +207,11 @@ public sealed class TilePlacer
         {
             front = bFloor ? towardsB : Dirs.Opposite(towardsB);
         }
-        else if (aFloor && EdgeKinds.IsOpening(kind))
+        else if (aFloor && kind == EdgeKind.Arch)
         {
-            // An opening between two rooms may show a one-sided face to either (wall_open_scaffold, faces +z): towards B.
-            // Walls keep requiring a single floor side: a one-sided wall's back is not finished.
+            // An open arch between two rooms reads the same from both sides (wall_open_scaffold, faces +z, the only open
+            // arch since catalogue 49): it may face B. One-sided doors, windows and walls keep requiring a single floor side:
+            // their backs are not finished.
             front = towardsB;
         }
 

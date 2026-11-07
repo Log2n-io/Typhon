@@ -76,4 +76,7 @@ describe('Babylon coupling pin', () => {
     expect(typeof (ThinEngine.prototype as unknown as { applyStates?: unknown }).applyStates).toBe('function');
     expect(typeof (ThinEngine.prototype as unknown as { _reportDrawCall?: unknown })._reportDrawCall).toBe('function');
   });
+  it('the engine tracks its bound effect as _currentEffect (the patched draw binds per-mesh textures on it)', () => {
+    expect(String((ThinEngine.prototype as unknown as { enableEffect: unknown }).enableEffect)).toContain('_currentEffect');
+  });
 });

@@ -376,3 +376,16 @@ cells whose walkability differs (`WalkDisagreement`), kit p95 3.2 % / max 3.35 %
 | `wall_gated`: 0.376 m threshold rail across the opening, above the 0.25 m step | 114 | asked ASSET: rail as `floor`, or a MOTOR step of ~0.4 m |
 | `wall_arched`: 0.5 m sill and stepped boxes up to 2 m in the opening; not passable | 31 | asked ASSET whether its `opening: arch` tag is right; otherwise arches revert to doors (or `wall_open_scaffold`, mine) |
 | Doorway lintel over a stair's first tread (the ramp starts under the door): ~1.7 m headroom for a 2.2 m body | 11 | DUNGN fix proposed: no door piece at a stair's foot (open edge) |
+
+**Resolved (catalogue 50, generator 0.5.0): `walk.bin` now comes from the collider raster.**
+- **Gate sills:** ASSET rev 40–41 classifies them as `floor` steps ≤ 0.4 m (§5.6 exception). Rev 40 briefly filled
+  `wall_gated`'s opening; fixed in 41, with a publish gate that probes every opening.
+- **`wall_arched`:** a blind arch (solid wall, no `opening`). Arches fall back to doors in themes without an open arch
+  piece; the mine keeps `wall_open_scaffold`, which may face either room.
+- **Stair feet:** a stair's lower room is the ramp plus a landing cell, and the door sits on the landing's far edge
+  (never over the first tread). The layout always fits it or retries, so open-edge fallbacks are 0 by construction.
+- **Step rule in the reachability flood** (before, it ignored heights): neighbours connect within 0.25 m, within
+  0.4 m at a door / gate sill, or along a ramp surface. A cell standing on a ramp collider is a stair cell, also where
+  the ramp reaches past its stair cell (one riser before the piece).
+- **Validation:** 9 000 kit + 3 000 placeholder dungeons, 0 failing. Collider-vs-layout disagreement held under 4 %
+  (kit) / 1 % (placeholders) by tests.

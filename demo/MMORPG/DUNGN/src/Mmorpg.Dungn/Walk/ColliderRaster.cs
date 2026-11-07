@@ -41,7 +41,6 @@ public static class ColliderRaster
     /// <summary>Body height checked for clearance (2.2 m chibi).</summary>
     public const double BodyM = 2.2;
 
-    private const int R = WalkGrid.Resolution;
     private const double WalkM = 0.5;
     private const double CellM = 4.0;
     private const double LevelM = 4.0;
@@ -61,15 +60,32 @@ public static class ColliderRaster
             int n = w.Width * w.Depth;
             var top = new double[n];
             Array.Fill(top, double.NaN);
+            var onRamp = new bool[n]; // the cell's walk surface is a ramp collider (it may reach past the stair cell)
             var blockers = new List<(Aabb Box, bool Door, bool Secret)>();
             foreach (PlacedPiece p in placement.Pieces)
             {
+                TileGeometry geo = placement.Assets.Entries[p.Asset].Geometry;
+                if (p.Level == g.Level - 1)
+                {
+                    // The level above: its walls and obstacles start at this level's ceiling (y + 4 m here). Only a ramp top
+                    // reaches that band, where the upper level's wall stands over the ramp's last row.
+                    foreach (Collider c in geo.Colliders)
+                    {
+                        if (c.Role is ColliderRole.Wall or ColliderRole.Obstacle)
+                        {
+                            Aabb up = Place(p, geo, c.Box);
+                            blockers.Add((up with { MinY = up.MinY + LevelM, MaxY = up.MaxY + LevelM }, false, false));
+                        }
+                    }
+
+                    continue;
+                }
+
                 if (p.Level != g.Level)
                 {
                     continue;
                 }
 
-                TileGeometry geo = placement.Assets.Entries[p.Asset].Geometry;
                 EdgeRef? edge = p.Slot switch
                 {
                     PieceSlot.EdgeX => new EdgeRef(EdgeAxis.X, p.I, p.J),
@@ -84,23 +100,27 @@ public static class ColliderRaster
                     {
                         if (c.IsRamp)
                         {
-                            RasterRamp(w, top, p, geo, c);
+                            RasterRamp(w, top, onRamp, p, geo, c);
                         }
                         else
                         {
-                            RasterFloorBox(w, top, Place(p, geo, c.Box));
+                            RasterFloorBox(w, top, onRamp, Place(p, geo, c.Box));
                         }
 
                         continue;
                     }
 
-                    Aabb box = Place(p, geo, c.Box);
-                    bool door = c.Role == ColliderRole.Door || secret;
-                    blockers.Add((box, door, secret));
-                    if (door && edge is EdgeRef de)
+                    // A secret passage opens its 2 m × 1 m opening only: the wall's centre part becomes openable, its ends and
+                    // anything bulging into the rooms stay wall (wall_cracked spans the whole 4 m edge in one box).
+                    foreach ((Aabb part, bool door) in secret && c.Role != ColliderRole.Door ? SecretParts(c.Box) : [(c.Box, c.Role == ColliderRole.Door)])
                     {
-                        openable ??= [];
-                        openable.Add(box with { MinY = box.MinY - g.Level * LevelM, MaxY = box.MaxY - g.Level * LevelM });
+                        Aabb box = Place(p, geo, part);
+                        blockers.Add((box, door, secret && door));
+                        if (door && edge != null)
+                        {
+                            openable ??= [];
+                            openable.Add(box with { MinY = box.MinY - g.Level * LevelM, MaxY = box.MaxY - g.Level * LevelM });
+                        }
                     }
                 }
 
@@ -141,13 +161,17 @@ public static class ColliderRaster
                 bool walkable = !double.IsNaN(top[k]) && !blocked[k];
                 bool layoutOk = (lw.Flags[k] & WalkFlags.Walkable) != 0;
                 layoutWalkable += layoutOk ? 1 : 0;
-                differing += walkable != layoutOk ? 1 : 0;
+                // Cells opened by design (door / portcullis / secret layer) are not a disagreement.
+                differing += walkable != layoutOk && !doorLayer[k] ? 1 : 0;
                 if (!walkable)
                 {
                     continue;
                 }
 
+                // A cell standing on a ramp surface is a stair cell, also outside the stair's own grid cell (stairs_narrow's
+                // ramp starts one riser before its piece): the step rule lets ramp cells differ by their slope.
                 w.Flags[k] = WalkFlags.Walkable | (lw.Flags[k] & semantic)
+                    | (onRamp[k] ? WalkFlags.Stair : WalkFlags.None)
                     | (doorLayer[k] ? WalkFlags.Door : WalkFlags.None)
                     | (secretLayer[k] ? WalkFlags.Secret : WalkFlags.None);
                 w.HeightMm[k] = checked((short)Math.Round(top[k] * 1000.0));
@@ -179,21 +203,52 @@ public static class ColliderRaster
     private static Aabb Place(PlacedPiece p, TileGeometry g, Aabb b)
     {
         (double ax, double az) = Anchor(p, g, out double cr, out double sr);
-        double x0 = double.MaxValue, z0 = double.MaxValue, x1 = double.MinValue, z1 = double.MinValue;
-        foreach (double bx in new[] { b.MinX, b.MaxX })
+        // Quarter turns: the rotated box's extents are the rotated corners' min / max (no allocation).
+        double xa = b.MinX * cr + b.MinZ * sr, xb = b.MaxX * cr + b.MaxZ * sr;
+        double za = -b.MinX * sr + b.MinZ * cr, zb = -b.MaxX * sr + b.MaxZ * cr;
+        return new Aabb(
+            ax + Math.Min(xa, xb), g.AnchorY + b.MinY, az + Math.Min(za, zb),
+            ax + Math.Max(xa, xb), g.AnchorY + b.MaxY, az + Math.Max(za, zb));
+    }
+
+    /// <summary>
+    /// A secret piece's wall box split at the opening (asset frame, edge along x): the part inside |x| ≤ 1, |z| ≤ 0.5 is
+    /// openable, the rest stays wall.
+    /// </summary>
+    private static IEnumerable<(Aabb Part, bool Door)> SecretParts(Aabb b)
+    {
+        const double HalfOpening = 1.0, HalfThickness = 0.5;
+        double cx0 = Math.Max(b.MinX, -HalfOpening), cx1 = Math.Min(b.MaxX, HalfOpening);
+        if (b.MinX < -HalfOpening)
         {
-            foreach (double bz in new[] { b.MinZ, b.MaxZ })
-            {
-                double wx = bx * cr + bz * sr;
-                double wz = -bx * sr + bz * cr;
-                x0 = Math.Min(x0, wx);
-                z0 = Math.Min(z0, wz);
-                x1 = Math.Max(x1, wx);
-                z1 = Math.Max(z1, wz);
-            }
+            yield return (b with { MaxX = Math.Min(b.MaxX, -HalfOpening) }, false);
         }
 
-        return new Aabb(ax + x0, g.AnchorY + b.MinY, az + z0, ax + x1, g.AnchorY + b.MaxY, az + z1);
+        if (b.MaxX > HalfOpening)
+        {
+            yield return (b with { MinX = Math.Max(b.MinX, HalfOpening) }, false);
+        }
+
+        if (cx0 >= cx1)
+        {
+            yield break;
+        }
+
+        double cz0 = Math.Max(b.MinZ, -HalfThickness), cz1 = Math.Min(b.MaxZ, HalfThickness);
+        if (b.MinZ < -HalfThickness)
+        {
+            yield return (b with { MinX = cx0, MaxX = cx1, MaxZ = Math.Min(b.MaxZ, -HalfThickness) }, false);
+        }
+
+        if (b.MaxZ > HalfThickness)
+        {
+            yield return (b with { MinX = cx0, MaxX = cx1, MinZ = Math.Max(b.MinZ, HalfThickness) }, false);
+        }
+
+        if (cz0 < cz1)
+        {
+            yield return (b with { MinX = cx0, MaxX = cx1, MinZ = cz0, MaxZ = cz1 }, true);
+        }
     }
 
     private static (double X, double Z) Anchor(PlacedPiece p, TileGeometry g, out double cr, out double sr)
@@ -206,7 +261,7 @@ public static class ColliderRaster
     }
 
     /// <summary>A floor box's top under every walk cell whose centre it covers (the highest surface wins).</summary>
-    private static void RasterFloorBox(WalkLevel w, double[] top, Aabb b)
+    private static void RasterFloorBox(WalkLevel w, double[] top, bool[] onRamp, Aabb b)
     {
         ForCells(w, b.MinX, b.MinZ, b.MaxX, b.MaxZ, k =>
         {
@@ -216,12 +271,13 @@ public static class ColliderRaster
             if (cx >= b.MinX - Edge && cx <= b.MaxX + Edge && cz >= b.MinZ - Edge && cz <= b.MaxZ + Edge && !(b.MaxY <= top[k]))
             {
                 top[k] = b.MaxY;
+                onRamp[k] = false;
             }
         });
     }
 
     /// <summary>A ramp surface: the height along its centre line at every walk-cell centre within its width.</summary>
-    private static void RasterRamp(WalkLevel w, double[] top, PlacedPiece p, TileGeometry g, Collider c)
+    private static void RasterRamp(WalkLevel w, double[] top, bool[] onRamp, PlacedPiece p, TileGeometry g, Collider c)
     {
         (double ax, double az) = Anchor(p, g, out double cr, out double sr);
         double fx = ax + c.Fx * cr + c.Fz * sr, fz = az - c.Fx * sr + c.Fz * cr;
@@ -248,6 +304,7 @@ public static class ColliderRaster
             if (!(y <= top[k]))
             {
                 top[k] = y;
+                onRamp[k] = true;
             }
         });
     }
@@ -268,19 +325,10 @@ public static class ColliderRaster
                 continue;
             }
 
-            double x0 = double.MaxValue, z0 = double.MaxValue, x1 = double.MinValue, z1 = double.MinValue;
-            foreach (double bx in new[] { c.Box.MinX, c.Box.MaxX })
-            {
-                foreach (double bz in new[] { c.Box.MinZ, c.Box.MaxZ })
-                {
-                    double wx = p.X + bx * cr + bz * sr;
-                    double wz = p.Z - bx * sr + bz * cr;
-                    x0 = Math.Min(x0, wx);
-                    z0 = Math.Min(z0, wz);
-                    x1 = Math.Max(x1, wx);
-                    z1 = Math.Max(z1, wz);
-                }
-            }
+            double xa = c.Box.MinX * cr + c.Box.MinZ * sr, xb = c.Box.MaxX * cr + c.Box.MaxZ * sr;
+            double za = -c.Box.MinX * sr + c.Box.MinZ * cr, zb = -c.Box.MaxX * sr + c.Box.MaxZ * cr;
+            double x0 = p.X + Math.Min(xa, xb), x1 = p.X + Math.Max(xa, xb);
+            double z0 = p.Z + Math.Min(za, zb), z1 = p.Z + Math.Max(za, zb);
 
             double y0 = p.Y + c.Box.MinY - baseY;
             double y1 = p.Y + c.Box.MaxY - baseY;

@@ -123,8 +123,10 @@ public class KitTests
     public void RocksFloor_Placeable_ItsRocksBlockTheWalkGrid()
     {
         CatalogueTileSource kit = Kit();
-        TileChoice rocks = kit.Query(new TileQuery(SlotKind.Cell, EdgeKind.None, "keep", RoomRole.Guard)).Single(c => c.AssetId == "kk.dungeon.floor_tile_large_rocks");
-        Assert.That(rocks.Geometry.Colliders.Any(c => c.Role is ColliderRole.Wall or ColliderRole.Obstacle && c.Box.MaxY > ColliderRaster.StepM + 0.05), Is.True, "rocks taller than a step");
+        TileChoice rocks = kit.Query(new TileQuery(SlotKind.Cell, EdgeKind.None, "keep", RoomRole.Guard))
+            .Single(c => c.AssetId == "kk.dungeon.floor_tile_large_rocks");
+        bool tall = rocks.Geometry.Colliders.Any(c => c.Role is ColliderRole.Wall or ColliderRole.Obstacle && c.Box.MaxY > ColliderRaster.StepM + 0.05);
+        Assert.That(tall, Is.True, "rocks taller than a step");
         for (ulong seed = 1; seed <= 40; seed++)
         {
             GenerationResult r = DungeonGenerator.Generate(seed, new DungeonParams { Preset = "medium", Tiles = "kit" }, kit);

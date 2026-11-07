@@ -25,7 +25,12 @@ public static class WalkReachability
 {
     private const int R = WalkGrid.Resolution;
 
-    public static List<CheckIssue> Run(MissionGraph graph, DungeonLayout layout, IReadOnlyList<LevelGrid> grids, WalkGrid walk, IReadOnlyList<MarkerInfo> markers = null)
+    public static List<CheckIssue> Run(
+        MissionGraph graph,
+        DungeonLayout layout,
+        IReadOnlyList<LevelGrid> grids,
+        WalkGrid walk,
+        IReadOnlyList<MarkerInfo> markers = null)
     {
         var issues = new List<CheckIssue>();
         if (layout.Rooms.Count == 0)
@@ -49,8 +54,10 @@ public static class WalkReachability
                 continue;
             }
 
+            // The whole edge strip on both sides, not only the layout's centre 2 m: the real opening (the portcullis spans 3 m)
+            // may leave more of the strip walkable, and every such cell is behind the gate.
             int width = walk.Levels[d.Level].Width;
-            foreach ((int x, int z) in OpeningCells(d, bothSides: true))
+            foreach ((int x, int z) in OpeningCells(d, bothSides: true, fullEdge: true))
             {
                 gateOf[(d.Level, z * width + x)] = d.LockId;
             }
@@ -291,7 +298,8 @@ public static class WalkReachability
 
                 if (!TryCell(walk, m, out int k) || !reached[m.Level][k])
                 {
-                    issues.Add(new CheckIssue("marker-unreachable", m.Level, (int)(m.Position[0] / 4), (int)(m.Position[2] / 4), $"{m.Type} marker in room {m.Room} not reachable"));
+                    string detail = $"{m.Type} marker in room {m.Room} not reachable";
+                    issues.Add(new CheckIssue("marker-unreachable", m.Level, (int)(m.Position[0] / 4), (int)(m.Position[2] / 4), detail));
                 }
             }
         }
@@ -322,10 +330,13 @@ public static class WalkReachability
     /// <summary>Door and gate sills may step up to 0.4 m (ASSET §5.6 exception, catalogue 49).</summary>
     public const int SillMm = 400;
 
+    /// <summary>Between two ramp cells: a 45° ramp rises 500 mm per 0.5 m walk cell; 600 leaves margin, not a gap.</summary>
+    public const int RampStepMm = 600;
+
     /// <summary>
     /// Can a mover cross from walk cell a to its neighbour b? Height difference ≤ <see cref="StepMm"/>, ≤
-    /// <see cref="SillMm"/> when either cell is a door opening (sill), any when both are ramp cells (a continuous surface
-    /// sampled every 0.5 m: a 45° ramp differs by 0.5 m per cell).
+    /// <see cref="SillMm"/> when either cell is a door opening (sill), ≤ <see cref="RampStepMm"/> when both are ramp cells
+    /// (a continuous surface sampled every 0.5 m: a 45° ramp differs by 0.5 m per cell).
     /// </summary>
     private static bool StepOk(WalkLevel w, int a, int b)
     {
@@ -339,7 +350,7 @@ public static class WalkReachability
         WalkFlags fb = w.Flags[b];
         if ((fa & fb & WalkFlags.Stair) != 0)
         {
-            return true;
+            return dh <= RampStepMm; // along a ramp: its slope over one walk cell, never a fall beside it
         }
 
         return dh <= SillMm && ((fa | fb) & WalkFlags.Door) != 0;
@@ -356,7 +367,7 @@ public static class WalkReachability
     }
 
     /// <summary>The 2 m opening strip of a door: on the door cell's side, the far side, or both.</summary>
-    private static IEnumerable<(int X, int Z)> OpeningCells(Door d, bool bothSides, bool farSide = false)
+    private static IEnumerable<(int X, int Z)> OpeningCells(Door d, bool bothSides, bool farSide = false, bool fullEdge = false)
     {
         (int di, int dj) = Dirs.Step(d.Side);
         for (int s = 0; s < 2; s++)
@@ -368,7 +379,7 @@ public static class WalkReachability
             }
 
             (int ci, int cj, Dir side) = far ? (d.I + di, d.J + dj, Dirs.Opposite(d.Side)) : (d.I, d.J, d.Side);
-            for (int t = 2; t < R - 2; t++)
+            for (int t = fullEdge ? 0 : 2; t < (fullEdge ? R : R - 2); t++)
             {
                 (int sx, int sz) = side switch { Dir.N => (t, 0), Dir.S => (t, R - 1), Dir.W => (0, t), _ => (R - 1, t) };
                 yield return (ci * R + sx, cj * R + sz);

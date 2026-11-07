@@ -78,9 +78,12 @@ public sealed class GenerationResult
 public static class DungeonGenerator
 {
     /// <summary>Joins the bundle identity; bump it with every output-changing edit (0.2.0: M3 kit, arches, windows, layout rounds).</summary>
-    public const string Version = "0.3.0"; // 0.3.0: door colliders in the manifest (S2), walk raster cross-check
+    public const string Version = "0.5.0"; // 0.5.0: walk.bin from colliders (S2); 0.4.0: stair landings; 0.3.0: door colliders
 
-    /// <summary>S2 switch: walk.bin from the collider raster (true) or the layout raster (false, until the kit points settle).</summary>
+    /// <summary>
+    /// S2: walk.bin from the collider raster (true) or the layout raster (false: the pre-S2 behaviour). Flipping it changes
+    /// bundle bytes: bump <see cref="Version"/> with it (the bundle id hashes the version, not this switch).
+    /// </summary>
     public const bool ColliderWalkIsSource = true;
 
     public static GenerationResult Generate(ulong seed, DungeonParams p, ITileSource tiles)
@@ -132,10 +135,9 @@ public static class DungeonGenerator
         Lap(stats, sw, "checks");
 
         double floorM = FloorWalkHeight(grids, placement);
-        // S2: the collider raster (ASSET §5.6, D7) is computed for every dungeon: disagreement metric + door-collider layer.
-        // walk.bin's source stays the layout raster until three kit points are settled (report §5.1): wall_gated's 0.376 m
-        // threshold vs a 0.25 m step, wall_arched's 0.5 m sill, the doorway lintel over a stair's first tread. Then flip
-        // ColliderWalkIsSource (the collider raster already passes every check on placeholders).
+        // S2: walk.bin comes from the collider raster (ASSET §5.6, D7: one truth for collision); the layout raster is the
+        // independent cross-check (WalkDisagreement) and supplies semantic flags and stair links. Kit points settled with
+        // catalogue 50: gate sills are floor (≤ 0.4 m step), wall_arched is a blind arch, stair feet open onto landings.
         WalkGrid layoutWalk = WalkGridBuilder.Build(grids, layout.Stairs, floorM, layout.Pillars);
         ColliderRasterResult raster = ColliderRaster.Build(grids, placement, layoutWalk);
         WalkGrid walk = ColliderWalkIsSource ? raster.Walk : layoutWalk;
@@ -181,7 +183,15 @@ public static class DungeonGenerator
             LightCount = dressed.Lights.Count,
             WalkDisagreement = raster.Disagreement,
             Markers = markers,
-            Layout = new LayoutStats(laid.Success, laid.Attempts, laid.LoopsClosed, laid.LoopsDropped, layout.Rooms.Count, graph.Nodes.Count, layout.Rooms.Sum(r => r.Cells.Count), LayoutStats.DensityOf(layout)),
+            Layout = new LayoutStats(
+                laid.Success,
+                laid.Attempts,
+                laid.LoopsClosed,
+                laid.LoopsDropped,
+                layout.Rooms.Count,
+                graph.Nodes.Count,
+                layout.Rooms.Sum(r => r.Cells.Count),
+                LayoutStats.DensityOf(layout)),
         };
     }
 
@@ -284,7 +294,8 @@ public static class DungeonGenerator
         return [.. rows];
     }
 
-    private static double[] Box6(Aabb b) => [Math.Round(b.MinX, 3), Math.Round(b.MinY, 3), Math.Round(b.MinZ, 3), Math.Round(b.MaxX, 3), Math.Round(b.MaxY, 3), Math.Round(b.MaxZ, 3)];
+    private static double[] Box6(Aabb b) =>
+        [Math.Round(b.MinX, 3), Math.Round(b.MinY, 3), Math.Round(b.MinZ, 3), Math.Round(b.MaxX, 3), Math.Round(b.MaxY, 3), Math.Round(b.MaxZ, 3)];
 
     /// <summary>Walk height of the floor piece on the first floor cell (one floor kind per dungeon until themes vary it).</summary>
     private static double FloorWalkHeight(LevelGrid[] grids, TilePlacement placement)

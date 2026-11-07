@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 40** (2026-11-07). Every change to what is published gets a revision and an entry in the
+**Format revision 43** (2026-11-07). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -72,7 +72,7 @@ catalogue directly, so a new publish never changes what a connected client sees.
 ```json
 { "schema": 1,
   "version": 3,
-  "format_revision": 40,
+  "format_revision": 43,
   "assets": {
     "<id>": { "rev": 1, "kind": "prop", "tags": ["pack:forest", "variant:color2", "kind:prop"],
               "descriptor": "<id>-1.json", "glb": "<id>-1.glb", "textures": ["kk.forest.forest_texture-1.png"],
@@ -378,7 +378,8 @@ in a known namespace is a value you have no use for, not an error.
   remap or set on the ground, `curation/derived.json`): `mm.<pack>.<name>_<suffix>[.<variant>]`, e.g.
   `mm.forest.tree_1_a_ancient.color1`, `mm.mixed1.flax_flower_a_red`; `source.derived_from` names the KayKit id.
   Merged derived assets (revision 33: several KayKit models placed into one, e.g. a pebble patch):
-  `mm.<pack>.<name>[.<variant>]`, `source.derived_from` = the first part, `source.derive.merge` lists every part. `derive.yaw` (34): a baked turn about +Y in degrees.
+  `mm.<pack>.<name>[.<variant>]`, `source.derived_from` = the first part, `source.derive.merge` lists every part. `derive.yaw` (34): a baked turn about +Y in degrees; `derive.tilt` (42): a lean about +X; `derive.drop_uv` (42): the
+  triangles sampling those UV rects removed (a tree's canopy: a snag).
 - **Texture id** `kk.<pack>.<image file name>`; identical images in one pack are one texture.
 - One content, one asset: a file KayKit ships in several places with identical bytes is published once (the animation
   GLBs, copied into six packs, are `kk.anim.*`).
@@ -398,6 +399,35 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
+
+### Revision 43: 2026-11-07 (additive)
+- DUNGN's kit picks (09-dungn-kit-gaps.md):
+  - secret-door stopgap: `wall_cracked` carries `use:secret_door` and `tile.opening_part` `{node, motion: slide,
+    axis: [0, -1, 0], travel_m: 4, secret: true}` (the whole piece sinks into the floor); its middle 2 m is a `door`
+    collider;
+  - crypt set, `theme:crypt`: Halloween coffins, graves, shrines (altars), bones, ribcage, skulls, grave markers,
+    plaques, candles (lights), Mixed Bag chains (`class:chain`, walk-through; the hanging chains mount at 2.2 m);
+    sarcophagus `mm.halloween.coffin_sarcophagus` (the coffin's wood recoloured to stone);
+  - `theme:mine` on miners' furniture (tables, benches, chairs, stools, beds; not tablecloths or bookcases);
+  - `use:ceiling` on the connected scaffold beams.
+- `form:snag` / `form:lean` / `form:fallen` on the revision-42 tree forms (TERRA weights them without matching ids).
+- Catalogue 53 (catalogue 52 superseded for 28 pieces): tile rules now apply in order, the later rule winning per
+  tag; `drop_tags` were summed and always won, so `theme:mine` never reached the miners' furniture in catalogue 52.
+
+### Revision 42: 2026-11-07 (additive)
+- Vegetation variety (TERRA's picks from the candidate sheets): `mm.forest.tree_{1..7}_a_snag.color1` (canopy dropped,
+  `season:dead`, impostors), `mm.forest.tree_{1..7}_a_fallen.color1` (the snag laid down, 15 % sunk, `class:log`
+  scatter), `mm.forest.tree_{1..7}_a_lean.color1` (tilted 12°, impostors). Derived options `drop_uv` (remove the
+  triangles sampling a UV rect) and `tilt` (degrees about +X); `uv_remap` gains a face filter (`faces: {normal_min_y,
+  share}`, unused by published assets). `season` gains `dead`.
+
+### Revision 41: 2026-11-07 (fix)
+- **Regression fix (catalogue 49, DUNGN):** `wall_gated`'s opening was filled with two full-height walls and its sill
+  lost: revision 40's vertical-panel fill took a cell's vertical faces as ONE min-max range, so the plinth face
+  (0–0.38 m) and the cornice face (3.3–4 m) read as a panel across the opening. Vertical faces are now merged y
+  intervals; a gap fills only when one face covers it. The gate's sill is a `floor` step again.
+- **Build gate:** every door / gate / arch piece is probed across its opening (x −0.4, 0, +0.4): only a `door` collider
+  may stand between the walk surface and 2 m, and the walk steps at most 0.4 m (§5.6). A violation fails the build.
 
 ### Revision 40: 2026-11-07 (fixes + reader)
 - **Impostor shimmer (TERRA):** the bake dilates colour into EVERY transparent texel at EVERY mip level (it filled 4

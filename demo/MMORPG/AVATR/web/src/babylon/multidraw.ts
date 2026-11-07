@@ -86,9 +86,17 @@ export class MultiDraw {
       slots,
       indexCapacity,
       attributes: KINDS,
-      // every array-sampling material of one texture array draws in ONE class mesh (metallic rides in the per-vertex flags
-      // G; KayKit roughness is uniform); untextured materials (flat colours, the emissive "Glow" eyes) share one group
-      groupKey: (p: Part<ModelTemplate>) => (p.mat.name.startsWith('characters:') ? (p.mat.name.split('|')[0] ?? p.mat.name) : 'untextured'),
+      // array-sampling materials share a class mesh per (texture array, roughness, culling): metallic rides in the per-vertex
+      // flags G, but roughness (0.2 / 0.4 / 0.5 measured, not uniform) and back-face culling (glTF doubleSided differs between
+      // packs) are material state, so merging them gave every character of a class the first part's (wrong for the minority,
+      // and load-order dependent before the shared-material key had culling). Untextured materials share one group.
+      groupKey: (p: Part<ModelTemplate>) => {
+        if (!p.mat.name.startsWith('characters:')) {
+          return 'untextured';
+        }
+        const f = p.mat.name.split('|'); // characters:<array>|metallic|roughness|emissive|culling
+        return `${f[0] ?? ''}|r${f[2] ?? ''}|${f[4] ?? ''}`;
+      },
       groupAttributes: (key) => (key === 'untextured' ? [[VertexBuffer.ColorKind, 4]] : []),
       fallback: (kind, p) => {
         const pi = infoOf(p.mat);

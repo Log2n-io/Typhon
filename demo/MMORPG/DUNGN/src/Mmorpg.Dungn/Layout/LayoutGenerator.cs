@@ -13,7 +13,8 @@ public sealed record LayoutResult(DungeonLayout Layout, bool Success, int Attemp
 /// <item><b>Tree placement.</b> The parent links form a spanning tree in id order (a parent always has a smaller id).
 /// Each child is placed against its parent: a door on a free side of a parent boundary cell, optionally a straight
 /// corridor (0–3 cells), then the child's shape, positioned so one of its boundary cells faces the door. A child on the
-/// next level goes through a <b>stair</b> cell: the hole on the parent's level, the ramp on the child's level.</item>
+/// next level goes through a <b>stair</b> cell: the hole on the parent's level, the ramp on the child's level, then one
+/// landing cell (same stair room) before the child's door, so no door ever stands at a ramp's foot.</item>
 /// <item><b>Loop closure.</b> Every non-tree edge (alternative route end, one-way shortcut) gets a direct door when its
 /// rooms touch, else a corridor routed by A* over free cells (bends cost extra). A loop that cannot close is dropped and
 /// counted; required structure is never dropped.</item>
@@ -36,7 +37,7 @@ public static class LayoutGenerator
         string reason = "";
         int tried = 0;
         // Rounds: when a layout seed fails all its attempts, the next deterministic layout seed (same graph) starts over.
-        // Round 0 is the historical stream, so every seed that laid out before lays out byte-identically.
+        // Round 0 is the first layout seed's stream (round 1+ only runs when it fails all its attempts).
         for (int round = 0; round < MaxRounds; round++)
         {
             for (int attempt = 0; attempt < MaxAttempts; attempt++)
@@ -281,7 +282,11 @@ public static class LayoutGenerator
                 }
 
                 (int I, int J) stairCell = (pc.I + di * (len + 1), pc.J + dj * (len + 1));
-                (int I, int J) attach = stair ? (stairCell.I + di, stairCell.J + dj) : stairCell;
+                // A stair's foot never touches a door or gate: one landing cell (part of the lower stair room) separates
+                // the ramp from the child's door. The ramp starts one riser before its piece, so a door right at the foot
+                // would put its lintel over the first tread (~1.7 m headroom for a 2.2 m body, catalogue 44+ colliders).
+                (int I, int J) landing = (stairCell.I + di, stairCell.J + dj);
+                (int I, int J) attach = stair ? (landing.I + di, landing.J + dj) : stairCell;
 
                 RoomShape picked = RoomTemplates.Pick(ref _rng, child.Role);
                 List<(int I, int J)> shape = picked.Cells;
@@ -306,12 +311,13 @@ public static class LayoutGenerator
                 }
 
                 // Non-convex shapes (T, cross) can wrap around the corridor or stair cell: those cells must stay outside.
-                if (Overlaps(shape, oi, oj, corridor) || (stair && shape.Contains((stairCell.I - oi, stairCell.J - oj))))
+                if (Overlaps(shape, oi, oj, corridor)
+                    || (stair && (shape.Contains((stairCell.I - oi, stairCell.J - oj)) || shape.Contains((landing.I - oi, landing.J - oj)))))
                 {
                     continue;
                 }
 
-                if (stair && (!Free(parent.Level, stairCell) || !Free(child.Level, stairCell)))
+                if (stair && (!Free(parent.Level, stairCell) || !Free(child.Level, stairCell) || !Free(child.Level, landing)))
                 {
                     continue;
                 }
@@ -382,9 +388,11 @@ public static class LayoutGenerator
             if (stair)
             {
                 Draft top = NewRoom(RoomRole.Stair, parent.Level, [c.StairCell]);
-                Draft bottom = NewRoom(RoomRole.Stair, child.Level, [c.StairCell]);
+                (int di, int dj) = Dirs.Step(c.D);
+                (int I, int J) landing = (c.StairCell.I + di, c.StairCell.J + dj);
+                Draft bottom = NewRoom(RoomRole.Stair, child.Level, [c.StairCell, landing]); // ramp + landing: open between them
                 _doors.Add(new Door(from, top.Id, parent.Level, fromCell.I, fromCell.J, c.D, first ? kind : EdgeKind.Door, first ? lockId : (ushort)0));
-                _doors.Add(new Door(bottom.Id, childId, child.Level, c.StairCell.I, c.StairCell.J, c.D, EdgeKind.Door));
+                _doors.Add(new Door(bottom.Id, childId, child.Level, landing.I, landing.J, c.D, EdgeKind.Door));
                 _stairs.Add((top.Id, bottom.Id, parent.Level, c.StairCell.I, c.StairCell.J, Dirs.Opposite(c.D)));
             }
             else

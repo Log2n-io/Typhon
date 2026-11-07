@@ -61,6 +61,9 @@ const MAX_ATLAS_SIDE = 8192;
  */
 const SUN_SHARE = 0.6;
 
+/** Baked AO + horizon shading on (default); `?ao=0` compiles it out: the A/B switch for perf windows. */
+const TERRA_LIGHT = typeof location === 'undefined' || new URLSearchParams(location.search).get('ao') !== '0';
+
 /**
  * Colour the terrain's light tends to as it darkens (AO, contact and horizon shade): a cool sky ambient, so shade reads as
  * shade, not soot. Item 4 (sky / day-night) will drive it from the sky's ambient colour.
@@ -75,7 +78,7 @@ class PatchPlugin extends MaterialPluginBase {
   seaLevel = 0;
 
   constructor(material: StandardMaterial, atlases: LodAtlas[], water: boolean) {
-    super(material, water ? 'TerraWaterPatch' : 'TerraPatch', 200, { TERRA_PATCH: false });
+    super(material, water ? 'TerraWaterPatch' : 'TerraPatch', 200, { TERRA_PATCH: false, TERRA_LIGHT: false });
     this.atlases = atlases;
     this.water = water;
     this.registerForExtraEvents = true; // hardBindForSubMesh (per-draw atlas binding) only runs for plugins that ask for it
@@ -88,6 +91,7 @@ class PatchPlugin extends MaterialPluginBase {
 
   override prepareDefines(defines: { [k: string]: unknown }): void {
     defines['TERRA_PATCH'] = true;
+    defines['TERRA_LIGHT'] = TERRA_LIGHT;
   }
 
   override getSamplers(samplers: string[]): void {
@@ -233,7 +237,11 @@ export const MAIN = /* glsl */ `
     else { if (t == 0) { a = p00; b = p01; c = p10; tRgb = g00 + g01 + g10; qa = q00; qb = q01; qc = q10; }
       else { a = p10; b = p01; c = p11; tRgb = g10 + g01 + g11; qa = q10; qb = q01; qc = q11; } }
     ivec2 qk = k == 0 ? qa : (k == 1 ? qc : qb);
+#ifdef TERRA_LIGHT
     vTerraLight = terraAo(qk.x, qk.y) * terraFacetSun(qa, qb, qc);
+#else
+    vTerraLight = 1.0;
+#endif
     tRgb *= 1.0 / 3.0;
     float hs = terraHash(tCx, tCz, cell * 2 + t);
     tShade = 0.94 + 0.06 * hs;

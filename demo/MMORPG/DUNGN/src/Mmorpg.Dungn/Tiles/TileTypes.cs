@@ -71,7 +71,10 @@ public sealed record TileGeometry
     /// <summary>A wall-mounted piece (ASSET <c>mount</c>).</summary>
     public bool Mount { get; init; }
 
-    /// <summary>Mount anchor: true = origin at the wall face (torches), false = on the wall's centre line (banners, <c>edge_mid</c>). +Z into the room.</summary>
+    /// <summary>
+    /// Mount anchor: true = origin at the wall face (torches), false = on the wall's centre line (banners, <c>edge_mid</c>).
+    /// +Z into the room.
+    /// </summary>
     public bool MountAtWallFace { get; init; } = true;
 
     /// <summary>Height of the mounted origin above the floor (A3 <c>mount.height_m</c>; 0 is valid: banners hang from their own origin).</summary>
@@ -118,7 +121,10 @@ public enum ColliderRole : byte
 public readonly record struct Collider(ColliderRole Role, Aabb Box, bool IsRamp = false, double Fx = 0, double Fy = 0, double Fz = 0,
     double Tx = 0, double Ty = 0, double Tz = 0, double Width = 0);
 
-/// <summary><see cref="Class"/>: dressing class (ASSET <c>class:</c> tag) for <see cref="SlotKind.Free"/> / <see cref="SlotKind.WallMount"/> queries, else null.</summary>
+/// <summary>
+/// <see cref="Class"/>: dressing class (ASSET <c>class:</c> tag) for <see cref="SlotKind.Free"/> /
+/// <see cref="SlotKind.WallMount"/> queries, else null.
+/// </summary>
 public readonly record struct TileQuery(SlotKind Slot, EdgeKind Edge, string Theme, RoomRole Role, string Class = null);
 
 public sealed record TileChoice(string AssetId, int Rev, double Weight, TileGeometry Geometry);

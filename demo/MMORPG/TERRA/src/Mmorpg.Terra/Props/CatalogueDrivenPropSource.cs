@@ -23,7 +23,7 @@ public sealed class CatalogueDrivenPropSource : IPropSource
     /// Version of TERRA's own mapping tables below (class tags, <see cref="Roles"/>, <see cref="FantasyStyle"/>): part of the
     /// identity, so a mapping change gives a new bundle id. Bump it with any change to those tables.
     /// </summary>
-    public const int MappingVersion = 8;
+    public const int MappingVersion = 10;
 
     public string Identity => $"catalogue-{_catalogue.Version}-map{MappingVersion}";
 
@@ -101,6 +101,20 @@ public sealed class CatalogueDrivenPropSource : IPropSource
         }
     }
 
+    /// <summary>
+    /// Pick weights of the derived variety forms (catalogue 51, ASSET revision 42) against 1 for a plain model: dead snags
+    /// (<c>form:snag</c>) about 5 % of a stand, leaning trees (<c>form:lean</c>) about 10 %, fallen trunks
+    /// (<c>form:fallen</c>) half a plain log. Equal weights would make a third of every forest dead and another third leaning
+    /// (7 snags + 7 leans beside 7 plain trees). The <c>form:</c> tags exist since catalogue 53.
+    /// </summary>
+    internal const double SnagWeight = 0.06, LeanWeight = 0.12, FallenWeight = 0.5;
+
+    internal static double VarietyWeight(CatalogueAsset a) =>
+        a.Tags.Contains("form:snag") ? SnagWeight
+        : a.Tags.Contains("form:lean") ? LeanWeight
+        : a.Tags.Contains("form:fallen") ? FallenWeight
+        : 1;
+
     private static PropChoice Choice(CatalogueAsset a, Aabb b)
     {
         string variant = "", hue = "", lightness = "";
@@ -122,7 +136,7 @@ public sealed class CatalogueDrivenPropSource : IPropSource
 
         string model = variant.Length > 0 && a.Id.EndsWith("." + variant, StringComparison.Ordinal) ? a.Id[..^(variant.Length + 1)] : a.Id;
         ScatterHints h = a.Scatter;
-        return new PropChoice(a.Id, model, variant, 1, a.FootprintM, b.SizeY, h?.ScaleMin ?? 1, h?.ScaleMax ?? 1, hue, lightness, b.MinX, b.MinZ,
+        return new PropChoice(a.Id, model, variant, VarietyWeight(a), a.FootprintM, b.SizeY, h?.ScaleMin ?? 1, h?.ScaleMax ?? 1, hue, lightness, b.MinX, b.MinZ,
             b.MaxX, b.MaxZ);
     }
 

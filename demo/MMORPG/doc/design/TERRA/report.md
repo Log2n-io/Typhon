@@ -4,6 +4,12 @@
 
 ---
 
+## Catalogue 51: vegetation variety (2026-11-07)
+
+- From ASSET revision 42, picked by TERRA: `snag` (dead tree, `season:dead`), `fallen` (snag laid down, `class:log`) and `lean` (12°, rotated by the instance yaw), each for tree_1..7_a. `young` was declined (TERRA's instance scale already does ×0.6). `turning` and `blossom` were declined too: their patches read as camouflage on large faces, so whole-tree hue variants are used instead.
+- The pick weights are TERRA's: snag 0.06, lean 0.12, fallen 0.5, against 1 for a plain model. A stand of the 7 shapes is then ~5 % dead and ~10 % leaning; with equal weights it would be a third each. Mapping version 9 (`catalogue-51-map9`). `VarietyWeightTests`.
+- Cost: forest-ground draws 221 → 253, one batch per new model until RENDR integration (moved to right after item 4b).
+
 ## M4 step 10, lighting item 3: terrain AO + horizon, chunk schema 3 (2026-11-07)
 
 | Before | After |
@@ -40,9 +46,25 @@
   - Light atlas: RGBA8, 2 texels per post; `upload()` picks RGBA or RED from the texture format.
   - Not covered: the thin dark line where walls meet the ground. Posts are 4 m apart, so the bake cannot draw it. It
     goes into the prop shader with item 7 (foundations).
-- **Cost.** Vertex-only: 7 texel fetches per terrain vertex. To measure in the next perf window.
+- **Cost, perf window #7 (2026-11-07):** not measurable. A/B in the same build (`?ao=0` compiles the AO and horizon path out of the shader), window #6 views, 180 frames per view.
+
+  | View | GPU p50, AO on | GPU p50, AO off | CPU p50 / p95, AO on |
+  |---|---|---|---|
+  | town 110 m | 4.72 ms | 4.75 ms | 2.1 / 6.6 ms |
+  | vista 300 m | 4.62 ms | 4.74 ms | 1.5 / 7.0 ms |
+  | forest ground | 5.22 ms | 5.31 ms | 2.4 / 8.6 ms |
+
+  Town 150 m and street CPU: 2.0 / 7.0 and 1.9 / 7.9 ms. Draws are up since window #6 (town 110 m 156 vs 121, forest 221 vs 181): that is catalogue 49 plus the size classes, not AO. The ≤ 150 town budget is now exceeded; RENDR integration (item 1) is the lever.
+- **The street-view "line" (mmo-main):** a straight vertical edge at x ≈ 640 in m4-ao-after-street, light left, dark right. It was already in the before shot.
+  - Not a seam or render defect. It is world-fixed; measured by strip averages while moving the camera, and the step follows the world, not the screen.
+  - Town 1's creek runs grid-straight along z for ~300 m (z 2108–2400). Two roads (1→7, 1→3) share a corridor beside it at x = 2696.
+  - Everything parallel to the creek is therefore a ruler line on the 4 m grid: the dirt band edge (`town_ground` → `farmland` at x = 2700, a 10-step jump in ground brightness) and the bank top (heights 23.6 → 23.4, AO 250 → 231). Facet colour averaging makes each edge a hard step, and the camera sat exactly on x = 2700.
+  - Done now: town dirt edges wobble ±3 m on a 12 m noise, so they are worn rather than ruled across towns. That alone cannot break this edge: an edge cell's centre sits 2 m from its border and the noise rarely reaches it.
+  - The real fix is the river course. It moves to item 5: meandering courses, not grid-aligned ones.
+  - Side finding: roads sharing a corridor draw two overlapping ribbons; worth merging in the road network.
+  - Side check while bisecting: terrain lighting does use the facet normals (a sideways normal changes the frame). Forcing them up changes nothing in these views only because the land is within 1–2° of level at 4 m facets.
 - **GPU parity caught a packing bug.** The shader read the packed ground float as `int(v + 0.5)`, but above 2^23 float32 has no `.5`, so it rounded to even: one blue step (255/31) wherever AO ≥ 128, and a carry into AO when the colour was 0xFFFF. It now truncates (the value is an exact integer). Test: every AO byte × extreme colours exact, plus a source guard. Parity green: 3 chunks × 4 LODs × 2 atlas modes, real AO and AO = 255.
-- `GeneratorVersion` 0.7.2-m4. C# 87/87 (Slow included; `TerrainLightTests`: box orientation against the renderer's rotation, built contacts do not stack, mutation-checked), TS 38/38.
+- `GeneratorVersion` 0.7.3-m4 (0.7.2 contacts, 0.7.3 dirt edge wobble). C# 87/87 (Slow included; `TerrainLightTests`: box orientation against the renderer's rotation, built contacts do not stack, mutation-checked), TS 38/38.
 
 ## M4 step 9: catalogue 41–46, town kit, size classes (2026-11-07)
 

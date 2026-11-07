@@ -1,5 +1,5 @@
 {
- "_doc": "Dungeon Pack curation (doc/design/ASSET/06-tiles.md, confirmed by mmo-dungn via mmo-main 2026-11-06). Rules match ids by regex, in order; a later rule's fields override an earlier one's; 'tags' lists are merged. 'tile' fields: slot, anchor_at, offset_m, opening, faces, symmetry, footprint (else from bounds, 4 m cells; 0.5 = a half cell: 2 m floors go 4 to a cell), walk (auto|top|blocked|none|stair), covers (else derived from geometry for edge/vertex slots), side_overlap_m (auto from bounds for stairs). 'mount' {anchor: wall_face|edge_mid, height_m}; 'light' {at: top|offset, offset_m, radius_m, color}. Covers, walk heights and stair rise are measured from the mesh by scripts/tiles.py; declared covers on the shared list must equal the measured ones.",
+ "_doc": "Dungeon Pack curation (doc/design/ASSET/06-tiles.md, confirmed by mmo-dungn via mmo-main 2026-11-06). Rules match ids by regex, in order; a later rule's fields override an earlier one's; 'tags' lists are merged. 'tile' fields: slot, anchor_at, offset_m, opening, faces, symmetry, footprint (else from bounds, 4 m cells; 0.5 = a half cell: 2 m floors go 4 to a cell), walk (auto|top|blocked|none|stair), covers (else derived from geometry for edge/vertex slots), side_overlap_m (auto from bounds for stairs). 'mount' {anchor: wall_face|edge_mid, height_m}; 'light' {at: top|offset, offset_m, radius_m, color}. Covers, walk heights and stair rise are measured from the mesh by scripts/tiles.py; declared covers on the shared list must equal the measured ones. Revision 43 (DUNGN's kit picks, 09-dungn-kit-gaps.md): theme:mine on miners' furniture; use:ceiling on the connected scaffold beams; a crypt set (theme:crypt: Halloween coffins, graves, shrines as altars, bones, skulls, candles with lights, Mixed Bag chains); wall_cracked = the secret-door stopgap (use:secret_door, opening_part slide).",
  "grid": {
   "cell_m": 4,
   "level_m": 4
@@ -661,6 +661,135 @@
    "match": "^kk\\.dungeon\\.(chest.*|coin.*|rubble_.*|rocks.*)$",
    "tags": [
     "kit:lair"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.(bed|bench|chair|stool|table)(?!.*cloth)",
+   "tags": [
+    "theme:mine"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.scaffold_beams_connected",
+   "tags": [
+    "use:ceiling"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.(coffin|coffin_decorated|grave_a|grave_a_destroyed|grave_b|shrine|shrine_candles)$",
+   "tags": [
+    "theme:crypt",
+    "use:dressing_floor",
+    "class:furniture"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.(bone_[abc]|ribcage|skull|skull_candle|gravemarker_[ab]|plaque|plaque_candles)$",
+   "tags": [
+    "theme:crypt",
+    "use:clutter",
+    "class:debris"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.(candle|candle_melted|candle_thin|candle_triple)$",
+   "tags": [
+    "theme:crypt",
+    "use:light",
+    "use:dressing_table",
+    "class:candle"
+   ],
+   "light": {
+    "at": "top",
+    "radius_m": 3,
+    "color": [
+     1.0,
+     0.7,
+     0.35
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.halloween\\.(skull_candle|shrine_candles|plaque_candles)$",
+   "tags": [
+    "use:light"
+   ],
+   "light": {
+    "at": "top",
+    "radius_m": 3,
+    "color": [
+     1.0,
+     0.7,
+     0.35
+    ]
+   }
+  },
+  {
+   "match": "^kk\\.mixed1\\.chain_hanging_[ab]$",
+   "mount": {
+    "anchor": "edge_mid",
+    "height_m": 2.2
+   },
+   "tags": [
+    "theme:crypt",
+    "theme:keep",
+    "use:dressing_wall",
+    "class:chain"
+   ]
+  },
+  {
+   "match": "^kk\\.mixed1\\.(chain_anchor|chain_shackle|chainlink|chainlinks)$",
+   "tags": [
+    "theme:crypt",
+    "theme:keep",
+    "use:clutter",
+    "class:chain"
+   ]
+  },
+  {
+   "match": "^kk\\.dungeon\\.wall_cracked$",
+   "tags": [
+    "use:secret_door"
+   ]
+  },
+  {
+   "match": "^mm\\.halloween\\.coffin_sarcophagus$",
+   "tags": [
+    "theme:crypt",
+    "use:dressing_floor",
+    "class:furniture"
+   ]
+  },
+  {
+   "match": "^mm\\.forest\\.cave_wall_[abc](\\.|$)",
+   "tile": {
+    "slot": "edge",
+    "anchor_at": "edge_mid",
+    "faces": "both",
+    "symmetry": "none",
+    "walk": "blocked"
+   },
+   "tags": [
+    "theme:cave",
+    "use:wall",
+    "use:structure",
+    "class:wall_cave"
+   ]
+  },
+  {
+   "match": "^mm\\.forest\\.cave_joint(\\.|$)",
+   "tile": {
+    "slot": "vertex",
+    "anchor_at": "vertex",
+    "faces": "both",
+    "symmetry": "quarter",
+    "walk": "blocked"
+   },
+   "tags": [
+    "theme:cave",
+    "use:joint",
+    "use:structure",
+    "class:wall_cave"
    ]
   }
  ]

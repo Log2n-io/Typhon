@@ -57,6 +57,9 @@ md.update({ frame: (t) => view.get(t) ?? null, write: (t, i, dst, o) => writeSta
 - The class mesh's `_draw` is replaced: Babylon has bound effect, uniforms and geometry; the patch must call
   **`engine.applyStates()`** first (Babylon defers cull / depth / colour states until its own draw applies them; skipping it
   drew kit meshes inside out after the ground, found in this lab) and `_reportDrawCall()` (honest draw counters).
+- Per-mesh textures are bound **in the patched draw** on `engine._currentEffect`: Babylon skips a material's bind when material
+  and effect equal the previous mesh's, so two class meshes with the same effect (a class mesh and its twin when neither
+  receives shadows) drew with one base table (AVATR street series, window #8).
 - A new Mesh does not inherit the glTF meshes' **side orientation** (RH scenes load them counter-clockwise): copied from the
   group, parts must agree.
 - The shadow pass needs a **`ShadowDepthWrapper`** on the class material (else Babylon's default depth shader draws every
@@ -81,10 +84,10 @@ RENDR/
   test/                  vitest: packing, layout, writers, Babylon pin
 ```
 
-`npm test` (13 tests) · `npm run typecheck` · `npm run dev` then `node scripts/lab-check.mjs`.
+`npm test` (14 tests) · `npm run typecheck` · `npm run dev` then `node scripts/lab-check.mjs`.
 
 ## Changelog
 
 - **0.1.0** (2026-11-07): extracted from AVATR M3 (`AVATR/web/src/babylon/multidraw.ts`); fixes found while extracting:
   deferred render states, side orientation, shadow depth wrapper, per-frame counters; static plugin with TERRA's layout;
-  autoGrow; no shadow draw without casters. AVATR switched: multi-draw images byte-identical, grow-check, partidx-check green.
+  autoGrow; no shadow draw without casters; per-mesh textures bound in the draw (scene material cache). AVATR switched: multi-draw images byte-identical, grow-check, partidx-check green.

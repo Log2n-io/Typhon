@@ -563,7 +563,10 @@ export async function buildTemplate(
       if (arr && arrTex && uvTransformOf(src)) {
         // one material per (class, metallic, roughness, emissive): the textures differ only by layer, now per vertex
         const pbr = src as unknown as { metallic?: number | null; roughness?: number | null; emissiveColor?: { toHexString(): string } };
-        const key = `${arr.array}|${String(pbr.metallic ?? '-')}|${String(pbr.roughness ?? '-')}|${pbr.emissiveColor?.toHexString() ?? '-'}`;
+        // culling is in the key: KayKit packs disagree on glTF doubleSided, and the shared material was cloned from whichever
+        // character finished loading first, so a whole class culled back faces or not depending on load order (the flaky
+        // reference images: back faces at thin parts' silhouettes, ~500 px per load)
+        const key = `${arr.array}|${String(pbr.metallic ?? '-')}|${String(pbr.roughness ?? '-')}|${pbr.emissiveColor?.toHexString() ?? '-'}|${src.backFaceCulling ? 'cull' : 'double'}`;
         let shared = sharedMaterials.get(key);
         if (!shared) {
           shared = src.clone(`characters:${key}`) ?? src;

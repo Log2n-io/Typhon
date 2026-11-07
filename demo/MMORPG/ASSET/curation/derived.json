@@ -1,5 +1,5 @@
 {
- "_doc": "Derived assets (TERRA wish list, mmo-main plan (a), 2026-11-06): existing KayKit models rescaled and/or with a UV remap of the vertices inside a source cell (recolour onto another swatch of the same atlas). No modelling. Each rule matches source ids; the derived id is the source id with 'kk.' -> 'mm.' and '_<suffix>' appended to the model name (before a colour variant). `curate` overrides the source's curation fields; `tags` are added. Published like any curated prop (LODs, impostors, colliders), source.derived_from records the provenance. Flax petals: flower a samples the light-blue block of the 26-30 band (columns 24-27), flower b a blue block in the 18-22 band (columns 8-11, shifted down to the 26-30 band, whose blocks are red 4-7, orange-yellow 8-11, pink 20-23, purple 28-31). Check sheet 2026-11-06: saplings 0.35 -> 0.18 (tree_*_c are 7-8 m, so 0.35 gave knight-height trees); fallen logs 2.5 -> 1.6 (a 1.4 m diameter at 2.5) with sink 0.15 (the source's origin is the log's centre, so it sat half-buried). Batch 2 (revision 33): flax white (petals onto the white-grey swatch, column 1 row 0); driftwood = wood_log_b with bark (column 6) and cut face (column 7) remapped onto the grey-taupe swatch (column 1 row 2) of the Resource atlas; `merge` rules build one asset from several placed models (pebble patches from the rounded forest rock_5_a/b only: rock_2_a read as cut pegs on the check sheet; layouts seeded, min 0.18 m apart). Revision 34: Hex bridges cross their tile at 30 deg, which axis-aligned collider boxes cannot follow: `road` = the bridge turned by `yaw` -30 so its span runs along z (exact stepped-deck colliders); `foot` = bridge A turned and at half scale (no kit has a footbridge).",
+ "_doc": "Derived assets (TERRA wish list, mmo-main plan (a), 2026-11-06): existing KayKit models rescaled and/or with a UV remap of the vertices inside a source cell (recolour onto another swatch of the same atlas). No modelling. Each rule matches source ids; the derived id is the source id with 'kk.' -> 'mm.' and '_<suffix>' appended to the model name (before a colour variant). `curate` overrides the source's curation fields; `tags` are added. Published like any curated prop (LODs, impostors, colliders), source.derived_from records the provenance. Flax petals: flower a samples the light-blue block of the 26-30 band (columns 24-27), flower b a blue block in the 18-22 band (columns 8-11, shifted down to the 26-30 band, whose blocks are red 4-7, orange-yellow 8-11, pink 20-23, purple 28-31). Check sheet 2026-11-06: saplings 0.35 -> 0.18 (tree_*_c are 7-8 m, so 0.35 gave knight-height trees); fallen logs 2.5 -> 1.6 (a 1.4 m diameter at 2.5) with sink 0.15 (the source's origin is the log's centre, so it sat half-buried). Batch 2 (revision 33): flax white (petals onto the white-grey swatch, column 1 row 0); driftwood = wood_log_b with bark (column 6) and cut face (column 7) remapped onto the grey-taupe swatch (column 1 row 2) of the Resource atlas; `merge` rules build one asset from several placed models (pebble patches from the rounded forest rock_5_a/b only: rock_2_a read as cut pegs on the check sheet; layouts seeded, min 0.18 m apart). Revision 34: Hex bridges cross their tile at 30 deg, which axis-aligned collider boxes cannot follow: `road` = the bridge turned by `yaw` -30 so its span runs along z (exact stepped-deck colliders); `foot` = bridge A turned and at half scale (no kit has a footbridge). Revision 42 (TERRA's picks from the variety sheets): snag (canopy dropped: the leaf row v < 0.25), fallen (the snag laid down, class:log), lean (tilted 12 deg); young, turning and blossom declined (young = an instance scale; per-face recolours read as camouflage on KayKit's large faces). Revision 43: sarcophagus = the Halloween coffin with its wood (column 7, row 1) moved onto the warm grey stone (column 6). Revision 44 (DUNGN pick 3): cave walls = two tall forest rocks merged along the 4 m half-edge, then squashed to 42 % depth in the piece frame (scale_xyz) so the wall fits DUNGN's 1 m band; the joint = rock_4_d squashed to 1 x 4 x 1 m. Colour variants follow the rocks'.",
  "rules": [
   {
    "match": "^kk\\.forest\\.tree_[1-7]_a\\.color\\d$",
@@ -23,22 +23,6 @@
     "class": "sapling",
     "scatter": "sapling"
    }
-  },
-  {
-   "match": "^kk\\.resource\\.wood_log_[ab]$",
-   "suffix": "fallen",
-   "scale": 1.6,
-   "curate": {
-    "class": "log",
-    "use": "scatter",
-    "scatter": "log",
-    "biome": [
-     "temperate",
-     "boreal",
-     "swamp"
-    ]
-   },
-   "sink": 0.15
   },
   {
    "match": "^kk\\.forest\\.grass_[12]_d_singlesided\\.color\\d$",
@@ -530,6 +514,182 @@
    "tags": [
     "size:small"
    ]
+  },
+  {
+   "match": "^kk\\.forest\\.tree_[1-7]_a\\.color1$",
+   "suffix": "snag",
+   "drop_uv": [
+    [
+     0,
+     0,
+     1,
+     0.25
+    ]
+   ],
+   "tags": [
+    "season:dead",
+    "form:snag"
+   ]
+  },
+  {
+   "match": "^kk\\.forest\\.tree_[1-7]_a\\.color1$",
+   "suffix": "fallen",
+   "drop_uv": [
+    [
+     0,
+     0,
+     1,
+     0.25
+    ]
+   ],
+   "tilt": 88,
+   "sink": 0.15,
+   "curate": {
+    "class": "log",
+    "scatter": "log"
+   },
+   "tags": [
+    "form:fallen"
+   ]
+  },
+  {
+   "match": "^kk\\.forest\\.tree_[1-7]_a\\.color1$",
+   "suffix": "lean",
+   "tilt": 12,
+   "tags": [
+    "form:lean"
+   ]
+  },
+  {
+   "match": "^kk\\.halloween\\.coffin$",
+   "suffix": "sarcophagus",
+   "uv_remap": {
+    "rect": [
+     0.875,
+     0.25,
+     1.0,
+     0.5
+    ],
+    "offset": [
+     -0.125,
+     0
+    ]
+   }
+  },
+  {
+   "merge": "cave_wall_a",
+   "pack": "forest",
+   "scale_xyz": [
+    1.0,
+    1.0,
+    0.42
+   ],
+   "sink": 0.0,
+   "parts": [
+    {
+     "model": "rock_1_n",
+     "pos": [
+      -1.0,
+      0,
+      0
+     ],
+     "yaw": 0
+    },
+    {
+     "model": "rock_1_o",
+     "pos": [
+      1.0,
+      0,
+      0
+     ],
+     "yaw": 60
+    }
+   ],
+   "prop_curation": false
+  },
+  {
+   "merge": "cave_wall_b",
+   "pack": "forest",
+   "scale_xyz": [
+    1.0,
+    1.0,
+    0.42
+   ],
+   "sink": 0.0,
+   "parts": [
+    {
+     "model": "rock_1_p",
+     "pos": [
+      -1.0,
+      0,
+      0
+     ],
+     "yaw": 30
+    },
+    {
+     "model": "rock_1_q",
+     "pos": [
+      1.0,
+      0,
+      0
+     ],
+     "yaw": 0
+    }
+   ],
+   "prop_curation": false
+  },
+  {
+   "merge": "cave_wall_c",
+   "pack": "forest",
+   "scale_xyz": [
+    1.0,
+    1.0,
+    0.42
+   ],
+   "sink": 0.0,
+   "parts": [
+    {
+     "model": "rock_1_o",
+     "pos": [
+      -1.0,
+      0,
+      0
+     ],
+     "yaw": 180
+    },
+    {
+     "model": "rock_1_n",
+     "pos": [
+      1.0,
+      0,
+      0
+     ],
+     "yaw": 120
+    }
+   ],
+   "prop_curation": false
+  },
+  {
+   "merge": "cave_joint",
+   "pack": "forest",
+   "scale_xyz": [
+    0.74,
+    1.1,
+    0.74
+   ],
+   "sink": 0.0,
+   "parts": [
+    {
+     "model": "rock_4_d",
+     "pos": [
+      0,
+      0,
+      0
+     ],
+     "yaw": 0
+    }
+   ],
+   "prop_curation": false
   }
  ]
 }

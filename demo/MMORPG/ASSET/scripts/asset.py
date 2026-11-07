@@ -235,7 +235,7 @@ KNOWN_VALUES = {
     "biome": {"temperate", "boreal", "arid", "alpine", "swamp", "shore"},
     "use": {"scatter", "dressing", "building", "terrain", "weapon", "effect"},
     "style": {"fantasy", "modern", "scifi", "toy"},
-    "season": {"autumn", "winter", "spring"},
+    "season": {"autumn", "winter", "spring", "dead"},
     "kit": {"lair", "ruin", "street", "camp"},
     "building": {"home", "tavern", "blacksmith", "market", "townhall", "church", "shrine", "barracks", "archery", "stables",
                  "workshop", "mill", "mine", "farm", "well", "tower", "castle", "docks", "bridge", "stage", "tent",
@@ -324,7 +324,7 @@ def derived_entries(entries):
                 raise IndexError_(f"curation/derived.json: {did} derived twice")
             DERIVED[did] = (e["id"], rule)
             out.append({**e, "id": did, "tags": e["tags"] + [t for t in rule.get("tags", []) if t not in e["tags"]],
-                        "derived_from": e["id"], "derive": {k: rule[k] for k in ("scale", "uv_remap", "sink", "yaw", "tilt", "drop_uv") if k in rule}})
+                        "derived_from": e["id"], "derive": {k: rule[k] for k in ("scale", "uv_remap", "sink", "yaw", "tilt", "drop_uv", "scale_xyz") if k in rule}})
     return out
 
 
@@ -351,7 +351,7 @@ def _merged_entries(rule, entries, by_id):
                   "scale": p.get("scale", 1.0)} for i, p in zip(ids, rule["parts"])]
         out.append({**e, "id": did, "tags": e["tags"] + [t for t in rule.get("tags", []) if t not in e["tags"]],
                     "duplicates": [], "derived_from": e["id"],
-                    "derive": {"merge": parts, **{k: rule[k] for k in ("scale", "sink") if k in rule}}})
+                    "derive": {"merge": parts, **{k: rule[k] for k in ("scale", "sink", "scale_xyz") if k in rule}}})
     return out
 
 
@@ -372,7 +372,8 @@ def merge_parts(source, parts):
     return doc, binary, images
 
 
-SPLIT_PARTS = {"kk.dungeon.wall_gated": "wall_gated_portcullis"}  # revision 38: moving parts baked into one mesh
+SPLIT_PARTS = {"kk.dungeon.wall_gated": "wall_gated_portcullis"}
+SECRET_DOORS = {"kk.dungeon.wall_cracked"}  # revision 43 (DUNGN stopgap): the whole piece slides down into the floor  # revision 38: moving parts baked into one mesh
 
 
 def split_part(doc, binary, part_name):
@@ -603,6 +604,8 @@ def curate(asset_id, props):
     out = {}
     if asset_id in DERIVED:  # a derived asset: its source's curation, overridden by the rule
         src_id, rule = DERIVED[asset_id]
+        if rule.get("prop_curation") is False:  # revision 44: a derived TILE (cave walls): the tile rules curate it
+            return {}
         base = curate(src_id, props)
         return {**base, **rule.get("curate", {})} if base else {}  # an excluded / dropped source stays uncurated (D19)
     if asset_id.split(".")[1] in props.get("exclude_packs", []):
@@ -934,7 +937,9 @@ def load_tiles():
 
 
 def curate_tile(asset_id, cfg):
-    """Merged rules for an id: 'tile', 'mount', 'light', 'grid' merged field by field; 'tags' and 'drop_tags' summed."""
+    """Merged rules for an id: 'tile', 'mount', 'light', 'grid' merged field by field; 'tags' and 'drop_tags' in rule
+    order, the LATER rule winning per tag (revision 43: a later rule's tag re-adds one an earlier rule dropped, e.g.
+    theme:mine on miners' furniture after the furniture rule drops it; they were summed and the drop always won)."""
     out = {}
     for rule in cfg["rules"]:
         if not rule["_re"].search(asset_id):
@@ -942,9 +947,17 @@ def curate_tile(asset_id, cfg):
         for key in ("tile", "mount", "light", "grid"):
             if key in rule:
                 out.setdefault(key, {}).update(rule[key])
-        for key in ("tags", "drop_tags"):
-            out.setdefault(key, [])
-            out[key] += [t for t in rule.get(key, []) if t not in out[key]]
+        tags, drop = out.setdefault("tags", []), out.setdefault("drop_tags", [])
+        for t in rule.get("tags", []):
+            if t not in tags:
+                tags.append(t)
+            if t in drop:
+                drop.remove(t)
+        for t in rule.get("drop_tags", []):
+            if t not in drop:
+                drop.append(t)
+            if t in tags:
+                tags.remove(t)
     return out
 
 
@@ -1801,6 +1814,7 @@ def index(source, gltfpack=None, ktx=None):
     layer_users = {}  # sampled texture file -> its curated characters, their UVs, painted cells (A4d)
     slot_unmatched = []
     region_missing = []  # contradictions (metal rule): fail the build
+    opening_bad = []  # revision 41: door/gate/arch openings blocked by a collider or a walk step (fail the build)
     height_bad = []  # revision 37: curated props outside their class's plausible height (a scale slip): fail the build
     region_pending = []  # characters published without `regions` until AVATR labels them
     char_textures = set()
@@ -1827,6 +1841,9 @@ def index(source, gltfpack=None, ktx=None):
         if e["id"] in SPLIT_PARTS:  # revision 38: a moving part baked into the piece's one mesh, split off by islands
             doc, binary, door = split_part(doc, binary, SPLIT_PARTS[e["id"]])
             e["opening_part"] = {"node": SPLIT_PARTS[e["id"]], "motion": "lift", "travel_m": round(door["size"][1], 3)}
+        elif e["id"] in SECRET_DOORS:
+            node = next(n["name"] for n in doc["nodes"] if "mesh" in n)
+            e["opening_part"] = {"node": node, "motion": "slide", "axis": [0, -1, 0], "travel_m": 4.0, "secret": True}
         elif opening_part(doc):
             e["opening_part"] = opening_part(doc)
         e["scale"] = scale_of(scales, e.get("derived_from", e["id"]), e["pack"])
@@ -1835,13 +1852,17 @@ def index(source, gltfpack=None, ktx=None):
             if e["source"].lower().endswith(".glb"):
                 raise IndexError_(f"{e['id']}: world scale on a .glb source is not supported yet")
             doc = gltfio.with_root_scale(doc, e["scale"], WORLD_SCALE_NODE)
-        if "yaw" in e.get("derive", {}):  # revision 34: bake a turn about +Y (a hex bridge spanning at 30 deg -> along z)
+        if "scale_xyz" in e.get("derive", {}):  # revision 44: a per-axis squash in the piece frame (cave walls: 1 m band)
             if e["scale"] == 1.0:
+                doc = gltfio.with_root_scale(doc, 1.0, WORLD_SCALE_NODE)
+            doc["nodes"][-1]["scale"] = [e["scale"] * f for f in e["derive"]["scale_xyz"]]
+        if "yaw" in e.get("derive", {}):  # revision 34: bake a turn about +Y (a hex bridge spanning at 30 deg -> along z)
+            if e["scale"] == 1.0 and "scale_xyz" not in e["derive"]:
                 doc = gltfio.with_root_scale(doc, 1.0, WORLD_SCALE_NODE)
             h = math.radians(e["derive"]["yaw"]) / 2
             doc["nodes"][-1]["rotation"] = [0.0, math.sin(h), 0.0, math.cos(h)]
         if "tilt" in e.get("derive", {}):  # revision 41: lean (degrees about +X, after any yaw): windswept trees
-            if e["scale"] == 1.0 and "yaw" not in e["derive"]:
+            if e["scale"] == 1.0 and "yaw" not in e["derive"] and "scale_xyz" not in e["derive"]:
                 doc = gltfio.with_root_scale(doc, 1.0, WORLD_SCALE_NODE)
             h = math.radians(e["derive"]["tilt"]) / 2
             q = doc["nodes"][-1].get("rotation", [0.0, 0.0, 0.0, 1.0])
@@ -1851,7 +1872,7 @@ def index(source, gltfpack=None, ktx=None):
                                             q[3] * t[2] + q[0] * t[1] - q[1] * t[0] + q[2] * t[3],
                                             q[3] * t[3] - q[0] * t[0] - q[1] * t[1] - q[2] * t[2]]
         if "sink" in e.get("derive", {}):
-            doc = rest_on_ground(doc, e["derive"]["sink"], e["scale"] != 1.0 or "yaw" in e["derive"] or "tilt" in e["derive"])
+            doc = rest_on_ground(doc, e["derive"]["sink"], e["scale"] != 1.0 or any(k in e["derive"] for k in ("yaw", "tilt", "scale_xyz")))
         e["clips"] = gltfio.clips(doc, binary)
         e["kind"] = classify(doc, e["clips"])
         e["joints"] = gltfio.joint_names(doc)
@@ -2096,9 +2117,14 @@ def index(source, gltfpack=None, ktx=None):
             boxes = colliders.structure_colliders(tris, 0.0, tile_extra["tile"].get("opening") if e.get("opening_part") else None,
                                                   walk.get("axis") if walk["kind"] == "ramp" else None,
                                                   solid=walk["kind"] == "blocked" and not tile_extra["tile"].get("opening"))
+            if boxes and e["id"] in SECRET_DOORS:
+                boxes = colliders.secret_door(boxes)
             if boxes:
                 col = (boxes, [colliders.aabb_box(colliders.world_points(cdoc, cbin))], True)
                 desc["colliders"], desc["pick"], desc["blocking"] = col
+                if tile_extra["tile"].get("opening") in ("door", "gate", "arch"):  # revision 41: openings stay passable
+                    zs = [p[2] for t in tris for p in t]
+                    opening_bad.extend(f"{e['id']}: {m}" for m in colliders.opening_check(boxes, (min(zs), max(zs)))[:3])
         desc.update(tile_extra)
         if e["kind"] in ("character", "animset"):
             desc["rig"] = {"name": rig, "joints": e["joints"], "rest_differs": rest_off}
@@ -2144,6 +2170,9 @@ def index(source, gltfpack=None, ktx=None):
         if e["id"] in char_lods:
             char_textures |= set(e["tex"].values())
 
+    if opening_bad:
+        raise IndexError_(f"{len(opening_bad)} opening violation(s) (colliders.opening_check: only a `door` may stand in "
+                          "a door/gate/arch opening, the walk steps at most 0.4 m): " + "; ".join(opening_bad[:12]))
     root_bad = check_root_on_ground(source, entries)
     if root_bad:
         raise IndexError_("feet socket (on root) leaves the ground: " + "; ".join(root_bad))

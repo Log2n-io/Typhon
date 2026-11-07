@@ -1,5 +1,5 @@
 {
- "_doc": "TERRA vegetation variety CANDIDATES (mmo-main 2026-11-07): rendered on preview sheets only (ASSET_DERIVED_EXTRA); TERRA picks, the picked rules move into derived.json. Forest atlas: leaves in the top row (v < 0.25, one column per colour: col 5 orange, col 7 red, col 8 pink), trunks below.",
+ "_doc": "TERRA vegetation variety CANDIDATES (mmo-main 2026-11-07): rendered on preview sheets only (ASSET_DERIVED_EXTRA); TERRA picks, the picked rules move into derived.json. Forest atlas: leaves in the top row (v < 0.25, one column per colour: col 5 orange, col 7 red, col 8 pink), trunks below. 2026-11-07: TERRA picked snag, fallen, lean (12 deg) -> derived.json; young, turning, blossom declined.",
  "rules": [
   {
    "match": "^kk\\.forest\\.tree_[1-7]_a\\.color1$",

@@ -1,11 +1,70 @@
 # AVATR — prototype report
 
 **Owner:** `mmo-avatr` — [session](https://claude.ai/code/session_01UCUestHmC75DWuUB3FNKFi), coordinated by `mmo-main`
-**Date:** 2026-11-06
-**Status:** M0 done; M1 done (gate window #2, 7/8 series; near-direct re-run pending); M2 mixing functionally done (strafe / orientation warp pending)
+**Date:** 2026-11-06 → 2026-11-07
+**Status:** M0–M4 done (foot IK spike ⏸️ Loïc) · M5 this summary · decisions with Loïc: tier option A vs C (mmo-main recommends
+C + shadow LOD + tier reception), weak-GPU t (after a MacBook Air run), foot IK spike.
 
 > Evidence for [README.md](README.md) §10. Every number names how it was measured. Perf numbers taken outside a D22
 > window are same-condition comparisons only, labelled as such.
+
+---
+
+## Summary (M5): what fidelity can we reach with KayKit on Babylon.js
+
+**Verdict: good enough to ship the character layer of the game on, with known, bounded gaps.** KayKit's 64 characters (39
+curated) assemble, customise and animate correctly on both rigs. The request vocabulary (README §4.3) is implemented end to end
+and driven from a keyboard. Mixing meets every pop / return / phase metric. The crowd meets the SWG baseline with margin:
+2 048 characters plus a hero within 4 ms CPU and 4 ms GPU, on the orthographic bench and on the worst-case perspective street.
+What KayKit cannot give is foot-locked locomotion at arbitrary speeds and directions: its clip set has run-only strafes, no
+run-back and an unmeasurable Large run. That is a clip-set limit, and closing it needs foot IK (spike pending Loïc) or
+gameplay speed limits per direction.
+
+### Acceptance (prototypes.md §4)
+
+| Acceptance item | Result | Evidence |
+|---|---|---|
+| Gallery of all characters × variants × weapons | ✅ 64 characters with weapon kits; region remap variants (4 colour regions + scale, 0 extra draws); part swaps across 39 Medium donors; 34 held props, sheaths, sockets | `img/m1-gallery-*.png`, `img/m1-grip-check.png`, `img/m1-sheath-check.png`, `img/m3-part-swaps-100.png`, `img/m4-socket-check.png` |
+| Every clip plays on both rigs without broken poses (automated) | ✅ 7 418 bindings, 370 798 poses: 0 NaN / 0 degenerate / 0 bone-length errors; Large head pop 115 mm → 0.00025 mm (translation-delta retarget) | `web/scripts/validate-clips.mjs`, M1 |
+| Blend / layer / IK demo scenes recorded, artefacts noted | ✅ 7 mixing scenarios × 1 / 10 characters beside event-free twins; play scene drives the whole vocabulary (real key presses); look-at / point-at; foot IK and 2H hand IK not built (spike pending) | `img/m2-*.webm`, `web/scripts/play-check.mjs`, `img/m4-play.png`, M2, M4 |
+| Crowd numbers measured, skinned vs baked, at 60 fps | ✅ baked (VAT) 2 048 at CPU 2.58 / GPU 3.30 ms; skinned near tier 15 µs per character CPU (budget ~15–50 near characters); street with mixed tiers 2 048 at 3.73 / 3.72 ms | windows #8 / #9, `AVATR/generated/gate-m3-*.json` |
+| Root motion vs in-place decision | ✅ in-place locomotion with phase-synced rate matching; root motion only for moving one-shots (dodges), from ASSET's published displacement, hips kept over the root | M4, `Mixer.rootMotion` |
+| Report: fidelity verdict and gaps | ✅ this section | |
+
+### What made it work (the module's design, measured)
+
+- **One skeleton core, two render paths.** Pure-TS pose core (mixer, FK, retarget, aim). Instanced characters skin from one
+  bone-row texture. Far characters sample baked VAT frames with crossfades and an additive hit slot (option (b)).
+- **Draws ∝ class materials.** Texture arrays plus WEBGL_multi_draw (now RENDR's core): 7 class meshes whatever the variety,
+  instead of draws per model × level × variant. Part swaps cost +0.3 ms CPU at 500 characters with one record per character.
+- **Tiers and LOD.** Per-instance mesh LOD (t = 6 px), animation tiers (near / mid / far / farthest), shadow LOD 40 m, tier-based
+  shadow reception, PCF low.
+- **Guards that found real bugs.** Parity checks (multi-draw, VAT, part assemblies), byte-identical references (cold and warm),
+  grow-check over every gate configuration, the allocation AC per frame (138 kB/frame against 166.7), 66 unit tests plus 14 in
+  RENDR. Four latent multi-draw core bugs, a load-order race, wrong-bone part swaps and a death-on-VAT bug were all found by
+  them, not by eye.
+
+### Gaps
+
+| Gap | Kind | Consequence / way forward |
+|---|---|---|
+| Foot slide: Medium forward 20–48 mm p95 near run speed, 60–150 mm below walk speed; sideways 120–180 mm; backwards 0.5–1 m above ~1.2 m/s; Large forward 120–200 mm | clip set (run-only strafes, no run-back, flight-phase Large run) | foot IK spike (⏸️ Loïc) or per-direction speed limits in MOTOR |
+| No directional hit clips (Hit_A / B face front) | clip set | procedural hit impulse by direction (done) |
+| `emote flex`: no Medium clip | clip set | refused cleanly on Medium; any missing role is refused, never substituted |
+| Large rig: head pop at rest (9 characters), Running_A speed unmeasurable (±13 % stride estimate), Mannequin_Large IBMs differ | rig | translation-delta retarget (done); Large part swaps among the 9 only |
+| Skin slot order differs per KayKit character | rig / export | part swaps remap every donor to one canonical skin (done) |
+| Material state differs by pack (glTF doubleSided, roughness 0.2 / 0.4 / 0.5) | assets | class meshes per (array, roughness, culling) (done) |
+| Mixing packs later (non-KayKit) | retargeting | the retarget handles same-joint-name rigs with different rest poses; another skeleton topology needs a name map and its own IBM check (not needed for KayKit) |
+| 2H hand IK, foot IK | not built | spike pending Loïc |
+| Street path: one rerun differed by 0.283 % grow vs fresh | determinism | open item (under the 1 % bound) |
+| Weak-GPU t, tier option A vs C | decisions | with Loïc (decision list) |
+
+### What the real module needs (L4 AVATR on RENDR)
+
+The pure core (`core/`) moves as is. The renderer layer keeps the DynSkin plugin and the AVATR layout on RENDR's multi-draw.
+The lab and bench stay as the R8 lab page. ASSET inputs: A4 complete (catalogue 49: LODs, regions, part slots, sockets with
+`feet` on root, held props, character arrays, clip metadata). The contract toward COMBT / CLINT is the vocabulary table
+(README §4.3).
 
 ---
 
@@ -491,6 +550,53 @@ Parity after the switch:
 - Allocation guard 138 kB/frame (AC 166.7). The core's per-frame iterators were removed: 151.6 → 138.
 - Engine draw counters now include the multi-draw calls (`_reportDrawCall`): 2 → 5 in those checks.
 
+**Deterministic references** (mmo-main: a reference that varies 1 676–2 154 px over identical code is no oracle). Same page:
+stable over time; each load: ~500 px different, always at thin parts' silhouettes. CPU state (bone rows, clocks, actor
+assignment) hashed identical across loads. `?serial=1` made loads byte-identical, so a load-order race. Two sources:
+- **Shared class materials**: cloned from whichever character finished loading first, keyed by metallic, roughness and emissive
+  only. KayKit packs disagree on glTF `doubleSided` (adv / mm6 double-sided, mm4 / mm5 / skeletons not), so a whole class
+  culled back faces or not, per load. The shared key now includes culling.
+- **Draw order of coplanar parts** on the per-template path (eyes on faces): template meshes were created in completion order.
+  Assets are now fetched and parsed concurrently, then actors are built serially in actor order (`?concurrent=1` keeps the
+  old build). Load time unchanged: 941 vs 941 ms (n = 39), 884–951 vs 863–889 ms (n = 500).
+
+The probe also showed the multi-draw class grouping was wrong for a minority: roughness is not uniform (0.2 / 0.4 / 0.5
+measured), and culling differs, yet every character of a class rendered with the first part's values. Class meshes are now
+per (texture array, roughness, culling): **7 instead of 3**. Results:
+- multi-draw against per-template drops from 5 845 to **696 px (0.076 %)**; VAT against CPU is **0.185 %**;
+- grow-check 0.000 %; partidx parity 0.000 %.
+- Cost: multi-draw calls 3 → 8 (lit) in the 39-character check; part assemblies 6 → 14 (lit + shadow). The window #8
+  crowd numbers predate the split; re-measure in the next window.
+The image checks (`scripts/lib/parity.mjs`) now render each mode cold (fresh browser context) and warm. Both frames must be
+byte-identical, then the modes must agree within a tolerance: multi-draw 0.1 %, VAT 0.2 %. Both green, both exit non-zero
+on failure.
+
+**Window #8 (2026-11-07), after the class split.**
+- Crowd far, 2 048 on VAT, shadows: CPU 2.58 ms, GPU 3.30 ms (before the split 2.53 / 3.28). The SWG baseline still holds.
+- Street C-slod at 500 / 1 000 / 2 048: CPU 2.01 / 2.50 / 3.95 ms.
+- The street's fresh-check flagged the setup path (GPU 3.71 vs fresh 4.88 ms at 2 048). Reproduced off-window by grow-check at
+  the gate's exact flags: **both paths drew garbage characters**, because `charrecv=0` makes a class mesh and its non-receiving
+  twin use the same effect. Babylon's scene material cache then skipped the second mesh's bind, so it drew with the first one's
+  base table (other instances' slots). A fourth latent RENDR core bug: the patched draw now binds the multi-draw textures on the
+  current effect itself (RENDR test pins `_currentEffect`).
+- The window's street GPU numbers are therefore void. Until a re-measure, the decision list uses the fresh figure, 4.88 ms.
+- grow-check now covers exactly the gate's configurations: the street series parsed from `gate-m3.sh`, plus crowd far and near,
+  at the gate's N (2 048 / 100). All 6 pass: counts identical, frames 0.000 % (one rerun of street-C-slod: 0.283 %, under the
+  1 % bound).
+- The crowd series' fresh-check URL now carries the options its setup applies (inst, custom, models, shadows). The 345 ms fresh
+  load was a different scene.
+
+**Window #9 (2026-11-07), street C-slod after the bind fix** (`gate-m3.sh street-C-slod`, 1080p, fresh-check on):
+
+| N | CPU p50 | GPU p50 (gpu pass) | fresh check |
+|---|---|---|---|
+| 500 | 2.00 ms | 1.16 ms | ×1.10 |
+| 1 000 | 2.47 ms | 1.98 ms | ×0.94 |
+| 2 048 | 3.73 ms | **3.72 ms** | ×1.00 (fresh 3.71 ms) |
+
+The fresh check now agrees. **Worst-case street at 2 048: CPU 3.73 ms, GPU 3.72 ms, both inside the 4 ms character budget.**
+Windows #5 and #8 measured the street with the twin-bind bug (4.5–4.88 ms), so their street GPU numbers are superseded.
+
 **Socket check, catalogue 48** (`head_top`, `chest`, `feet`; `web/scripts/socket-report.mjs` numbers, `web/scripts/socket-sheet.mjs`
 → `img/m4-socket-check.png`; lab `?socketmarks=`). All 39 characters, Idle_A paused, each socket's world position against the
 posed bounds and joints:
@@ -503,5 +609,10 @@ posed bounds and joints:
   (pos 0), which carries the character's placement without the pelvis motion.
 
 ## Open for the gate window
+
+- **Street path still nondeterministic (open):** one grow-check rerun of street-C-slod at 2 048 differed by 0.283 % between the
+  grow path and the fresh load. The previous run gave 0.000 %, counts identical both times, and it stays under the 1 % bound.
+  Some source of per-load or per-run variation remains on the street path (tiers, VAT bake order, shadow LOD?). Not yet
+  root-caused; the 39-character image checks are byte-identical cold and warm.
 
 M2 CPU series with mixing at 1/10/50 characters; GPU re-measure in a clean window.

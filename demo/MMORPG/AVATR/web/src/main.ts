@@ -210,6 +210,8 @@ const PLAY = new URLSearchParams(location.search).get('play') === '1';
  */
 const SOCKET_MARKS = (new URLSearchParams(location.search).get('socketmarks') ?? '').split(',').filter((x) => x.length > 0);
 let play: PlayController | null = null;
+/** Wall time of the last actor build (ms), for the probe. */
+let lastBuildMs = 0;
 const playLocal: [number, number, number] = [0, 0, 0];
 /**
  * On multi-draw, an assembled character is ONE instance record and each part an index entry pointing at it (one record
@@ -285,6 +287,7 @@ const hooks = {
       heroPx: projectedHeightPx(),
       ...(USE_ARRAYS ? { arrayBytes } : {}),
       ...(PARTS ? { partCombos } : {}),
+      buildMs: lastBuildMs,
       ...(multi ? { multiCalls: multi.lastCalls, multiSubDraws: multi.lastSubDraws, shadowInstances: multi.lastShadowInstances, multiDropped: multi.lastDropped } : {}),
       ...(state.lodT > 0 ? { lod0: lodCounts[0] ?? 0, lod1: lodCounts[1] ?? 0, lod2: lodCounts[2] ?? 0 } : {}),
       ...(vatAtlas ? { vatCharacters: vatCount, vatRows: vatAtlas.rowsUsed, vatBytes: vatAtlas.bytes, vatBakeMs: vatAtlas.bakeMs } : {}),
@@ -464,6 +467,19 @@ const hooks = {
       return [p.x, p.y, p.z];
     };
     return { min, max, sockets, head: jp('head'), chest: jp('chest') };
+  },
+  /** Determinism probe: hashes of the per-load state (actors, clocks, bone rows), and per-actor bone-row hashes. */
+  stateHashes(): unknown {
+    const fnv = (f: Float32Array, from = 0, to = f.length): number => {
+      const u = new Uint32Array(f.buffer, f.byteOffset + from * 4, to - from);
+      let h = 2166136261;
+      for (let i = 0; i < u.length; i++) {
+        h = Math.imul(h ^ (u[i] as number), 16777619);
+      }
+      return h >>> 0;
+    };
+    const per = actors.map((a) => `${a.model.id}|r${String(a.row)}|t${a.time.toFixed(6)}|${a.clip}|${boneRows && a.row >= 0 ? String(fnv(boneRows.data, a.row * 384, a.row * 384 + 384)) : '-'}`);
+    return { rows: boneRows ? fnv(boneRows.data) : 0, per };
   },
   sceneState(): Record<string, number> {
     const meshes = lab.scene.meshes;
@@ -1436,8 +1452,8 @@ async function rebuild(): Promise<void> {
   if (SCENARIOS[state.scenario] || PLAY) {
     await preloadRoles(l);
   }
-  const built = await Promise.all(
-    ids.map(async (id, i) => {
+  const buildOne = async (id: string, i: number): Promise<Actor> => {
+    {
       let gx = ((i % side) - (side - 1) / 2) * spacing;
       let gz = (Math.floor(i / side) - (side - 1) / 2) * spacing;
       if (STREET > 0) {
@@ -1518,8 +1534,25 @@ async function rebuild(): Promise<void> {
       await bindActor(a, name);
       a.time = i === 0 ? 0 : phase(i) * (a.bound?.clip.duration ?? 1);
       return a;
-    }),
-  );
+    }
+  };
+  // Deterministic build: every asset is fetched and parsed concurrently first (network and decode stay parallel), then the
+  // actors are built one after another in actor order, so every Babylon object (template meshes, shared class materials)
+  // is created in the same order on every load. A concurrent build made the scene depend on which GLB finished first (the
+  // flaky reference images: shared-material state and draw order of coplanar parts changed per load).
+  // `?concurrent=1` restores the old concurrent build (determinism checks: it must differ only in load time).
+  const t0 = performance.now();
+  const built: Actor[] = [];
+  if (new URLSearchParams(location.search).get('concurrent') === '1') {
+    built.push(...(await Promise.all(ids.map((id, i) => buildOne(id, i)))));
+  } else {
+    const distinct = [...new Set(ids)];
+    await Promise.all(distinct.flatMap((id) => [l.container(lab.scene, id), l.regions(id), l.descriptor(id)]));
+    for (let i = 0; i < ids.length; i++) {
+      built.push(await buildOne(ids[i] as string, i));
+    }
+  }
+  lastBuildMs = performance.now() - t0;
   if (gen !== generation) {
     for (const a of built) {
       a.inst?.dispose();

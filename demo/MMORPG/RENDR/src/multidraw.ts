@@ -23,6 +23,7 @@ import {
   ShadowDepthWrapper,
   Texture,
   type AbstractMesh,
+  type Effect,
   type Material,
   type Scene,
   type ShadowGenerator,
@@ -30,7 +31,7 @@ import {
   type Vector3,
 } from '@babylonjs/core';
 import { MAX_DRAWS, packBatch, type FrameView, type PackBatch, type PackCursor, type PackRange, type PackTargets } from './pack';
-import { IDX_TEXELS_PER_ROW, multiDrawTextures, slotsPerRow, withDrawIdExtension, type InstanceLayout } from './shader';
+import { IDX_TEXELS_PER_ROW, bindMultiDraw, multiDrawTextures, slotsPerRow, withDrawIdExtension, type InstanceLayout } from './shader';
 
 /** Anything drawn by MultiDraw: a set of template meshes (a kit piece, a LOD level, a character part…). */
 export interface DrawTemplate {
@@ -437,7 +438,7 @@ export class MultiDraw<T extends DrawTemplate> {
   private patchDraw(b: Batch<T>): void {
     const gl = this.gl;
     const ext = this.ext;
-    const engine = b.mesh.getScene().getEngine() as unknown as { applyStates(): void; _reportDrawCall(n?: number): void };
+    const engine = b.mesh.getScene().getEngine() as unknown as { applyStates(): void; _reportDrawCall(n?: number): void; _currentEffect: Effect | null };
     // Babylon has bound effect, uniforms and geometry when `_draw` runs (mesh.pure.js, 9.26.2): only the call changes.
     (b.mesh as unknown as { _draw: (sm: SubMesh, fill: number, n: number) => Mesh })._draw = () => {
       if (b.draws > 0) {
@@ -446,6 +447,11 @@ export class MultiDraw<T extends DrawTemplate> {
         // (counter-clockwise) after the ground (clockwise) drew inside out (RENDR lab; AVATR's meshes happened to match).
         engine.applyStates();
         engine._reportDrawCall();
+        // This mesh's textures on whatever effect is bound (lit pass or shadow depth wrapper). Babylon skips a material's bind
+        // when the material and effect equal the previous mesh's (scene material cache): a class mesh and its twin with the
+        // same defines (`charrecv=0`: neither receives) then drew the twin with the class mesh's base table, i.e. other
+        // instances' slots (garbage characters in the street series, found by grow-check at the gate's flags).
+        bindMultiDraw(engine._currentEffect, b.mesh);
         if (this.inShadowPass && b.casters === 0) {
           return b.mesh; // nothing casts: no shadow draw (the pass still binds; pass `shadows: null` for none at all)
         }

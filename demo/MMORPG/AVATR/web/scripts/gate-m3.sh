@@ -25,7 +25,8 @@ COMMON=(--ready 'window.__avatr?.ready === true' --probe 'window.__avatr.probe()
         --visible-key visible --size 1920x1080 --fast --label mmo-avatr)
 
 crowd() { # name, px, vat mode, shadows (true|false), steps, extra perf-trace flags
-  node perf-trace.mjs --url "$URL&px=$2&vat=$3" "${COMMON[@]}" ${6:-} \
+  # the URL carries every option the setup applies (inst, custom, models, shadows): --fresh-check then loads the same scene
+  node perf-trace.mjs --url "$URL&px=$2&vat=$3&inst=1&custom=1&models=0&sh=$([ "$4" = true ] && echo 1 || echo 0)" "${COMMON[@]}" ${6:-} \
     --setup "window.__avatr.setOptions({inst:true,shadows:$4,custom:true,models:0}).then(() => window.__avatr.setCount(\$v))" \
     --series "$5" --out "$OUT/gate-m3-$1.json" > /dev/null
 }
@@ -37,6 +38,7 @@ street() { # name, URL suffix (tier policy, shadow LOD), steps: the perspective 
 declare -A SERIES=(
   [profile]="crowd profile 40 far true 2048 --cpu-profile"
   [heap]="crowd heap 40 far true 2048 --heap"
+  [far2048]="crowd far2048 40 far true 2048 --gpu-pass --fresh-check n"
   [near-heap]="crowd near-heap 150 far true 100 --heap"
   [far]="crowd far 40 far true 1,100,500,1000,2048 --gpu-pass"
   [far-noshadow]="crowd far-noshadow 40 far false 1,100,500,1000,2048"

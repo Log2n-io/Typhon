@@ -21,14 +21,18 @@ public static class Rasterizer
             grids[k] = new LevelGrid(k, layout.Width, layout.Depth);
         }
 
-        var stairTop = new HashSet<int>(layout.Stairs.Select(s => s.TopRoom));
-        var stairBottom = new HashSet<int>(layout.Stairs.Select(s => s.BottomRoom));
+        // Only the stair cell itself is a hole (upper level) or a ramp (lower level); a stair room's other cells (the
+        // landing in front of the ramp's foot) are plain floor.
+        var stairTop = new HashSet<(int, int, int)>(layout.Stairs.Select(s => (s.LevelTop, s.I, s.J)));
+        var stairBottom = new HashSet<(int, int, int)>(layout.Stairs.Select(s => (s.LevelTop + 1, s.I, s.J)));
         foreach (Room room in layout.Rooms)
         {
             LevelGrid g = grids[room.Level];
-            CellKind kind = stairTop.Contains(room.Id) ? CellKind.StairTop : stairBottom.Contains(room.Id) ? CellKind.StairBottom : CellKind.Floor;
             foreach ((int i, int j) in room.Cells)
             {
+                CellKind kind = stairTop.Contains((room.Level, i, j)) ? CellKind.StairTop
+                    : stairBottom.Contains((room.Level, i, j)) ? CellKind.StairBottom
+                    : CellKind.Floor;
                 if (g.CellKindAt(i, j) != CellKind.Empty)
                 {
                     throw new InvalidOperationException($"room {room.Id} overlaps room {g.RoomAt(i, j)} at ({i}, {j}, L{room.Level})");

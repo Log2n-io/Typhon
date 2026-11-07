@@ -163,7 +163,7 @@ public class OpeningTests
         Assert.That(sha, Is.EqualTo(LayoutGolden), "layout streams changed: regenerate only for an intended layout change");
     }
 
-    private const string LayoutGolden = "93B7ECE1C29F3C61B4356B20B3924A6CE977A33507E9E703BB5E85000A098CAF";
+    private const string LayoutGolden = "5A6DF3869BC747054D32F56CA3787C0F2F8EE7193649A034DEFF557D1ABDBD2C"; // 0.4.0: stair landings
 
     /// <summary>The AABB check catches an edge piece rotated a quarter turn (its box then runs across its edge).</summary>
     [Test]
@@ -197,6 +197,33 @@ public class OpeningTests
                 Assert.That(d.Colliders.Length > 0, Is.EqualTo(openable), $"seed {seed}: {d.Kind} door {d.RoomA}→{d.RoomB}");
             }
         }
+    }
+
+    /// <summary>
+    /// A stair's foot never touches a door or gate: on the lower level the edge at the ramp's foot is internal (no piece,
+    /// the landing belongs to the stair room), so no lintel hangs over the first tread.
+    /// </summary>
+    [Test]
+    public void StairFoot_OpensOntoALanding_NeverADoor()
+    {
+        int stairs = 0;
+        for (ulong seed = 1; seed <= 100; seed++)
+        {
+            DungeonLayout layout = LayoutGenerator.Generate(seed, GraphGenerator.Generate(seed, GraphPreset.Large)).Layout;
+            LevelGrid[] grids = Rasterizer.Rasterize(layout);
+            foreach (StairLink s in layout.Stairs)
+            {
+                stairs++;
+                LevelGrid lower = grids[s.LevelTop + 1];
+                Dir foot = Dirs.Opposite(s.Rise);
+                Assert.That(lower.EdgeAt(LevelGrid.EdgeOfCell(s.I, s.J, foot)), Is.EqualTo(EdgeKind.None), $"seed {seed}: stair {s.Id} foot edge");
+                (int di, int dj) = Dirs.Step(foot);
+                Assert.That(lower.RoomAt(s.I + di, s.J + dj), Is.EqualTo(s.BottomRoom), $"seed {seed}: stair {s.Id} landing");
+                Assert.That(lower.CellKindAt(s.I + di, s.J + dj), Is.EqualTo(CellKind.Floor), $"seed {seed}: landing is floor");
+            }
+        }
+
+        Assert.That(stairs, Is.GreaterThan(0));
     }
 
     private static bool Reaches(DungeonLayout layout, int roomId)

@@ -72,7 +72,11 @@ public sealed class CatalogueTileSource : ITileSource
     /// <summary>Asset ids a recipe class or slot asks for that the catalogue does not have: kit gaps (report §missing pieces).</summary>
     public List<string> Missing { get; } = [];
 
-    /// <summary>Pieces present in the catalogue but not placed, with the reason (the <c>dungn kit</c> report; not a failure).</summary>
+    /// <summary>
+    /// Grid pieces present in the catalogue but not placed, with the reason (the <c>dungn kit</c> report; not a failure):
+    /// sloped walls, stairs that do not climb −z or overlap their side walls, floors whose colliders leave holes. Pieces
+    /// that simply serve no DUNGN slot (dressing, other packs' kinds) are not listed.
+    /// </summary>
     public SortedSet<string> Excluded { get; } = new(StringComparer.Ordinal);
 
     public static async Task<CatalogueTileSource> LoadAsync(IAssetSource source, int version = 0, CancellationToken ct = default)
@@ -206,6 +210,7 @@ public sealed class CatalogueTileSource : ITileSource
         string name = a.Id[(a.Id.LastIndexOf('.') + 1)..];
         if (name.EndsWith("_sloped", StringComparison.Ordinal))
         {
+            Excluded.Add($"{a.Id}: sloped top (does not match the flat-topped kit)");
             return; // sloped-top walls do not match the flat-topped kit around them (DUNGN choice, report)
         }
 
@@ -227,12 +232,24 @@ public sealed class CatalogueTileSource : ITileSource
             Colliders = Colliders(d),
         };
 
+        if (t.Slot == "multi" && geo.Ramp)
+        {
+            if (!ClimbsMinusZ(t))
+            {
+                Excluded.Add($"{a.Id}: stair climbs along {t.Walk.Axis} (DUNGN places stairs climbing −z)");
+            }
+            else if (t.SideOverlapM > 0)
+            {
+                Excluded.Add($"{a.Id}: stair rails reach {t.SideOverlapM} m into its side walls");
+            }
+        }
+
         foreach (string theme in DungeonThemes(a))
         {
             switch (t.Slot)
             {
                 // A floor's colliders must cover its whole cell (floor, or an obstacle standing on it): a hole would be a
-                // walk-grid hole (S2). floor_tile_large_rocks (catalogue 44) has holes: excluded until ASSET fills them (S3).
+                // walk-grid hole (S2). floor_tile_large_rocks qualifies: its rocks are obstacles standing on the cell (S3).
                 case "cell" when Footprint(t, 1, 1, 1) && t.Walk?.Kind == "flat" && FloorClassOf(theme) == cls && CoversCell(geo, a.Id):
                     // Floor variants (rocks, dark wood) cover a whole 4 m cell: rarer than wall variants, or rooms look strewn.
                     Add(SlotKind.Cell, EdgeKind.None, theme, a, geo, weight >= 1 ? 1.0 : 0.08);
@@ -383,10 +400,12 @@ public sealed class CatalogueTileSource : ITileSource
 
             if (c.Shape == "ramp" && c.From.Count == 3 && c.To.Count == 3)
             {
-                double half = c.Width / 2;
+                // Exact bounds: the width spreads across the centre line only (|dz|/len on x, |dx|/len on z).
+                double dx = c.To[0] - c.From[0], dz = c.To[2] - c.From[2], len = Math.Max(1e-9, Math.Sqrt(dx * dx + dz * dz));
+                double hx = c.Width / 2 * Math.Abs(dz) / len, hz = c.Width / 2 * Math.Abs(dx) / len;
                 var box = new Aabb(
-                    Math.Min(c.From[0], c.To[0]) - half, Math.Min(c.From[1], c.To[1]), Math.Min(c.From[2], c.To[2]) - half,
-                    Math.Max(c.From[0], c.To[0]) + half, Math.Max(c.From[1], c.To[1]), Math.Max(c.From[2], c.To[2]) + half);
+                    Math.Min(c.From[0], c.To[0]) - hx, Math.Min(c.From[1], c.To[1]), Math.Min(c.From[2], c.To[2]) - hz,
+                    Math.Max(c.From[0], c.To[0]) + hx, Math.Max(c.From[1], c.To[1]), Math.Max(c.From[2], c.To[2]) + hz);
                 list.Add(new Collider(role.Value, box, true, c.From[0], c.From[1], c.From[2], c.To[0], c.To[1], c.To[2], c.Width));
             }
             else if (c.Shape == "box" && c.Center.Count == 3 && c.Size.Count == 3)
