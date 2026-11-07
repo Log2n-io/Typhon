@@ -232,4 +232,53 @@ public abstract class PoiRoadChecks(int seedCount)
         PoiType.Lair => pp.Lair,
         _ => pp.Ruin,
     };
+
+    [Test]
+    public void DiagonalStep_AcrossADiagonalRiver_IsACrossing()
+    {
+        // A river traced along the diagonal: cells (i, i). The step (1, 0) → (0, 1) enters no river cell, yet crosses the
+        // line between (0, 0) and (1, 1): the endpoint-only test missed exactly this (seed 1: 0 bridge flags).
+        byte Kind(int i, int j) => i == j ? WaterStage.RiverCell : WaterStage.Land;
+        Assert.That(Kind(1, 0) == WaterStage.RiverCell || Kind(0, 1) == WaterStage.RiverCell, Is.False, "neither endpoint is river");
+        Assert.That(RoadStage.CrossesRiver(Kind, 1, 0, 0, 1), Is.True, "diagonal step over the river corner");
+        Assert.That(RoadStage.CrossesRiver(Kind, 2, 0, 3, 1), Is.False, "a diagonal step beside the river, not across it");
+        Assert.That(RoadStage.CrossesRiver(Kind, 1, 0, 1, 1), Is.True, "an orthogonal step into a river cell");
+        Assert.That(RoadStage.CrossesRiver(Kind, 2, 0, 3, 0), Is.False, "an orthogonal step on land");
+    }
+
+    [Test]
+    public void EveryWetRoadPoint_LiesOnABridgeFlaggedSegment()
+    {
+        WorldPlan plan = WorldGenerator.Plan(1, new WorldParams { SizeM = 16384, SpacingM = 4, CellsPerChunk = 64 });
+        int wet = 0, flagged = 0;
+        foreach (Road r in plan.Roads.Roads)
+        {
+            for (int k = 0; k + 1 < r.X.Length; k++)
+            {
+                double dx = r.X[k + 1] - r.X[k], dz = r.Z[k + 1] - r.Z[k], len = Math.Sqrt(dx * dx + dz * dz);
+                for (double t = 0; t < len; t += 1)
+                {
+                    if (!Mmorpg.Terra.Bake.Dressing.RoadPointWet(plan, r.X[k] + dx * t / len, r.Z[k] + dz * t / len))
+                    {
+                        continue;
+                    }
+
+                    wet++;
+                    // The bed keeps the river channel only on flagged points: a wet stretch must touch one (±2 points: Chaikin
+                    // spreads flags, and the fine river is wider than its coarse cells).
+                    bool near = false;
+                    for (int q = Math.Max(0, k - 2); q <= Math.Min(r.X.Length - 1, k + 3); q++)
+                    {
+                        near |= r.Bridge[q];
+                    }
+
+                    flagged += near ? 1 : 0;
+                }
+            }
+        }
+
+        TestContext.Out.WriteLine($"wet road metres: {wet}, on a bridge-flagged stretch: {flagged}");
+        Assert.That(wet, Is.GreaterThan(0), "seed 1 has river crossings");
+        Assert.That(flagged, Is.EqualTo(wet), "every wet road metre is on a flagged stretch");
+    }
 }

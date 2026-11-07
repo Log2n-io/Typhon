@@ -5,7 +5,7 @@
 export interface ScenarioEvent {
   readonly at: number;
   readonly name: string;
-  readonly params?: { readonly strength?: 'light' | 'heavy'; readonly push?: readonly [number, number] };
+  readonly params?: { readonly strength?: 'light' | 'heavy'; readonly push?: readonly [number, number]; readonly kind?: string };
 }
 
 export interface Scenario {

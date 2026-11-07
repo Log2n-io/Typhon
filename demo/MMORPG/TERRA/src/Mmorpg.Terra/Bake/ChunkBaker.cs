@@ -202,9 +202,9 @@ internal static class ChunkBaker
         foreach (int id in plan.PadIndex.Candidates(x, z))
         {
             Poi q = plan.Pois[id];
-            if (q.Type == PoiType.Town && (x - q.X) * (x - q.X) + (z - q.Z) * (z - q.Z) < q.RadiusM * q.RadiusM)
+            if (q.Type == PoiType.Town && (x - q.X) * (x - q.X) + (z - q.Z) * (z - q.Z) < q.RadiusM * q.RadiusM && Dressing.IsDirt(plan, q, x, z))
             {
-                return Surfaces.TownGround;
+                return Surfaces.TownGround; // streets, plaza, yards; the rest of the pad keeps its biome ground
             }
         }
 

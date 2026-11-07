@@ -139,6 +139,10 @@ export class VatAtlas {
     for (let s = 0; s < model.boneJoint.length; s++) {
       const j = model.boneJoint[s] ?? -1;
       if (j < 0) {
+        // unmapped bone: identity delta (a zero row would scale its vertices by 1 − w in S_base · lerp(I, D, w))
+        for (let i = 0; i < 16; i++) {
+          this.data[base + s * 16 + i] = i % 5 === 0 ? 1 : 0;
+        }
         continue;
       }
       mul(world, j * 16, model.ibm, s * 16, skin, 0);

@@ -45,6 +45,14 @@ public sealed class PlaceholderTileSource : ITileSource
             rotations: 0b0001);
         TileChoice door = Choice("ph.wall_doorway", TileAnchor.EdgeMid, EdgeKind.Door, Ew, doorway);
         TileChoice gate = Choice("ph.wall_gated", TileAnchor.EdgeMid, EdgeKind.Gate, Ew, [.. doorway, new(-Post, 0, -0.1, Post, 3, 0.1)]);
+        // The portcullis bar fills the opening: a door collider (openable), as the kit's wall_gated (catalogue 44).
+        gate = gate with
+        {
+            Geometry = gate.Geometry with
+            {
+                Colliders = [.. doorway.Select(b => new Collider(ColliderRole.Wall, b)), new Collider(ColliderRole.Door, new Aabb(-Post, 0, -0.1, Post, 3, 0.1))],
+            },
+        };
         TileChoice arch = Choice("ph.wall_arched", TileAnchor.EdgeMid, EdgeKind.Arch, Ew, [new(-2, 0, -T, -1.5, H, T), new(1.5, 0, -T, 2, H, T), new(-1.5, 3.5, -T, 1.5, H, T)]);
         TileChoice window = Choice("ph.wall_window", TileAnchor.EdgeMid, EdgeKind.Window, Ew, [new(-2, 0, -T, -1, H, T), new(1, 0, -T, 2, H, T), new(-1, 0, -T, 1, 1.5, T), new(-1, 3, -T, 1, H, T)]);
         TileChoice secret = Choice("ph.wall_cracked", TileAnchor.EdgeMid, EdgeKind.Secret, Ew, [wall]);
@@ -57,7 +65,9 @@ public sealed class PlaceholderTileSource : ITileSource
         }
 
         TileChoice stairs = Choice("ph.stairs", TileAnchor.CellCentre, EdgeKind.None, 0, steps);
-        stairs = stairs with { Geometry = stairs.Geometry with { Ramp = true } };
+        // Collision: one ramp surface rising 4 m from the +Z edge to the −Z edge, 4 m wide.
+        var ramp = new Collider(ColliderRole.Floor, new Aabb(-2, 0, -2, 2, 4, 2), true, 0, 0, 2, 0, 4, -2, 4);
+        stairs = stairs with { Geometry = stairs.Geometry with { Ramp = true, Colliders = [ramp] } };
 
         _table = new Dictionary<(SlotKind, EdgeKind), TileChoice[]>
         {
@@ -182,6 +192,9 @@ public sealed class PlaceholderTileSource : ITileSource
             WalkHeightM = walk,
             Bounds = bounds,
             Boxes = boxes,
+            // Placeholder collision = its boxes (ASSET §5.6 roles): a floor slab is a floor; everything else is wall (lintels
+            // above 2 m leave the passage free under them, as in the kit's measured colliders).
+            Colliders = [.. boxes.Select(b => new Collider(walk > 0 && anchor == TileAnchor.CellCentre ? ColliderRole.Floor : ColliderRole.Wall, b))],
         };
         return new TileChoice(id, 1, 1.0, g);
     }

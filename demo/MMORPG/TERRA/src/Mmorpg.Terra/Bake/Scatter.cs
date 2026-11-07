@@ -167,7 +167,11 @@ internal sealed class Scatter
             return default;
         }
 
-        PropModel m = Pick(models, Hash64.ToUnit(Hash64.Mix(h ^ 4)));
+        // Flowers come in colour patches: the model (flax colours are separate models) follows a ~14 m noise, not the hash.
+        double pickU = (ScatterClass)k == ScatterClass.Flower
+            ? Math.Clamp(0.5 + 1.1 * Noise.Fbm(_plan.Keys.Palette ^ 0xF10E5UL, x / 14, z / 14, 2), 0, 0.999999)
+            : Hash64.ToUnit(Hash64.Mix(h ^ 4));
+        PropModel m = Pick(models, pickU);
         float scale = (float)(m.ScaleMin + (m.ScaleMax - m.ScaleMin) * Hash64.ToUnit(Hash64.Mix(h ^ 6)));
         double fp = m.FootprintM * scale;
 
@@ -262,6 +266,14 @@ internal sealed class Scatter
             return 0; // giants stand deep in forests only, whatever the zone densities say (review 2026-11-07)
         }
 
+        if (ci.ClimateBiome == Surfaces.Beach)
+        {
+            // Shores: beach rocks, pebbles and driftwood (the only classes with shore assets), in clusters along the sand.
+            return cls is ScatterClass.Rock or ScatterClass.Pebbles or ScatterClass.Log
+                ? density * 3 * Math.Clamp(1 + 1.8 * Cluster(k, x, z, 30), 0.1, 2.4)
+                : 0;
+        }
+
         double grove = Cluster(0, x, z, 160);
         double groveShape = Shape.SmoothStep(-0.22, 0.12, grove);
         double groveEdge = Math.Max(0, 1 - Math.Abs(grove + 0.05) / 0.12); // the band around a grove's outline
@@ -277,6 +289,7 @@ internal sealed class Scatter
             ScatterClass.Mushroom => Math.Clamp(1 + 2.2 * Cluster(k, x, z, 9), 0, 3) * (0.2 + 1.8 * groveShape),
             ScatterClass.Flower => Math.Clamp(0.6 + 2.6 * Cluster(k, x, z, 16), 0, 3) * (1 - 0.8 * groveShape), // patches in the open
             ScatterClass.Rock => Math.Clamp(1 + 1.8 * Cluster(k, x, z, 40), 0.1, 2.4),
+            ScatterClass.Pebbles => Math.Clamp(1 + 1.8 * Cluster(1, x, z, 40), 0.1, 2.4), // near the rocks (rock clusters)
             _ => Math.Clamp(1 + 1.8 * Cluster(k, x, z, 14), 0.1, 2.4),
         };
         if (ci.Zone is not (Zone.Forest or Zone.Meadow))

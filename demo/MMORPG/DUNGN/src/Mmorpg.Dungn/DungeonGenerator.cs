@@ -63,6 +63,9 @@ public sealed class GenerationResult
 
     public int LightCount { get; init; }
 
+    /// <summary>Layout raster vs collider raster: share of the layout's walkable cells whose walkability differs.</summary>
+    public double WalkDisagreement { get; init; }
+
     public IReadOnlyList<MarkerInfo> Markers { get; init; } = [];
 
     public double TotalMs => Stats.Sum(s => s.Ms);
@@ -75,7 +78,7 @@ public sealed class GenerationResult
 public static class DungeonGenerator
 {
     /// <summary>Joins the bundle identity; bump it with every output-changing edit (0.2.0: M3 kit, arches, windows, layout rounds).</summary>
-    public const string Version = "0.2.0";
+    public const string Version = "0.3.0"; // 0.3.0: walk.bin from colliders (S2), door colliders in the manifest
 
     public static GenerationResult Generate(ulong seed, DungeonParams p, ITileSource tiles)
     {
@@ -118,7 +121,10 @@ public static class DungeonGenerator
         Lap(stats, sw, "checks");
 
         double floorM = FloorWalkHeight(grids, placement);
-        WalkGrid walk = WalkGridBuilder.Build(grids, layout.Stairs, floorM, layout.Pillars);
+        // The layout raster (slot semantics) is the cross-check; the collider raster (ASSET §5.6, D7) is walk.bin's source.
+        WalkGrid layoutWalk = WalkGridBuilder.Build(grids, layout.Stairs, floorM, layout.Pillars);
+        ColliderRasterResult raster = ColliderRaster.Build(grids, placement, layoutWalk);
+        WalkGrid walk = raster.Walk;
         Lap(stats, sw, "walk");
 
         DressResult dressed = Dresser.Dress(seed, p.Theme, layout, grids, walk, tiles, placement.Assets, floorM);
@@ -136,7 +142,7 @@ public static class DungeonGenerator
         string paramsJson = JsonSerializer.Serialize(p, DungeonManifest.Canonical);
         string seedText = seed.ToString(CultureInfo.InvariantCulture);
         string bundleId = Hex(Hash.OfString($"{Version}|{seedText}|{paramsJson}|{tiles.CatalogueVersion}"));
-        DungeonManifest manifest = BuildManifest(seedText, bundleId, p, paramsJson, tiles.CatalogueVersion, graph, layout, placement) with
+        DungeonManifest manifest = BuildManifest(seedText, bundleId, p, paramsJson, tiles.CatalogueVersion, graph, layout, placement, raster.DoorBoxes) with
         {
             Markers = markers,
             Lights = [.. dressed.Lights.Select(l => new LightInfo([l.X, l.Y, l.Z], l.Radius, l.Colour, l.Level))],
@@ -159,6 +165,7 @@ public static class DungeonGenerator
             FreeCount = dressed.Pieces.Count,
             PillarCount = layout.Pillars.Count,
             LightCount = dressed.Lights.Count,
+            WalkDisagreement = raster.Disagreement,
             Markers = markers,
             Layout = new LayoutStats(laid.Success, laid.Attempts, laid.LoopsClosed, laid.LoopsDropped, layout.Rooms.Count, graph.Nodes.Count, layout.Rooms.Sum(r => r.Cells.Count), LayoutStats.DensityOf(layout)),
         };
@@ -172,7 +179,8 @@ public static class DungeonGenerator
         int catalogueVersion,
         MissionGraph graph,
         DungeonLayout layout,
-        TilePlacement placement)
+        TilePlacement placement,
+        IReadOnlyDictionary<(int Level, EdgeRef Edge), IReadOnlyList<Aabb>> doorBoxes)
     {
         var graphInfo = new GraphInfo(
             graph.Levels,
@@ -194,7 +202,11 @@ public static class DungeonGenerator
         var doors = new List<DoorInfo>(layout.Doors.Count);
         foreach (Door d in layout.Doors)
         {
-            doors.Add(new DoorInfo(d.RoomA, d.RoomB, d.Level, d.I, d.J, Snake(d.Side.ToString()), Snake(d.Kind.ToString()), d.LockId));
+            // The openable layer (door leaf, portcullis, secret panel): its colliders keyed to this door record (edge slot).
+            double[][] boxes = doorBoxes.TryGetValue((d.Level, LevelGrid.EdgeOfCell(d.I, d.J, d.Side)), out IReadOnlyList<Aabb> list)
+                ? [.. list.Select(Box6)]
+                : [];
+            doors.Add(new DoorInfo(d.RoomA, d.RoomB, d.Level, d.I, d.J, Snake(d.Side.ToString()), Snake(d.Kind.ToString()), d.LockId) { Colliders = boxes });
         }
 
         var assets = new List<AssetInfo>(placement.Assets.Entries.Count);
@@ -257,6 +269,8 @@ public static class DungeonGenerator
 
         return [.. rows];
     }
+
+    private static double[] Box6(Aabb b) => [Math.Round(b.MinX, 3), Math.Round(b.MinY, 3), Math.Round(b.MinZ, 3), Math.Round(b.MaxX, 3), Math.Round(b.MaxY, 3), Math.Round(b.MaxZ, 3)];
 
     /// <summary>Walk height of the floor piece on the first floor cell (one floor kind per dungeon until themes vary it).</summary>
     private static double FloorWalkHeight(LevelGrid[] grids, TilePlacement placement)

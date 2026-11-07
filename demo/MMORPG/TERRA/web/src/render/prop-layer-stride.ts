@@ -12,8 +12,8 @@ export const PROP_STRIDE = 13;
  * per-class table in the prop layer has one entry per name (checked at construction); the golden chunk JSON carries C#'s
  * class count and a unit test pins this list against it.
  */
-export const CLASS_NAMES = ['tree', 'rock', 'log', 'bush', 'waterplant', 'flower', 'mushroom', 'grass', 'tree_ancient', 'sapling', 'building',
-  'dressing'] as const;
+export const CLASS_NAMES = ['tree', 'rock', 'log', 'bush', 'waterplant', 'flower', 'mushroom', 'grass', 'tree_ancient', 'sapling', 'pebbles',
+  'building', 'dressing'] as const;
 export const CLASSES = CLASS_NAMES.length;
 
 /**

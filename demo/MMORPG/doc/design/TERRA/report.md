@@ -4,6 +4,97 @@
 
 ---
 
+## M4 step 8: towns pass 2, bridges, draw budget (2026-11-07)
+
+**Ask (mmo-main on the step 7 shots):** "a field of houses scattered on a parking lot, not a town". Wanted: a street graph,
+fronts on streets, dirt only where it is walked, a density gradient, landmarks, variety, bridges, a bank setback, a
+toggle for the debug pillar, and the ≤ 150 draw budget.
+
+**Layout (`Bake/Dressing.cs`):**
+
+- **Street graph first.** The roads into a town are its main streets (clipped to the pad; roads already run to the
+  centre). Side lanes (3.2 m) branch off them every ~22–32 m, either side (85 %), 35–70 m long with a slight bend. A lane
+  stops at water, the pad edge, another street, or a placed building. Lanes are drawn by the road ribbon layer at their
+  own width (`world.json lanes`).
+- **Lots along streets.** Both sides of every street, door (+Z) facing it at a shared 1.5 m setback, 1.5–4 m alleys. Empty
+  yards rise from 3 % to 38 % towards the edge. The mix moves outward: trades on the core's main streets, homes everywhere,
+  stables, mills and barracks at the edge. Landmarks (townhall, market, church, tavern) ring the plaza around the well.
+  Scale ±5 % per lot; one team colour per town; 8 street-clutter models per town; lanterns every 16 m along the main
+  streets; benches and carts on the plaza. Not used: `building_grain`, which is a hex board-game tile on the ground.
+- **Ground.** Dirt only within 1.5 m of streets and lanes, on the plaza (+3 m) and in yards (building footprint + 3 m);
+  the rest of the pad keeps its biome ground (`Dressing.IsDirt`, a per-town mask computed once).
+- **Bank setback.** No water within 4 m of a footprint.
+- **Debug pillar.** Key M or `markers=0` (off in every screenshot below).
+
+**Bridges.**
+
+- **Placement.** RoadStage's bridge flags are no longer used for placement. They marked only coarse river cells on the
+  A* path, and a diagonal step passes between two cells of a diagonal river line: seed 1 had 0 flags at visible crossings.
+  Bridges now follow fine water instead: each wet run along a road (sampled every 2 m), plus 5 m of bank either side,
+  gets ceil(length / 17.8 m) road-bridge pieces (catalogue 42, `mm.hex.building_bridge_{a,b}_road`), aligned with the
+  road at its bed height.
+- **RoadStage fixed at the source (mmo-main: in scope).** A diagonal step that cuts a river corner counts as a crossing,
+  for the A* cost and for the flags (`CrossesRiver`). Segments over fine water (inside a channel, or the lake mask) are
+  flagged too, because the channel is wider than its coarse centre cells. Wet road metres on a flagged stretch: 91/136
+  before, 450/450 after. The count rises because flagged points keep the river channel instead of being filled by the bed.
+
+**Draw budget.**
+
+- **Measurement.** At the town view the 236 prop batches broke down as rocks 66 (28 mesh, 38 impostor), clutter 55,
+  trees 57, bushes 24. KayKit has ~67 rock shapes, and every distinct visible model costs a batch.
+- **Fixes.** At most 10 models per (class, biome) slot for rocks and bushes (`MaxModels`, an evenly spaced subset), and
+  8 clutter models per town.
+- **Result.** 98–116 draws at the town views (110 at 150 m, 111 at street level), page CPU p50 1.7–2.1 ms. Within the
+  ≤ 150 budget. The draws-vs-models series is still to be run in one perf window.
+
+**Checks (C# 81/81, TS 35/35):**
+
+| Test | What it pins |
+|---|---|
+| `TownLots_FaceAStreet_OrThePlaza` | every town building except towers and the well has its door facing a street (346) or the plaza (12, the civic ring) |
+| `TownPads_AreDirtOnStreetsAndPlaza_GrassBetween` | the plaza is dirt; dirt covers more than 8 % and less than 80 % of each pad (13–23 % measured) |
+| `EveryRoadRiverCrossing_HasBridgesSpanningIt` | every metre of road over fine water is under a bridge piece (145 m, 13 pieces) |
+| `DiagonalStep_AcrossADiagonalRiver_IsACrossing` | the diagonal-crossing case, on a synthetic grid |
+| `EveryWetRoadPoint_LiesOnABridgeFlaggedSegment` | 450/450 wet road metres flagged (seed 1) |
+| `Items_StayOnThePad…` (extended) | clear of lanes; no water within the 4 m bank setback |
+
+**Images:** `img/m4-town2-150m.png`, `img/m4-town2-street.png`, `img/m4-town2-bridge.png`.
+
+**Fixes after mmo-main's look notes (items 1–2):**
+
+- **Clutter scale (an ASSET data bug, reported).** The Hex pack's non-building props carry the Hex building scale,
+  roughly ×2–2.7 too large: barrel 1.88 m, hammer 1.9 m, shovel 3.6 m, cart 6.9 m, merchant cart 9.5 m. That cart was
+  mmo-main's "giant table". TERRA's interim fix: ×0.5 on Hex non-building props (`HexPropScaleFix`, prop source mapping
+  v4) and a plausible-height range per dressing role (street clutter 0.2–2.6 m against the 2.2 m mannequin), so the carts
+  are dropped. Tests: `DressingRoles_DropImplausibleSizes_AndCarryTheScaleFix`, and
+  `EveryDressingItem_HasAPlausibleRenderedHeight` (asset height × instance scale, every item of every POI).
+- **Bridges.**
+  - Wet runs closer than 6 m are merged.
+  - Piece count is ceil((wet + 2 m) / 17.8 m), so a crossing that fits a span gets one piece.
+  - The deck sits at the higher bank's bed height, so the ends seat on the banks.
+  - The road ribbon stops under each deck (`world.json bridges`; TS test: no quad with an end under a deck).
+- C# 83/83, TS 36/36; town views 109–112 draws.
+
+**Draws vs models, perf window #6 (2026-11-07, 180 frames per view, p50):**
+
+| View | Draws | Mesh / impostor batches | Distinct models | Instances | CPU p50 / p95 | GPU p50 |
+|---|---|---|---|---|---|---|
+| town 110 m | 121 | 64 / 47 | 63 | 17.9 k | 1.7 / 2.8 ms | 4.4 ms |
+| town 150 m | 111 | 58 / 47 | 57 | 20.9 k | 1.4 / 2.2 ms | 4.6 ms |
+| street | 114 | 57 / 47 | 51 | 14.7 k | 1.5 / 6.8 ms | 4.0 ms |
+| vista 300 m | 91 | 35 / 47 | 35 | 30.1 k | 1.2 / 2.1 ms | 4.6 ms |
+| forest ground | 181 | 124 / 47 | 82 | 20.4 k | 2.0 / 7.4 ms | 5.1 ms |
+| town 110 m, distances ×0.5 / ×1.5 | 118 / 126 | 61 / 69 mesh | 60 / 68 | 7.0 k / 26.1 k | — | 4.0 / 4.8 ms |
+
+Draws follow distinct models: about one mesh batch per model, plus 47 impostor families and about 10 terrain, water and
+road draws. They do not follow instances: 3.7× the instances added 8 draws. The ≤ 150 town budget holds (111–121). The
+forest view exceeds it (tree models carry several LODs and materials); the levers there are a tree `MaxModels` cap and
+merging the impostor families.
+
+**Open:** fences and walls (catalogue 42/43 town kit, next); road/street look (edge blend, packed-earth colour, lane
+ends), building contact darkening and the distant-forest shimmer ride with lighting; town size classes (hamlet / village
+/ town).
+
 ## M4 step 7: dressing (layer 8b), ancient trees and saplings (2026-11-07)
 
 **Scatter additions (ASSET catalogue 39):**

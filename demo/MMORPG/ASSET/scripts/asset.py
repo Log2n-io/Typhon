@@ -200,15 +200,29 @@ WORLD_SCALE_NODE = "kk_world_scale"
 
 
 def load_scales():
-    """Curated world-scale factors (D15): {"packs": {pack: f}, "assets": {id: f}}; anything unlisted is 1."""
+    """Curated world-scale factors (D15): {"packs": {pack: f}, "rules": [(regex, f)], "assets": {id: f}}; anything
+    unlisted is 1. Precedence: an `assets` entry, else the LAST matching rule (revision 37: object classes inside a pack,
+    e.g. Hex props vs Hex buildings), else the pack."""
     if not os.path.exists(SCALES):
-        return {"packs": {}, "assets": {}}
+        return {"packs": {}, "rules": [], "assets": {}}
     with open(SCALES, encoding="utf-8") as f:
         s = json.load(f)
     unknown = set(s.get("packs", {})) - set(PACKS.values())
     if unknown:
         raise IndexError_(f"curation/scale.json: unknown pack(s) {sorted(unknown)}")
-    return {"packs": s.get("packs", {}), "assets": s.get("assets", {})}
+    rules = [(re.compile(r["match"]), float(r["factor"])) for r in s.get("rules", [])]
+    return {"packs": s.get("packs", {}), "rules": rules, "assets": s.get("assets", {})}
+
+
+def scale_of(scales, asset_id, pack):
+    """The world-scale factor of one id (load_scales precedence)."""
+    if asset_id in scales["assets"]:
+        return scales["assets"][asset_id]
+    f = scales["packs"].get(pack, 1.0)
+    for rx, factor in scales.get("rules", []):
+        if rx.search(asset_id):
+            f = factor
+    return f
 
 
 PROPS = os.path.join(ROOT, "curation", "props.json")
@@ -287,6 +301,7 @@ def derived_entries(entries):
         return []
     with open(path, encoding="utf-8") as f:
         rules = json.load(f)["rules"]
+    DERIVED.clear()  # a second index() in one process starts over
     out = []
     by_id = {e["id"]: e for e in entries}
     for rule in rules:
@@ -298,7 +313,6 @@ def derived_entries(entries):
             if not rx.search(e["id"]):
                 continue
             parts = e["id"].split(".")
-            var = next((t.split(":", 1)[1] for t in e["tags"] if t.startswith("variant:")), None)
             model_at = 2
             parts[model_at] = f"{parts[model_at]}_{rule['suffix']}"
             did = ".".join(["mm"] + parts[1:])
@@ -307,7 +321,6 @@ def derived_entries(entries):
             DERIVED[did] = (e["id"], rule)
             out.append({**e, "id": did, "tags": e["tags"] + [t for t in rule.get("tags", []) if t not in e["tags"]],
                         "derived_from": e["id"], "derive": {k: rule[k] for k in ("scale", "uv_remap", "sink", "yaw") if k in rule}})
-            del var
     return out
 
 
@@ -405,7 +418,7 @@ def curate(asset_id, props):
     if asset_id in DERIVED:  # a derived asset: its source's curation, overridden by the rule
         src_id, rule = DERIVED[asset_id]
         base = curate(src_id, props)
-        return {**base, **rule.get("curate", {})} if base or rule.get("curate") else {}
+        return {**base, **rule.get("curate", {})} if base else {}  # an excluded / dropped source stays uncurated (D19)
     if asset_id.split(".")[1] in props.get("exclude_packs", []):
         return out
     for rule in props["rules"]:
@@ -414,6 +427,17 @@ def curate(asset_id, props):
                 return {}
             out.update({k: v for k, v in rule.items() if k not in ("match", "_re")})
     return out
+
+
+def height_check(asset_id, cls, bounds, props):
+    """Revision 37: None when the curated prop's height (world scale applied) lies in its class's range, else a message.
+    A class without a range is a message too (decide it explicitly)."""
+    table = props.get("height_m_by_class", {})
+    if cls not in table:
+        return f"{asset_id}: class {cls!r} has no height range"
+    lo, hi = table[cls]
+    h = bounds[1][1] - bounds[0][1]
+    return None if lo <= h <= hi else f"{asset_id} ({cls}) {h:.2f} m not in [{lo}, {hi}]"
 
 
 def asset_style(e, props):
@@ -777,16 +801,21 @@ def build_tile(e, doc, binary, cur, cfg):
         elif t["slot"] in ("cell", "multi") and t.get("walk") != "stair":
             block["footprint"] = [max(0.5, _snap(size[0] / cell)), max(0.5, _snap(size[2] / cell)), 1]
         if t.get("walk") == "stair":
-            prof = tiles.stair_profile(tris)
+            try:
+                prof = tiles.stair_profile(tris)
+            except ValueError as err:
+                raise IndexError_(f"{e['id']}: {err}") from err
             lo, hi = round(prof["from_m"] / level) * level, round(prof["to_m"] / level) * level
             levels = int(round((hi - lo) / level)) + 1
-            block["footprint"] = [1, max(1, int(round(size[2] / cell))), levels]
+            along = 0 if prof["axis"][1] == "x" else 2  # revision 35: stairs may climb along X (wall-side stairs)
+            block["footprint"] = ([max(1, int(round(size[0] / cell))), 1, levels] if along == 0
+                                  else [1, max(1, int(round(size[2] / cell))), levels])
             anchor["offset_m"] = t.get("offset_m", [0, 0, round(-(b[0][2] + b[1][2]) / 2, 3)])
-            down = {"+z": "-z", "-z": "+z"}[prof["axis"]]
+            down = {"+z": "-z", "-z": "+z", "+x": "-x", "-x": "+x"}[prof["axis"]]
             block["connectors"] = [{"side": down, "index": 0, "level": 0, "type": "stair_bottom"},
                                    {"side": prof["axis"], "index": 0, "level": levels - 1, "type": "stair_top"}]
             block["walk"] = {"kind": "ramp", "axis": prof["axis"], "from_m": lo, "to_m": hi}
-            over = round(max(0.0, (size[0] - cell) / 2), 2)
+            over = round(max(0.0, (size[2 if along == 0 else 0] - cell) / 2), 2)  # the width ACROSS the climb
             if over:
                 block["side_overlap_m"] = over
         elif t.get("walk") == "auto":
@@ -1340,7 +1369,27 @@ def clip_metadata(e, clips, clip_meta, source, entries):
             else:
                 c["speed_note"] = m.get("gait", "no speed measured")
         out.append(c)
-    return out
+    # revision 37 (AVATR A4 item 1): category, upper_ok, events; measured where possible, rules marked as such,
+    # AVATR's own values in curation/clips.json win (clipmeta.py)
+    import clipmeta
+    import clipstride
+    loaded = {}
+
+    def tracks(joints, name):
+        if "doc" not in loaded:
+            loaded["doc"] = gltfio.load(os.path.join(source, e["source"]))[:2]
+        doc, binary = loaded["doc"]
+        return clipstride.joint_tracks(doc, binary, name, joints, 96)[0]
+    annotated = []
+    for c in out:
+        override = meta.get(c["name"]) or {}
+        try:
+            extra = clipmeta.annotate(c, c.get("contacts"), lambda joints, n=c["name"]: tracks(joints, n),
+                                      {k: override[k] for k in ("category", "upper_ok", "events") if k in override})
+        except ValueError as err:
+            raise IndexError_(f"curation/clips.json: {e['id']}: {err}") from err
+        annotated.append({**c, **extra})
+    return annotated
 
 
 def colour_semantics(loaded, props, tex_files):
@@ -1534,6 +1583,7 @@ def index(source, gltfpack=None, ktx=None):
     layer_users = {}  # sampled texture file -> its curated characters, their UVs, painted cells (A4d)
     slot_unmatched = []
     region_missing = []  # contradictions (metal rule): fail the build
+    height_bad = []  # revision 37: curated props outside their class's plausible height (a scale slip): fail the build
     region_pending = []  # characters published without `regions` until AVATR labels them
     char_textures = set()
     for e in entries:
@@ -1549,9 +1599,12 @@ def index(source, gltfpack=None, ktx=None):
             main = next(i for i, m in enumerate(doc["materials"]) if "baseColorTexture" in m.get("pbrMetallicRoughness", {}))
             e["merge_footprint"] = charlod.uv_footprint_cells(doc, binary, main, MERGE_TEXTURE_PX)
         unresolved += check_textures_resolve(e["id"], classify(doc, gltfio.clips(doc, binary)), doc, images)
+        if e.get("derive") and e["source"].lower().endswith(".glb"):
+            raise IndexError_(f"{e['id']}: derived transforms {sorted(e['derive'])} on a .glb source are not supported "
+                              "(it would be published unchanged)")
         if e.get("derive", {}).get("uv_remap"):
             doc, binary = apply_uv_remap(doc, binary, e["derive"]["uv_remap"])
-        e["scale"] = scales["assets"].get(e.get("derived_from", e["id"]), scales["packs"].get(e["pack"], 1.0))
+        e["scale"] = scale_of(scales, e.get("derived_from", e["id"]), e["pack"])
         e["scale"] *= e.get("derive", {}).get("scale", 1.0)
         if e["scale"] != 1.0:
             if e["source"].lower().endswith(".glb"):
@@ -1724,6 +1777,12 @@ def index(source, gltfpack=None, ktx=None):
         tile_extra = build_tile(e, doc, binary, tile_cur, tile_rules) if tile_cur else {}
         if (cur or tile_cur or e["id"] in char_lods) and not any(t.startswith("style:") for t in tags):
             tags.append("style:" + asset_style(e, props))
+        dressing_class = next((t.split(":", 1)[1] for t in (tile_cur or {}).get("tags", []) if t.startswith("class:")),
+                              None) if tile_cur and not tile_cur.get("tile") else None
+        if (cur.get("class") or dressing_class) and not (tile_cur and tile_cur.get("tile")) and e["kind"] == "prop":
+            msg = height_check(e["id"], cur.get("class") or dressing_class, e["stats"]["bounds"], props)
+            if msg:
+                height_bad.append(msg)
         if tile_cur:
             tags = merge_tags(tags, tile_cur, e["id"])
         tex_list = sorted(set(e["tex"].values()))
@@ -1767,12 +1826,39 @@ def index(source, gltfpack=None, ktx=None):
                 weapon["sheath_rot"] = rot
             desc["weapon"] = weapon
         col = None
-        if cur and e["kind"] == "prop" and not tile_extra.get("tile"):
+        # revision 37 (DUNGN/MOTOR): dungeon dressing is curated by the tile rules (class in their tags, no grid block),
+        # and grid pieces with walk `none` (wall mounts, free scaffolds) are bodies too: both take the prop class rules
+        tile_class = next((t.split(":", 1)[1] for t in (tile_cur or {}).get("tags", []) if t.startswith("class:")), None)
+        walk_none = tile_extra.get("tile") and tile_extra["tile"].get("walk", {}).get("kind") == "none"
+        if not cur and tile_class and e["kind"] == "prop" and (not tile_extra.get("tile") or (walk_none and tile_class != "ceiling")):
+            import colliders
+            cdoc, cbin = gltfio.read_glb(raw_glb)
+            col = colliders.prop_colliders({"class": tile_class}, colliders.world_points(cdoc, cbin),
+                                           colliders.world_triangles(cdoc, cbin) if tile_class == "scaffold" else None)
+            if not col:
+                raise IndexError_(f"{e['id']}: dungeon class {tile_class!r} has no collider rule (colliders.py); "
+                                  "§5.6: never absent on a curated asset")
+            desc["colliders"], desc["pick"], desc["blocking"] = col
+        elif cur and e["kind"] == "prop" and not tile_extra.get("tile"):
             import colliders
             cdoc, cbin = gltfio.read_glb(raw_glb)
             col = colliders.prop_colliders(cur, colliders.world_points(cdoc, cbin),
                                            colliders.world_triangles(cdoc, cbin) if cur.get("class") in ("gate", "building") else None)
             if col:
+                desc["colliders"], desc["pick"], desc["blocking"] = col
+            elif not (cur.get("class") == "building" and cur.get("building") == "bridge"):
+                raise IndexError_(f"{e['id']}: curated class {cur.get('class')!r} has no collider rule (colliders.py); "
+                                  "§5.6: never absent on a curated asset")
+        elif tile_extra.get("tile") and tile_extra["tile"].get("walk", {}).get("kind") in ("flat", "blocked", "ramp"):
+            # revision 35: dungeon grid pieces (walk kind none = dressing, ceilings: no colliders yet)
+            import colliders
+            cdoc, cbin = gltfio.read_glb(raw_glb)
+            tris = colliders.world_triangles(cdoc, cbin)
+            walk = tile_extra["tile"]["walk"]
+            boxes = colliders.structure_colliders(tris, 0.0, tile_extra["tile"].get("opening"),
+                                                  walk.get("axis") if walk["kind"] == "ramp" else None)
+            if boxes:
+                col = (boxes, [colliders.aabb_box(colliders.world_points(cdoc, cbin))], True)
                 desc["colliders"], desc["pick"], desc["blocking"] = col
         desc.update(tile_extra)
         if e["kind"] in ("character", "animset"):
@@ -1819,6 +1905,9 @@ def index(source, gltfpack=None, ktx=None):
         if e["id"] in char_lods:
             char_textures |= set(e["tex"].values())
 
+    if height_bad:
+        raise IndexError_(f"{len(height_bad)} curated prop(s) outside their class's plausible height (curation/props.json "
+                          "height_m_by_class; a world-scale slip? curation/scale.json): " + "; ".join(height_bad[:12]))
     if region_missing:
         raise IndexError_(f"regions: {len(region_missing)} label(s) contradict the metal rule in curation/regions.json "
                           "(fix the label or list it in `_keep_against_metal_rule`): " + "; ".join(region_missing[:12]))

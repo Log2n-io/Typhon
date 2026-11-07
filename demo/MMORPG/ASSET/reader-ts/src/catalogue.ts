@@ -112,6 +112,24 @@ export interface Clip {
   readonly direction?: readonly [number, number];
   readonly speed_source?: 'contacts' | 'stride';
   readonly speed_note?: string;
+  /** Revision 37 (AVATR A4): what the clip is, by name rule unless AVATR set it. */
+  readonly category?: ClipCategory;
+  readonly category_source?: 'rule' | 'avatr';
+  /** Playable on the upper body while the legs run the locomotion blend space. */
+  readonly upper_ok?: boolean;
+  readonly upper_ok_source?: 'rule' | 'avatr';
+  /** Sorted by phase. `source`: contacts / peak_speed (measured), rule (a guess), avatr (AVATR's value). */
+  readonly events?: readonly ClipEvent[];
+}
+export type ClipCategory = 'locomotion' | 'combat_melee' | 'combat_ranged' | 'magic' | 'react' | 'death' | 'idle' | 'emote' |
+  'tool' | 'sit_lie' | 'special' | 'pose';
+export interface ClipEvent {
+  readonly type: 'footstep' | 'hit' | 'release' | 'cancel' | string;
+  /** In [0, 1) of the clip. */
+  readonly phase: number;
+  readonly source: 'contacts' | 'peak_speed' | 'rule' | 'avatr';
+  readonly foot?: 'l' | 'r';
+  readonly joint?: string;
 }
 
 /** Region vocabulary (ASSET_FORMAT §5.2, revision 14); unknown values are skipped, never guessed (rule 3). */
@@ -147,7 +165,7 @@ export interface Socket { readonly joint: string; readonly pos: readonly [number
  *  `shape: 'ramp'` (role `floor`): a walk surface linear from `from` to `to` (points on the surface, centre line), `width`
  *  across, horizontal perpendicular to from→to; no `center`. */
 export interface Collider {
-  readonly role: 'obstacle' | 'wall' | 'floor';
+  readonly role: 'obstacle' | 'wall' | 'floor' | 'door';
   readonly shape: 'box' | 'cylinder' | 'ramp';
   readonly center?: readonly [number, number, number];
   readonly size?: readonly [number, number, number];

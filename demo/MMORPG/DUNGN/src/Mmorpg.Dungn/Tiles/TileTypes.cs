@@ -88,7 +88,29 @@ public sealed record TileGeometry
 
     /// <summary>Placeholder visuals only (empty for catalogue assets): boxes the viewer draws.</summary>
     public IReadOnlyList<Aabb> Boxes { get; init; } = [];
+
+    /// <summary>
+    /// Collision (ASSET §5.6, revision 35), asset frame at rotation 0: the source of the walk raster (D7, one truth for
+    /// collision). Floors are walkable surfaces (box tops, ramps); walls and obstacles block; doors are openable.
+    /// </summary>
+    public IReadOnlyList<Collider> Colliders { get; init; } = [];
 }
+
+/// <summary>ASSET collider roles (§5.6).</summary>
+public enum ColliderRole : byte
+{
+    Floor,
+    Wall,
+    Obstacle,
+    Door,
+}
+
+/// <summary>
+/// One collider in the asset frame: an axis-aligned box (cylinders become their bounding box), or, for a floor ramp, the
+/// walk surface's centre line <c>From → To</c> with its horizontal <c>Width</c> across (<see cref="Box"/> is then its bounds).
+/// </summary>
+public readonly record struct Collider(ColliderRole Role, Aabb Box, bool IsRamp = false, double Fx = 0, double Fy = 0, double Fz = 0,
+    double Tx = 0, double Ty = 0, double Tz = 0, double Width = 0);
 
 /// <summary><see cref="Class"/>: dressing class (ASSET <c>class:</c> tag) for <see cref="SlotKind.Free"/> / <see cref="SlotKind.WallMount"/> queries, else null.</summary>
 public readonly record struct TileQuery(SlotKind Slot, EdgeKind Edge, string Theme, RoomRole Role, string Class = null);

@@ -1,8 +1,30 @@
 {
- "_doc": "Curated world-scale factors (D15: KayKit 1:1, characters as shipped). A pack not listed is at factor 1. Baked at publish as a root node 'kk_world_scale'; descriptors carry it as source.scale; readers never rescale. Per-asset entries override their pack.",
+ "_doc": "Curated world-scale factors (D15: KayKit 1:1, characters as shipped). A pack not listed is at factor 1. Baked at publish as a root node 'kk_world_scale'; descriptors carry it as source.scale; readers never rescale. Per-asset entries override their pack. Revision 37 (TERRA found Hex props at the BUILDING scale: barrel 1.88 m, cart 6.86 m): `rules`, ordered, regex on the id, the last match overriding the pack factor; each rule states the real-world size it targets. Map-scale Hex pieces (tiles, terrain, buildings, town walls, tree clusters, rocks) keep the pack's 8.9.",
  "packs": {
   "city": 5.3,
   "hex": 8.9
  },
- "assets": {}
+ "assets": {},
+ "rules": [
+  {
+   "match": "^kk\\.hex\\.(anchor|barrel|boatrack|bow|bucket_|cannonball_pallet|crate_|flag_|hammer|haybale|helmet|ladder|pallet|resource_|sack|shovel|target|trough|weaponrack|wheelbarrow|waterlily_|waterplant_)",
+   "factor": 4.73,
+   "target": "barrel 1.0 m (KayKit 0.211 u): crates 0.66-1.0 m, ladder 3.6 m, wheelbarrow 0.9 m, cattail 1.2 m"
+  },
+  {
+   "match": "^kk\\.hex\\.(cart|catapult|cannon)(_|\\.)",
+   "factor": 3.11,
+   "target": "cart 2.4 m tall, 4.1 m long; merchant cart 3.3 m with its canopy; cannon 1.6 m"
+  },
+  {
+   "match": "^kk\\.hex\\.fence_wood_",
+   "factor": 2.72,
+   "target": "wood fence 1.5 m (3.1 m per section)"
+  },
+  {
+   "match": "^kk\\.hex\\.fence_stone_",
+   "factor": 4.84,
+   "target": "stone fence 1.3 m (5.6 m per section)"
+  }
+ ]
 }

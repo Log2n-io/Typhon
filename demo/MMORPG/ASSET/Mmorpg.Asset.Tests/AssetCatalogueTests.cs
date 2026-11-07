@@ -207,6 +207,13 @@ public class AssetCatalogueTests
         Assert.That(cat.TagValues("shape"), Does.Contain("conifer_stacked"));
         Assert.That(cat.Get("kk.city.building_a").Scale, Is.GreaterThan(1));
 
+        // Revision 37: clip category / upper_ok / events (AVATR A4).
+        var melee = await cat.DescriptorAsync("kk.anim.rig_medium_combatmelee");
+        var chop = melee.Clips.Single(c => c.Name == "Melee_1H_Attack_Chop");
+        Assert.That(chop.Category, Is.EqualTo("combat_melee"));
+        Assert.That(chop.UpperOk, Is.True);
+        Assert.That(chop.Events.Select(ev => ev.Type), Is.SupersetOf(new[] { "hit", "cancel" }));
+
         // Revision 35: walk ramps (shape ramp, role floor) on the derived road bridge.
         var bridge = await cat.DescriptorAsync("mm.hex.building_bridge_a_road.neutral");
         var ramps = bridge.Colliders.Where(c => c.Shape == "ramp").ToList();

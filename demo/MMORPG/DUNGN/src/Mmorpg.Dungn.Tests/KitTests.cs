@@ -84,6 +84,35 @@ public class KitTests
         }
     }
 
+    /// <summary>
+    /// Every stair DUNGN can place climbs along local −z from 0 to one level, as TilePlacer's rotation and the walk
+    /// grid assume (read from the descriptor, independently of the filter). Catalogue 44 corrected stairs_wall_left/right
+    /// to climb along ∓x: they passed the old footprint/width filter and would have been placed a quarter turn wrong.
+    /// </summary>
+    [Test]
+    public void EveryPlaceableStair_ClimbsMinusZ_OneLevel()
+    {
+        CatalogueTileSource kit = Kit();
+        AssetCatalogue cat = AssetCatalogue.LoadAsync(new DirectoryAssetSource(Published), kit.CatalogueVersion).GetAwaiter().GetResult();
+        var stairs = new HashSet<string>();
+        foreach (string theme in DungeonParams.Themes)
+        {
+            foreach (TileChoice c in kit.Query(new TileQuery(SlotKind.Stair, EdgeKind.None, theme, RoomRole.Guard)))
+            {
+                stairs.Add(c.AssetId);
+            }
+        }
+
+        Assert.That(stairs, Is.Not.Empty);
+        foreach (string id in stairs)
+        {
+            TileInfo t = cat.DescriptorAsync(id).GetAwaiter().GetResult().Tile;
+            Assert.That(t.Walk.Axis, Is.EqualTo("-z"), $"{id} climbs along {t.Walk.Axis}");
+            Assert.That(t.Walk.FromM, Is.EqualTo(0).Within(0.05), id);
+            Assert.That(t.Walk.ToM, Is.EqualTo(t.LevelM).Within(0.1), id);
+        }
+    }
+
     [TestCase("small", "keep")]
     [TestCase("medium", "mine")]
     [TestCase("large", "quarters")]

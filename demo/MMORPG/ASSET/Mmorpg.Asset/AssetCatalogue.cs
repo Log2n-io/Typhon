@@ -497,6 +497,13 @@ public sealed class AssetCatalogue
                 Direction = NumArray(c, "direction"),
                 SpeedSource = c.TryGetProperty("speed_source", out var ss) && ss.ValueKind == JsonValueKind.String ? ss.GetString() : null,
                 Contacts = contacts,
+                Category = c.TryGetProperty("category", out var cat) && cat.ValueKind == JsonValueKind.String ? cat.GetString() : null,
+                UpperOk = c.TryGetProperty("upper_ok", out var up) ? up.ValueKind == JsonValueKind.True : null,
+                Events = c.TryGetProperty("events", out var evs) && evs.ValueKind == JsonValueKind.Array
+                    ? [.. evs.EnumerateArray().Select(ev => new ClipEvent(Str(ev, "type", what), Num(ev, "phase"), Str(ev, "source", what),
+                        ev.TryGetProperty("foot", out var f) ? f.GetString() : null,
+                        ev.TryGetProperty("joint", out var j) ? j.GetString() : null))]
+                    : [],
             });
         }
 

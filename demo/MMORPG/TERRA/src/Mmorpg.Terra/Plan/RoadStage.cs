@@ -230,7 +230,7 @@ internal static class RoadStage
 
                 double len = d < 4 ? g.CellM : g.CellM * 1.41421356237309505;
                 double grade = Math.Abs(g.Height(nwi, nwj) - hc) / len;
-                bool bridge = kind == WaterStage.RiverCell;
+                bool bridge = CrossesRiver(g.Kind, wi, wj, nwi, nwj);
                 if (grade > rp.MaxGrade && !bridge)
                 {
                     continue;
@@ -272,7 +272,13 @@ internal static class RoadStage
             g.MarkRoad(wi, wj);
             (x[k], z[k]) = g.Center(wi, wj);
             h[k] = g.Height(wi, wj);
-            br[k] = g.Kind(wi, wj) == WaterStage.RiverCell;
+            br[k] = k == 0
+                ? g.Kind(wi, wj) == WaterStage.RiverCell
+                : CrossesRiver(g.Kind, cells[k - 1] % w + x0, cells[k - 1] / w + z0, wi, wj);
+            if (br[k] && k > 0 && g.Kind(wi, wj) != WaterStage.RiverCell)
+            {
+                br[k - 1] = true; // a diagonal step over a river corner: the crossing lies between the two points
+            }
         }
 
         x[0] = from.X;
@@ -294,6 +300,23 @@ internal static class RoadStage
         for (int it = 0; it < 2; it++)
         {
             (x, z, h, br) = (Chaikin(x), Chaikin(z), Chaikin(h), ChaikinFlag(br));
+        }
+
+        // Fine water: a river's channel (width + banks) is wider than the coarse centre cells the planner sees, and a lake's
+        // shore can wet a road skirting it. Any segment over fine water flags both its points (the bed then keeps the water,
+        // and the dressing bridges it); measured every 2 m (seed 1 had wet road metres with no flag, 2026-11-07).
+        for (int k = 0; k + 1 < x.Length; k++)
+        {
+            double dx = x[k + 1] - x[k], dz = z[k + 1] - z[k];
+            int n = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(dx * dx + dz * dz) / 2));
+            for (int q = 0; q <= n; q++)
+            {
+                if (g.OnFineWater(x[k] + dx * q / n, z[k] + dz * q / n))
+                {
+                    br[k] = br[k + 1] = true;
+                    break;
+                }
+            }
         }
 
         LimitGrade(x, z, h, rp.MaxGrade);
@@ -383,6 +406,22 @@ internal static class RoadStage
         return r;
     }
 
+    /// <summary>
+    /// Whether a step from cell a to its neighbour b crosses a river: b is a river cell, or the step is diagonal and cuts the
+    /// corner of one (either orthogonal neighbour is a river cell). A river traced along a diagonal is a line of cells that
+    /// touch only at corners; a diagonal step passes between two of them without entering either, so the endpoint test alone
+    /// missed it: seed 1 had 0 bridge flags at visible crossings (2026-11-07).
+    /// </summary>
+    internal static bool CrossesRiver(Func<int, int, byte> kind, int ai, int aj, int bi, int bj)
+    {
+        if (kind(bi, bj) == WaterStage.RiverCell)
+        {
+            return true;
+        }
+
+        return ai != bi && aj != bj && (kind(bi, aj) == WaterStage.RiverCell || kind(ai, bj) == WaterStage.RiverCell);
+    }
+
     /// <summary>Chaikin for a flag: a new point is a bridge if either source point was (keeps crossings covered).</summary>
     private static bool[] ChaikinFlag(bool[] a)
     {
@@ -433,6 +472,38 @@ internal static class RoadStage
         public double CellM { get; }
 
         public int Side { get; }
+
+        /// <summary>
+        /// Fine water at (x, z) from the water stage alone (no road, no pad: no circularity): inside a river channel (its
+        /// half width), or the lake mask's wet side (ChunkBaker's rule: mask > 0.5, or a lake corner with the ground under its
+        /// level). Conservative where it approximates: a false positive costs a flag, a miss costs a road over open water.
+        /// </summary>
+        public bool OnFineWater(double x, double z)
+        {
+            double ground = double.MaxValue, level = double.NegativeInfinity;
+            _water.Index.Carve(x, z, 0, ref ground, ref level);
+            if (!double.IsNegativeInfinity(level))
+            {
+                return true;
+            }
+
+            CoarseGrid cg = _water.Height;
+            double gx = (x - cg.OriginM) / cg.CellM, gz = (z - cg.OriginM) / cg.CellM;
+            int ci = Math.Clamp((int)Math.Floor(gx), 0, cg.Posts - 2), cj = Math.Clamp((int)Math.Floor(gz), 0, cg.Posts - 2);
+            double tx = Math.Clamp(gx - ci, 0, 1), tz = Math.Clamp(gz - cj, 0, 1), mask = 0, lake = double.NegativeInfinity;
+            for (int q = 0; q < 4; q++)
+            {
+                int ii = ci + (q & 1), jj = cj + (q >> 1);
+                double lv = _water.LakeLevel[jj * cg.Posts + ii];
+                if (!double.IsNaN(lv))
+                {
+                    mask += ((q & 1) == 1 ? tx : 1 - tx) * ((q >> 1) == 1 ? tz : 1 - tz);
+                    lake = Math.Max(lake, lv);
+                }
+            }
+
+            return mask > 0.5 || (!double.IsNegativeInfinity(lake) && cg.SampleCubic(x, z) < lake + 0.5);
+        }
 
         public (int, int) Cell(double x, double z) => (
             Math.Clamp((int)Math.Floor((x - _world.OriginM) / CellM), 0, Side - 1),

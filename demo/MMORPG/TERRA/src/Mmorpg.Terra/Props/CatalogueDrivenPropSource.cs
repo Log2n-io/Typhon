@@ -20,18 +20,20 @@ public sealed class CatalogueDrivenPropSource : IPropSource
     }
 
     /// <summary>
-    /// Version of TERRA's own mapping tables below (class tags, <see cref="Roles"/>, <see cref="ExcludedTags"/>): part of the
+    /// Version of TERRA's own mapping tables below (class tags, <see cref="Roles"/>, <see cref="FantasyStyle"/>): part of the
     /// identity, so a mapping change gives a new bundle id. Bump it with any change to those tables.
     /// </summary>
-    public const int MappingVersion = 2;
+    public const int MappingVersion = 7;
+
+    /// <summary>Size correction for the Hex pack's non-building props (see <see cref="Choice"/>).</summary>
+    public const double HexPropScaleFix = 0.5;
 
     public string Identity => $"catalogue-{_catalogue.Version}-map{MappingVersion}";
 
     /// <summary>
-    /// TERRA's dressing table: role → catalogue tags. D19: RPG/medieval only, so assets tagged <c>style:modern|scifi|toy</c>
-    /// and the City Builder / Furniture packs are excluded. (ASSET's <c>style:fantasy</c> marks 30 assets, nearly all weapons;
-    /// the kits carry no style tag, so "fantasy only" is applied as "no other style".) <c>Id</c> narrows a role inside a kit
-    /// where ASSET has no finer tag (the campfire).
+    /// TERRA's dressing table: role → catalogue tags. D19: RPG/medieval only, so every dressing asset must carry
+    /// <c>style:fantasy</c> (<see cref="FantasyStyle"/>; ASSET tags every curated id with one style since catalogue 42).
+    /// <c>Id</c> narrows a role inside a kit where ASSET has no finer tag (the campfire, the road bridges).
     /// </summary>
     private static readonly Dictionary<string, (string[] Tags, string[] NotClass, string Id)> Roles = BuildRoles();
 
@@ -43,7 +45,16 @@ public sealed class CatalogueDrivenPropSource : IPropSource
             r[b] = (["class:building", b], [], null);
         }
 
-        r["street"] = (["kit:street"], ["class:building"], null);
+        // Street clutter only: the street kit's fences, gates, lanterns and benches have roles of their own.
+        // Road bridges (catalogue 42): ASSET tags no building role on them; the "_road." in the id names the road pieces.
+        r["building:bridge_road"] = (["class:building"], [], "_road.");
+        r["street"] = (["kit:street"], ["class:building", "class:fence", "class:gate", "class:lantern", "class:bench", "class:signpost"], null);
+        r["fence"] = (["kit:street", "class:fence"], [], "fence"); // 4 m panels (the ids say "fence"); posts below
+        r["fence_post"] = (["kit:street", "class:fence"], [], "pillar");
+        r["gate"] = (["kit:street", "class:gate"], [], null);
+        r["signpost"] = (["kit:street", "class:signpost"], [], "sign_");
+        r["lantern"] = (["kit:street", "class:lantern"], [], null);
+        r["bench"] = (["kit:street", "class:bench"], [], null);
         r["camp"] = (["kit:camp"], ["class:building"], null);
         r["campfire"] = (["kit:camp"], [], "campfire");
         r["ruin_wall"] = (["kit:ruin", "class:wall_broken"], [], null);
@@ -58,8 +69,8 @@ public sealed class CatalogueDrivenPropSource : IPropSource
         return r;
     }
 
-    // D19 + ASSET's own exclusions (revision 7: City Builder, Furniture, Space).
-    private static readonly string[] ExcludedTags = ["style:modern", "style:scifi", "style:toy", "pack:city", "pack:furniture", "pack:space"];
+    /// <summary>D19: dressing is RPG/medieval only. Since catalogue 42 every curated id carries exactly one <c>style:</c> tag.</summary>
+    private const string FantasyStyle = "style:fantasy";
 
     private readonly Dictionary<string, PropChoice[]> _dressCache = new(StringComparer.Ordinal);
 
@@ -77,7 +88,7 @@ public sealed class CatalogueDrivenPropSource : IPropSource
             {
                 foreach (CatalogueAsset a in _catalogue.Query(new AssetQuery { Kind = AssetKind.Prop, Tags = [.. spec.Tags] }))
                 {
-                    if (a.Bounds is not Aabb b || a.FootprintM <= 0 || a.Tags.Any(t => ExcludedTags.Contains(t) || spec.NotClass.Contains(t))
+                    if (a.Bounds is not Aabb b || a.FootprintM <= 0 || !a.Tags.Contains(FantasyStyle) || a.Tags.Any(t => spec.NotClass.Contains(t))
                         || (spec.Id != null && !a.Id.Contains(spec.Id, StringComparison.Ordinal)))
                     {
                         continue;
@@ -114,7 +125,11 @@ public sealed class CatalogueDrivenPropSource : IPropSource
 
         string model = variant.Length > 0 && a.Id.EndsWith("." + variant, StringComparison.Ordinal) ? a.Id[..^(variant.Length + 1)] : a.Id;
         ScatterHints h = a.Scatter;
-        return new PropChoice(a.Id, model, variant, 1, a.FootprintM, b.SizeY, h?.ScaleMin ?? 1, h?.ScaleMax ?? 1, hue, lightness);
+        // Interim (2026-11-07, reported to ASSET): the Hex pack's NON-building props carry the Hex building scale, ~×2–2.7
+        // too large (barrel 1.88 m, hammer 1.9 m, cart 6.9 m, merchant cart 9.5 m). ×0.5 brings barrels and crates to
+        // ~0.9 m; the role height ranges drop what is still implausible (the carts). Remove once ASSET re-curates.
+        double fix = a.Tags.Contains("pack:hex") && !a.Tags.Contains("class:building") ? HexPropScaleFix : 1;
+        return new PropChoice(a.Id, model, variant, 1, a.FootprintM, b.SizeY, h?.ScaleMin ?? 1, h?.ScaleMax ?? 1, hue, lightness, fix);
     }
 
     public IReadOnlyList<PropChoice> Query(in PropQuery q)
@@ -137,6 +152,7 @@ public sealed class CatalogueDrivenPropSource : IPropSource
                 ScatterClass.Flower => "class:flower",
                 ScatterClass.Mushroom => "class:mushroom",
                 ScatterClass.Grass => "class:grass",
+                ScatterClass.Pebbles => "class:pebbles",
                 _ => throw new ArgumentOutOfRangeException(nameof(q), q.Class, "not a scatter class (dressing goes through Dressing(role))"),
             };
             var tags = new List<string> { cls, $"biome:{q.Biome}", "use:scatter" };

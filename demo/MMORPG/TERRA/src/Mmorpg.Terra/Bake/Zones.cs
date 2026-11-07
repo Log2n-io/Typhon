@@ -50,6 +50,7 @@ internal static class Zones
         Surfaces.Swamp => "swamp",
         Surfaces.Desert or Surfaces.Savanna => "arid",
         Surfaces.Alpine => "alpine",
+        Surfaces.Beach => "shore", // catalogue 41: beach rocks, pebbles, driftwood
         _ => null,
     };
 

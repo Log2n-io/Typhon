@@ -15,9 +15,12 @@ import math
 
 import gltfio
 
-WALK_THROUGH = {"flower", "grass", "mushroom", "water_plant", "weapon", "effect", "sapling", "ground_cover", "pebbles"}
+WALK_THROUGH = {"flower", "grass", "mushroom", "water_plant", "weapon", "effect", "sapling", "ground_cover", "pebbles",
+                "banner", "tableware", "candle", "key"}  # banners hang on walls; tableware, candles, keys sit on tables
+SMALL_WALK = {"bush", "mushroom", "mine", "torch", "debris"}  # walk-through under SMALL_M, an obstacle box above
 SMALL_M = 0.5  # footprint (largest horizontal side) under which a bush/mushroom is walk-through
-BOX_CLASSES = {"rock", "bush", "log", "clutter", "signpost", "bench", "lantern", "ammo", "emplacement", "gear", "tree_cluster", "landform", "ruin",
+BOX_CLASSES = {"rock", "bush", "log", "clutter", "signpost", "bench", "lantern", "furniture", "storage", "loot", "debris",
+               "shelf", "mine", "torch", "ammo", "emplacement", "gear", "tree_cluster", "landform", "ruin",
                "town_wall", "fence"}
 TRUNK_BAND = 0.15  # share of the height, from the bottom, where the trunk radius is measured
 TRUNK_SPREAD = 2.0  # a vertex farther than this x the trunk radius from the axis is a branch or the canopy
@@ -90,6 +93,245 @@ def _box(lo, hi):
     return {"shape": "box", "center": _r([(lo[k] + hi[k]) / 2 for k in range(3)]), "size": _r([hi[k] - lo[k] for k in range(3)])}
 
 
+COLUMN = 0.25  # m: the floor-plan raster of structure colliders
+FLOOR_TOP = 0.3  # m: a solid whose top is at most this above level 0 is walkable floor, not wall
+MERGE_TOL = 0.1  # m: neighbouring cells merge into one box when their solid's bottom and top agree within this
+PASSAGE = 2.0  # m: a solid starting at least this high is a lintel (the opening below it is passable)
+
+
+def column_solids(tris, x0, z0, nx, nz, ground, column=COLUMN):
+    """Per raster cell (column centre), its solid intervals [(bottom, top)] from a vertical ray through the triangles:
+    walking down, an up-facing hit starts solid, a down-facing hit ends it; solid still open at the bottom continues to
+    `ground` (KayKit meshes have open bottoms: a wall shows only its top face). Vertical faces are ignored."""
+    hits = {}
+    for a, b, c in tris:
+        ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])  # y of (b - a) x (c - a)
+        d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
+        if abs(d) < 1e-9:
+            continue
+        i0 = max(0, math.ceil((min(a[0], b[0], c[0]) - x0) / column - 0.5))
+        i1 = min(nx - 1, math.floor((max(a[0], b[0], c[0]) - x0) / column - 0.5))
+        j0 = max(0, math.ceil((min(a[2], b[2], c[2]) - z0) / column - 0.5))
+        j1 = min(nz - 1, math.floor((max(a[2], b[2], c[2]) - z0) / column - 0.5))
+        for i in range(i0, i1 + 1):
+            x = x0 + (i + 0.5) * column
+            for j in range(j0, j1 + 1):
+                z = z0 + (j + 0.5) * column
+                l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d
+                l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d
+                l3 = 1 - l1 - l2
+                if min(l1, l2, l3) >= -1e-9:
+                    hits.setdefault((i, j), []).append((l1 * a[1] + l2 * b[1] + l3 * c[1], ny > 0))
+    out = {}
+    for cell, hs in hits.items():
+        hs.sort(key=lambda h: (-h[0], not h[1]))  # same y: up before down, so the pair cancels (any triangle order)
+        solids, top = [], None
+        for y, up in hs:
+            if up and top is None:
+                top = y
+            elif not up and top is not None:
+                if top - y > 0.02:
+                    solids.append((y, top))
+                top = None
+        if top is not None:
+            solids.append((ground, top))
+        if solids:
+            out[cell] = solids
+    return out
+
+
+STAIR_RISE = 2.0  # m: a lane column is a stair when its top rises at least this from its low end to its high end
+BELOW_RAMP = 0.3  # m: the stair body under a ramp is capped this far below the ramp surface (no wall top on the walk)
+STEP_MIN = 0.2  # m: a rise counts as a step from this height
+
+
+def tread_top(prof):
+    """(cut, top) of a stair profile [h] listed from the low end: the stair ends before the first jump taller than
+    max(0.75 m, 1.5 x the median step), so a wall, post or railing at the top end never becomes the landing height;
+    `cut` = the index of the first entry beyond the stair (len(prof) when nothing cuts), `top` = the highest entry before
+    it (review 2026-11-07)."""
+    jumps = sorted(b - a for a, b in zip(prof, prof[1:]) if b - a >= STEP_MIN)
+    riser = jumps[len(jumps) // 2] if jumps else 0.0
+    limit = max(0.75, 1.5 * riser)
+    cut = len(prof)
+    for k in range(1, len(prof)):
+        if prof[k] - prof[k - 1] > limit:
+            cut = k
+            break
+    return cut, max(prof[:cut])
+
+
+def _stair_ramp(cols, x0, z0, nx, nz, level, axis, extent):
+    """The walk ramp of a stair piece (`walk.axis` points up the stairs): the lane = the widest run of raster lines
+    along the axis whose top rises >= STAIR_RISE; the ramp follows the step NOSINGS (front edge of each tread, a line
+    through them fitted by least squares), from where that line meets `level` (up to one riser before the piece: a
+    ramp through the nosings of a stair needs it to reach the floor without a step) to the landing (the first cell at
+    the top height, the profile cut by `tread_top`). `extent` = the mesh's (min, max) along the axis: s is measured from
+    the mesh's low end, not the raster's (which overshoots by up to a cell). Returns (ramp collider, lane cells -> ramp
+    height at the cell's low edge, landing cells, top) or None."""
+    ax = 0 if axis[1] == "x" else 2
+    sign = 1 if axis[0] == "+" else -1
+    n_along, n_across = (nx, nz) if ax == 0 else (nz, nx)
+    cell = (lambda a, c: (a, c)) if ax == 0 else (lambda a, c: (c, a))
+    origin_along, origin_across = (x0, z0) if ax == 0 else (z0, x0)
+
+    def top(a, c):
+        ss = cols.get(cell(a, c))
+        return max(t for _, t in ss) if ss else None
+    order = list(range(n_along)) if sign > 0 else list(range(n_along - 1, -1, -1))  # low end first
+    stair_c = []
+    for c in range(n_across):
+        prof = [top(a, c) for a in order]
+        prof = [h for h in prof if h is not None]
+        if len(prof) >= 4 and prof[-1] - prof[0] >= STAIR_RISE and all(b >= a - 0.05 for a, b in zip(prof, prof[1:])):
+            stair_c.append(c)
+    if not stair_c:
+        return None
+    runs, cur = [], [stair_c[0]]
+    for c in stair_c[1:]:
+        if c == cur[-1] + 1:
+            cur.append(c)
+        else:
+            runs.append(cur)
+            cur = [c]
+    runs.append(cur)
+    lane = max(runs, key=len)
+    mid = lane[len(lane) // 2]
+    # s = distance up the stairs from the mesh's low end, at each cell's low edge (along the climb)
+    amin, amax = extent
+    s_of = {a: (origin_along + a * COLUMN - amin) if sign > 0 else (amax - (origin_along + (a + 1) * COLUMN)) for a in order}
+    prof = [(s_of[a], top(a, mid)) for a in order if top(a, mid) is not None]
+    cut, h_top = tread_top([h for _, h in prof])
+    s_cut = prof[cut][0] if cut < len(prof) else float("inf")
+    prof = prof[:cut]
+    nosings, last = [], None
+    for s, h in prof:
+        if last is None or h > last + 0.05:
+            nosings.append((s, h))
+            last = h
+    nosings = [p for p in nosings if p[1] > level + 0.05]
+    if len(nosings) < 2:
+        return None
+    n = len(nosings)
+    ms, mh = sum(s for s, _ in nosings) / n, sum(h for _, h in nosings) / n
+    k = sum((s - ms) * (h - mh) for s, h in nosings) / max(1e-9, sum((s - ms) ** 2 for s, _ in nosings))
+    if k <= 0:
+        return None
+    s_landing = next(s for s, h in prof if h >= h_top - 0.05)
+    s_floor = max(-0.75, ms + (level - mh) / k)  # where the nosing line meets the floor (at most ~one riser before)
+    s_land = ms + (h_top - mh) / k
+
+    def world(s, across):
+        along = amin + s if sign > 0 else amax - s
+        p = [0.0, 0.0, 0.0]
+        p[ax], p[2 - ax] = along, across
+        return p
+    across_c = origin_across + (lane[0] + lane[-1] + 1) / 2 * COLUMN
+    f, t = world(s_floor, across_c), world(s_land, across_c)
+    f[1], t[1] = level, h_top
+    ramp = {"role": "floor", "shape": "ramp", "from": _r(f), "to": _r(t), "width": round(len(lane) * COLUMN, 3)}
+    lane_cells, landing = {}, set()
+    for a in order:
+        for c in lane:
+            s = s_of[a]
+            if s >= s_cut:
+                continue  # beyond the stair (a wall at the top end): ordinary structure
+            if s >= s_landing:
+                landing.add(cell(a, c))
+            else:
+                lane_cells[cell(a, c)] = level + (h_top - level) * max(0.0, min(1.0, (s - s_floor) / max(1e-9, s_land - s_floor)))
+    return ramp, lane_cells, landing, h_top
+
+
+def structure_colliders(tris, level=0.0, opening=None, ramp_axis=None, column=COLUMN, merge_tol=MERGE_TOL, ignore_above=None):
+    """Structure pieces (dungeon tiles, revision 35; buildings next): the column solids of a 0.25 m floor-plan raster,
+    each classified `floor` (top within FLOOR_TOP of `level`) or `wall`, merged greedily into boxes over cells whose
+    solids agree within MERGE_TOL. A solid starting at PASSAGE or higher is a lintel: the space under it is free. With an
+    `opening` (door, gate), walls standing in the opening's span (the columns under a lintel) are role `door`: a door
+    leaf or portcullis the consumer opens or closes: the opening's span = the raster columns along X with a lintel and
+    no post (no solid from the floor past PASSAGE); everything under the lintel there becomes ONE `door` box over the
+    whole opening (a thin leaf shows only its horizontal bands to a vertical ray, which would leave gaps). A wall solid
+    starting below PASSAGE extends down to the floor (a wall under a window sill has no top face of its own: nothing
+    lower than a passage is passable). With `ramp_axis` (stairs, `walk.axis`): one `floor` `ramp` along the step nosings
+    (`_stair_ramp`), the stair body under it capped BELOW_RAMP under the ramp, the landing a `floor` at the top."""
+    if not tris:
+        return []
+    xs = [p[0] for t in tris for p in t]
+    zs = [p[2] for t in tris for p in t]
+    ys = [p[1] for t in tris for p in t]
+    x0, z0, ground = min(xs), min(zs), min(ys)
+    nx, nz = max(1, math.ceil((max(xs) - x0) / column)), max(1, math.ceil((max(zs) - z0) / column))
+    cols = column_solids(tris, x0, z0, nx, nz, ground, column)
+    boxes = []
+    floor_override = {}  # landing cell -> landing height: only the solid topping out there is floor
+    if ramp_axis:
+        along = xs if ramp_axis[1] == "x" else zs
+        sr = _stair_ramp(cols, x0, z0, nx, nz, level, ramp_axis, (min(along), max(along)))
+        if sr:
+            ramp, lane_cells, landing, h_top = sr
+            boxes.append(ramp)
+            for c, h_ramp in lane_cells.items():
+                cap = h_ramp - BELOW_RAMP
+                cols[c] = [(b, min(t, cap)) for b, t in cols.get(c, []) if min(t, cap) > b + 0.05]
+            for c in landing:
+                floor_override[c] = h_top
+    if opening in ("door", "gate"):
+        lintel_i = {i for (i, j), ss in cols.items() for b, t in ss if b >= level + PASSAGE}
+        post_i = {i for (i, j), ss in cols.items() for b, t in ss if b < level + 0.5 and t > level + PASSAGE}
+        span = lintel_i - post_i
+        wall_rows = {j for (i, j), ss in cols.items() if i in post_i for b, t in ss if b < level + 0.5 and t > level + PASSAGE}
+        door_cells = [(i, j) for (i, j), ss in cols.items()
+                      if i in span and j in wall_rows and any(b >= level + PASSAGE for b, _ in ss)]
+        if door_cells:
+            under = min(b for c in door_cells for b, _ in cols[c] if b >= level + PASSAGE)
+            ii, jj = [c[0] for c in door_cells], [c[1] for c in door_cells]
+            boxes.append({"role": "door", **_box((x0 + min(ii) * column, level, z0 + min(jj) * column),
+                                                 (x0 + (max(ii) + 1) * column, under, z0 + (max(jj) + 1) * column))})
+            for c in door_cells:
+                cols[c] = [(b, t) for b, t in cols[c] if b >= level + PASSAGE or t <= level + FLOOR_TOP]
+    cells, group_extent = {}, {}
+    for (i, j), ss in cols.items():
+        for b, t in ss:
+            if ignore_above is not None and b > level + ignore_above:
+                continue  # above every body (buildings: roofs, upper storeys); the pick shape covers selection
+            landing_h = floor_override.get((i, j))
+            role = "floor" if t <= level + FLOOR_TOP or (landing_h is not None and abs(t - landing_h) <= FLOOR_TOP) else "wall"
+            if role == "floor":
+                b = min(b, t - 0.1)
+            elif level + FLOOR_TOP < b < level + PASSAGE:
+                b = ground
+            key = (role, math.floor(round(b, 2) / merge_tol), math.floor(round(t, 2) / merge_tol))  # mm noise never splits
+            cells.setdefault(key, set()).add((i, j))
+            group_extent.setdefault(key, []).append((b, t))
+    for (role, kb, kt), group in sorted(cells.items()):
+        lo_y, hi_y = kb * merge_tol, kt * merge_tol
+        found = [(b2, t2) for b2, t2 in group_extent.get((role, kb, kt), [])]
+        if found:
+            lo_y, hi_y = min(b2 for b2, _ in found), max(t2 for _, t2 in found)
+        if role == "floor":
+            lo_y = min(lo_y, hi_y - 0.1)
+        left = set(group)
+        while left:
+            i, j = min(left)
+            w = 1
+            while (i + w, j) in left:
+                w += 1
+            h = 1
+            while all((i + k, j + h) in left for k in range(w)):
+                h += 1
+            for k in range(w):
+                for m in range(h):
+                    left.discard((i + k, j + m))
+            boxes.append({"role": role, **_box((x0 + i * column, lo_y, z0 + j * column),
+                                                (x0 + (i + w) * column, hi_y, z0 + (j + h) * column))})
+    return boxes
+
+
+BUILDING_COLUMN = 1.0  # m: buildings are exterior dressing: +-0.5 m on the footprint, 10-110 boxes each
+BUILDING_MERGE = 2.0  # m: wall tops merge within this (no mover walks on a roof)
+BUILDING_IGNORE_ABOVE = 4.5  # m: solids starting higher (roofs, upper storeys) reach no body (Large rig ~4 m)
+
+
 GATE_BIN = 0.25  # m along the gate
 GATE_GROUND = 0.3  # a bin whose lowest point is within this of the bottom stands on the ground (post, leaf)
 GATE_OPENING = 0.8  # the narrowest passable opening
@@ -128,6 +370,7 @@ BRIDGE_BIN = 1.0  # m along the span: the window measuring the deck strip and th
 DECK_SAMPLE = 0.1  # m: the deck height is sampled this often along the span
 RAMP_RESIDUAL = 0.1  # m: a ramp stays within this of every deck sample it spans
 FLAT_RISE = 0.1  # m: a segment rising less than this end to end is a flat `floor` box (top = its highest sample: a join steps <= FLAT_RISE + RAMP_RESIDUAL = 0.2 m)
+MAX_SLOPE = 1.0  # rise / run: a steeper segment (a vertical step in the deck) is a `wall` riser, never a walk ramp
 
 
 def fit_profile(samples):
@@ -206,6 +449,8 @@ def bridge_colliders(pts):
             return _box(lo, hi)
         if abs(h1 - h0) < FLAT_RISE:
             out.append({"role": "floor", **box(d0, d1, h - DECK_THICK, h)})
+        elif abs(h1 - h0) > MAX_SLOPE * max(1e-9, segs[n_seg][1] - segs[n_seg][0]):
+            out.append({"role": "wall", **box(d0, d1, h_lo - DECK_THICK, h)})  # a step, not a slope (review 2026-11-07)
         else:
             wc_ = (d0 + d1) / 2
             p0, p1 = [0.0] * 3, [0.0] * 3
@@ -224,7 +469,7 @@ def bridge_colliders(pts):
 
 
 def _r(v):
-    return [round(x, 3) for x in v]
+    return [round(x, 3) + 0.0 for x in v]  # + 0.0: never publish -0.0
 
 
 def aabb_box(pts):
@@ -247,21 +492,28 @@ def trunk_cylinder(pts):
 
 
 def prop_colliders(cur, pts, tris=None):
-    """(colliders, pick, blocking) for a curated prop, or None when the class is not handled yet (buildings other than
-    bridges, tiles). `tris` (world triangles) is needed for gates and bridges."""
+    """(colliders, pick, blocking) for a curated prop; `tris` (world triangles) is needed for gates, bridges and
+    buildings. None only for a skewed bridge (axis-aligned boxes cannot follow it) or a class nobody mapped yet:
+    `asset.py` fails the build on the latter (§5.6: never absent on a curated asset)."""
     cls = cur.get("class")
     if not pts:
         return None
     if cls == "building" and cur.get("building") == "bridge" and tris:
         col = bridge_colliders(dense_points(tris, DECK_SAMPLE / 2))
         return (col, [aabb_box(pts)], True) if col else None
+    if cls == "building" and tris:  # revision 36: exterior shells (no interiors: D20), coarse raster
+        col = structure_colliders(tris, 0.0, None, None, BUILDING_COLUMN, BUILDING_MERGE, BUILDING_IGNORE_ABOVE)
+        return (col, [aabb_box(pts)], True) if col else None
     if cls == "building":
         return None
+    if cls == "scaffold" and tris:  # revision 37: dungeon scaffolds: pillars as walls, overhead beams as lintels
+        col = structure_colliders(tris)
+        return (col, [aabb_box(pts)], True) if col else ([], [aabb_box(pts)], False)
     if cls == "gate" and tris:
         return gate_colliders(dense_points(tris, 0.1)), [aabb_box(pts)], True
     pick = [aabb_box(pts)]
     footprint = max(pick[0]["size"][0], pick[0]["size"][2])
-    if cls in WALK_THROUGH or (cls in ("bush", "mushroom") and footprint < SMALL_M):
+    if cls in WALK_THROUGH or (cls in SMALL_WALK and footprint < SMALL_M):
         return [], pick, False
     if cls == "tree" and cur.get("use") in ("scatter", "dressing"):
         return [{"role": "obstacle", **trunk_cylinder(pts)}], pick, True

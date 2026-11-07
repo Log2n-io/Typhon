@@ -44,7 +44,7 @@ public static class WorldGenerator
         timings.Add(("roads", Stopwatch.GetElapsedTime(t0).TotalMilliseconds));
 
         t0 = Stopwatch.GetTimestamp();
-        var table = new PropTable(props);
+        var table = new PropTable(props, [.. p.Scatter.ByClass().Select(c => c.Params.MaxModels)]);
         timings.Add(("props", Stopwatch.GetElapsedTime(t0).TotalMilliseconds));
 
         return new WorldPlan(seed, p, grid, WorldPlan.ComputeBundleId(seed, p, props.Identity), continent, climate, water, biomes, pois, roads, timings,

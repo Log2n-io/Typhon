@@ -554,7 +554,8 @@ class ClipMetadataTests(unittest.TestCase):
         meta = {"kk.anim.rig_medium_x": {
             "Walking_A": {"duration_s": 1.0, "loop": True, "natural_speed_mps": 0.85, "direction": [0, 1], "gait": "gait",
                           "contacts": {"l": [[0, 0.5]], "r": [[0.5, 1]]}},
-            "Melee_Kick": {"duration_s": 1.0, "loop": True, "natural_speed_mps": 0.23, "direction": [0, -1], "gait": "gait", "contacts": None},
+            "Melee_Kick": {"duration_s": 1.0, "loop": True, "natural_speed_mps": 0.23, "direction": [0, -1], "gait": "gait", "contacts": None,
+                           "events": [{"type": "hit", "phase": 0.4}]},  # AVATR's own events: nothing to measure
             "Walking_C": {"duration_s": 1.0, "loop": False, "natural_speed_mps": 0, "direction": None, "gait": "not a loop", "contacts": None}}}
         out = {c["name"]: c for c in asset.clip_metadata(e, clips, meta, "", [])}
         self.assertEqual(out["Walking_A"]["natural_speed_mps"], 0.85)
@@ -562,7 +563,11 @@ class ClipMetadataTests(unittest.TestCase):
         self.assertEqual(out["Walking_A"]["contacts"]["l"], [[0, 0.5]])
         self.assertNotIn("natural_speed_mps", out["Melee_Kick"])  # attack foot shuffle: drift
         self.assertNotIn("locomotion", out["Walking_C"])  # not a loop
-        self.assertEqual(out["Idle"], clips[3])  # no metadata: untouched
+        self.assertEqual({k: v for k, v in out["Idle"].items() if k in clips[3]}, clips[3])  # no metadata: untouched...
+        self.assertEqual((out["Idle"]["category"], out["Idle"]["category_source"]), ("special", "rule"))  # ...but categorised
+        self.assertEqual(out["Melee_Kick"]["events"], [{"type": "hit", "phase": 0.4, "source": "avatr"}])
+        self.assertEqual(out["Walking_A"]["category"], "locomotion")
+        self.assertEqual([ev["type"] for ev in out["Walking_A"]["events"]], ["footstep", "footstep"])
         meta["kk.anim.rig_medium_x"]["Ghost"] = meta["kk.anim.rig_medium_x"]["Walking_A"]
         with self.assertRaises(asset.IndexError_):
             asset.clip_metadata(e, clips, meta, "", [])
@@ -729,6 +734,231 @@ class TownColliderTests(unittest.TestCase):
             asset.asset_style({"id": "kk.city.car", "kind": "prop"}, props)
 
 
+def slab_tris(lo, hi, bottom=False):
+    """Horizontal faces of a box as triangles (KayKit-like: no bottom face unless asked): top facing +Y, bottom -Y."""
+    (x0, y0, z0), (x1, y1, z1) = lo, hi
+    top = [((x0, y1, z0), (x0, y1, z1), (x1, y1, z0)), ((x1, y1, z0), (x0, y1, z1), (x1, y1, z1))]
+    bot = [((x0, y0, z0), (x1, y0, z0), (x0, y0, z1)), ((x1, y0, z0), (x1, y0, z1), (x0, y0, z1))]
+    return top + (bot if bottom else [])
+
+
+class StructureColliderTests(unittest.TestCase):
+    """Revision 35: dungeon grid pieces from column solids."""
+
+    def roles(self, out):
+        return sorted(c["role"] if c["shape"] != "ramp" else "ramp" for c in out)
+
+    def test_doorway_frame_walls_and_one_door_box(self):
+        import colliders
+        tris = (slab_tris((-2, 0, -0.25), (-1, 4, 0.25)) + slab_tris((1, 0, -0.25), (2, 4, 0.25))  # posts
+                + slab_tris((-1, 2.5, -0.25), (1, 4, 0.25), bottom=True)  # lintel with its underside
+                + slab_tris((-1, 0.4, -0.05), (1, 0.6, 0.05), bottom=True)  # a band of the door leaf
+                + slab_tris((-2, 0, -0.5), (2, 0.0001, 0.5)))  # the floor plane, so the ground is 0
+        out = colliders.structure_colliders(tris, 0.0, "door")
+        doors = [c for c in out if c["role"] == "door"]
+        self.assertEqual(len(doors), 1)
+        d = doors[0]
+        self.assertAlmostEqual(d["size"][0], 2.0, places=2)  # the whole opening, x -1..1
+        self.assertAlmostEqual(d["center"][1] + d["size"][1] / 2, 2.5, places=2)  # up to the lintel's underside
+        walls = [c for c in out if c["role"] == "wall"]
+        self.assertTrue(any(abs(c["size"][1] - 4) < 0.01 for c in walls))  # posts full height
+        self.assertTrue(any(abs(c["center"][1] - c["size"][1] / 2 - 2.5) < 0.01 for c in walls))  # lintel from 2.5
+
+    def test_stair_profile_finds_a_stair_climbing_along_x_beside_a_wall(self):
+        import tiles
+        tris = slab_tris((-2, 0, -0.5), (2, 4, 0))  # the wall the stair runs along: 4 m at both ends
+        for k in range(8):  # 0.5 m steps climbing toward -x
+            x1 = 2 - 0.5 * k
+            tris += slab_tris((x1 - 0.5, 0, 0), (x1, 0.5 * (k + 1), 3.5))
+        tris += slab_tris((-2, 0, 3.5), (2, 0.4, 4))  # a low lip on the far side
+        self.assertEqual(tiles.stair_profile(tris), {"axis": "-x", "from_m": 0.5, "to_m": 4.0})
+
+    def test_building_shell_is_coarse_and_ignores_the_roof(self):
+        import colliders
+        tris = slab_tris((-3, 0, -3), (3, 3, 3)) + slab_tris((-4, 5, -4), (4, 8, 4), bottom=True)  # walls + roof above 4.5 m
+        tris += slab_tris((-5, 0, -5), (5, 0.0001, 5))
+        cur = {"class": "building", "building": "home"}
+        col, pick, blocking = colliders.prop_colliders(cur, [p for t in tris for p in t], tris)
+        walls = [c for c in col if c["role"] == "wall"]
+        self.assertTrue(blocking)
+        self.assertTrue(walls and all(c["center"][1] + c["size"][1] / 2 <= 3.0 + 1e-6 for c in walls))  # no roof box
+        self.assertEqual(len(walls), 1)  # one shell box (the rest: the test ground plane around it)
+
+    def test_wall_under_a_window_sill_reaches_the_floor(self):
+        import colliders
+        tris = (slab_tris((-2, 0, -0.25), (-1, 4, 0.25)) + slab_tris((1, 0, -0.25), (2, 4, 0.25))
+                + slab_tris((-1, 1.1, -0.25), (1, 1.3, 0.25), bottom=True)  # the sill hides the lower wall's top
+                + slab_tris((-1, 2.6, -0.25), (1, 4, 0.25), bottom=True)
+                + slab_tris((-2, 0, -0.5), (2, 0.0001, 0.5)))
+        out = colliders.structure_colliders(tris, 0.0, "window")
+        self.assertNotIn("door", self.roles(out))
+        sill = [c for c in out if abs(c["center"][1] + c["size"][1] / 2 - 1.3) < 0.01]
+        self.assertTrue(sill and all(abs(c["center"][1] - c["size"][1] / 2) < 0.01 for c in sill))  # from the floor
+
+    def test_stairs_are_one_ramp_on_the_nosings_and_a_landing(self):
+        import colliders
+        tris = []
+        for k in range(8):  # 8 steps of 0.5 m rise / 0.5 m tread climbing toward -z, from z 4 down to z 0.5
+            z1 = 4 - 0.5 * k
+            tris += slab_tris((-2, 0, z1 - 0.5), (2, 0.5 * (k + 1), z1))
+        tris += slab_tris((-2, 0, -0.5), (2, 4, 0))  # landing at the top
+        out = colliders.structure_colliders(tris, 0.0, None, "-z")
+        ramps = [c for c in out if c["shape"] == "ramp"]
+        self.assertEqual(len(ramps), 1)
+        r = ramps[0]
+        self.assertAlmostEqual(r["from"][1], 0.0, places=2)
+        self.assertAlmostEqual(r["to"][1], 4.0, places=2)
+        self.assertGreater(r["from"][2], r["to"][2])  # climbs toward -z
+        self.assertAlmostEqual(r["from"][2] - r["to"][2], 4.0, delta=0.3)  # 45 degrees: 4 m up over ~4 m
+        self.assertTrue(any(c["role"] == "floor" and abs(c["center"][1] + c["size"][1] / 2 - 4.0) < 0.01
+                            for c in out if c["shape"] == "box"))  # the landing
+        walls = [c for c in out if c["role"] == "wall"]
+        for w in walls:  # the stair body stays under the ramp surface
+            top = w["center"][1] + w["size"][1] / 2
+            z_hi = w["center"][2] + w["size"][2] / 2
+            ramp_at = 4.0 * (r["from"][2] - z_hi) / (r["from"][2] - r["to"][2])
+            self.assertLessEqual(top, ramp_at + 0.05)
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    """Code review 2026-11-07 (revisions 33-36): one test per verified finding that a fixture can reach."""
+
+    def stair(self, top_wall=None):
+        tris = []
+        for k in range(8):  # 0.5 m steps climbing toward -z from z 4 to z 0.5, landing at 4 m
+            z1 = 4 - 0.5 * k
+            tris += slab_tris((-2, 0, z1 - 0.5), (2, 0.5 * (k + 1), z1))
+        tris += slab_tris((-2, 0, -0.5), (2, 4, 0))
+        if top_wall:
+            tris += slab_tris((-2, 0, -1.0), (2, top_wall, -0.5))  # a wall behind the landing
+        return tris
+
+    def test_a_wall_behind_the_landing_does_not_take_over_the_stair(self):
+        import colliders
+        import tiles
+        out = colliders.structure_colliders(self.stair(top_wall=6.0), 0.0, None, "-z")
+        ramp = next(c for c in out if c["shape"] == "ramp")
+        self.assertAlmostEqual(ramp["to"][1], 4.0, places=2)
+        floors = [c for c in out if c["role"] == "floor" and c["shape"] == "box"]
+        self.assertTrue(any(abs(c["center"][1] + c["size"][1] / 2 - 4.0) < 0.01 for c in floors))  # the landing
+        self.assertFalse(any(c["center"][1] + c["size"][1] / 2 > 5 for c in floors))  # the wall is not floor
+        self.assertTrue(any(c["role"] == "wall" and abs(c["center"][1] + c["size"][1] / 2 - 6.0) < 0.01 for c in out))
+        self.assertEqual(tiles.stair_profile(self.stair(top_wall=6.0))["to_m"], 4.0)
+
+    def test_same_height_up_and_down_faces_cancel_in_any_order(self):
+        import colliders
+        ridge_top = ((0, 3, 0), (0, 3, 1), (1, 3, 0))  # up-facing
+        ridge_bottom = ((0, 3, 0), (1, 3, 0), (0, 3, 1))  # down-facing, same plane
+        for tris in ([ridge_top, ridge_bottom], [ridge_bottom, ridge_top]):
+            cols = colliders.column_solids(tris, 0, 0, 1, 1, 0.0, 0.25)
+            self.assertEqual(cols, {}, tris)
+
+    def test_a_vertical_step_in_a_deck_is_a_wall_not_a_ramp(self):
+        import colliders
+        pts = []
+        for i in range(101):
+            x = i * 0.1
+            y = 0.0 if x < 5 else 1.0
+            pts += [(x, y, z * 0.1) for z in range(-15, 16)] + [(x, yy * 0.25, 0) for yy in range(-8, int(y * 4))]
+        out = colliders.bridge_colliders(pts)
+        self.assertFalse([c for c in out if c.get("shape") == "ramp"])
+        self.assertTrue(any(c["role"] == "wall" and c["center"][1] + c["size"][1] / 2 >= 0.99 for c in out))
+
+    def test_a_floor_under_a_doorway_survives_and_the_door_box_is_the_wall_depth(self):
+        import colliders
+        tris = (slab_tris((-2, 0, -0.25), (-1, 4, 0.25)) + slab_tris((1, 0, -0.25), (2, 4, 0.25))
+                + slab_tris((-1, 2.5, -0.25), (1, 4, 0.25), bottom=True)
+                + slab_tris((-2, 3.3, -0.5), (2, 4, -0.25), bottom=True) + slab_tris((-2, 3.3, 0.25), (2, 4, 0.5), bottom=True)
+                + slab_tris((-2, 0, -0.5), (2, 0.05, 0.5)))  # cornice rows and a threshold floor
+        out = colliders.structure_colliders(tris, 0.0, "door")
+        door = next(c for c in out if c["role"] == "door")
+        self.assertAlmostEqual(door["size"][2], 0.5, places=2)  # the wall's depth, not the cornice's
+        self.assertTrue(any(c["role"] == "floor" and abs(c["center"][0]) < 0.6 for c in out))  # threshold kept
+
+    def test_tread_top_cuts_before_a_jump_taller_than_a_riser(self):
+        import colliders
+        self.assertEqual(colliders.tread_top([0.5, 1.0, 1.5, 2.0, 2.0, 6.0]), (5, 2.0))
+        self.assertEqual(colliders.tread_top([0.5, 1.0, 1.5]), (3, 1.5))
+
+    def test_stair_profile_refuses_a_flat_piece(self):
+        import tiles
+        with self.assertRaises(ValueError):
+            tiles.stair_profile(slab_tris((-2, 0, -2), (2, 0.1, 2)))
+
+    def test_rounding_never_publishes_negative_zero(self):
+        import colliders
+        self.assertEqual([str(v) for v in colliders._r([-0.0, -0.0001, 1.23456])], ["0.0", "0.0", "1.235"])
+
+
+class ScaleTests(unittest.TestCase):
+    """Revision 37: world scale per object class (rules), plausible heights per class on every pack."""
+
+    def test_rules_override_the_pack_and_assets_override_rules(self):
+        import re
+        scales = {"packs": {"hex": 8.9}, "assets": {"kk.hex.barrel_special": 2.0},
+                  "rules": [(re.compile(r"^kk\.hex\.(barrel|crate_)"), 4.73), (re.compile(r"^kk\.hex\.crate_big"), 4.0)]}
+        self.assertEqual(asset.scale_of(scales, "kk.hex.building_home_a.blue", "hex"), 8.9)
+        self.assertEqual(asset.scale_of(scales, "kk.hex.barrel", "hex"), 4.73)
+        self.assertEqual(asset.scale_of(scales, "kk.hex.crate_big", "hex"), 4.0)  # the last matching rule wins
+        self.assertEqual(asset.scale_of(scales, "kk.hex.barrel_special", "hex"), 2.0)
+        self.assertEqual(asset.scale_of(scales, "kk.forest.tree_1_a.color1", "forest"), 1.0)
+
+    def test_height_check_flags_a_pack_scale_slip_and_unknown_classes(self):
+        props = {"height_m_by_class": {"clutter": [0.05, 4.5]}}
+        self.assertIsNone(asset.height_check("kk.hex.barrel", "clutter", [[0, 0, 0], [1, 1.0, 1]], props))
+        self.assertIn("6.86", asset.height_check("kk.hex.cart", "clutter", [[0, 0, 0], [1, 6.86, 1]], props))
+        self.assertIn("no height range", asset.height_check("x", "spaceship", [[0, 0, 0], [1, 1, 1]], props))
+
+    def test_curated_scale_rules_put_hex_props_at_real_size(self):
+        scales = asset.load_scales()  # the real curation file
+        raw = {"kk.hex.barrel": 0.2112, "kk.hex.cart.neutral": 0.7708, "kk.hex.fence_wood_straight.neutral": 0.5506}
+        for aid, h in raw.items():
+            self.assertTrue(0.3 < h * asset.scale_of(scales, aid, "hex") < 3.0, aid)
+        self.assertEqual(asset.scale_of(scales, "kk.hex.building_home_a.blue", "hex"), 8.9)
+
+
+class ClipMetaTests(unittest.TestCase):
+    """Revision 37: clip category, upper_ok, events (AVATR A4 item 1)."""
+
+    def test_categories_by_rule(self):
+        import clipmeta
+        cases = {"Melee_1H_Attack_Chop": "combat_melee", "Hit_A": "react", "Melee_Block_Hit": "react",
+                 "Death_A_Pose": "pose", "T-Pose": "pose", "Death_B": "death", "Ranged_Magic_Shoot": "magic",
+                 "Ranged_Bow_Release": "combat_ranged", "Walking_A": "locomotion", "Dodge_Left": "locomotion",
+                 "Sit_Ups": "emote", "Sit_Chair_Idle": "sit_lie", "Pickaxing": "tool", "Fishing_Cast": "tool",
+                 "Skeletons_Walking": "locomotion", "Skeletons_Taunt": "special", "Idle_B": "idle", "Throw": "special"}
+        self.assertEqual({n: clipmeta.category(n) for n in cases}, cases)
+
+    def test_upper_ok_rules(self):
+        import clipmeta
+        self.assertTrue(clipmeta.upper_ok("Melee_1H_Attack_Slice_Diagonal"))
+        self.assertTrue(clipmeta.upper_ok("Ranged_Magic_Spellcasting"))
+        for n in ("Melee_1H_Attack_Jump_Chop", "Melee_Unarmed_Attack_Kick", "Melee_2H_Attack_Spin", "Death_A", "Chopping"):
+            self.assertFalse(clipmeta.upper_ok(n), n)
+
+    def test_events_footsteps_hit_and_cancel(self):
+        import clipmeta
+        track = [(0, 0, k * 0.01) for k in range(10)] + [(0, 0, 0.1 + 0.5)] + [(0, 0, 0.6)] * 9  # peak between 9 and 10
+        ev = clipmeta.clip_events("Melee_1H_Attack_Chop", "combat_melee", {"l": [[0.1, 0.4]], "r": [[0.6, 0.9]]},
+                                  lambda joints: {j: track for j in joints})
+        kinds = [(e["type"], e["phase"], e["source"]) for e in ev]
+        self.assertIn(("footstep", 0.1, "contacts"), kinds)
+        hit = next(e for e in ev if e["type"] == "hit")
+        self.assertAlmostEqual(hit["phase"], 9.5 / 20, places=3)
+        cancel = next(e for e in ev if e["type"] == "cancel")
+        self.assertEqual(cancel["source"], "rule")
+        self.assertAlmostEqual(cancel["phase"], hit["phase"] + (1 - hit["phase"]) / 2, places=3)
+
+    def test_avatr_override_wins_and_is_marked(self):
+        import clipmeta
+        out = clipmeta.annotate({"name": "Melee_1H_Attack_Chop"}, None, lambda j: {},
+                                {"category": "combat_melee", "upper_ok": False, "events": [{"type": "hit", "phase": 0.5}]})
+        self.assertEqual((out["upper_ok"], out["upper_ok_source"]), (False, "avatr"))
+        self.assertEqual(out["events"], [{"type": "hit", "phase": 0.5, "source": "avatr"}])
+        with self.assertRaises(ValueError):
+            clipmeta.annotate({"name": "X"}, None, lambda j: {}, {"category": "nope"})
+
+
 class SwatchTests(unittest.TestCase):
     """Colour semantics (revision 31): one measured hue per colour column, lightness per asset."""
 
@@ -782,6 +1012,13 @@ class DerivedTests(unittest.TestCase):
         self.assertIn("size:ancient", tree["tags"])
         self.assertEqual(out["mm.resource.wood_log_a_fallen"]["derive"], {"scale": 1.6, "sink": 0.15})
         self.assertNotIn("size:ancient", src[0]["tags"])  # the source entry is not mutated
+
+    def test_derived_entries_twice_in_one_process_and_uncurated_sources(self):
+        src = [{"id": "kk.forest.tree_1_a.color1", "pack": "forest", "tags": []}]
+        asset.derived_entries(src)
+        asset.derived_entries(src)  # a second index() in the same process: no "derived twice"
+        props = {"rules": [], "exclude_packs": ["forest"]}
+        self.assertEqual(asset.curate("mm.forest.tree_1_a_ancient.color1", props), {})  # source excluded: uncurated
 
     def test_curation_is_the_sources_overridden_by_the_rule(self):
         asset.derived_entries([{"id": "kk.forest.tree_1_a.color1", "pack": "forest", "tags": []}])

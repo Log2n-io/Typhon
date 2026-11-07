@@ -122,17 +122,46 @@ def walk_height(tris):
     return 0.0
 
 
-def stair_profile(tris, depth_axis="z"):
-    """Rise direction of a stair along its depth axis: heights of the upward faces near each end.
-    Returns {axis, from_m, to_m} with axis "+z"/"-z" pointing UP the stairs, heights rounded to 0.05 m."""
-    k = 2 if depth_axis == "z" else 0
-    faces = up_faces(tris)
-    lo = min(c[k] for c, _ in faces)
-    hi = max(c[k] for c, _ in faces)
-    span = hi - lo
-    near_lo = [c[1] for c, _ in faces if c[k] <= lo + 0.2 * span]
-    near_hi = [c[1] for c, _ in faces if c[k] >= hi - 0.2 * span]
-    h_lo = sum(near_lo) / len(near_lo)
-    h_hi = sum(near_hi) / len(near_hi)
-    up = f"+{depth_axis}" if h_hi > h_lo else f"-{depth_axis}"
-    return {"axis": up, "from_m": round(min(h_lo, h_hi) / 0.05) * 0.05, "to_m": round(max(h_lo, h_hi) / 0.05) * 0.05}
+def stair_profile(tris):
+    """Rise direction and heights of a stair (revision 35): per 0.25 m floor-plan column, the top of its highest solid
+    (colliders.column_solids); for each horizontal axis, every raster line along it rises from its first to its last
+    column; the stair axis is the one whose lines take the most steps (jumps >= 0.2 m, up minus down: median over the
+    lines), `axis` points up it, and from_m / to_m are the medians of the lowest / highest top of its stair lines (>= 3
+    steps). Steps, not end heights: a wall at one end and a lip at the other also differ by 3.6 m. Medians: a decoration near an end
+    or side walls running the stair's length (high at both ends) never set the heights, which single faces and averages
+    did (walled stairs read 4 -> 4, decorated wooden stairs climbed the wrong way, wall-side stairs climbing along X
+    were read along Z). Returns {axis, from_m, to_m}, heights rounded to 0.05 m."""
+    import statistics
+
+    import colliders
+    xs = [p[0] for t in tris for p in t]
+    zs = [p[2] for t in tris for p in t]
+    ys = [p[1] for t in tris for p in t]
+    x0, z0 = min(xs), min(zs)
+    nx = max(1, math.ceil((max(xs) - x0) / colliders.COLUMN))
+    nz = max(1, math.ceil((max(zs) - z0) / colliders.COLUMN))
+    cols = colliders.column_solids(tris, x0, z0, nx, nz, min(ys))
+    top = {c: max(t for _, t in ss) for c, ss in cols.items()}
+    best = None
+    for name, n_along, n_across, cell in (("x", nx, nz, lambda a, c: (a, c)), ("z", nz, nx, lambda a, c: (c, a))):
+        lines = []
+        for c in range(n_across):
+            prof = [top[cell(a, c)] for a in range(n_along) if cell(a, c) in top]
+            if len(prof) >= 4:
+                steps = sum(1 for u, v in zip(prof, prof[1:]) if v - u >= 0.2) - sum(1 for u, v in zip(prof, prof[1:]) if u - v >= 0.2)
+                climb = prof if steps >= 0 else prof[::-1]
+                cut, top_h = colliders.tread_top(climb)  # a wall at the top end never sets to_m
+                lines.append((steps, min(climb[:cut]), top_h))
+        if not lines:
+            continue
+        score = statistics.median(st for st, _, _ in lines)
+        if best is None or abs(score) > abs(best[1]):
+            best = (name, score, lines)
+    if best is None or best[1] == 0:
+        raise ValueError("stair_profile: no raster line climbs (no steps >= 0.2 m along X or Z)")
+    name, score, lines = best
+    up = f"+{name}" if score > 0 else f"-{name}"
+    stair = [(lo_, hi_) for st, lo_, hi_ in lines if st * score > 0 and abs(st) >= 3] or [(lo_, hi_) for _, lo_, hi_ in lines]
+    lo = statistics.median(b for b, _ in stair)
+    hi = statistics.median(t for _, t in stair)
+    return {"axis": up, "from_m": round(lo / 0.05) * 0.05, "to_m": round(hi / 0.05) * 0.05}

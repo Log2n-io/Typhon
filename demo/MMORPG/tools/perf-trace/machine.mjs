@@ -115,9 +115,12 @@ function gpuPerProcess(samples) {
   }
   const ps = `
 $ErrorActionPreference = 'Stop'
-$s = Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -SampleInterval 1 -MaxSamples ${samples}
+$s = Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -SampleInterval 1 -MaxSamples ${samples} -ErrorAction SilentlyContinue
+# A GPU engine instance can vanish mid-sample (a process exits): Get-Counter then reports "data in one of the performance
+# counter samples is not valid" (AVATR window #5). Keep the valid samples instead of failing the pre-flight.
 $acc = @{}
 foreach ($c in $s.CounterSamples) {
+  if ($c.Status -ne 0) { continue }
   if ($c.InstanceName -match 'pid_(\\d+)_.*engtype_(\\w+)') {
     $k = "$($Matches[1])|$($Matches[2])"
     if (-not $acc.ContainsKey($k)) { $acc[$k] = 0.0 }
@@ -184,6 +187,13 @@ export async function preflight(ms = 2000, gpuMax = 10, cpuMax = 15) {
   const a = cpuTimes();
   const total = gpuUtil();
   const perProcess = gpuPerProcess(Math.max(2, Math.round(ms / 1000)));
+  if (perProcess) {
+    // name the browser profile of the top consumers, so a session's forgotten automation browser has an obvious owner
+    // (window #5: chrome#48084 was a Playwright-MCP Chrome, profile mcp-chrome-65906db)
+    for (const r of perProcess.filter((x) => x.pct > 1).sort((x, y) => y.pct - x.pct).slice(0, 3)) {
+      r.profile = browserProfile(r.pid);
+    }
+  }
   const b = cpuTimes();
   // macOS: os.cpus() tick deltas proved unreliable there (null, or spurious 100 % / 33 %): use `top` instead.
   const cpuPct = process.platform === 'darwin' ? darwinCpuPct() : b.total > a.total ? +(100 * (1 - (b.idle - a.idle) / (b.total - a.total))).toFixed(1) : null;
@@ -196,7 +206,9 @@ export function attributeLoad(perProcess, own, total, cpuPct, gpuMax, cpuMax) {
   const externalPct = external ? +external.reduce((s, r) => s + r.pct, 0).toFixed(1) : total;
   const warnings = [];
   if (externalPct !== null && externalPct > gpuMax) {
-    const who = external ? external.slice(0, 3).map((r) => `${r.name ?? '?'}#${r.pid} ${r.pct} %`).join(', ') : 'unattributed (nvidia-smi total)';
+    const who = external
+      ? external.slice(0, 3).map((r) => `${r.name ?? '?'}#${r.pid}${r.profile ? ` [profile ${r.profile}]` : ''} ${r.pct} %`).join(', ')
+      : 'unattributed (nvidia-smi total)';
     warnings.push(`GPU busy ${externalPct} % (> ${gpuMax} %) before the run, from: ${who}`);
   }
   if (cpuPct !== null && cpuPct > cpuMax) {
@@ -211,6 +223,25 @@ export function attributeLoad(perProcess, own, total, cpuPct, gpuMax, cpuMax) {
     idle: warnings.length === 0,
     warnings,
   };
+}
+
+/** The `--user-data-dir` folder name of a browser process (its profile), or null. */
+export function profileFromCommandLine(cmd) {
+  const m = /--user-data-dir=(?:"([^"]+)"|(\S+))/.exec(cmd ?? '');
+  const dir = m ? (m[1] ?? m[2]) : null;
+  return dir ? dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : null;
+}
+
+function browserProfile(pid) {
+  try {
+    const cmd =
+      process.platform === 'win32'
+        ? execFileSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`], { encoding: 'utf8', timeout: 8000 })
+        : execFileSync('ps', ['-o', 'args=', '-p', String(Number(pid))], { encoding: 'utf8', timeout: 5000 });
+    return profileFromCommandLine(cmd);
+  } catch {
+    return null;
+  }
 }
 
 /** macOS CPU utilisation from the 2nd sample of `top -l 2` ("CPU usage: x% user, y% sys, z% idle"); null if unparsable. */

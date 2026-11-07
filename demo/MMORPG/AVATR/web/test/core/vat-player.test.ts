@@ -40,7 +40,9 @@ describe('VatPlayer', () => {
     p.update(0.01, 1.5, o);
     expect(o.rowA0).toBeGreaterThanOrEqual(30);
     expect(o.rowA0).toBeLessThan(60);
-    p.event('death');
+    p.event('death'); // not a contract event: ignored
+    expect(p.dead).toBe(false);
+    p.event('die');
     p.update(5, 1.5, o);
     expect(o.rowA0).toBe(99 + 29);
     expect(o.rowA1).toBe(99 + 29);
@@ -48,6 +50,23 @@ describe('VatPlayer', () => {
     p.event('hit'); // ignored while dead
     p.update(0.1, 1.5, o);
     expect(o.rowA0).toBe(99 + 29);
+    p.event('revive');
+    expect(p.dead).toBe(false);
+    p.update(VAT_FADE + 0.01, 1.5, o);
+    expect(o.rowA0).toBeGreaterThanOrEqual(30); // walking again
+    expect(o.rowA0).toBeLessThan(60);
+  });
+
+  it('one-shots index frames over n - 1 intervals (frame n - 1 is baked at the end), loops over n', () => {
+    const p = new VatPlayer(clips, 1.5, 4);
+    p.start(1.5, 0);
+    const o = s();
+    p.event('hit'); // 15 frames over 0.5 s: t = 0.25 s is frame 7.0 exactly
+    p.update(0.25, 1.5, o);
+    expect(o.rowA0).toBe(84 + 7);
+    expect(o.tA).toBeCloseTo(0, 5);
+    p.update(0.24, 1.5, o); // 0.49 s: not yet on the last frame
+    expect(o.rowA0).toBe(84 + 13);
   });
 
   it('option (b): a hit plays additively, the base clip keeps going, with a fade in and out', () => {

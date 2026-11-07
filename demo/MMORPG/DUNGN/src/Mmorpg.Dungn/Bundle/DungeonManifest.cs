@@ -104,7 +104,14 @@ public sealed record RoomInfo(int Id, string Role, int Level, int[][] Rows)
 /// <summary>Stair: hole at (i, j) on <c>level_top</c>, ramp at (i, j) on <c>level_top</c> + 1, rising towards <c>rise</c>.</summary>
 public sealed record StairInfo(int Id, int TopRoom, int BottomRoom, int LevelTop, int I, int J, string Rise);
 
-public sealed record DoorInfo(int RoomA, int RoomB, int Level, int I, int J, string Side, string Kind, int LockId);
+public sealed record DoorInfo(int RoomA, int RoomB, int Level, int I, int J, string Side, string Kind, int LockId)
+{
+    /// <summary>
+    /// The openable layer at this door's edge (door leaf, portcullis, secret panel) as [minX, minY, minZ, maxX, maxY, maxZ]
+    /// boxes in the dungeon frame; the consumer (interactables, MOTOR) opens or closes them. Empty for arches and windows.
+    /// </summary>
+    public double[][] Colliders { get; init; } = [];
+}
 
 /// <summary>Gameplay marker (README §3.6). <see cref="Extent"/>: half-size of a trigger volume (encounters), else null.</summary>
 public sealed record MarkerInfo(string Type, int Level, double[] Position, int YawQuarterTurns, int Tier, int KeyId, int Room, double[] Extent);

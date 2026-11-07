@@ -154,10 +154,10 @@ let arrayState: { readonly catalogue: AssetCatalogue; readonly arrays: ReadonlyM
 
 /**
  * Multi-draw meshes (spike, `babylon/multidraw.ts`): a merged class mesh drawn with ONE WEBGL_multi_draw call. Its
- * instance data lives in textures (`dynInstTex`: 8 texels per slot; `dynBaseTex`: the first slot of each sub-draw),
+ * instance data lives in textures (`dynInstTex`: 11 texels per slot; `dynBaseTex`: the first slot of each sub-draw),
  * because WebGL2 has no baseInstance: slot = base[gl_DrawID] + gl_InstanceID.
  */
-export const multiDrawTextures = new WeakMap<AbstractMesh, { readonly inst: BaseTexture; readonly base: BaseTexture }>();
+export const multiDrawTextures = new WeakMap<AbstractMesh, { readonly inst: BaseTexture; readonly base: BaseTexture; readonly idx: BaseTexture }>();
 /** The VAT atlas (babylon/vat.ts) sampled by DYNMULTI instances whose VAT flag is set; null = no VAT tier. */
 export const vatState: { texture: BaseTexture | null } = { texture: null };
 const sharedMaterials = new Map<string, Material>();
@@ -216,7 +216,7 @@ export class DynSkinPlugin extends MaterialPluginBase {
   }
 
   override getSamplers(samplers: string[]): void {
-    samplers.push('dynRowsTex', 'dynArray', 'dynInstTex', 'dynBaseTex', 'dynVatTex');
+    samplers.push('dynRowsTex', 'dynArray', 'dynInstTex', 'dynBaseTex', 'dynVatTex', 'dynIdxTex');
   }
 
   override getUniforms(): { ubo: { name: string; size: number; type: string }[]; vertex: string; fragment: string } {
@@ -243,6 +243,7 @@ export class DynSkinPlugin extends MaterialPluginBase {
     if (md) {
       subMesh.effect?.setTexture('dynInstTex', md.inst);
       subMesh.effect?.setTexture('dynBaseTex', md.base);
+      subMesh.effect?.setTexture('dynIdxTex', md.idx);
       // without a VAT atlas the sampler still needs a float texture bound (never sampled: every VAT flag is 0)
       subMesh.effect?.setTexture('dynVatTex', vatState.texture ?? this.rows.texture);
     }
@@ -320,6 +321,7 @@ attribute vec2 dynRegion;
 #ifdef DYNMULTI
 uniform highp sampler2D dynInstTex;
 uniform highp sampler2D dynBaseTex;
+uniform highp sampler2D dynIdxTex;
 float dynRow;
 vec4 dynTint;
 vec4 dynCol0;
@@ -373,7 +375,16 @@ mat4 dynBone(float bone) {
       CUSTOM_VERTEX_MAIN_BEGIN: `
 #ifdef DYNMULTI
 {
-  int dynSlot = int(texelFetch(dynBaseTex, ivec2(gl_DrawID, 0), 0).r) + gl_InstanceID;
+  // base.r = first slot (direct sub-draw) or first index entry (indexed sub-draw, base.g = 1: part assemblies, whose
+  // parts all read ONE character record through an index list; 4 indices per texel, 1024 texels per row)
+  vec4 dynB = texelFetch(dynBaseTex, ivec2(gl_DrawID, 0), 0);
+  int dynSlot = int(dynB.r) + gl_InstanceID;
+  if (dynB.g > 0.5) {
+    int e = dynSlot >> 2;
+    vec4 ix = texelFetch(dynIdxTex, ivec2(e % 1024, e / 1024), 0);
+    int c = dynSlot & 3;
+    dynSlot = int(c == 0 ? ix.r : c == 1 ? ix.g : c == 2 ? ix.b : ix.a);
+  }
   ivec2 q = ivec2((dynSlot % 128) * 11, dynSlot / 128);
   dynPlace = mat4(texelFetch(dynInstTex, q, 0), texelFetch(dynInstTex, q + ivec2(1, 0), 0),
                   texelFetch(dynInstTex, q + ivec2(2, 0), 0), texelFetch(dynInstTex, q + ivec2(3, 0), 0));
@@ -426,6 +437,32 @@ export interface ModelTemplate {
 }
 
 /**
+ * Part swaps (M3, README §6.4): splits an UNMERGED lod0 template into one template per part slot (ASSET `part_slots`:
+ * node → slot). Every part keeps the character's skin data; all Medium characters share IBMs and rig (§2), so a part
+ * binds to any Medium character's bone row and parts of different characters combine freely.
+ */
+export function splitParts(t: ModelTemplate, partSlots: readonly { readonly node: string; readonly slot: string }[]): Map<string, ModelTemplate> {
+  const out = new Map<string, ModelTemplate>();
+  for (const m of t.meshes) {
+    const base = m.name.replace(/\.tpl$/, '');
+    // exact node name first, else the LONGEST node that prefixes it (a merge suffix such as `_primitive0`): the first
+    // match could be a shorter node that merely prefixes another node's name
+    let e = partSlots.find((p) => base === p.node);
+    if (!e) {
+      for (const p of partSlots) {
+        if (base.startsWith(p.node) && (!e || p.node.length > e.node.length)) {
+          e = p;
+        }
+      }
+    }
+    const slot = e?.slot ?? 'extra';
+    const have = out.get(slot);
+    out.set(slot, { ...t, meshes: have ? [...have.meshes, m] : [m] });
+  }
+  return out;
+}
+
+/**
  * Builds a template from one loaded instance: parts merged (grouped by attribute set), the skin moved to custom
  * attributes and the skeleton detached, materials cloned with the DynSkin plugin and a shadow depth wrapper.
  */
@@ -436,9 +473,11 @@ export async function buildTemplate(
   rows: BoneRows,
   shadows: ShadowGenerator | null,
   lod = 0,
+  /** false = keep the lod0 parts as separate template meshes (part swaps, see splitParts). */
+  merge = true,
 ): Promise<ModelTemplate> {
-  // lod 1/2 are ASSET's merged levels (one primitive); lod 0 parts are merged here.
-  const [inst, cells] = await Promise.all([loadCharacter(scene, lib, id, { shadows: null, merge: true, lod }), lib.regions(id)]);
+  // lod 1/2 are ASSET's merged levels (one primitive); lod 0 parts are merged here unless the caller swaps parts.
+  const [inst, cells] = await Promise.all([loadCharacter(scene, lib, id, { shadows: null, merge, lod }), lib.regions(id)]);
   const skeleton = inst.skeletons[0];
   if (!skeleton) {
     throw new Error(`${id}: no skeleton`);
@@ -601,34 +640,68 @@ export async function buildTemplate(
   return template;
 }
 
-/** Per-template instance buffers, rebuilt each frame from the visible actors (compacted). */
-export class InstanceBatches {
-  private readonly matrices = new Map<ModelTemplate, Float32Array>();
-  private readonly rowsBuf = new Map<ModelTemplate, Float32Array>();
-  private readonly tintBuf = new Map<ModelTemplate, Float32Array>();
-  private readonly colBuf = new Map<ModelTemplate, Float32Array[]>();
+/** One template's instance buffers for this frame (multi-draw packs them into its instance texture). */
+export interface FrameData {
+  count: number;
+  readonly matrices: Float32Array;
+  readonly rows: Float32Array;
+  readonly tint: Float32Array;
+  readonly cols: readonly Float32Array[];
   /** Multi-draw only: VAT sampling per instance (rowA0, rowA1, tA, wB, rowB0, rowB1, tB, on, rowH0, rowH1, tH, wH). */
-  private readonly vatBuf = new Map<ModelTemplate, Float32Array>();
+  readonly vat: Float32Array;
   /** Multi-draw only: 1 = the instance casts a shadow (shadow LOD: far instances skip the shadow pass). */
-  private readonly castBuf = new Map<ModelTemplate, Uint8Array>();
-  private readonly counts = new Map<ModelTemplate, number>();
+  readonly casts: Uint8Array;
+  /** Multi-draw only: 1 = the instance receives shadows (tier-based reception: the near tier only). */
+  readonly recv: Uint8Array;
+  /** Indexed entries (part assemblies on multi-draw): the character record each instance reads. */
+  readonly refs: Int32Array;
+  /** This frame's entries are refs (addRef) rather than full instances (add). */
+  indexed: boolean;
+}
+
+/**
+ * Per-template instance buffers, rebuilt each frame from the visible actors (compacted). One record per template: one map
+ * lookup per add (seven separate maps cost seven lookups per add, × 6–12 adds per part-swapped character).
+ */
+export class InstanceBatches {
+  private readonly bufs = new Map<ModelTemplate, FrameData>();
   private readonly frustum: Plane[] = Frustum.GetPlanes(Matrix.Identity());
+  /** Character records (multi-draw part assemblies): one per visible assembled character, its parts index it. */
+  records: FrameData = InstanceBatches.makeFrameData(0);
+
+  private static makeFrameData(capacity: number): FrameData {
+    return {
+      count: 0,
+      matrices: new Float32Array(capacity * 16),
+      rows: new Float32Array(capacity),
+      tint: new Float32Array(capacity * 4).fill(1),
+      cols: [0, 1, 2].map(() => new Float32Array(capacity * 4).fill(-1)),
+      vat: new Float32Array(capacity * 12),
+      casts: new Uint8Array(capacity),
+      recv: new Uint8Array(capacity),
+      refs: new Int32Array(capacity),
+      indexed: false,
+    };
+  }
+
+  reserveRecords(capacity: number): void {
+    if (this.records.rows.length < capacity) {
+      this.records = InstanceBatches.makeFrameData(capacity);
+    }
+  }
 
   reserve(t: ModelTemplate, capacity: number): void {
-    const cur = this.matrices.get(t);
-    if (!cur || cur.length < capacity * 16) {
-      this.matrices.set(t, new Float32Array(capacity * 16));
-      this.rowsBuf.set(t, new Float32Array(capacity));
-      this.tintBuf.set(t, new Float32Array(capacity * 4).fill(1));
-      this.colBuf.set(t, [0, 1, 2].map(() => new Float32Array(capacity * 4).fill(-1)));
-      this.vatBuf.set(t, new Float32Array(capacity * 12));
-      this.castBuf.set(t, new Uint8Array(capacity));
-      for (const m of t.meshes) {
-        m.thinInstanceSetBuffer('matrix', this.matrices.get(t) ?? null, 16, false);
-        m.thinInstanceSetBuffer('dynRow', this.rowsBuf.get(t) ?? null, 1, false);
-        m.thinInstanceSetBuffer('dynTint', this.tintBuf.get(t) ?? null, 4, false);
-        this.colBuf.get(t)?.forEach((b, i) => m.thinInstanceSetBuffer(`dynCol${String(i)}`, b, 4, false));
-      }
+    const cur = this.bufs.get(t);
+    if (cur && cur.rows.length >= capacity) {
+      return;
+    }
+    const f = InstanceBatches.makeFrameData(capacity);
+    this.bufs.set(t, f);
+    for (const m of t.meshes) {
+      m.thinInstanceSetBuffer('matrix', f.matrices, 16, false);
+      m.thinInstanceSetBuffer('dynRow', f.rows, 1, false);
+      m.thinInstanceSetBuffer('dynTint', f.tint, 4, false);
+      f.cols.forEach((b, i) => m.thinInstanceSetBuffer(`dynCol${String(i)}`, b, 4, false));
     }
   }
 
@@ -648,7 +721,10 @@ export class InstanceBatches {
 
   beginFrame(viewProjection: Matrix): void {
     Frustum.GetPlanesToRef(viewProjection, this.frustum);
-    this.counts.clear();
+    for (const f of this.bufs.values()) {
+      f.count = 0;
+    }
+    this.records.count = 0;
   }
 
   /** Whether a bounding sphere (centre at ground x, y, z; radius r) is inside this frame's frustum. */
@@ -661,8 +737,8 @@ export class InstanceBatches {
     return true;
   }
 
-  /** Adds an instance if its bounding sphere is in the frustum. Returns whether it was kept. */
   /**
+   * Adds an instance if its bounding sphere is in the frustum. Returns whether it was kept.
    * @param colours Linear RGB of the 4 remap regions packed as 12 floats (skin, hair, shirt, pants); r < 0 = keep.
    */
   add(
@@ -680,27 +756,73 @@ export class InstanceBatches {
     visible?: boolean,
     /** Shadow LOD: false = drawn but not cast into the shadow map (multi-draw path). */
     casts = true,
+    /** Tier-based reception: false = drawn without shadow reception (multi-draw path: its twin mesh). */
+    receives = true,
   ): boolean {
     if (visible === false) {
       return false;
     }
-    if (visible === undefined) {
-      for (const p of this.frustum) {
-        if (p.normal.x * x + p.normal.y * (y + radius * 0.5) + p.normal.z * z + p.d < -radius) {
-          return false;
-        }
-      }
-    }
-    const k = this.counts.get(t) ?? 0;
-    const m = this.matrices.get(t);
-    const r = this.rowsBuf.get(t);
-    if (!m || !r || (k + 1) * 16 > m.length) {
+    if (visible === undefined && !this.inFrustum(x, y, z, radius)) {
       return false;
     }
+    const f = this.bufs.get(t);
+    if (!f || f.count >= f.rows.length) {
+      return false;
+    }
+    f.indexed = false;
+    InstanceBatches.write(f, t.assetLocal, x, y, z, scale, row, tint, colours, vat, casts, receives);
+    return true;
+  }
+
+  /**
+   * Part assemblies on multi-draw: the character's ONE record (placement, row, tint, colours, VAT), read by every part
+   * through `addRef`. Returns the record index, −1 when out of capacity. `A` = the asset-local matrix (all parts share it:
+   * buildTemplate checks).
+   */
+  addRecord(A: Float32Array, x: number, y: number, z: number, scale: number, row: number, tint: Float32Array, colours: Float32Array, vat: Float32Array): number {
+    const f = this.records;
+    if (f.count >= f.rows.length) {
+      return -1;
+    }
+    const k = f.count;
+    InstanceBatches.write(f, A, x, y, z, scale, row, tint, colours, vat, true, true);
+    return k;
+  }
+
+  /** One part of an assembled character: an index entry pointing at its record (no per-part instance data). */
+  addRef(t: ModelTemplate, record: number, casts: boolean, receives: boolean): boolean {
+    const f = this.bufs.get(t);
+    if (!f || record < 0 || f.count >= f.rows.length) {
+      return false;
+    }
+    const k = f.count;
+    f.indexed = true;
+    f.refs[k] = record;
+    f.casts[k] = casts ? 1 : 0;
+    f.recv[k] = receives ? 1 : 0;
+    f.count = k + 1;
+    return true;
+  }
+
+  private static write(
+    f: FrameData,
+    A: Float32Array,
+    x: number,
+    y: number,
+    z: number,
+    scale: number,
+    row: number,
+    tint: Float32Array | undefined,
+    colours: Float32Array | undefined,
+    vat: Float32Array | undefined,
+    casts: boolean,
+    receives: boolean,
+  ): void {
+    const k = f.count;
+    const m = f.matrices;
     const o = k * 16;
     // placement (uniform scale, translation) × assetLocal, in Babylon's row-major layout: rows = A's rows scaled, then
     // the translation added to the last row.
-    const A = t.assetLocal;
     for (let i = 0; i < 12; i++) {
       m[o + i] = (A[i] ?? 0) * scale;
     }
@@ -711,61 +833,44 @@ export class InstanceBatches {
     m[o + 13] = (A[13] ?? 0) * scale + y;
     m[o + 14] = (A[14] ?? 0) * scale + z;
     m[o + 15] = 1;
-    r[k] = row;
-    const tb = this.tintBuf.get(t);
-    if (tb) {
-      tb[k * 4] = tint?.[0] ?? 1;
-      tb[k * 4 + 1] = tint?.[1] ?? 1;
-      tb[k * 4 + 2] = tint?.[2] ?? 1;
-      tb[k * 4 + 3] = 1;
-    }
-    const cb = this.colBuf.get(t);
-    if (cb) {
-      const o4 = k * 4;
-      for (let c = 0; c < 3; c++) {
-        const buf = cb[c] as Float32Array;
-        for (let i = 0; i < 4; i++) {
-          buf[o4 + i] = colours ? (colours[c * 4 + i] ?? -1) : -1;
-        }
+    f.rows[k] = row;
+    const tb = f.tint;
+    tb[k * 4] = tint?.[0] ?? 1;
+    tb[k * 4 + 1] = tint?.[1] ?? 1;
+    tb[k * 4 + 2] = tint?.[2] ?? 1;
+    tb[k * 4 + 3] = 1;
+    const o4 = k * 4;
+    for (let c = 0; c < 3; c++) {
+      const buf = f.cols[c] as Float32Array;
+      for (let i = 0; i < 4; i++) {
+        buf[o4 + i] = colours ? (colours[c * 4 + i] ?? -1) : -1;
       }
     }
-    const cs = this.castBuf.get(t);
-    if (cs) {
-      cs[k] = casts ? 1 : 0;
-    }
-    const vb = this.vatBuf.get(t);
-    if (vb) {
-      if (vat) {
-        const o12 = k * 12;
-        for (let i = 0; i < 12; i++) {
-          vb[o12 + i] = vat[i] ?? 0;
-        }
-      } else {
-        vb[k * 12 + 7] = 0;
+    f.casts[k] = casts ? 1 : 0;
+    f.recv[k] = receives ? 1 : 0;
+    const vb = f.vat;
+    if (vat) {
+      const o12 = k * 12;
+      for (let i = 0; i < 12; i++) {
+        vb[o12 + i] = vat[i] ?? 0;
       }
+    } else {
+      vb[k * 12 + 7] = 0;
     }
-    this.counts.set(t, k + 1);
-    return true;
+    f.count = k + 1;
   }
 
-  /** This frame's instance data of a template (multi-draw packs it into its instance texture). */
-  frameData(t: ModelTemplate): { count: number; matrices: Float32Array; rows: Float32Array; tint: Float32Array; cols: Float32Array[]; vat: Float32Array; casts: Uint8Array } | null {
-    const m = this.matrices.get(t);
-    const r = this.rowsBuf.get(t);
-    const tb = this.tintBuf.get(t);
-    const cb = this.colBuf.get(t);
-    const vb = this.vatBuf.get(t);
-    const cs = this.castBuf.get(t);
-    return m && r && tb && cb && vb && cs ? { count: this.counts.get(t) ?? 0, matrices: m, rows: r, tint: tb, cols: cb, vat: vb, casts: cs } : null;
+  /** This frame's instance data of a template (no allocation: the template's own record). */
+  frameData(t: ModelTemplate): FrameData | null {
+    return this.bufs.get(t) ?? null;
   }
 
-  /** Multi-draw spike: the template meshes are not drawn (the merged class meshes are). */
+  /** Multi-draw: the template meshes are not drawn (the merged class meshes are). */
   suppressTemplates = false;
 
   /** Pushes this frame's instance counts and buffers to the meshes. */
   endFrame(all: Iterable<ModelTemplate>): void {
     for (const t of all) {
-      const k = this.counts.get(t) ?? 0;
       if (this.suppressTemplates) {
         // multi-draw draws these instances from its own texture: no thin-instance upload for meshes that are not drawn
         for (const m of t.meshes) {
@@ -773,6 +878,7 @@ export class InstanceBatches {
         }
         continue;
       }
+      const k = this.bufs.get(t)?.count ?? 0;
       for (const m of t.meshes) {
         m.thinInstanceCount = k;
         if (k > 0) {
@@ -783,7 +889,7 @@ export class InstanceBatches {
           m.thinInstanceBufferUpdated('dynCol1');
           m.thinInstanceBufferUpdated('dynCol2');
         }
-        (m as AbstractMesh).isVisible = k > 0 && !this.suppressTemplates;
+        (m as AbstractMesh).isVisible = k > 0;
       }
     }
   }

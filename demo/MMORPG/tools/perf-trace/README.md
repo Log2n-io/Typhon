@@ -49,7 +49,7 @@ node perf-trace.mjs --url "http://127.0.0.1:5311/" --ready "window.terra?.idle" 
 | `--duration <s>` | 10 | Measured window per step |
 | `--warmup <s>` | 3 | Wait after `ready` before measuring (shader compiles, first GCs) |
 | `--vsync on\|off` | on | `off` adds `--disable-gpu-vsync --disable-frame-rate-limit` |
-| `--heap [bytes]` | off | Sampling heap profiler (CDP `HeapProfiler.startSampling`, interval default 32768 B, objects collected by major and minor GC **included**, so it measures allocation volume, not survivors) during each step's measured window. Adds `heap: {sampledBytes, bytesPerSecond, top: [{function, url, line, column, bytes, share}]}` |
+| `--heap [bytes]` | off | Sampling heap profiler (CDP `HeapProfiler.startSampling`, interval default 32768 B, objects collected by major and minor GC **included**, so it measures allocation volume, not survivors) during each step's measured window. Adds `heap: {sampledBytes, bytesPerSecond, bytesPerFrame, top: [{function, url, line, column, bytes, share}]}`. Gate on `bytesPerFrame`: it does not depend on machine load at a capped frame rate (bytes per second falls with every missed frame) |
 | `--heap-top <n>` | 20 | Call sites kept in `heap.top` and `cpuProfile.top` |
 | `--cpu-profile [µs]` | off | Sampling CPU profiler (CDP `Profiler`, interval default 200 µs) during each measured window. Adds `cpuProfile: {samples, busyShare, top: [{function, url, line, samples, selfMs, share}]}` (self time, idle excluded). The profiler itself costs CPU: do not mix its steps with gated ones |
 | `--gpu-pass` | off | After the gating pass, re-run the same series in a **second browser with vsync off and `perfGpu=1`** in the URL; each step gets `gpuPass: {reliable, p50…, cpuWithTimer}` and `fit.gpuPassP50/P95`. This is the only GPU time D17 accepts |
@@ -130,7 +130,7 @@ call per GL call, so it runs **only** when the URL has `perfState=1` (the `--sta
       "interval": { … }, "missedVsync": 3, "framesOver20ms": 9,
       "extras": { "drawCalls": { … }, "triangles": { … } },
       "gc": { "events", "perSecond", "totalMs", "maxMs" },
-      "heap": { "samplingIntervalBytes", "sampledBytes", "bytesPerSecond", "top": [ { "function", "url", "line", "bytes", "share" } ] }, // --heap
+      "heap": { "samplingIntervalBytes", "sampledBytes", "bytesPerSecond", "bytesPerFrame", "top": [ { "function", "url", "line", "bytes", "share" } ] }, // --heap
       "slowFrames": [ { "interval", "cpu", "gcMs", "main": ["…"], "gpuProcess": ["DXGISwapChainImageBacking::Present 16.4"] } ] } ],
   "fit": { "cpuP50": { "slope", "intercept", "r2", "points" }, "cpuP95": …, "gpuP50": …, "drawCallsP50": … } }
 ```
@@ -150,8 +150,11 @@ heap aggregation).
 
 ## Changelog
 
+- **0.6.11** (2026-11-07): the pre-flight warning names the browser profile (`--user-data-dir` folder) of the top GPU consumers, so a session's forgotten automation browser has an obvious owner.
+- **0.6.10** (2026-11-07): the Windows GPU pre-flight keeps the valid counter samples when a GPU engine instance vanishes mid-sample, where it used to fail with "data in one of the performance counter samples is not valid" (AVATR window #5).
 - **0.6.9** (2026-11-07): `--fresh-check <param>` (with `--gpu-pass`): each step is reloaded fresh at `url&<param>=<value>` without the setup expression, and its GPU p50 is compared with the setup path's; a gap above 2× warns and lands in `step.freshCheck` (AVATR window #4: a setup path diverged 5× from a fresh load).
 - **0.6.8** (2026-11-06): the report's `tool` field reads the version from package.json (it said 0.6.5 since 0.6.6).
+- **0.6.12** (2026-11-07): `heap.bytesPerFrame` (sampled bytes / frames in the measured window): the load-independent allocation metric (AVATR's AC).
 - **0.6.7** (2026-11-06): the GPU and state passes no longer record the CDP trace (nor heap / CPU profiles); only the gating pass reads it. A traced vsync-off step cost 45–60 s (DUNGN); untraced it costs about warm-up + duration.
 - **0.6.6** (2026-11-06): `--fast` = `--duration 4 --warmup 2` (D22 windows are capped at 10 min). Browsers are already launched once per pass; they cannot be shared across passes because vsync and the timers are launch flags.
 - **0.6.5** (2026-11-06): darwin CPU pre-flight via `top -l 2`; `gpuPass.vsyncEffective` (and UNRELIABLE when the vsync-off flags were ignored, e.g. macOS) with the flags recorded.

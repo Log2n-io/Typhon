@@ -77,6 +77,9 @@ export const REQUESTS: Readonly<Record<string, RequestDef>> = {
   emote: { layer: 'action', roles: ['emote'], mask: 'full', maskWhenMoving: 'upper', mode: 'override', priority: 1, fadeIn: 0.2, fadeOut: 0.3, length: 'clip' },
 };
 
+/** Request-table keys reached through an event's parameters only (`hit` + strength, `cast` + kind). */
+const INTERNAL_KEYS = new Set(['hit_light', 'hit_heavy', 'channel']);
+
 /** Default role → clip names, per rig (first present wins). Large falls back to Medium clips via cross-rig retarget. */
 export const ROLE_CLIPS: Readonly<Record<string, readonly string[]>> = {
   idle: ['Idle_A'],
@@ -227,11 +230,15 @@ export class Mixer {
   }
 
   /**
-   * Emits a gameplay event. `hit` takes `{ strength: 'light' | 'heavy', push: [x, z] }` (push = the direction the blow
-   * pushes the body, character-local). Returns false when the event was ignored (locked, no clip for this rig).
+   * Emits a gameplay event (README §4.3 vocabulary). `hit` takes `{ strength: 'light' | 'heavy', push: [x, z] }` (push = the
+   * direction the blow pushes the body, character-local); `cast` takes `{ kind }` (`channel` loops until `cast_end`).
+   * Returns false when the event was ignored (locked, unknown, no clip for this rig).
    */
-  event(name: string, params: { strength?: 'light' | 'heavy'; push?: readonly [number, number] } = {}): boolean {
-    const key = name === 'hit' ? (params.strength === 'heavy' ? 'hit_heavy' : 'hit_light') : name;
+  event(name: string, params: { strength?: 'light' | 'heavy'; push?: readonly [number, number]; kind?: string } = {}): boolean {
+    if (INTERNAL_KEYS.has(name)) {
+      return false; // request-table keys are not events: the contract names only `hit` and `cast`
+    }
+    const key = name === 'hit' ? (params.strength === 'heavy' ? 'hit_heavy' : 'hit_light') : name === 'cast' && params.kind === 'channel' ? 'channel' : name;
     for (const layer of Object.values(this.layers)) {
       for (const e of layer) {
         if (e.def.locks && e.outStart < 0 && !e.def.locks.includes(name)) {

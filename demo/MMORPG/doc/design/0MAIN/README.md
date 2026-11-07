@@ -258,7 +258,7 @@ full history (a module can have several owning sessions over its life). Links op
 |---|---|---|---|---|
 | `0MAIN` | `mmo-main` | [session](https://claude.ai/code/session_01UCUest3i6T5SsjKASQzsuF) | 2026-11-06 | Conductor: module map, decisions, contracts, coordination |
 | `ASSET` | `mmo-asset` | [session](https://claude.ai/code/session_01UCUesuR1Hj7eNCNHrUVj6y) | 2026-11-06 | Asset pipeline (real module) |
-| `TERRA` | `mmo-terra` | [session](https://claude.ai/code/session_01UCUesuC6QN1teD8sESJsNM) | 2026-11-06 | World generator prototype |
+| `TERRA` | `mmo-terra` | [session](https://claude.ai/code/session_01UCUesuC6QN1teD8sESJsNM) | 2026-11-06 | World generator prototype; **steward of `RENDR`** (`@mmorpg/rendr`, static multi-draw core extracted from AVATR) until RENDR gets its own session, AVATR reviews shared-core changes (2026-11-07) |
 | `DUNGN` | `mmo-dungn` | [session](https://claude.ai/code/session_01UCUesvRrAUdaERQwoKWDFo) | 2026-11-06 | Dungeon generator prototype |
 | `AVATR` | `mmo-avatr` | [session](https://claude.ai/code/session_01UCUestHmC75DWuUB3FNKFi) | 2026-11-06 | Character prototype |
 

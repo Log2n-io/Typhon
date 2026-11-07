@@ -74,6 +74,10 @@ async function main(): Promise<void> {
   const streamer = new ChunkStreamer(scene, world, patches);
   const markers = new PoiMarkers(scene);
   markers.setWorld(world);
+  markers.visible = new URLSearchParams(location.search).get('markers') !== '0';
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyM' && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLSelectElement)) markers.visible = !markers.visible;
+  });
   const props = new PropLayer(scene);
   props.setWorld(world);
   // KayKit props through the ASSET reader, from asset serve (5300; never C:\media). Without it, placeholders stay.

@@ -364,6 +364,93 @@ independent of the casters. ≤ 4 ms on this very dense street needs either a co
 D23) or cheaper reception (blob or contact shadows for far characters, or a receiver distance). That decision belongs with the window
 numbers.
 
+**Window #4 (street) invalid, root-caused.** The gate grows the crowd with setOptions + setCount on a page loaded at n = 1. The shared
+class materials (one per texture array) kept the DynSkin plugin bound to the first build's bone-row texture, so the grow path skinned
+from a disposed texture: garbage triangles, GPU 30 ms against 5.6 on a fresh load. That is a real bug, reproducible outside the
+window (the same window was also contaminated by other sessions' work). Fix: `resetSharedMaterials()` on every bone-row rebuild.
+Guards:
+- `web/scripts/grow-check.mjs` compares a grow-path scene with a fresh load: drawn state, per-frame counts, a paused-frame pixel diff,
+  and GPU within 2×. At 2 048 it now reads ×1.06 and 0.002 % pixels.
+- perf-trace 0.6.9 `--fresh-check <param>` reloads every step fresh after the GPU pass and warns on a gap above 2×; the street series
+  use it.
+
+**Reception levers** (functional, street 2 048, VAT from mid + (b), shadow LOD 40 m + PCF low, 1080p). Run-to-run GPU noise is about
+±0.5 ms on this busy machine, so these are relative:
+- characters cast but do not receive shadows (`?charrecv=0`): −0.6 ms (4.9 → 4.3), against 3.8 with no shadows at all in the same run;
+- a fixed 60 m shadow frustum (`?sfrust=60`): −0.5 ms alone, nothing on top of `charrecv=0`;
+- map 1024: no gain.
+What is left of the shadow cost (~0.5 ms) is the ground's PCF reception; blob shadows for far characters would only replace the
+casters already removed by shadow LOD.
+
+### Street series, window #5 (`gate-m3.sh street-*`, 1080p, fresh checks ×0.84–1.09)
+
+| Variant | CPU p50 (ms) at 500 / 1 000 / 2 048 | GPU-pass (ms) |
+|---|---|---|
+| A: VAT from mid | 1.99 / 2.41 / **3.98** | 1.82 / 2.87 / **5.60** |
+| C: A + additive hit slot | 1.92 / 2.75 / **3.71** | 1.61 / 3.05 / **5.94** |
+| A-slod: + shadow LOD 40 m, PCF low, characters don't receive | 2.00 / 2.59 / **3.20** | 1.42 / 2.31 / **4.50** |
+| C-slod | 1.61 / 1.91 / **3.23** | 1.51 / 2.40 / **4.72** |
+
+On a dense perspective street, CPU ≤ 4 ms holds in every variant; GPU ≤ 4 ms does not (best 4.50 ms). The gap goes to a weak-GPU mesh
+LOD threshold (Loïc) or the ground's reception (TERRA). Pre-flight warned GPU 21 % busy before street-A.
+
+**Tier-based reception** (lab `?recvtier=1`, multi-draw path). Each class gets a non-receiving twin mesh that shares the geometry
+(+1 lit draw per class); instances are routed by tier, with near receiving and mid and beyond not. Functional, street 2 048, (C),
+shadow LOD 40 m + PCF low, 1080p, GPU (same run): everyone receives 4.74–4.92 ms; tier-based 4.46 ms; nobody receives 4.28 ms.
+Multi-draw calls 6 → 12 (lit + shadow, twins included). Image: `img/m3-street-recvtier.png`.
+**Decision (mmo-main): the lab default is now shadow LOD 40 m + tier-based reception + PCF low** (`?shadowd=0`, `?recvtier=0`,
+`?pcf=medium|high` restore the old behaviour for comparisons). Earlier M1 and M3 series ran with every character casting and
+receiving at PCF high.
+
+**Part swaps** (lab `?parts=1`, README §6.4). Each character is assembled from a seeded random Medium donor per slot group
+(head + headwear + face + neck, body + back + waist + shoulders + tail, each arm, each leg), using lod0 unmerged templates split
+by ASSET `part_slots`, so every part draws on the character's bone row. Functional run, not a D22 window: dev box, 1280×720,
+Walking_A, CPU mixer, shadows on, median of 120 frames, all rows from one session (re-measured after the M3 review).
+
+| N (distinct combinations) | (a) per-part instanced, `multidraw=0` | (b) multi-draw, one record per character | own merged template, multi-draw | merged per combination (baseline, analytic) |
+|---|---|---|---|---|
+| 10 (10) | 143 draws, 76 program switches, CPU 3.84 ms | 2 GL + 6 multi (142 sub-draws), CPU 1.79 ms | — | 20 draws |
+| 100 (100) | 505 draws, 256 switches, CPU 9.98 ms | 2 GL + 6 multi (506 sub-draws), CPU 2.24 ms | 2 GL + 6 multi (102 sub-draws), CPU 1.80 ms | 200 draws |
+| 500 (500) | 525 draws, 266 switches, CPU 13.86 ms | 2 GL + 6 multi (526 sub-draws), CPU 4.61 ms | 2 GL + 6 multi, CPU 4.30 ms | 1 000 draws + one merged mesh per combination |
+
+- (a) behaves as designed: draws follow the distinct parts in use (≈ 260 lit + shadow, flat from 100 to 500) and not the
+  combinations, but submitting them costs 4–10 ms CPU. It beats the baseline only above ≈ 260 combinations.
+- (b) stays at 6 multi-draw calls whatever the variety; only the sub-draw count grows with distinct parts. **(b) is the design.**
+- **One record per character** (mmo-main's challenge): an assembled character writes ONE instance record (placement, bone row,
+  tint, colours, VAT) and each part an index entry pointing at it; a sub-draw flag in the base texture tells the shader to read
+  through the index list (`dynIdxTex`, 4 entries per texel). Same session, n = 500: per-part records 5.84 ms, one record
+  4.85 ms CPU. The variety now costs **+0.3 ms at 500 characters** (4.61 vs 4.30 own templates), down from +1.9.
+  A runtime flag per sub-draw rather than a define: part and non-part templates share the class meshes, so one effect serves
+  both. Parity (`web/scripts/partidx-check.mjs`, paused frame, n = 100): 0.061 % pixels differ, sub-draws and shadow instances
+  identical, no instance dropped. `?partidx=0` keeps one full instance per part.
+- Bugs found and fixed in the review, both affecting the earlier table:
+  - **wrong bones**: KayKit characters order their skin slots differently (all 31 other donors differed from the first), and
+    a part indexes the bone row by its own slots, so parts from a donor other than the first part's bound the wrong bones
+    (loose limbs in the first image). Every donor is now remapped to one canonical skin (its `dynBones` rewritten after
+    checking IBMs per joint, 1e-3, and the asset-local matrix);
+  - **dropped parts**: the multi-draw slot table was sized for one part per instance and silently skipped what did not fit
+    (242 sub-draws at n = 100 instead of 506). Slots are now counted per part and drops are reported (`multiDropped`, 0 here).
+  - The first run also drew the donors' unused parts and the actors' own templates at the origin (+121 draws): unused parts are
+    hidden at build and an assembled actor builds no template of its own.
+- GPU not measured (no window). Image: `img/m3-part-swaps-100.png`.
+
+**M3 code review** (2026-11-07: VAT, hit slot, shadow LOD, tier reception, multi-draw grow path, allocation work, part swaps).
+Findings, all fixed:
+- part swaps bound the wrong bones on every donor but the first;
+- the multi-draw slot table dropped instances silently;
+- VAT one-shots played n/(n−1) fast;
+- a fading-out VAT locomotion clip ignored its rate;
+- additive VAT rows of unmapped bones were zero;
+- the VAT player listened for `death` (the contract says `die`) and ignored `revive`;
+- `channel` was an event (the contract has `cast { kind }`);
+- shadow observers and a material leaked on rebuild;
+- a per-sub-draw object was allocated per frame, and seven map lookups ran per instance add;
+- part-slot matching took the first prefix match.
+Guards after the fixes: 56 unit tests, grow-check OK, multidraw-check and vat-check unchanged (VAT 0.19 % pixels), partidx parity
+0.061 %, allocation **129 kB/frame = 7.7 MB/s at 60 fps** (AC 166.7 kB/frame; the AC is now per frame, so it does not depend on
+machine load: 5/236 missed vsyncs during the run, CPU 20 % busy). Not changed: the bone-row texture uploads whole when any row is dirty
+(near rows are scattered; a range upload needs row compaction, with no cost seen at 2 048).
+
 ## Open for the gate window
 
 M2 CPU series with mixing at 1/10/50 characters; GPU re-measure in a clean window.

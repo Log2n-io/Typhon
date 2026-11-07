@@ -213,6 +213,13 @@ public sealed record ScatterClassParams
 
     /// <summary>Density in wet cells within the shallow window [0.05, 1.2] m (water plants); 0 keeps the class out of water.</summary>
     public double WaterDensity { get; init; }
+
+    /// <summary>
+    /// At most this many models per (class, biome) slot, 0 = all. Every distinct visible model costs a draw (one thin-instance
+    /// batch per model, LOD and material, plus an impostor family): KayKit has ~67 rock shapes, which alone cost ~66 batches
+    /// at a town view (2026-11-07 measurement). A biome keeps an evenly spaced subset of its sorted models.
+    /// </summary>
+    public int MaxModels { get; init; }
 }
 
 /// <summary>Layer 8a — scatter (README §3.2). Classes in priority order: tree &gt; rock &gt; bush &gt; grass.</summary>
@@ -227,12 +234,12 @@ public sealed record ScatterParams
 
     public ScatterClassParams Rock { get; init; } = new()
     {
-        CellM = 10, ForestDensity = 0.06, MeadowDensity = 0.04, FarmlandDensity = 0, RockFieldDensity = 0.55, MaxSlope = 2,
+        CellM = 10, ForestDensity = 0.06, MeadowDensity = 0.04, FarmlandDensity = 0, RockFieldDensity = 0.55, MaxSlope = 2, MaxModels = 10,
     };
 
     public ScatterClassParams Bush { get; init; } = new()
     {
-        CellM = 4, ForestDensity = 0.22, MeadowDensity = 0.1, FarmlandDensity = 0.02, RockFieldDensity = 0.04, MaxSlope = 0.7,
+        CellM = 4, ForestDensity = 0.22, MeadowDensity = 0.1, FarmlandDensity = 0.02, RockFieldDensity = 0.04, MaxSlope = 0.7, MaxModels = 10,
     };
 
     public ScatterClassParams Grass { get; init; } = new()
@@ -261,6 +268,12 @@ public sealed record ScatterParams
     /// <summary>Ancient trees (ASSET size:ancient, 8–13 m): rare giants deep inside groves; ASSET's spacing hint is 7 m.</summary>
     public ScatterClassParams TreeAncient { get; init; } = new() { CellM = 28, Jitter = 0.7, ForestDensity = 0.35, MaxSlope = 0.35 };
 
+    /// <summary>Pebble patches: rock fields and shores mostly, a few in meadows and forests.</summary>
+    public ScatterClassParams Pebbles { get; init; } = new()
+    {
+        CellM = 6, ForestDensity = 0.04, MeadowDensity = 0.06, FarmlandDensity = 0, RockFieldDensity = 0.3, MaxSlope = 0.8,
+    };
+
     /// <summary>Saplings (1–1.4 m, walk-through): regrowth on forest edges and mid-range detail in the open meadow.</summary>
     public ScatterClassParams Sapling { get; init; } = new()
     {
@@ -277,6 +290,6 @@ public sealed record ScatterParams
     public (string Name, ScatterClassParams Params)[] ByClass() =>
     [
         ("tree", Tree), ("rock", Rock), ("log", Log), ("bush", Bush), ("water_plant", WaterPlant), ("flower", Flower), ("mushroom", Mushroom),
-        ("grass", Grass), ("tree_ancient", TreeAncient), ("sapling", Sapling),
+        ("grass", Grass), ("tree_ancient", TreeAncient), ("sapling", Sapling), ("pebbles", Pebbles),
     ];
 }

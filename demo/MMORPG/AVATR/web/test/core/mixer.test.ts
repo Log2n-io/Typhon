@@ -39,6 +39,7 @@ const clips: Record<string, Clip> = {
   hit: { name: 'hit', duration: 0.5, channels: [{ joint: 'chest', path: Path.Rotation, times: new Float32Array([0, 0.25, 0.5]), values: new Float32Array([0, 0, 0, 1, Math.sin(0.2), 0, 0, Math.cos(0.2), 0, 0, 0, 1]) }] },
   'hit.heavy': rot('heavy', 'chest', -30, 0.6),
   death: rot('death', 'hips', 80, 1),
+  'cast.channel': rot('channel', 'chest', 15, 1),
 };
 
 const resolver = (role: string): ClipRef | null => {
@@ -144,6 +145,18 @@ describe('mixer', () => {
       }
       prev = a;
     });
+  });
+
+  it('contract: cast { kind: channel } loops on the action layer until cast_end; request keys are not events', () => {
+    const m = mixer();
+    expect(m.event('channel')).toBe(false);
+    expect(m.event('hit_heavy')).toBe(false);
+    expect(m.event('cast', { kind: 'channel' })).toBe(true);
+    run(m, 2.5); // past the 1 s clip: a loop keeps running
+    expect(m.active('action')).toEqual(['channel']);
+    expect(m.event('cast_end')).toBe(true);
+    run(m, 0.5);
+    expect(m.active('action')).toEqual([]);
   });
 
   it('a hit with a direction drives the impulse even on a rig with no hit clip', () => {

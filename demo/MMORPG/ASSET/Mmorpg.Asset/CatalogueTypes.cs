@@ -203,7 +203,16 @@ public sealed record ClipInfo
     /// <summary>Planted phase intervals per foot ("l", "r"), each [start, end] in 0..1.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<IReadOnlyList<double>>> Contacts { get; init; } =
         new Dictionary<string, IReadOnlyList<IReadOnlyList<double>>>();
+    /// <summary>Revision 37: locomotion, combat_melee, … (by name rule unless AVATR set it); <c>null</c> before.</summary>
+    public string Category { get; init; }
+    /// <summary>Revision 37: playable on the upper body while moving; <c>null</c> before.</summary>
+    public bool? UpperOk { get; init; }
+    /// <summary>Revision 37: events sorted by phase (footstep, hit, release, cancel).</summary>
+    public IReadOnlyList<ClipEvent> Events { get; init; } = [];
 }
+
+/// <summary>Revision 37: a clip event at <c>Phase</c> in [0, 1); <c>Source</c> contacts | peak_speed | rule | avatr.</summary>
+public sealed record ClipEvent(string Type, double Phase, string Source, string Foot, string Joint);
 
 /// <summary>A measured collision primitive (revision 29), asset frame, true vertical extent. Box: <see cref="Size"/>;
 /// cylinder (axis +Y): <see cref="Radius"/> + <see cref="Height"/>.</summary>

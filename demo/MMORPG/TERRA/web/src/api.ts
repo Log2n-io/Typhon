@@ -30,6 +30,10 @@ export interface WorldManifest {
   map_layers: string[];
   pois: { id: number; type: 'town' | 'fortress' | 'lair' | 'ruin'; x: number; z: number; radius: number; pad_height: number }[];
   roads: { points: number[]; height: number[]; bridge: boolean[]; from: number; to: number; spur: boolean }[];
+  /** Town side lanes (layer 8b): drawn by the road ribbon layer at their own half width. */
+  lanes?: { points: number[]; height: number[]; half: number; poi: number }[];
+  /** Bridge decks (layer 8b): the road ribbon stops under them. */
+  bridges?: { x: number; z: number; dx: number; dz: number; half_length: number; half_width: number }[];
   zones: { id: number; name: string }[];
   /** placeholder-1 | catalogue-N: part of the bundle id. */
   prop_source: string;

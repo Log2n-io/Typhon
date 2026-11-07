@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 34** (2026-11-07). Every change to what is published gets a revision and an entry in the
+**Format revision 37** (2026-11-07). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -72,7 +72,7 @@ catalogue directly, so a new publish never changes what a connected client sees.
 ```json
 { "schema": 1,
   "version": 3,
-  "format_revision": 34,
+  "format_revision": 37,
   "assets": {
     "<id>": { "rev": 1, "kind": "prop", "tags": ["pack:forest", "variant:color2", "kind:prop"],
               "descriptor": "<id>-1.json", "glb": "<id>-1.glb", "textures": ["kk.forest.forest_texture-1.png"],
@@ -160,7 +160,7 @@ catalogue directly, so a new publish never changes what a connected client sees.
 | `part_slots` | character (curated, revision 20) | `[{node, slot, replaces?, requires?}]`, one entry per part node (the nodes of `parts`); several nodes may share a slot. `slot` ∈ `body` · `head` · `arm.l` · `arm.r` · `leg.l` · `leg.r` · `headwear` · `face` · `neck` · `back` · `shoulder.l` · `shoulder.r` · `waist` · `tail` · `extra`. `head` holds the anatomy that swaps with it (skeleton eyes and jaw, a skull); `extra` = no rule matched (listed in the build report). `replaces`: slots this node stands in for (headwear on a character with no head node: `[head]`). `requires`: slots that must be present (a helmet visor requires `headwear`). Assigned by node-name suffix (`curation/characters.json` `slot_rules`) |
 | `sockets` | character (curated, revision 20) | `{name: {joint, pos, rot, socket_verified}}`: an attachment frame as an offset from a rig joint in its bind frame (`pos` metres, `rot` quaternion `[x, y, z, w]`). `hand.r` / `hand.l` (the hand slot joints, identity: `weapon.grip` is relative to them), `back` (on `chest`, on the outermost back surface: a cape or backpack pushes it out; faces −Z), `hip.r` / `hip.l` (on `hips`, side surfaces, +X = the character's left), `overhead` (on `head`, 0.25 m above the head top). Measured per character on its bind-pose mesh; the build checks that `chest`, `hips` and `head` are unrotated at bind (1e-4), so the offsets are in glTF world axes. `socket_verified`: AVATR's visual check |
 | `regions` | character (curated, revision 14) | `{atlas, grid_px, cells: [{rect, region, painted?, base_lum, top, bottom}]}`: the colour cells of the atlas the merged levels sample (same UV space as lod0's texture), each labelled `skin` · `hair` · `shirt` · `pants` · `accent` · `metal` · `fixed`. `rect` `[u0, v0, u1, v1]` (v down, as glTF UVs), covering a whole swatch cell (thin highlight strips inside it share its region). `grid_px`: the swatch cell size in pixels (`[128, 256]` on most 1024² atlases), `null` when the atlas has no grid. `painted`: a reserved cell holding an untextured material's colour (merged levels), always `fixed`. Every cell the character's UVs sample is listed; a recolour (region remap) changes listed regions and leaves `fixed` untouched. Revision 15, measured on `atlas`: `base_lum` = mean **linear** Rec. 709 luminance over the whole cell (strips included), `top` / `bottom` = linear RGB of its first / last pixel row over the central half of the cell (the gradient's ends): a remap needs no atlas fetch |
-| `clips` | animset | `[{name, duration_s, channels, loop?, contacts?, locomotion?, natural_speed_mps?, direction?, speed_source?, speed_note?}]`. Clips play in place. Revision 26 (AVATR's measurements on each rig's mannequin, `curation/clips.json`): `loop`; `contacts` `{l, r}`: per foot, the phase intervals `[[start, end]]` (0..1 of the cycle) the foot is planted; `locomotion: true` on looping travel clips (walk, run, crawl, crouch, sneak, strafe), which alone carry `natural_speed_mps` (in-place travel speed of the rig at its mannequin size, m/s), `direction` `[x, z]` (unit, x = the character's left, z = forward: strafes travel at 60°, not 90°) and `speed_source`: `contacts` (measured from planted feet) or `stride` (flight-phase runs with no measurable contact: estimated from the feet's fore-aft excursion, calibrated on Medium Running_A; Large Running_A ±~13 %). A locomotion clip without a known speed has none (never 0) and a `speed_note` |
+| `clips` | animset | `[{name, duration_s, channels, loop?, contacts?, locomotion?, natural_speed_mps?, direction?, speed_source?, speed_note?}]`. Clips play in place. Revision 26 (AVATR's measurements on each rig's mannequin, `curation/clips.json`): `loop`; `contacts` `{l, r}`: per foot, the phase intervals `[[start, end]]` (0..1 of the cycle) the foot is planted; `locomotion: true` on looping travel clips (walk, run, crawl, crouch, sneak, strafe), which alone carry `natural_speed_mps` (in-place travel speed of the rig at its mannequin size, m/s), `direction` `[x, z]` (unit, x = the character's left, z = forward: strafes travel at 60°, not 90°) and `speed_source`: `contacts` (measured from planted feet) or `stride` (flight-phase runs with no measurable contact: estimated from the feet's fore-aft excursion, calibrated on Medium Running_A; Large Running_A ±~13 %). A locomotion clip without a known speed has none (never 0) and a `speed_note`. **Revision 37** (AVATR A4, every clip): `category` ∈ locomotion · combat_melee · combat_ranged · magic · react · death · idle · emote · tool · sit_lie · special · pose, with `category_source` (`rule`: from the clip name; `avatr`: AVATR's value); `upper_ok` (playable on the upper body while the legs run the locomotion blend space) with `upper_ok_source`; `events` `[{type, phase, source, foot?, joint?}]` sorted by `phase` (0..1 of the clip, rate independent): `footstep` (each contact start, `source: contacts`, `foot`), `hit` (melee strikes: the peak speed of the striking end, `joint` handslot.r / foot.r for kicks / the faster hand for dual wield, `source: peak_speed`), `release` (shots, spells, throws, bow releases: peak speed of the casting hand, `peak_speed`), `cancel` (the combo window opens: halfway between the hit and the end, `source: rule`, a guess). AVATR overrides any of the three per clip in `curation/clips.json` (`source: avatr`) |
 
 An `animset` GLB as shipped also holds KayKit's mannequin mesh; draw nothing from it, take only its animations.
 
@@ -255,13 +255,44 @@ texture's bottom-right, shared by every merged user of that texture), `_FLAGS`.
 ### 5.6 Colliders and pick shapes (revision 29): `colliders`, `pick`, `blocking`
 
 Curated props carry measured collision data (A2, agreed with mmo-main); gates and the derived bridges since revision
-34; dungeon tiles and other buildings follow. **Walkable sloped surfaces are stepped `floor` boxes** (no sloped
-shape yet): the pipeline guarantees no step between consecutive floor slabs exceeds 0.2 m, so a mover with a
-step-up of at least 0.25 m walks them (contract assumption until MOTOR defines its own).
+34; dungeon grid pieces since 35; Hex buildings since 36 (every curated asset with a body now has colliders, except the
+two skewed KayKit bridges: use their `_road` copies).
+
+**Walk contract (revision 35, for MOTOR and DUNGN).** Walkable surfaces are `floor` colliders: flat `box`es (their top
+face) and `ramp`s (a linear surface). Consecutive walk surfaces of one asset meet within **0.2 m** vertically (ramp to
+ramp: exactly, they share their end points; ramp to box: at most 0.2 m), so a mover with a step-up of at least 0.25 m
+walks them (an assumption until MOTOR defines its own). Stairs are ramps through the step **nosings** (the front edge
+of each tread): a mover on a stair ramp stands up to one riser above the tread behind it, and a stair ramp starts up
+to one riser **before** the piece (where the nosing line meets the floor). `wall` / `obstacle` / `door` boxes never
+reach above a walk surface they lie under (stair bodies are capped 0.3 m under their ramp).
+
+**Structure pieces (revision 35: dungeon grid pieces).** Measured on a 0.25 m floor-plan raster: each column's solid
+intervals from a vertical ray (an up-facing face starts solid, a down-facing face ends it; KayKit meshes have open
+bottoms, so solid continues to the piece's lowest point), merged into boxes. A solid whose top is within 0.3 m of
+level 0 is `floor`; others are `wall`, with true vertical extent: a lintel or cornice starts at its underside (≥ 2 m:
+the space under it is free); a wall starting lower than 2 m reaches the floor (nothing lower than a passage is
+passable: the wall under a window sill). Pieces whose `walk` is `none` (dressing, ceilings) carry no colliders yet.
+`joint_overlap_m` stands: wall colliders reach the same 0.5 m into the vertex as the mesh.
+
+**Limits (revision 37, code review).** A rise steeper than 45° in a measured walk profile is a `wall` riser, never a
+`floor` ramp. A stair's profile ends before the first jump taller than 1.5 × its riser (and 0.75 m): a wall or post at
+the top end never becomes the landing. Curated props of every class carry colliders or an explicit
+`blocking: false` (banners, tableware, candles, keys: walk-through; mine tools, torches, debris: walk-through under
+0.5 m, else a box); the build fails on a curated class without a rule.
+
+**Buildings (revision 36: Hex `class:building`).** Exterior shells: the same column solids on a 1 m raster, wall tops
+merged within 2 m, and solids starting above 4.5 m dropped (roofs, upper storeys: no body reaches them; the `pick`
+box covers selection). ±0.5 m on the footprint, 9–120 boxes per building. **No door gaps:** the Hex buildings have
+no interiors (D20), so an opening would lead into the mesh's empty inside; doors are solid until a building carries
+`portals` (interaction points) or an interior kit replaces it. **Assumption (not a contract yet):** dropping solids
+above 4.5 m is valid for bodies only; line of sight and projectiles (D9 tab-target) will need the full shape: they use
+the `pick` box or a full shell, to be decided with COMBT. **Known limit:** a single-sided overhang (an eave with no
+underside) reads as solid down to the ground, so a building's colliders may cover the ground under its eaves
+(conservative: it blocks, it never lets a body through a wall).
 
 | Field | Content |
 |---|---|
-| `colliders` | `[{role, shape, center, size?, radius?, height?}]`, asset frame, metres. `role` ∈ `obstacle` (blocks movement, not walkable) · `wall` · `floor` · `ramp`; `shape` ∈ `box` (`size` [x, y, z], axis-aligned) · `cylinder` (`radius`, `height`, axis +Y). Every shape at its TRUE vertical extent: no blocking band in the data, the consumer decides what blocks a body of its height (2.2 m chibis, ~4 m Large rig). Trees: one trunk cylinder from the lowest vertex to the first branching (canopies never collide); upright stumps a cylinder; rocks, bushes ≥ 0.5 m, logs, clutter, ammo, emplacements: an obstacle box |
+| `colliders` | `[{role, shape, center, size?, radius?, height?}]`, asset frame, metres. `role` ∈ `obstacle` (blocks movement, not walkable) · `wall` · `floor` (walkable) · `door` (revision 35: a door leaf or portcullis filling an opening, the consumer decides open or closed); `shape` ∈ `box` (`size` [x, y, z], axis-aligned) · `cylinder` (`radius`, `height`, axis +Y) · `ramp` (revision 35, role `floor` only: `{from: [x, y, z], to: [x, y, z], width}`, no `center`: the walk surface's centre line runs straight from `from` to `to` (any direction, any slope), `width` across, horizontal and perpendicular to it; a surface, no thickness). The role `ramp` of revision 29 was never published and is withdrawn. Every shape at its TRUE vertical extent: no blocking band in the data, the consumer decides what blocks a body of its height (2.2 m chibis, ~4 m Large rig). Trees: one trunk cylinder from the lowest vertex to the first branching (canopies never collide); upright stumps a cylinder; rocks, bushes ≥ 0.5 m, logs, clutter, ammo, emplacements: an obstacle box |
 | `pick` | `[{shape, center, size}]`: the tight visual volume for selection and raycasts, never for movement |
 | `blocking` | `true` when `colliders` is non-empty; `false` for walk-through props (flowers, grass, mushrooms and bushes under 0.5 m, water plants, held weapons, effects), explicit so absence is never ambiguous. Also in the catalogue entry |
 
@@ -365,6 +396,37 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
+
+### Revision 37: 2026-11-07 (additive + fixes)
+- Clip `category`, `upper_ok`, `events` on every animset clip (§5.2, AVATR A4 item 1): 161 clips; footsteps measured
+  from contacts, hits and releases from peak speeds, the `cancel` window a rule. C# `ClipInfo.Category/UpperOk/Events`,
+  TS `Clip.category/upper_ok/events`.
+- Code review fixes (revisions 33-36): stair profiles cut before a wall at the top end; an up- and a down-facing face at
+  the same height cancel whatever their order (a phantom solid under ridges); a vertical step in a deck is a wall, not
+  an 84° ramp; floors under a doorway kept and the `door` box limited to the wall's depth (doorway and gated doors were
+  1.0 m deep, now 0.5 m); stair ramps measured from the mesh's edge (the raster overshot by up to 0.25 m);
+  `side_overlap_m` across the climb for X stairs; 190 curated props (furniture, storage, loot, debris, shelves, mine
+  tools, torches, banners, tableware, candles, keys) gain colliders or `blocking: false`; derived transforms on a `.glb`
+  source fail instead of publishing it unchanged; a derived asset of an excluded source stays uncurated; no `-0.0`.
+  TS `Collider.role` gains `door`.
+
+### Revision 36: 2026-11-07 (additive)
+- Colliders on the Hex buildings (§5.6 buildings): 116 buildings, exterior shells, no door gaps (no interiors).
+- Structure colliders merge heights by `floor(height / tolerance)` on mm-rounded values: float noise of a millimetre
+  split groups before (one 6 × 6 m wall came out as 5 boxes); some dungeon tiles have fewer boxes.
+
+### Revision 35: 2026-11-07 (additive + semantic)
+- Collider shape `ramp` (role `floor`) and role `door` (§5.6); the walk contract (0.2 m between walk surfaces, stair
+  ramps through the nosings). C# `ColliderInfo.From/To/Width`, TS `Collider.from/to/width`. Role `ramp` withdrawn
+  (never published).
+- Bridges re-measured: the deck is a piecewise-linear fit of its height (0.1 m residual): a few ramps and slabs instead
+  of 155 boxes (the 3 derived bridges bumped).
+- Colliders on the dungeon grid pieces (§5.6 structure pieces): walls with true extents (plinth, cornice, lintel),
+  floors, one `door` box per doorway/gate opening, stairs as a ramp + landing + capped body.
+- Fix: the `walk` ramp of `stairs_walled`, `stairs_wall_left/right` (published 4 → 4) and `stairs_wood_decorated`
+  (0 → 0) was wrong: the stair profile averaged every upward face near each end, so side walls running the stair's
+  length pulled the bottom up. All are 45° stairs from 0 to 4 m; `from_m` / `to_m`, `footprint` levels and the
+  connectors' levels change for them (DUNGN: re-read those four).
 
 ### Revision 34: 2026-11-07 (additive)
 - **`style` on every curated asset** (D19 positive filter): props, dungeon tiles and the 39 curated characters carry

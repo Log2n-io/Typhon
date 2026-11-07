@@ -17,6 +17,12 @@ public sealed record PoiInfo(int Id, string Type, double X, double Z, double Rad
 /// <summary>A road in world.json (layer 6): flat [x, z, …] points, bed height and bridge flag per point.</summary>
 public sealed record RoadInfo(double[] Points, double[] Height, bool[] Bridge, int From, int To, bool Spur);
 
+/// <summary>A town's side lane (layer 8b): packed dirt, drawn by the road ribbon layer at its own half width, on the pad.</summary>
+public sealed record LaneInfo(double[] Points, double[] Height, double Half, int Poi);
+
+/// <summary>A bridge deck: centre, span direction (unit), half length along it, half width across. The road ribbon stops under it.</summary>
+public sealed record BridgeInfo(double X, double Z, double Dx, double Dz, double HalfLength, double HalfWidth);
+
 /// <summary>A lake in world.json.</summary>
 public sealed record LakeInfo(int Id, double Level, int Cells, double MaxDepth);
 
@@ -86,6 +92,10 @@ public sealed record WorldManifest
 
     public RoadInfo[] Roads { get; init; } = [];
 
+    public LaneInfo[] Lanes { get; init; } = [];
+
+    public BridgeInfo[] Bridges { get; init; } = [];
+
     public string[] MapLayers { get; init; } = [];
 
     /// <summary>Only in a fully baked bundle (BundleWriter); absent from the dev host's lazy manifest.</summary>
@@ -139,6 +149,19 @@ public sealed record WorldManifest
         Lakes = [.. plan.Water.Lakes.Select(l => new LakeInfo(l.Id, l.LevelM, l.Cells, l.MaxDepthM))],
         Pois = [.. plan.Pois.Select(q => new PoiInfo(q.Id, q.Type.ToString().ToLowerInvariant(), q.X, q.Z, q.RadiusM, q.PadHeightM))],
         Roads = [.. plan.Roads.Roads.Select(r => new RoadInfo(Interleave(r.X, r.Z), r.H, r.Bridge, r.From, r.To, r.Spur))],
+        Bridges =
+        [
+            .. Bake.Dressing.Bridges(plan).Select(b =>
+            {
+                (double s, double c) = Core.DetMath.SinCos(b.Item.Yaw);
+                return new BridgeInfo(b.Item.X, b.Item.Z, s, c, Bake.Dressing.BridgeSpanM / 2 + 1.5, 3);
+            }),
+        ],
+        Lanes =
+        [
+            .. plan.Pois.Where(q => q.Type == Plan.PoiType.Town).SelectMany(q => Bake.Dressing.Full(plan, q).Streets.Where(s => !s.Main)
+                .Select(s => new LaneInfo(Interleave(s.X, s.Z), [.. s.X.Select(_ => q.PadHeightM)], s.Half, q.Id))),
+        ],
         MapLayers = [.. Bundle.MapLayers.Names],
     };
 }

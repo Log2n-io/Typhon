@@ -1,10 +1,10 @@
 /**
- * The VAT tier's clip state (README §6.2, M3): crossfade-only playback of baked role clips (mixing option (a)). Pure: it
- * tells the renderer which baked frames to sample for clip A and the fading-out clip B. No layers, no additives (the
- * hit-reaction loss is recorded for Loïc's judgement).
+ * The VAT tier's clip state (README §6.2, M3). Pure: it tells the renderer which baked frames to sample for clip A, the
+ * fading-out clip B and, with option (b), the additive hit slot. No layers: mixing on this tier is a crossfade (option
+ * (c)) or the additive hit slot (option (b), `additiveHits`).
  *
  * Locomotion picks idle / walk / run by speed (the same thresholds as the mixer's blend), phase-continuous across the
- * switch; `hit` plays once then returns to locomotion; `death` plays once and holds its last frame.
+ * switch; `hit` plays once then returns to locomotion; `die` plays once and holds its last frame until `revive`.
  */
 
 export interface VatClip {
@@ -36,6 +36,8 @@ export const VAT_FADE = 0.25;
 interface Track {
   clip: VatClip;
   time: number;
+  /** Playback rate last applied (a fading-out track keeps it: a locomotion clip slowed to 0.7 kept fading at 1.0). */
+  rate: number;
 }
 
 export class VatPlayer {
@@ -57,7 +59,7 @@ export class VatPlayer {
   /** Starts in the locomotion clip for `speed` at normalised phase `phase` (promotion from the CPU path: no pop in phase). */
   start(speed: number, phase: number): void {
     const c = this.locoClip(speed);
-    this.a = c ? { clip: c, time: phase * c.duration } : null;
+    this.a = c ? { clip: c, time: phase * c.duration, rate: 1 } : null;
     this.b = null;
     this.fade = 0;
     this.oneShot = null;
@@ -72,19 +74,28 @@ export class VatPlayer {
     return this.oneShot === 'death';
   }
 
+  /** Contract events (README §4.3): `hit`, `die`, `revive`; others are ignored on this tier. */
   event(name: string): void {
     if (this.oneShot === 'death') {
-      return; // death holds (revive returns through the CPU path)
+      if (name === 'revive') {
+        // back to locomotion (cross-faded); update() picks walk/run for the current speed
+        const c = this.clips['idle'] ?? this.clips['walk'];
+        if (c) {
+          this.switchTo(c, 0);
+        }
+        this.oneShot = null;
+      }
+      return; // death holds until revive
     }
     if (name.startsWith('hit') && this.additiveHits && this.clips['hitAdd']) {
       this.hitTime = 0; // restart: a new hit replaces the running one (the envelope fades it in again)
       return;
     }
-    if (name === 'death' || name.startsWith('hit')) {
-      const c = this.clips[name === 'death' ? 'death' : 'hit'];
+    if (name === 'die' || name.startsWith('hit')) {
+      const c = this.clips[name === 'die' ? 'death' : 'hit'];
       if (c) {
         this.switchTo(c, 0);
-        this.oneShot = name === 'death' ? 'death' : 'hit';
+        this.oneShot = name === 'die' ? 'death' : 'hit';
       }
     }
   }
@@ -105,11 +116,11 @@ export class VatPlayer {
     }
     // rate: locomotion clips play at speed / natural (clamped as the mixer does), one-shots at 1
     if (this.a) {
-      const rate = this.oneShot ? 1 : this.locoRate(speed);
-      this.a.time += dt * rate;
+      this.a.rate = this.oneShot ? 1 : this.locoRate(speed);
+      this.a.time += dt * this.a.rate;
     }
     if (this.b) {
-      this.b.time += dt;
+      this.b.time += dt * this.b.rate;
       this.fade = Math.max(0, this.fade - dt / VAT_FADE);
       if (this.fade <= 0) {
         this.b = null;
@@ -142,7 +153,7 @@ export class VatPlayer {
   private switchTo(c: VatClip, time: number): void {
     this.b = this.a;
     this.fade = this.b ? 1 : 0;
-    this.a = { clip: c, time };
+    this.a = { clip: c, time, rate: 1 };
   }
 
   private locoClip(speed: number): VatClip | undefined {
@@ -183,7 +194,9 @@ function sampleTrack(t: Track | null, out: VatSample, which: 'A' | 'B'): void {
       r1 = c.base + ((i + 1) % n);
       f = x - i;
     } else {
-      x = Math.min(Math.max(0, x), n - 1);
+      // one-shots are baked with frame n − 1 AT the end (vat.ts): index over n − 1 intervals (n made them play n/(n−1)
+      // fast and reach the last frame early)
+      x = c.duration > 0 ? Math.min(Math.max(0, (t.time / c.duration) * (n - 1)), n - 1) : 0;
       const i = Math.floor(x);
       r0 = c.base + i;
       r1 = c.base + Math.min(i + 1, n - 1);

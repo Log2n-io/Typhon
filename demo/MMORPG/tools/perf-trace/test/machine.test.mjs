@@ -57,3 +57,10 @@ test('darwin CPU from the last top sample', () => {
   assert.equal(parseTopIdle(text), 16);
   assert.equal(parseTopIdle('garbage'), null);
 });
+
+const { profileFromCommandLine } = await import('../machine.mjs');
+test('profileFromCommandLine names the --user-data-dir folder (quoted or not)', () => {
+  assert.equal(profileFromCommandLine(String.raw`chrome.exe --type=gpu --user-data-dir="C:\Users\u\AppData\Local\ms-playwright\mcp-chrome-65906db" --foo`), 'mcp-chrome-65906db');
+  assert.equal(profileFromCommandLine('/usr/bin/chrome --user-data-dir=/tmp/pw/profile-1/ --x'), 'profile-1');
+  assert.equal(profileFromCommandLine('chrome --no-sandbox'), null);
+});

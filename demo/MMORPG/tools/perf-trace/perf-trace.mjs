@@ -241,6 +241,9 @@ async function measureStep(value, trace = true) {
   }
   if (heapProfile) {
     step.heap = { samplingIntervalBytes: opts.heap, ...topAllocations(heapProfile, opts.heapTop, opts.duration) };
+    // per frame: load-independent at a capped frame rate (bytes per second drops with every missed frame); the sampling
+    // window is the measured window, whose frames are `rows`
+    step.heap.bytesPerFrame = rows.length > 0 ? Math.round(step.heap.sampledBytes / rows.length) : null;
   }
   return step;
 }
@@ -333,7 +336,7 @@ for (const v of values) {
   steps.push(step);
   console.error(
     `step ${v ?? '-'}: cpu p50 ${step.cpu?.p50 ?? 'n/a'} ms, gpu p50 ${step.gpu.p50} ms${step.gpu.reliable === false ? ' (UNRELIABLE)' : ''}, ` +
-      `missed vsync ${step.missedVsync}/${step.frames}${step.heap ? `, alloc ${(step.heap.bytesPerSecond / 1e6).toFixed(2)} MB/s` : ''}`,
+      `missed vsync ${step.missedVsync}/${step.frames}${step.heap ? `, alloc ${(step.heap.bytesPerFrame / 1e3).toFixed(1)} kB/frame (${(step.heap.bytesPerSecond / 1e6).toFixed(2)} MB/s)` : ''}`,
   );
 }
 await browser.close();

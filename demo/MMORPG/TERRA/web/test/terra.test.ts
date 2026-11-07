@@ -10,6 +10,7 @@ import { buildTerrainArrays } from '../src/dev/reference-mesh';
 import { buildPatchPositions, packCellFlags } from '../src/render/patch-layout';
 import { downsample, fullTile, NO_SHORE, NOT_DRAWN } from '../src/render/patch-tile';
 import { CLASS_NAMES, packProps, PROP_STRIDE, selectLevels } from '../src/render/prop-layer-stride';
+import { buildRibbons } from '../src/render/roads';
 import { patchSurfaceHeight, patchVertex } from './patch-twin';
 import { distToChunk, sampleGround } from '../src/stream/streamer';
 import { buildWaterPositions } from '../src/dev/reference-mesh';
@@ -407,3 +408,14 @@ describe('reference water rules (the oracle the water shader is checked against)
     for (let k = 0; k < out.length; k += 3) expect(out[k]! >= 3 * 4 && out[k]! <= 4 * 4).toBe(true);
   });
 });
+
+describe('road ribbons stop under bridge decks', () => {
+  it('emits no quad with an end under a deck, and keeps the rest', () => {
+    const road = { points: [0, 0, 10, 0, 20, 0, 30, 0, 40, 0], height: [0, 0, 0, 0, 0] };
+    const open = buildRibbons([road], 2.5)!;
+    const decked = buildRibbons([road], 2.5, [{ x: 20, z: 0, dx: 1, dz: 0, half_length: 6, half_width: 3 }])!;
+    expect(open.indices.length).toBe(4 * 6); // 4 quads
+    expect(decked.indices.length).toBe(2 * 6); // the two quads touching x = 20 are gone
+  });
+});
+

@@ -25,7 +25,7 @@ export class RoadRibbons {
     this.mesh?.dispose();
     this.mesh = null;
     this.widthM = widthM;
-    const built = buildRibbons(world.roads, widthM / 2);
+    const built = buildRibbons([...world.roads, ...(world.lanes ?? [])], widthM / 2, world.bridges ?? []);
     if (!built) return;
     const m = new Mesh('roads', this.scene);
     const vd = new VertexData();
@@ -40,8 +40,9 @@ export class RoadRibbons {
   }
 }
 
-/** Pure: polylines → ribbon triangles (two vertices per point, offset along the 2D normal). Unit-tested. */
-export function buildRibbons(roads: WorldManifest['roads'], half: number): { positions: Float32Array; indices: Uint32Array; normals: Float32Array } | null {
+/** Pure: polylines → ribbon triangles (two vertices per point, offset along the 2D normal); a line's own `half` (town lanes) wins. Unit-tested. */
+export function buildRibbons(roads: readonly { points: number[]; height: number[]; half?: number }[], halfDefault: number,
+  decks: readonly { x: number; z: number; dx: number; dz: number; half_length: number; half_width: number }[] = []): { positions: Float32Array; indices: Uint32Array; normals: Float32Array } | null {
   let points = 0;
   for (const r of roads) points += r.points.length / 2;
   if (points === 0) return null;
@@ -52,6 +53,8 @@ export function buildRibbons(roads: WorldManifest['roads'], half: number): { pos
   for (const r of roads) {
     const n = r.points.length / 2;
     const base = v;
+    const half = r.half ?? halfDefault;
+    let prevUnder = false;
     for (let k = 0; k < n; k++) {
       const a = Math.max(0, k - 1), b = Math.min(n - 1, k + 1);
       let dx = r.points[b * 2]! - r.points[a * 2]!, dz = r.points[b * 2 + 1]! - r.points[a * 2 + 1]!;
@@ -63,10 +66,17 @@ export function buildRibbons(roads: WorldManifest['roads'], half: number): { pos
       positions.set([x - dz * half, y, z + dx * half, x + dz * half, y, z - dx * half], v * 3);
       normals.set([0, 1, 0, 0, 1, 0], v * 3);
       v += 2;
-      if (k > 0) {
+      // Under a bridge deck the ribbon stops (mmo-main: the road ran over the deck): a quad is emitted only when neither end
+      // lies under a deck, so the ribbon ends at the abutments.
+      const under = decks.some((d) => {
+        const ex = x - d.x, ez = z - d.z;
+        return Math.abs(ex * d.dx + ez * d.dz) <= d.half_length && Math.abs(ex * d.dz - ez * d.dx) <= d.half_width + half;
+      });
+      if (k > 0 && !under && !prevUnder) {
         const p = base + (k - 1) * 2;
         indices.push(p, p + 1, p + 2, p + 1, p + 3, p + 2);
       }
+      prevUnder = under;
     }
   }
   return { positions, indices: new Uint32Array(indices), normals };

@@ -14,9 +14,9 @@ import { Aim } from './core/aim';
 import type { Clip } from './core/clip';
 import { worldMatrices } from './core/skeleton';
 import { DirectSkin } from './babylon/direct-skin';
-import { BoneRows, InstanceBatches, buildTemplate, resetSharedMaterials, setCharacterArrays, vatState, type ModelTemplate } from './babylon/instanced';
+import { BoneRows, InstanceBatches, buildTemplate, resetSharedMaterials, setCharacterArrays, splitParts, vatState, type ModelTemplate } from './babylon/instanced';
 import { loadCharacterArrays } from '@mmorpg/asset/babylon';
-import { MultiDraw } from './babylon/multidraw';
+import { MultiDraw, instanceParts } from './babylon/multidraw';
 import { VatAtlas, type VatRole } from './babylon/vat';
 import { VatPlayer, type VatClip, type VatSample } from './core/vat-player';
 import { createLabScene } from './babylon/scene';
@@ -145,6 +145,8 @@ interface Actor {
   tpl: ModelTemplate | null;
   /** Per-instance LOD (`?lodt=`): one template per level, the level's switch distance (m), the current level. */
   tpls: readonly ModelTemplate[] | null;
+  /** Part swaps (`?parts=1`): the part templates this character is assembled from (one per slot, donors mixed). */
+  partTpls: readonly ModelTemplate[] | null;
   switches: readonly number[];
   lodCur: number;
   /** Animation tier (`?tiers=`): current tier, dt accumulated while skipped, update stagger. */
@@ -192,6 +194,20 @@ let instVisible = 0;
 // call each; babylon/multidraw.ts), per-template draws as the fallback when the extension is missing. `?arrays=0` /
 // `?multidraw=0` force the older paths for comparisons.
 const USE_ARRAYS = new URLSearchParams(location.search).get('arrays') !== '0';
+/**
+ * `?parts=1` (M3 part swaps): every character is assembled from randomly chosen donors per slot (head + headwear, body,
+ * arms, legs) among the curated Medium characters; lod0, CPU mixer. Design (a) = per-template draws (`multidraw=0`),
+ * design (b) = multi-draw (default). The merged-per-combination baseline is reported as 2 draws per distinct combination.
+ */
+const PARTS = new URLSearchParams(location.search).get('parts') === '1';
+/**
+ * On multi-draw, an assembled character is ONE instance record and each part an index entry pointing at it (one record
+ * write per character whatever its part count). `?partidx=0` keeps one full instance per part (parity check).
+ */
+const PART_IDX = new URLSearchParams(location.search).get('partidx') !== '0';
+const PART_SLOTS = [['head', 'headwear', 'face', 'neck'], ['body', 'back', 'waist', 'shoulder.l', 'shoulder.r', 'tail'], ['arm.l'], ['arm.r'], ['leg.l'], ['leg.r']] as const;
+const partTemplates = new Map<string, Promise<Map<string, ModelTemplate> | null>>();
+let partCombos = 0;
 /** `?street=L` (M3 perspective street): the crowd spread along a street L metres deep, seen from a gameplay camera. */
 const STREET = Math.max(0, Number(new URLSearchParams(location.search).get('street') ?? 0) || 0);
 const STREET_CAM_Z = -6;
@@ -224,7 +240,10 @@ const VAT_ROLES = ['idle', 'walk', 'run', 'hit', 'death'] as const;
 /** `?vathit=1`: VAT mixing option (b), hits as an additive slot over the base clip (masked like the CPU 'react' layer). */
 const VAT_HIT = new URLSearchParams(location.search).get('vathit') === '1';
 /** `?shadowd=<m>` (shadow LOD, multi-draw path): characters beyond this LOD distance are drawn but cast no shadow. */
-const SHADOW_DIST = Math.max(0, Number(new URLSearchParams(location.search).get('shadowd') ?? 0) || 0);
+// default 40 m (mmo-main, window #5 candidate); `?shadowd=0` turns shadow LOD off
+const SHADOW_DIST = Math.max(0, Number(new URLSearchParams(location.search).get('shadowd') ?? 40) || 0);
+/** Tier-based reception (multi-draw path, with tiers): only the near tier receives shadows; mid and beyond do not. */
+const RECV_TIER = new URLSearchParams(location.search).get('recvtier') !== '0'; // default on; `?recvtier=0` off
 let tierUpdates = 0;
 let frameNo = 0;
 let uploadMs = 0;
@@ -254,7 +273,8 @@ const hooks = {
       vertices: drawnVertices(),
       heroPx: projectedHeightPx(),
       ...(USE_ARRAYS ? { arrayBytes } : {}),
-      ...(multi ? { multiCalls: multi.lastCalls, multiSubDraws: multi.lastSubDraws, shadowInstances: multi.lastShadowInstances } : {}),
+      ...(PARTS ? { partCombos } : {}),
+      ...(multi ? { multiCalls: multi.lastCalls, multiSubDraws: multi.lastSubDraws, shadowInstances: multi.lastShadowInstances, multiDropped: multi.lastDropped } : {}),
       ...(state.lodT > 0 ? { lod0: lodCounts[0] ?? 0, lod1: lodCounts[1] ?? 0, lod2: lodCounts[2] ?? 0 } : {}),
       ...(vatAtlas ? { vatCharacters: vatCount, vatRows: vatAtlas.rowsUsed, vatBytes: vatAtlas.bytes, vatBakeMs: vatAtlas.bakeMs } : {}),
       ...(TIERS ? { tierNear: tierCounts[0] ?? 0, tierMid: tierCounts[1] ?? 0, tierFar: tierCounts[2] ?? 0, tierFarthest: tierCounts[3] ?? 0, poseUpdates: tierUpdates } : {}),
@@ -393,6 +413,10 @@ const hooks = {
       shadowCasters: lab.shadows.getShadowMap()?.renderList?.length ?? 0,
       multiMeshes: multi?.meshes.length ?? 0,
     };
+  },
+  /** Debug: names of the visible, enabled meshes. */
+  visibleMeshNames(): string[] {
+    return lab.scene.meshes.filter((m) => m.isVisible && m.isEnabled()).map((m) => m.name);
   },
   /** Debug: texture names (leak hunting). */
   textureNames(): string[] {
@@ -700,9 +724,32 @@ function stepActor(a: Actor, dt: number, scen: Scenario | undefined, lodView: ((
     if (!a.vatOn) {
       a.vatArr[7] = 0;
     }
-    // monomorphic call: always a colours array, the VAT array (flag 7) and a visibility flag
-    const visible = TIERS ? !offscreen : batches.inFrustum(a.x, 0, a.z, a.model.height * 0.75 * a.scale);
-    if (batches.add(a.tpl, a.x, 0, a.z, a.scale, a.model.height * 0.75 * a.scale, a.row, tint, a.colours ?? NO_COLOURS, a.vatArr, visible, SHADOW_DIST === 0 || !lodView || lodView(a) <= SHADOW_DIST)) {
+    // monomorphic call: always a colours array, the VAT array (flag 7) and a visibility flag; per-actor values computed once
+    const radius = a.model.height * 0.75 * a.scale;
+    const visible = TIERS ? !offscreen : batches.inFrustum(a.x, 0, a.z, radius);
+    const casts = SHADOW_DIST === 0 || !lodView || lodView(a) <= SHADOW_DIST;
+    const receives = !RECV_TIER || !TIERS || a.tier === 0;
+    const colours = a.colours ?? NO_COLOURS;
+    let kept: boolean;
+    if (a.partTpls && multi && PART_IDX) {
+      // part swaps on multi-draw: one record, every part an index entry to it
+      const rec = visible ? batches.addRecord(a.tpl.assetLocal, a.x, 0, a.z, a.scale, a.row, tint, colours, a.vatArr) : -1;
+      kept = rec >= 0;
+      if (kept) {
+        for (let pi = 0; pi < a.partTpls.length; pi++) {
+          batches.addRef(a.partTpls[pi] as ModelTemplate, rec, casts, receives);
+        }
+      }
+    } else {
+      // part swaps elsewhere: every part is a full instance sharing the character's bone row and placement
+      if (a.partTpls) {
+        for (let pi = 1; pi < a.partTpls.length; pi++) {
+          batches.add(a.partTpls[pi] as ModelTemplate, a.x, 0, a.z, a.scale, radius, a.row, tint, colours, a.vatArr, visible, casts, receives);
+        }
+      }
+      kept = batches.add(a.tpl, a.x, 0, a.z, a.scale, radius, a.row, tint, colours, a.vatArr, visible, casts, receives);
+    }
+    if (kept) {
       instVisible++;
       lodCounts[a.lodCur] = (lodCounts[a.lodCur] ?? 0) + 1;
       if ((update || relink) && !a.vatOn) {
@@ -796,11 +843,119 @@ function vatClipOf(key: string, role: string): VatClip | null {
   return vatAtlas?.clipsOf(key)?.[role] ?? null;
 }
 
+/** Part templates of a donor character (lod0, unmerged, split by ASSET part_slots), built once. */
+function donorParts(l: AssetLibrary, rows: BoneRows, id: string): Promise<Map<string, ModelTemplate> | null> {
+  let p = partTemplates.get(id);
+  if (!p) {
+    p = (async () => {
+      const d = await l.descriptor(id);
+      if (d.rig?.name !== 'medium' || !d.part_slots) {
+        return null; // Large rig and slot-less assets do not swap (IBMs differ, §2)
+      }
+      const t = await buildTemplate(lab.scene, l, id, rows, state.shadows ? lab.shadows : null, 0, false);
+      // A part indexes the character's bone row by ITS skin slots, and KayKit characters order their skin slots
+      // differently (measured: every donor's order differed from the first one's). Every donor is remapped to ONE
+      // canonical skin (the first built): its dynBones rewritten to the reference's slots, its skeleton data replaced by
+      // the reference's, after checking the IBMs per joint (1e-3) and the asset-local matrix. Without this the parts of
+      // other donors bound the wrong bones.
+      const ref = skinReference ?? (skinReference = t);
+      const canon = toReferenceSkin(ref, t);
+      if (!canon) {
+        console.warn(`part swaps: ${id} skips (joints / IBMs / asset-local differ from ${ref.id})`);
+        for (const m of t.meshes) {
+          m.dispose(false, true);
+        }
+        return null;
+      }
+      // parts no assembly uses are never tracked by the batches: hidden from the start (else they drew at the origin)
+      for (const m of t.meshes) {
+        m.thinInstanceCount = 0;
+        m.isVisible = false;
+      }
+      return splitParts(canon, d.part_slots);
+    })();
+    partTemplates.set(id, p);
+  }
+  return p;
+}
+
+let skinReference: ModelTemplate | null = null;
+
+/**
+ * `t` expressed in the reference's skin: per donor slot s, the reference slot of the same joint (by name); the IBMs must
+ * match per joint (1e-3, ASSET's tolerance) and the asset-local matrix too (one placement per assembled character).
+ * Rewrites the meshes' `dynBones` in place and returns `t` with the reference's skeleton data; null when they differ.
+ */
+function toReferenceSkin(ref: ModelTemplate, t: ModelTemplate): ModelTemplate | null {
+  if (ref === t) {
+    return t;
+  }
+  for (let i = 0; i < 16; i++) {
+    if (Math.abs((ref.assetLocal[i] ?? 0) - (t.assetLocal[i] ?? 0)) > 1e-4) {
+      return null;
+    }
+  }
+  const refSlot = new Map<string, number>();
+  for (let k = 0; k < ref.boneJoint.length; k++) {
+    refSlot.set(ref.joints.names[ref.boneJoint[k] ?? -1] ?? '', k);
+  }
+  const perm = new Int16Array(t.boneJoint.length);
+  for (let s2 = 0; s2 < t.boneJoint.length; s2++) {
+    const k = refSlot.get(t.joints.names[t.boneJoint[s2] ?? -1] ?? '');
+    if (k === undefined) {
+      return null;
+    }
+    for (let i = 0; i < 16; i++) {
+      if (Math.abs((t.ibm[s2 * 16 + i] ?? 0) - (ref.ibm[k * 16 + i] ?? 0)) > 1e-3) {
+        return null;
+      }
+    }
+    perm[s2] = k;
+  }
+  for (const m of t.meshes) {
+    const b = m.getVerticesData('dynBones');
+    if (!b) {
+      return null;
+    }
+    const out = new Float32Array(b.length);
+    for (let i = 0; i < b.length; i++) {
+      out[i] = perm[Math.round(b[i] ?? 0)] ?? 0;
+    }
+    m.setVerticesData('dynBones', out, false, 4);
+  }
+  return { ...t, rig: ref.rig, joints: ref.joints, topology: ref.topology, rest: ref.rest, restMap: ref.restMap, boneJoint: ref.boneJoint, ibm: ref.ibm };
+}
+
+/** One assembled character: per slot group, a seeded random Medium donor (deterministic per actor index). */
+async function assembleParts(l: AssetLibrary, rows: BoneRows, i: number): Promise<ModelTemplate[] | null> {
+  const donors = (await Promise.all(l.characters.map(async (id) => ((await donorParts(l, rows, id)) ? id : null)))).filter((x): x is string => x !== null);
+  if (donors.length === 0) {
+    return null;
+  }
+  const out: ModelTemplate[] = [];
+  const key: string[] = [];
+  for (let g = 0; g < PART_SLOTS.length; g++) {
+    const id = donors[Math.floor(phase(i * 13 + g * 101 + 7) * donors.length)] as string;
+    const parts = await donorParts(l, rows, id);
+    key.push(id);
+    for (const slot of PART_SLOTS[g] as readonly string[]) {
+      const t = parts?.get(slot);
+      if (t) {
+        out.push(t);
+      }
+    }
+  }
+  combos.add(key.join('|'));
+  partCombos = combos.size;
+  return out.length ? out : null;
+}
+const combos = new Set<string>();
+
 /** Every template the current actors may draw this frame (all levels with per-instance LOD). */
 function allTemplates(): Set<ModelTemplate> {
   const s = new Set<ModelTemplate>();
   for (const a of actors) {
-    for (const t of a.tpls ?? (a.tpl ? [a.tpl] : [])) {
+    for (const t of a.partTpls ?? a.tpls ?? (a.tpl ? [a.tpl] : [])) {
       s.add(t);
     }
   }
@@ -1097,6 +1252,12 @@ async function rebuild(): Promise<void> {
     }
     templates.clear();
     resetSharedMaterials(); // they hold the old BoneRows (see resetSharedMaterials)
+    for (const p of partTemplates.values()) {
+      void p.then((m) => m?.forEach((t) => t.meshes.forEach((x) => x.dispose(false, true))));
+    }
+    partTemplates.clear();
+    combos.clear();
+    skinReference = null;
   }
   const n = state.count;
   // Variety ladder: `models` distinct ids (the selected one first), cycled over the N characters.
@@ -1137,9 +1298,14 @@ async function rebuild(): Promise<void> {
         }
       }
       let a: Actor;
+      let partTpls: ModelTemplate[] | null = null;
+      if (PARTS && state.inst && rowsTex) {
+        partTpls = await assembleParts(l, rowsTex, i);
+      }
       if (state.inst && rowsTex) {
         const levels = state.lodT > 0 ? [0, 1, 2] : [state.lod];
-        const tpls = await Promise.all(
+        // part swaps: the assembly replaces the character's own template (built, it would draw unhidden)
+        const tpls = partTpls ? [] : await Promise.all(
           levels.map((lv) => {
             const key = `${id}@${String(lv)}${USE_ARRAYS ? '|arrays' : ''}`;
             let p = templates.get(key);
@@ -1150,11 +1316,11 @@ async function rebuild(): Promise<void> {
             return p;
           }),
         );
-        const tpl = tpls[0] as ModelTemplate;
+        const tpl = partTpls?.[0] ?? (tpls[0] as ModelTemplate);
         const switches = state.lodT > 0 ? await lodSwitches(l, id) : [0];
         const nj = tpl.joints.names.length;
         const custom = customisation(state.twin ? i >> 1 : i);
-        a = { model: tpl, inst: null, tpl, tpls: state.lodT > 0 ? tpls : null, switches, lodCur: 0, tier: 0, tierAcc: 0, vat: null, vatOn: false, vatKey: '', vatArr: new Float32Array(12), row: i, x: gx, z: gz, scale: custom.scale, tint: custom.tint, colours: custom.colours, attachments: [], mixer: null, aim: null, twin: state.twin && i % 2 === 1, offset: phase((state.twin ? i >> 1 : i) + 101) * 4, pose: new Pose(nj), bound: null, clip: '', loop: true, time: 0, world: new Float32Array(nj * 16), skin: null };
+        a = { model: tpl, inst: null, tpl, tpls: state.lodT > 0 && !partTpls ? tpls : null, switches, lodCur: 0, tier: 0, tierAcc: 0, vat: null, vatOn: false, vatKey: '', vatArr: new Float32Array(12), partTpls, row: i, x: gx, z: gz, scale: custom.scale, tint: custom.tint, colours: custom.colours, attachments: [], mixer: null, aim: null, twin: state.twin && i % 2 === 1, offset: phase((state.twin ? i >> 1 : i) + 101) * 4, pose: new Pose(nj), bound: null, clip: '', loop: true, time: 0, world: new Float32Array(nj * 16), skin: null };
       } else {
         const inst = await loadCharacter(lab.scene, l, id, { shadows: state.shadows ? lab.shadows : null, merge: state.merge, lod: state.lod });
         inst.root.position.set(gx, 0, gz);
@@ -1162,7 +1328,7 @@ async function rebuild(): Promise<void> {
           freezeStatic(inst);
         }
         const nj = inst.joints.names.length;
-        a = { model: inst, inst, tpl: null, tpls: null, switches: [0], lodCur: 0, tier: 0, tierAcc: 0, vat: null, vatOn: false, vatKey: '', vatArr: new Float32Array(12), row: -1, x: gx, z: gz, scale: 1, tint: new Float32Array([1, 1, 1]), colours: null, attachments: [], mixer: null, aim: null, twin: state.twin && i % 2 === 1, offset: phase((state.twin ? i >> 1 : i) + 101) * 4, pose: new Pose(nj), bound: null, clip: '', loop: true, time: 0, world: new Float32Array(nj * 16), skin: null };
+        a = { model: inst, inst, tpl: null, tpls: null, switches: [0], lodCur: 0, tier: 0, tierAcc: 0, vat: null, vatOn: false, vatKey: '', vatArr: new Float32Array(12), partTpls: null, row: -1, x: gx, z: gz, scale: 1, tint: new Float32Array([1, 1, 1]), colours: null, attachments: [], mixer: null, aim: null, twin: state.twin && i % 2 === 1, offset: phase((state.twin ? i >> 1 : i) + 101) * 4, pose: new Pose(nj), bound: null, clip: '', loop: true, time: 0, world: new Float32Array(nj * 16), skin: null };
         if (state.direct) {
           worldMatrices(inst.topology, inst.rest, a.world);
           a.skin = new DirectSkin(inst.skeletons, inst.joints, a.world);
@@ -1203,13 +1369,14 @@ async function rebuild(): Promise<void> {
     // every level's template can hold all the instances of its model (an instance may switch level on any frame)
     const perTemplate = new Map<ModelTemplate, number>();
     for (const a of actors) {
-      for (const t of a.tpls ?? (a.tpl ? [a.tpl] : [])) {
+      for (const t of a.partTpls ?? a.tpls ?? (a.tpl ? [a.tpl] : [])) {
         perTemplate.set(t, (perTemplate.get(t) ?? 0) + 1);
       }
     }
     for (const [t, k] of perTemplate) {
       batches.reserve(t, k);
     }
+    batches.reserveRecords(actors.filter((a) => a.partTpls !== null).length);
     const half = STREET > 0 ? STREET + 6 : (side * spacing) / 2 + 3;
     batches.setCrowdBounds(perTemplate.keys(), new Vector3(-half, 0, -half), new Vector3(half, 6, half));
     multi?.dispose();
@@ -1217,7 +1384,24 @@ async function rebuild(): Promise<void> {
     batches.suppressTemplates = false;
     if (USE_MULTIDRAW) {
       try {
-        multi = new MultiDraw(lab.scene, allTemplates(), Math.max(1, actors.length), boneRows as BoneRows, state.shadows ? lab.shadows : null, [new Vector3(-half, 0, -half), new Vector3(half, 6, half)]);
+        // slots: per actor, its parts add up (part swaps); its levels are alternatives (one drawn at a time)
+        let slots = 0;
+        let refs = 0;
+        for (const a of actors) {
+          if (a.partTpls) {
+            for (const t of a.partTpls) {
+              slots += instanceParts(t); // per-part instances (`?partidx=0`); covers the one record otherwise
+              refs += instanceParts(t);
+            }
+          } else {
+            let most = 0;
+            for (const t of a.tpls ?? (a.tpl ? [a.tpl] : [])) {
+              most = Math.max(most, instanceParts(t));
+            }
+            slots += most;
+          }
+        }
+        multi = new MultiDraw(lab.scene, allTemplates(), slots, boneRows as BoneRows, state.shadows ? lab.shadows : null, [new Vector3(-half, 0, -half), new Vector3(half, 6, half)], RECV_TIER && TIERS !== null, refs);
         batches.suppressTemplates = true;
         // Every GPU buffer is built: drop Babylon's CPU copies of the vertex data (templates and merged meshes), which held
         // ~350 MB at 100 characters × 3 levels and made every major GC long (the p95 tail).

@@ -88,10 +88,10 @@ public sealed class ScatterTests
             perClass[i.Flags & 15]++;
         }
 
-        TestContext.Out.WriteLine("instances per class (tree, rock, log, bush, water plant, flower, mushroom, grass, ancient, sapling) "
+        TestContext.Out.WriteLine("instances per class (tree, rock, log, bush, water plant, flower, mushroom, grass, ancient, sapling, pebbles) "
             + $"over {_chunks.Count} chunks: "
             + string.Join(", ", perClass));
-        foreach (int k in new[] { 0, 1, 2, 3, 5, 6, 7, 9 })
+        foreach (int k in new[] { 0, 1, 2, 3, 5, 6, 7, 9, 10 })
         {
             Assert.That(perClass[k], Is.GreaterThan(20), $"class {k}");
         }
@@ -382,7 +382,7 @@ public sealed class PropTableTests
             for (int dx = -1; dx <= 1; dx++)
             {
                 ChunkData c = WorldGenerator.BakeChunk(plan, cx + dx, cz + dz);
-                foreach (PropInstance i in c.Instances)
+                foreach (PropInstance i in c.Instances.Where(i => (i.Flags & 15) < P.ScatterClasses.Count)) // dressing: DressingTests (bridges stand on roads)
                 {
                     double x = c.OriginX + i.X, z = c.OriginZ + i.Z, fp = fps[i.Asset] * i.Scale / ChunkCodec.ScaleOne;
                     double clear = p.Road.WidthM / 2 + p.Scatter.RoadClearanceM + fp;
@@ -454,5 +454,28 @@ public sealed class ClassTableTests
         Assert.That(worst, Is.LessThan(1e-13), "agrees with libm to rounding: same geometry, only the bits are now ours");
         Assert.That(Mmorpg.Terra.Core.DetMath.Atan2(0, 0), Is.EqualTo(0));
         Assert.That(Mmorpg.Terra.Core.DetMath.Atan2(0, -1), Is.EqualTo(Math.PI).Within(1e-15));
+    }
+
+    private sealed class OversizedClutter : P.IPropSource
+    {
+        public string Identity => "test-scale";
+
+        public IReadOnlyList<P.PropChoice> Query(in P.PropQuery q) => [];
+
+        // The Hex shape of the bug: props curated at building scale; the source's interim fix halves them.
+        public IReadOnlyList<P.PropChoice> Dressing(string role) => role == "street"
+            ? [new("hex.cart", "hex.cart", "", 1, 6.2, 9.46, 1, 1, ScaleFix: 0.5), new("hex.barrel", "hex.barrel", "", 1, 0.9, 1.88, 1, 1, ScaleFix: 0.5)]
+            : [];
+    }
+
+    [Test]
+    public void DressingRoles_DropImplausibleSizes_AndCarryTheScaleFix()
+    {
+        var t = new P.PropTable(new OversizedClutter());
+        P.PropModel[] street = t.DressingModels("street");
+        Assert.That(street.Select(m => m.Model), Is.EqualTo(new[] { "hex.barrel" }), "a 4.7 m cart (after the fix) is not street clutter");
+        Assert.That(street[0].HeightM, Is.EqualTo(0.94).Within(1e-9), "model sizes include the fix");
+        Assert.That(street[0].ScaleFix, Is.EqualTo(0.5));
+        Assert.That(P.DressingRoles.HeightRange("street").Max, Is.LessThan(3), "street clutter stays under door height");
     }
 }

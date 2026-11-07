@@ -1,24 +1,26 @@
 /**
- * Multi-draw (M3 spike, `?multidraw=1`, README §6.4 design (b)): every instanced template sharing a class material is
- * concatenated into ONE merged mesh, drawn with ONE `WEBGL_multi_draw` call per pass: one sub-draw per (template mesh ×
- * level) with instances this frame. Draws become ∝ class materials, not models × levels.
+ * Multi-draw (M3, the instanced default when WEBGL_multi_draw exists; `?multidraw=0` keeps per-template draws; README §6.4
+ * design (b)): every instanced template sharing a class material is concatenated into ONE merged mesh, drawn with ONE
+ * `WEBGL_multi_draw` call per pass: one sub-draw per (template mesh × level) with instances this frame. Draws become ∝
+ * class materials, not models × levels.
  *
  * WebGL2 has no baseInstance (Chrome exposes WEBGL_multi_draw, not the base_instance variant), so instance data leaves
- * the attributes: slot = base[gl_DrawID] + gl_InstanceID indexes an instance texture (8 texels per slot: placement
- * matrix, tint + bone row, 3 region-colour texels). See DynSkinPlugin's DYNMULTI path.
+ * the attributes: slot = base[gl_DrawID] + gl_InstanceID indexes an instance texture (11 texels per slot: placement
+ * matrix 4, tint + bone row 1, region colours 3, VAT 3). See DynSkinPlugin's DYNMULTI path.
  *
  * Babylon coupling (pinned to 9.26.2 by test): the merged mesh's `_draw` is replaced so that, once Babylon has bound
- * the effect, uniforms and geometry, the draw itself is `multiDrawElementsInstancedWEBGL`; and the vertex shader gets
- * `#extension GL_ANGLE_multi_draw : require` through the material's `customShaderNameResolve` → `processFinalCode`.
- * Spike scope: lit pass only (no shadows yet).
+ * the effect, uniforms and geometry, the draw itself is `multiDrawElementsInstancedWEBGL`; and every vertex shader using
+ * gl_DrawID gets `#extension GL_ANGLE_multi_draw : require` (material path and shadow depth wrapper, patchCreateEffect).
+ * Shadows: casters are packed first in each sub-draw, the shadow pass draws that prefix (shadow LOD).
  */
 import { BoundingInfo, Mesh, MultiMaterial, PBRMaterial, RawTexture, ShadowDepthWrapper, Texture, VertexBuffer, type AbstractMesh, type Material, type Scene, type ShadowGenerator, type SubMesh, type Vector3 } from '@babylonjs/core';
 import { FLAGS_KIND, applyFlagsShading } from '@mmorpg/asset/babylon';
-import { DynSkinPlugin, multiDrawTextures, type BoneRows, type InstanceBatches, type ModelTemplate } from './instanced';
+import { DynSkinPlugin, multiDrawTextures, type BoneRows, type FrameData, type InstanceBatches, type ModelTemplate } from './instanced';
 
 const SLOTS_PER_ROW = 128;
 const TEXELS_PER_SLOT = 11; // placement 4, tint+row 1, colours 3, VAT 3
 const MAX_DRAWS = 1024;
+const IDX_TEXELS_PER_ROW = 1024; // 4 indices per texel
 
 interface Range {
   readonly template: ModelTemplate;
@@ -37,6 +39,10 @@ interface Batch {
   /** Shadow LOD: per sub-draw, how many of its (caster-first) instances the shadow pass draws. */
   shadowInstances: Int32Array;
   draws: number;
+  /** Tier-based reception: the twin draws the same geometry without shadow reception (instances whose recv flag is 0). */
+  twin: Batch | null;
+  /** Which instances this batch takes: 1 = receivers, 0 = non-receivers, -1 = all (no twin). */
+  takes: number;
 }
 
 interface MultiDrawExt {
@@ -114,6 +120,24 @@ function patchCreateEffect(scene: Scene): void {
   };
 }
 
+/** Instance slots one instance of a template takes: one per drawn (mesh × sub-material). */
+export function instanceParts(t: ModelTemplate): number {
+  let n = 0;
+  for (const mesh of t.meshes) {
+    const mat = mesh.material;
+    if (mat instanceof MultiMaterial) {
+      for (const sm of mesh.subMeshes) {
+        if (mat.subMaterials[sm.materialIndex]) {
+          n++;
+        }
+      }
+    } else if (mat) {
+      n++;
+    }
+  }
+  return n;
+}
+
 export class MultiDraw {
   private readonly batches: Batch[] = [];
   private readonly ext: MultiDrawExt;
@@ -129,20 +153,35 @@ export class MultiDraw {
   private readonly inst: Float32Array;
   private readonly instTex: RawTexture;
   private readonly slots: number;
-  private shadowHooked = false;
+  /** Index entries (part assemblies): per sub-draw, the record slot each instance reads. */
+  private readonly idx: Float32Array;
+  private readonly idxTex: RawTexture;
+  private readonly idxCap: number;
+  private fillIdx = 0;
+  /** Instances that found no slot (capacity) or no sub-draw (MAX_DRAWS) last frame: must stay 0 (probe, part check). */
+  lastDropped = 0;
+  private shadowObservers: { remove(): void }[] = [];
+  /** Materials this object created (the untextured class material): disposed with it. */
+  private readonly ownMaterials: Material[] = [];
 
   /**
    * @param shadows the merged meshes cast shadows through it: the shadow pass calls the same patched `_draw` with the
    *   ShadowDepthWrapper effect, whose source is the material's processed vertex code (the drawID directive included).
    * @param bounds the crowd box: a merged mesh keeps one bounding box and the light fits its frustum to it.
+   * @param slots instance slots per frame: the most instance parts the actors can draw at once (Σ per actor of
+   *   `instanceParts` over the templates it draws together; levels are alternatives, part swaps add up).
    */
   constructor(
     scene: Scene,
     templates: Iterable<ModelTemplate>,
-    capacity: number,
+    slots: number,
     rows: BoneRows,
     shadows: ShadowGenerator | null = null,
     bounds: readonly [Vector3, Vector3] | null = null,
+    /** Tier-based reception: each class gets a non-receiving twin, instances routed by their recv flag. */
+    tierReception = false,
+    /** Index entries per frame (Σ parts of the part-assembled actors); 0 = no part assemblies. */
+    indexCapacity = 0,
   ) {
     const engine = scene.getEngine() as unknown as { _gl: WebGL2RenderingContext };
     this.gl = engine._gl;
@@ -163,9 +202,7 @@ export class MultiDraw {
       const g = groups.get(key) ?? groups.set(key, { mat: part.mat, parts: [] }).get(key);
       g?.parts.push(part);
     };
-    let partsPerTemplate = 1;
     for (const t of templates) {
-      let n = 0;
       for (const mesh of t.meshes) {
         const mat = mesh.material;
         if (mat instanceof MultiMaterial) {
@@ -173,20 +210,21 @@ export class MultiDraw {
             const sub = mat.subMaterials[sm.materialIndex];
             if (sub) {
               add({ t, mesh, sub: sm, mat: sub });
-              n++;
             }
           }
         } else if (mat) {
           add({ t, mesh, sub: null, mat });
-          n++;
         }
       }
-      partsPerTemplate = Math.max(partsPerTemplate, n);
     }
-    this.slots = Math.max(1, capacity) * partsPerTemplate;
+    this.slots = Math.max(1, slots);
     const texRows = Math.max(1, Math.ceil(this.slots / SLOTS_PER_ROW));
     this.inst = new Float32Array(SLOTS_PER_ROW * TEXELS_PER_SLOT * 4 * texRows);
     this.instTex = RawTexture.CreateRGBATexture(this.inst, SLOTS_PER_ROW * TEXELS_PER_SLOT, texRows, scene, false, false, Texture.NEAREST_SAMPLINGMODE, 1);
+    const idxRows = Math.max(1, Math.ceil(Math.max(1, indexCapacity) / (IDX_TEXELS_PER_ROW * 4)));
+    this.idxCap = idxRows * IDX_TEXELS_PER_ROW * 4;
+    this.idx = new Float32Array(this.idxCap);
+    this.idxTex = RawTexture.CreateRGBATexture(this.idx, IDX_TEXELS_PER_ROW, idxRows, scene, false, false, Texture.NEAREST_SAMPLINGMODE, 1);
     for (const [key, { mat: first, parts }] of groups) {
       const flat = key === 'untextured';
       const data = new Map<string, number[]>(KINDS.map(([k]) => [k, []]));
@@ -249,38 +287,62 @@ export class MultiDraw {
         pbr.albedoColor.set(1, 1, 1);
         new DynSkinPlugin(pbr, rows);
         pbr.shadowDepthWrapper = new ShadowDepthWrapper(pbr, scene);
+        this.ownMaterials.push(pbr);
         mat = pbr;
       }
       merged.material = mat;
       merged.alwaysSelectAsActiveMesh = true;
       merged.doNotSyncBoundingInfo = true;
       merged.isPickable = false;
-      merged.receiveShadows = true;
+      // `?charrecv=0` (GPU margin experiment): characters cast but do not receive shadows (no PCF on character pixels)
+      merged.receiveShadows = new URLSearchParams(location.search).get('charrecv') !== '0';
       if (bounds) {
         merged.setBoundingInfo(new BoundingInfo(bounds[0], bounds[1]));
       }
       shadows?.addShadowCaster(merged, false);
-      if (shadows && !this.shadowHooked) {
-        this.shadowHooked = true;
-        shadows.onBeforeShadowMapRenderObservable.add(() => {
+      if (shadows && this.shadowObservers.length === 0) {
+        // removed in dispose: every rebuild made a MultiDraw and the old ones' observers stayed on the generator
+        const before = shadows.onBeforeShadowMapRenderObservable.add(() => {
           this.inShadowPass = true;
         });
-        shadows.onAfterShadowMapRenderObservable.add(() => {
+        const after = shadows.onAfterShadowMapRenderObservable.add(() => {
           this.inShadowPass = false;
         });
+        this.shadowObservers.push(
+          { remove: () => shadows.onBeforeShadowMapRenderObservable.remove(before) },
+          { remove: () => shadows.onAfterShadowMapRenderObservable.remove(after) },
+        );
       }
       enableDrawId(mat);
       // the merged mesh always carries flags (lod0 parts get their material's metallic in G): the flags plugin must be on
       applyFlagsShading([merged]);
       const base = new Float32Array(MAX_DRAWS * 4);
       const baseTex = RawTexture.CreateRGBATexture(base, MAX_DRAWS, 1, scene, false, false, Texture.NEAREST_SAMPLINGMODE, 1);
-      multiDrawTextures.set(merged, { inst: this.instTex, base: baseTex });
-      const b: Batch = {
-        mesh: merged, ranges, base, baseTex,
+      multiDrawTextures.set(merged, { inst: this.instTex, base: baseTex, idx: this.idxTex });
+      const mk = (mesh: Mesh, baseArr: Float32Array, baseT: RawTexture, takes: number): Batch => ({
+        mesh, ranges, base: baseArr, baseTex: baseT,
         counts: new Int32Array(ranges.length), offsets: new Int32Array(ranges.length), instances: new Int32Array(ranges.length),
-        shadowInstances: new Int32Array(ranges.length), draws: 0,
-      };
+        shadowInstances: new Int32Array(ranges.length), draws: 0, twin: null, takes,
+      });
+      const b = mk(merged, base, baseTex, tierReception ? 1 : -1);
       this.patchDraw(b);
+      if (tierReception) {
+        // same geometry (clone shares it), no shadow reception, its own sub-draw list: +1 lit draw per class
+        const twinMesh = merged.clone(`${merged.name}|norecv`, null, true) as Mesh;
+        twinMesh.receiveShadows = false;
+        twinMesh.alwaysSelectAsActiveMesh = true;
+        twinMesh.doNotSyncBoundingInfo = true;
+        if (bounds) {
+          twinMesh.setBoundingInfo(new BoundingInfo(bounds[0], bounds[1]));
+        }
+        shadows?.addShadowCaster(twinMesh, false);
+        const tBase = new Float32Array(MAX_DRAWS * 4);
+        const tBaseTex = RawTexture.CreateRGBATexture(tBase, MAX_DRAWS, 1, scene, false, false, Texture.NEAREST_SAMPLINGMODE, 1);
+        multiDrawTextures.set(twinMesh, { inst: this.instTex, base: tBaseTex, idx: this.idxTex });
+        const t = mk(twinMesh, tBase, tBaseTex, 0);
+        this.patchDraw(t);
+        b.twin = t;
+      }
       this.batches.push(b);
     }
   }
@@ -316,20 +378,85 @@ export class MultiDraw {
     this.lastCalls = 0;
     this.lastSubDraws = 0;
     this.lastShadowInstances = 0;
-    let slot = 0;
+    this.lastDropped = 0;
+    // character records first (part assemblies): slots [0, R), their parts' index entries point here
+    const rec = batches.records;
+    const r = Math.min(rec.count, this.slots);
+    this.lastDropped += rec.count - r;
+    for (let i = 0; i < r; i++) {
+      this.writeSlot(i, rec, i);
+    }
+    this.fillSlot = r;
+    this.fillIdx = 0;
+    let any = r > 0;
+    let anyIdx = false;
+    for (const top of this.batches) {
+      for (let tw = 0; tw < 2; tw++) {
+        const b = tw === 0 ? top : top.twin;
+        if (b) {
+          const i0 = this.fillIdx;
+          any = this.fill(b, batches) || any;
+          anyIdx ||= this.fillIdx > i0;
+        }
+      }
+    }
+    if (any) {
+      this.instTex.update(this.inst);
+    }
+    if (anyIdx) {
+      this.idxTex.update(this.idx);
+    }
+  }
+
+  /** One instance's 11 texels at `slot`: entry `i` of `f`. */
+  private writeSlot(slot: number, f: FrameData, i: number): void {
+    const o = slot * TEXELS_PER_SLOT * 4; // rows of SLOTS_PER_ROW slots, packed: (slot % S + ⌊slot / S⌋ × S) = slot
+    const dst = this.inst;
+    const m = f.matrices;
+    const i16 = i * 16;
+    for (let q = 0; q < 16; q++) {
+      dst[o + q] = m[i16 + q] as number;
+    }
+    dst[o + 16] = f.tint[i * 4] as number;
+    dst[o + 17] = f.tint[i * 4 + 1] as number;
+    dst[o + 18] = f.tint[i * 4 + 2] as number;
+    dst[o + 19] = f.rows[i] as number;
+    for (let c = 0; c < 3; c++) {
+      const col = f.cols[c] as Float32Array;
+      for (let q = 0; q < 4; q++) {
+        dst[o + 20 + c * 4 + q] = col[i * 4 + q] as number;
+      }
+    }
+    const v = f.vat;
+    for (let q = 0; q < 12; q++) {
+      dst[o + 32 + q] = v[i * 12 + q] as number;
+    }
+  }
+
+  private fillSlot = 0;
+
+  /** Packs one batch's sub-draws (instances it takes, casters first); returns whether it draws anything. */
+  private fill(b: Batch, batches: InstanceBatches): boolean {
+    let slot = this.fillSlot;
     let any = false;
-    for (const b of this.batches) {
+    {
       let d = 0;
       for (const r of b.ranges) {
         const f = batches.frameData(r.template);
         const k = f?.count ?? 0;
-        if (!f || k === 0 || d >= MAX_DRAWS || slot + k > this.slots) {
+        if (!f || k === 0) {
+          continue;
+        }
+        if (d >= MAX_DRAWS || (f.indexed ? this.fillIdx + k > this.idxCap : slot + k > this.slots)) {
+          // visible, measured: a silent skip here hid undersized slots with part swaps (each part took a slot)
+          this.lastDropped += k;
           continue;
         }
         b.counts[d] = r.indexCount;
         b.offsets[d] = r.indexStart * 4;
-        b.instances[d] = k;
-        b.base[d * 4] = slot;
+        const first = f.indexed ? this.fillIdx : slot;
+        b.base[d * 4] = first;
+        b.base[d * 4 + 1] = f.indexed ? 1 : 0;
         // casters first, then the rest (two passes over the template's instances): the shadow pass draws a prefix
         let casters = 0;
         for (let pass = 0; pass < 2; pass++) {
@@ -337,35 +464,25 @@ export class MultiDraw {
           if ((f.casts[i] === 1) !== (pass === 0)) {
             continue;
           }
+          if (b.takes >= 0 && f.recv[i] !== b.takes) {
+            continue; // the other batch of the pair draws it
+          }
           if (pass === 0) {
             casters++;
           }
-          const o = ((slot % SLOTS_PER_ROW) * TEXELS_PER_SLOT + Math.floor(slot / SLOTS_PER_ROW) * SLOTS_PER_ROW * TEXELS_PER_SLOT) * 4;
-          const dst = this.inst;
-          const m = f.matrices;
-          const i16 = i * 16;
-          for (let q = 0; q < 16; q++) {
-            dst[o + q] = m[i16 + q] as number;
+          if (f.indexed) {
+            this.idx[this.fillIdx++] = f.refs[i] as number; // the character record's slot (records sit at [0, R))
+          } else {
+            this.writeSlot(slot++, f, i);
           }
-          dst[o + 16] = f.tint[i * 4] as number;
-          dst[o + 17] = f.tint[i * 4 + 1] as number;
-          dst[o + 18] = f.tint[i * 4 + 2] as number;
-          dst[o + 19] = f.rows[i] as number;
-          for (let c = 0; c < 3; c++) {
-            const col = f.cols[c] as Float32Array;
-            for (let q = 0; q < 4; q++) {
-              dst[o + 20 + c * 4 + q] = col[i * 4 + q] as number;
-            }
-          }
-          const v = f.vat;
-          for (let q = 0; q < 12; q++) {
-            dst[o + 32 + q] = v[i * 12 + q] as number;
-          }
-          slot++;
         }
         }
+        const drawn = (f.indexed ? this.fillIdx : slot) - first;
+        b.instances[d] = drawn;
         b.shadowInstances[d] = casters;
-        d++;
+        if (drawn > 0) {
+          d++;
+        }
       }
       b.draws = d;
       (b.mesh as AbstractMesh).isVisible = d > 0;
@@ -374,18 +491,30 @@ export class MultiDraw {
         any = true;
       }
     }
-    if (any) {
-      this.instTex.update(this.inst);
-    }
+    this.fillSlot = slot;
+    return any;
   }
 
   dispose(): void {
-    for (const b of this.batches) {
-      multiDrawTextures.delete(b.mesh);
-      b.baseTex.dispose();
-      b.mesh.dispose(false, false);
+    for (const top of this.batches) {
+      for (const b of [top, top.twin]) {
+        if (b) {
+          multiDrawTextures.delete(b.mesh);
+          b.baseTex.dispose();
+          b.mesh.dispose(false, false);
+        }
+      }
     }
     this.batches.length = 0;
     this.instTex.dispose();
+    this.idxTex.dispose();
+    for (const o of this.shadowObservers) {
+      o.remove();
+    }
+    this.shadowObservers = [];
+    for (const m of this.ownMaterials) {
+      m.dispose();
+    }
+    this.ownMaterials.length = 0;
   }
 }

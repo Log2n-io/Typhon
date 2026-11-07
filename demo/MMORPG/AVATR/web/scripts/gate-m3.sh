@@ -43,8 +43,8 @@ declare -A SERIES=(
   [near]="crowd near 150 far true 1,10,50,100 --gpu-pass"
   [street-A]="street street-A &vat=mid 500,1000,2048"
   [street-C]="street street-C &vat=mid&vathit=1 500,1000,2048"
-  [street-A-slod]="street street-A-slod &vat=mid&shadowd=40&pcf=low 500,1000,2048"
-  [street-C-slod]="street street-C-slod &vat=mid&vathit=1&shadowd=40&pcf=low 500,1000,2048"
+  [street-A-slod]="street street-A-slod &vat=mid&shadowd=40&pcf=low&charrecv=0 500,1000,2048"
+  [street-C-slod]="street street-C-slod &vat=mid&vathit=1&shadowd=40&pcf=low&charrecv=0 500,1000,2048"
 )
 ORDER=(profile far far-noshadow near)
 RUN=("$@")

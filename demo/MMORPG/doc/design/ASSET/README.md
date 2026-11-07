@@ -116,7 +116,7 @@ Revision numbers are `ASSET_FORMAT.md` format revisions; the catalogue version i
 |---|---|---|---|
 | A0 | `ASSET_FORMAT.md` rev 1 (catalogue + descriptor kinds §3 + tags), `asset index` v0 catalogue over raw KayKit, `asset serve`, TS reader v0 | TERRA, DUNGN, AVATR start | ✅ rev 1; C# reader too (`Mmorpg.Asset`, shared fixtures); `asset serve` concurrent + keep-alive (64-GET test) |
 | A1 | Asset browser | everyone sees what exists | ✅ `viewer/` (filters, preview, clip player, scale check); review pages `chars.html`, `d19.html`, `guns.html` |
-| A2 | Curated pipeline for props + nature (meshopt, LODs, footprints, scatter hints, colliders with roles) | TERRA beauty/perf measurements | 🔄 meshopt, LODs (+ vertices, rev 9), footprints, scatter hints ✅ rev 3–4; Hex buildings ✅ rev 8 (D20); colour variants as base + `variant_uv_offset` ✅ rev 24; nature set widened for TERRA ✅ rev 28 (flowers, mushroom, stumps, water plants, tree_6/7, autumn and dead trees); derived assets batch 1 ✅ rev 32 (ancient trees, saplings, fallen logs, ground-cover patches, flax recolours; `curation/derived.json`); derived batch 2 ✅ rev 33 (pebble patches, driftwood, white flax, `biome:shore` beach rocks; ferns need a B item); town curation ✅ rev 34 (Halloween fences, gates, signposts, bench, lanterns; road bridge + footbridge); `style` on every curated asset ✅ rev 34; 🔄 colliders with roles: props + trees ✅ rev 29, gates + bridges ✅ rev 34, dungeon tiles and other buildings next |
+| A2 | Curated pipeline for props + nature (meshopt, LODs, footprints, scatter hints, colliders with roles) | TERRA beauty/perf measurements | 🔄 meshopt, LODs (+ vertices, rev 9), footprints, scatter hints ✅ rev 3–4; Hex buildings ✅ rev 8 (D20); colour variants as base + `variant_uv_offset` ✅ rev 24; nature set widened for TERRA ✅ rev 28 (flowers, mushroom, stumps, water plants, tree_6/7, autumn and dead trees); derived assets batch 1 ✅ rev 32 (ancient trees, saplings, fallen logs, ground-cover patches, flax recolours; `curation/derived.json`); derived batch 2 ✅ rev 33 (pebble patches, driftwood, white flax, `biome:shore` beach rocks; ferns need a B item); town curation ✅ rev 34 (Halloween fences, gates, signposts, bench, lanterns; road bridge + footbridge); `style` on every curated asset ✅ rev 34; 🔄 colliders with roles: props + trees ✅ rev 29, gates + bridges ✅ rev 34, `ramp` shape + `door` role + dungeon grid pieces ✅ rev 35 (95 tiles), Hex buildings ✅ rev 36 (116 shells, no door gaps: no interiors). A2 colliders done |
 | A2b | Impostors for curated trees (05-impostors.md) | TERRA far field | ✅ rev 5; perf series done in D22 window #1 |
 | A3 | Dungeon tiles: grid + connectors validated on the whole Dungeon Pack | DUNGN | ✅ rev 6 (`tile`, `mount`, `light`) |
 | A4 | Characters + animsets: joint-name binding, parts, sockets, clip metadata | AVATR | 🔄 joint-name binding + `parts` ✅ rev 1–2; **part slots + sockets ✅ rev 20** (39 characters, `weapon.sheath`; sockets await AVATR's visual check); **clip metadata ✅ rev 26** (loop, contacts, locomotion speeds: contacts or stride estimate); mannequin stripping not started |
@@ -124,7 +124,7 @@ Revision numbers are `ASSET_FORMAT.md` format revisions; the catalogue version i
 | A4b | Region cells: segmentation, AVATR labels, `regions` + linear colours, metal rule (§2) | AVATR remap | ✅ rev 14–18, all 39 characters |
 | A4c | Held props: guns + kit, `style:` tags, `weapon` block, grips, `hand_scale` (§5) | AVATR, game content | ✅ rev 17, 19, 20: 52 props, all 34 held grips verified (bombs at `hand_scale` 0.35), `sheath` |
 | A4d | Character textures as KTX2 arrays (512² / 1024², D14) | RENDR memory | ✅ rev 21 + 27: 22 × 512² + 7 × 1024² layers (worst 3.7/255), manifest + `max_mip`; reader `loadCharacterArrays` (BC7/ASTC sRGB, 17.5 MB, checked in `viewer/arrays.html`) |
-| A5 | Release/fetch + lock; S3 upload path drafted for INFRA | fresh clone works | 🔄 `asset.py release` / `fetch` + `assets.lock.json` built and round-trip tested (catalogue 35: 167 MB, 9 529 files); ⏸️ upload to a GitHub Release needs Loïc's go; S3 path not started |
+| A5 | Release/fetch + lock; S3 upload path drafted for INFRA | fresh clone works | 🔄 `asset.py release` / `fetch` + `assets.lock.json` built and round-trip tested (catalogue 35: 167 MB, 9 529 files); ⏸️ upload to a GitHub Release needs Loïc's go; 🔄 S3 path drafted for INFRA (`10-s3-delivery.md`: credential-free `s3-plan` + INFRA executor), plan format to agree before building |
 
 Acceptance for A0: a prototype loads any KayKit model by id through the TS reader from `asset serve`, with no path
 to `C:\media` in its code.
@@ -140,6 +140,9 @@ to `C:\media` in its code.
   mover with step-up ≥ 0.25 m. MOTOR does not exist yet: when it defines its step-up, check this bound; a sloped
   `ramp` shape (an oriented box or a plane) may replace the steps later and cut the box count (155 per road bridge).
   Correction: mmo-main's estimate of ~0.25 m steps was off; catalogue 42's 1 m slabs stepped up to 0.75 m on the
-  ~37° ramps, fixed in catalogue 43.
+  ~37° ramps, fixed in catalogue 43. **Superseded by revision 35:** a `ramp` collider shape exists now (mmo-main asked
+  not to defer it), bridges and stairs use it; the 0.2 m guarantee and the step-up ≥ 0.25 m assumption stand
+  (ASSET_FORMAT §5.6 walk contract). Stair ramps run through the nosings, so a mover stands up to one riser (0.5 m)
+  above the tread behind it: MOTOR should snap feet to the ramp, not the treads.
 - Frames: right-handed everywhere (D12) — descriptors are read verbatim; `ASSET_FORMAT.md` states the frame and the
   heading convention once.

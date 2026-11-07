@@ -152,6 +152,46 @@ What the real geometry taught the checks:
 | Mine theme lacks banners, beds, bookcases, tables | Mine rooms of those roles get fewer props | Low | tag existing props `theme:mine` where they fit |
 | Composite modular stairs | Only `stairs_narrow` is used | Low | DUNGN-side: assemble modular left / centre / right |
 
+### 5.1 Catalogue 44 (rev 35): stair corrections and colliders (2026-11-07)
+
+**Stairs.** Catalogue 44 corrects four stair `walk` blocks:
+- `stairs_walled` (0 → 4) still carries `side_overlap_m` 0.5, so it stays excluded.
+- `stairs_wood_decorated` is a `free` piece, never a DUNGN slot.
+- `stairs_wall_left` / `stairs_wall_right` now climb along ∓x with their connectors on ±x. They passed DUNGN's
+  footprint / width filter, so on catalogue 44 they would have been placed a quarter turn wrong.
+- The filter now requires `walk.axis = -z` and `from 0 → to level_m`: the convention TilePlacer's stair rotation and
+  the walk grid assume.
+- No generated dungeon ever used them: catalogues 19–43 select only `stairs_narrow`; every M3 / M5 run pinned 19.
+- Regression test `EveryPlaceableStair_ClimbsMinusZ_OneLevel` reads the descriptors of every placeable stair on the
+  latest catalogue.
+- Re-validated: 1 000 seeds × 3 presets × 3 themes on catalogue 44 give 0 failing, layout and walk reachability
+  included. 96 / 96 tests.
+
+**Colliders vs walk grid** (gap study, not MOTOR): `walk.bin` is derived from DUNGN's own layout semantics (cells,
+a fixed 0.5 m wall strip, a fixed opening width, linear ramps, prop footprints). It does not read asset colliders. The
+study took catalogue-44 colliders of 5 generated dungeons (small 2, medium 4 and 8, large 7 and 3) and rasterised them
+on `walk.bin`'s 0.5 m grid with the §5.6 contract:
+- a floor surface within 0.2 m of the cell's height (0.35 m on ramps);
+- no wall / obstacle box in the body band [floor + 0.25 m step, floor + 2.2 m].
+
+| Finding | Cells | Side | What it means |
+|---|---|---|---|
+| Agree | 57 371 of 62 725 walkable (91.5 %) | — | — |
+| `floor_tile_large_rocks`: rocks are `wall` boxes | 753 | DUNGN | `walk.bin` walks through rocks MOTOR blocks. Treat the rocks variant's colliders as obstacles, or drop it from floors |
+| `floor_tile_large_rocks`: no collider at all | 2 723 | ASSET | parts of the tile carry neither floor nor wall: a hole in the collider data |
+| Deep decorated walls bulge past the 0.5 m strip | `wall_shelves` 178, `wall_pillar` 86, `wall_cracked` 62 | DUNGN | the strip depth is fixed; it should come from the piece's wall colliders |
+| `wall_arched` jambs inside the opening strip | 24 | DUNGN | the arch's clear width is narrower than the fixed 2 m opening |
+| Door / portcullis colliders | 1 420 | contract | expected (closed by default). The bundle must map each door collider to its door record (edge slot → door id, lock id) so whoever owns interactables opens it |
+| Dressing props have no colliders | 767 props, 2 532 cells | ASSET | `walk.bin` blocks them by footprint; MOTOR would walk through barrels, crates and beds (§5.6: dressing has none yet) |
+| Ramp heights off by more than 0.35 m | 108 stair cells | DUNGN | `walk.bin` ramps rise linearly over the cell; the ramp collider runs through the nosings and starts one riser early. Take ramp heights from the ramp collider |
+
+How the walk check consumes colliders like MOTOR (gaps, no MOTOR built):
+1. Build a collider-derived walk raster from the placed pieces' `colliders` (§5.6 contract, explicit step and body
+   height).
+2. Make it the source of `walk.bin`'s blocking and heights, with DUNGN's layout raster kept as the independent check
+   against it.
+3. Keep `door` colliders as their own layer, keyed to door records.
+
 ## 6. M5 series
 
 `DUNGN/perf/m5.sh window` runs inside a D22 window, capped at 10 minutes. `DUNGN/perf/m5.sh gen` runs outside

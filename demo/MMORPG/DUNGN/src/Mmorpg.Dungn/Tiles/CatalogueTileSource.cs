@@ -220,6 +220,7 @@ public sealed class CatalogueTileSource : ITileSource
             AnchorY = t.AnchorOffsetM.Count > 1 ? t.AnchorOffsetM[1] : 0,
             AnchorZ = t.AnchorOffsetM.Count > 2 ? t.AnchorOffsetM[2] : 0,
             Bounds = new Aabb(b.MinX, b.MinY, b.MinZ, b.MaxX, b.MaxY, b.MaxZ),
+            Colliders = Colliders(d),
         };
 
         foreach (string theme in DungeonThemes(a))
@@ -252,7 +253,10 @@ public sealed class CatalogueTileSource : ITileSource
                     Add(SlotKind.Vertex, EdgeKind.None, theme, a, geo, weight);
                     break;
 
-                case "multi" when geo.Ramp && Footprint(t, 1, 1, 2) && t.SideOverlapM <= 0 && b.MaxX - b.MinX is >= 3.9 and <= 4.01:
+                // One-cell ramps climbing along local −z from 0 to one level (stairs_narrow): the convention TilePlacer's
+                // stair rotation and the walk grid assume. Catalogue 44 corrected stairs_wall_left/right to climb along
+                // ∓x; they pass every other test, so the axis must be checked, not implied by footprint and width.
+                case "multi" when geo.Ramp && ClimbsMinusZ(t) && Footprint(t, 1, 1, 2) && t.SideOverlapM <= 0 && b.MaxX - b.MinX is >= 3.9 and <= 4.01:
                     Add(SlotKind.Stair, EdgeKind.None, theme, a, geo, weight);
                     break;
             }
@@ -307,6 +311,55 @@ public sealed class CatalogueTileSource : ITileSource
 
     /// <summary>A joint's arms are full half-edges (2 m) when its bounds reach ≥ 1.9 m from the origin on each covered axis.</summary>
     private static bool FullArms(AssetAabb b) => Math.Max(-b.MinX, b.MaxX) >= 1.9 && Math.Max(-b.MinZ, b.MaxZ) >= 1.9;
+
+    /// <summary>ASSET §5.6 colliders → DUNGN colliders (asset frame). Unknown roles or shapes are skipped (rule 2).</summary>
+    private static Collider[] Colliders(AssetDescriptor d)
+    {
+        var list = new List<Collider>(d.Colliders.Count);
+        foreach (ColliderInfo c in d.Colliders)
+        {
+            ColliderRole? role = c.Role switch
+            {
+                "floor" => ColliderRole.Floor,
+                "wall" => ColliderRole.Wall,
+                "obstacle" => ColliderRole.Obstacle,
+                "door" => ColliderRole.Door,
+                _ => null,
+            };
+            if (role == null)
+            {
+                continue;
+            }
+
+            if (c.Shape == "ramp" && c.From.Count == 3 && c.To.Count == 3)
+            {
+                double half = c.Width / 2;
+                var box = new Aabb(
+                    Math.Min(c.From[0], c.To[0]) - half, Math.Min(c.From[1], c.To[1]), Math.Min(c.From[2], c.To[2]) - half,
+                    Math.Max(c.From[0], c.To[0]) + half, Math.Max(c.From[1], c.To[1]), Math.Max(c.From[2], c.To[2]) + half);
+                list.Add(new Collider(role.Value, box, true, c.From[0], c.From[1], c.From[2], c.To[0], c.To[1], c.To[2], c.Width));
+            }
+            else if (c.Shape == "box" && c.Center.Count == 3 && c.Size.Count == 3)
+            {
+                list.Add(new Collider(role.Value, new Aabb(
+                    c.Center[0] - c.Size[0] / 2, c.Center[1] - c.Size[1] / 2, c.Center[2] - c.Size[2] / 2,
+                    c.Center[0] + c.Size[0] / 2, c.Center[1] + c.Size[1] / 2, c.Center[2] + c.Size[2] / 2)));
+            }
+            else if (c.Shape == "cylinder" && c.Center.Count == 3)
+            {
+                // Axis +Y, centre at mid-height (ASSET scripts/colliders.py); its bounding box is enough for a 0.5 m raster.
+                double h2 = c.Height / 2;
+                list.Add(new Collider(role.Value, new Aabb(
+                    c.Center[0] - c.Radius, c.Center[1] - h2, c.Center[2] - c.Radius, c.Center[0] + c.Radius, c.Center[1] + h2, c.Center[2] + c.Radius)));
+            }
+        }
+
+        return [.. list];
+    }
+
+    /// <summary>A ramp whose walk climbs along local −z, from its floor (0) to one level up (A3 <c>walk.axis/from_m/to_m</c>).</summary>
+    private static bool ClimbsMinusZ(TileInfo t) =>
+        t.Walk is { Kind: "ramp", Axis: "-z" } w && Math.Abs(w.FromM) < 0.05 && Math.Abs(w.ToM - t.LevelM) < 0.1;
 
     private static bool Footprint(TileInfo t, double w, double d, double levels) =>
         t.Footprint.Count == 3 && Math.Abs(t.Footprint[0] - w) < 1e-6 && Math.Abs(t.Footprint[1] - d) < 1e-6 && Math.Abs(t.Footprint[2] - levels) < 1e-6;

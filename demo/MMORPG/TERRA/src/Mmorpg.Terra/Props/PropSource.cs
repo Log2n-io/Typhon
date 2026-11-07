@@ -17,26 +17,29 @@ public enum ScatterClass : byte
     TreeAncient = 8,
     Sapling = 9,
 
+    /// <summary>Pebble patches (catalogue 41, 1–1.6 m, walk-through): ground detail on shores, rock fields and meadows.</summary>
+    Pebbles = 10,
+
     /// <summary>Dressing (layer 8b), not scattered: Hex buildings of towns and fortresses.</summary>
-    Building = 10,
+    Building = 11,
 
     /// <summary>Dressing (layer 8b), not scattered: street clutter and the lair / ruin / camp kits.</summary>
-    Dressing = 11,
+    Dressing = 12,
 }
 
 public static class ScatterClasses
 {
     /// <summary>Scattered classes (values 0..Count−1); the dressing classes follow them.</summary>
-    public const int Count = 10;
+    public const int Count = 11;
 
     /// <summary>Every class value an instance can carry (scatter + dressing); the instance flags hold it in bits 0–3.</summary>
-    public const int AllCount = 12;
+    public const int AllCount = 13;
 
     /// <summary>
     /// Footprint priority per class value (README §3.2): a lower rank wins conflicts. Ancient trees first (a giant is never
     /// displaced by an ordinary tree), saplings after bushes (regrowth fills what the canopy leaves).
     /// </summary>
-    public static readonly int[] Rank = [1, 2, 3, 4, 6, 7, 8, 9, 0, 5];
+    public static readonly int[] Rank = [1, 2, 3, 4, 6, 7, 8, 9, 0, 5, 10];
 }
 
 /// <summary>"Props for class tree, biome temperate" (README §3.3). Biome is a catalogue biome key (temperate, boreal, swamp, arid, alpine).</summary>
@@ -46,6 +49,7 @@ public readonly record struct PropQuery(ScatterClass Class, string Biome);
 /// One asset a query may place. <see cref="Model"/> groups colour variants of one shape (TERRA picks the variant, README
 /// §3.3); <see cref="Variant"/> is the <c>variant:</c> tag value or "" when the asset has none; <see cref="Hue"/> /
 /// <see cref="Lightness"/> are ASSET's measured colour semantics (revision 31: <c>hue:</c>, <c>lightness:</c>), "" when absent.
+/// <see cref="ScaleFix"/>: a size correction the source applies on top of the asset (1 = as curated; see the catalogue source).
 /// </summary>
 public readonly record struct PropChoice(
     string AssetId,
@@ -57,7 +61,8 @@ public readonly record struct PropChoice(
     double ScaleMin,
     double ScaleMax,
     string Hue = "",
-    string Lightness = "");
+    string Lightness = "",
+    double ScaleFix = 1);
 
 /// <summary>Where scatter props come from. <see cref="Identity"/> enters the bundle id (catalogue version, D15).</summary>
 public interface IPropSource
@@ -80,16 +85,40 @@ public static class DressingRoles
     [
         "building:home", "building:tavern", "building:market", "building:townhall", "building:blacksmith", "building:well",
         "building:church", "building:stables", "building:workshop", "building:mill", "building:tower", "building:castle",
-        "building:barracks", "building:archery", "building:tent",
+        "building:barracks", "building:archery", "building:tent", "building:bridge_road",
     ];
 
     public static readonly string[] Props =
     [
         "street", "camp", "campfire", "ruin_wall", "ruin_pillar", "ruin_floor", "ruin_debris", "lair_loot", "lair_mine", "lair_rock",
-        "lair_tree", "lair_debris",
+        "lair_tree", "lair_debris", "lantern", "bench", "fence", "fence_post", "gate", "signpost",
     ];
 
     public static bool IsBuilding(string role) => role.StartsWith("building:", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Plausible rendered height (metres, after <c>ScaleFix</c>) per dressing role, against the 2.2 m reference mannequin: a
+    /// model outside it is dropped from the role, so a mis-scaled asset never reaches a town (mmo-main, 2026-11-07: a street
+    /// table at door-lintel height). Buildings are not bounded here.
+    /// </summary>
+    public static (double Min, double Max) HeightRange(string role) => role switch
+    {
+        "street" or "camp" => (0.2, 2.6),
+        "lantern" => (0.5, 4.5),
+        "fence" or "fence_post" => (1.0, 3.0),
+        "gate" => (2.0, 5.0),
+        "signpost" => (1.5, 3.5),
+        "bench" => (0.3, 1.4),
+        "campfire" => (0.1, 1.5),
+        "ruin_wall" or "ruin_pillar" => (1.0, 6.0),
+        "ruin_floor" => (0.0, 0.6),
+        "ruin_debris" or "lair_debris" => (0.1, 4.0),
+        "lair_loot" => (0.05, 2.0),
+        "lair_mine" => (0.3, 4.0),
+        "lair_rock" => (0.3, 6.0),
+        "lair_tree" => (2.0, 14.0),
+        _ => (0.0, double.PositiveInfinity),
+    };
 }
 
 /// <summary>Boxes sized per class: what tests and offline runs use, and what M0–M3 ran on. No catalogue needed.</summary>
@@ -113,6 +142,7 @@ public sealed class PlaceholderPropSource : IPropSource
         ScatterClass.Sapling when q.Biome is "temperate" or "boreal" or "swamp" => Box("sapling", 0.7, 1.2, 0.85, 1.15),
         ScatterClass.Log or ScatterClass.WaterPlant or ScatterClass.Flower or ScatterClass.Mushroom or ScatterClass.TreeAncient or ScatterClass.Sapling => [],
         ScatterClass.Grass => Box("grass", 0.2, 0.7, 0.8, 1.2),
+        ScatterClass.Pebbles => Box("pebbles", 0.6, 0.2, 0.8, 1.2),
         _ => throw new ArgumentOutOfRangeException(nameof(q), q.Class, "not a scatter class (dressing goes through Dressing(role))"),
     };
 
@@ -132,6 +162,11 @@ public sealed class PlaceholderPropSource : IPropSource
             "building:tent" => (5.5, 6.0),
             _ when DressingRoles.IsBuilding(role) => (6.0, 9.0),
             "ruin_wall" => (2.0, 3.0),
+            "ruin_pillar" => (0.8, 4.0),
+            "fence" => (2.0, 2.0),
+            "fence_post" => (0.35, 2.2),
+            "gate" => (2.0, 3.0),
+            "signpost" => (1.0, 2.5),
             "ruin_floor" => (2.0, 0.1),
             "lair_rock" => (1.2, 1.4),
             "lair_tree" => (1.5, 5.0),

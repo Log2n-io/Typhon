@@ -56,10 +56,9 @@ export function createLabScene(canvas: HTMLCanvasElement): LabScene {
   const smap = Number(q.get('smap') ?? 2048) || 2048;
   const shadows = new ShadowGenerator(smap, sun);
   shadows.usePercentageCloserFiltering = true;
-  const pcf = q.get('pcf');
-  if (pcf) {
-    shadows.filteringQuality = pcf === 'low' ? ShadowGenerator.QUALITY_LOW : pcf === 'medium' ? ShadowGenerator.QUALITY_MEDIUM : ShadowGenerator.QUALITY_HIGH;
-  }
+  // PCF quality default LOW (window #5 street candidate: −0.6 ms GPU); `?pcf=medium|high` for comparisons
+  const pcf = q.get('pcf') ?? 'low';
+  shadows.filteringQuality = pcf === 'low' ? ShadowGenerator.QUALITY_LOW : pcf === 'medium' ? ShadowGenerator.QUALITY_MEDIUM : ShadowGenerator.QUALITY_HIGH;
   shadows.bias = 0.0005;
 
   // CreateGround is built on XZ facing +Y in either handedness (a rotated disc was back-face culled in the RH scene).

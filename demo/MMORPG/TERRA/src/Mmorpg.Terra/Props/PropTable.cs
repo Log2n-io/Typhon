@@ -1,8 +1,12 @@
 namespace Mmorpg.Terra.Props;
 
 /// <summary>One shape of a (class, biome) slot and its colour variants as global asset indices.</summary>
+/// <remarks>
+/// Dressing models: <see cref="FootprintM"/> and <see cref="HeightM"/> already include <see cref="ScaleFix"/>; an instance's
+/// scale is its layout scale × ScaleFix.
+/// </remarks>
 internal sealed record PropModel(string Model, double Weight, double FootprintM, double HeightM, double ScaleMin, double ScaleMax,
-    IReadOnlyDictionary<string, ushort> Variants, ushort Fallback);
+    IReadOnlyDictionary<string, ushort> Variants, ushort Fallback, double ScaleFix = 1);
 
 /// <summary>
 /// The props a plan can scatter, resolved once from the prop source: the global asset table (world.json <c>assets[]</c>,
@@ -27,6 +31,7 @@ internal sealed class PropTable
         ["swamp"] = new(["blue_green", "emerald"], [("yellow_green", 0.6), ("green", 0.4)], 0.15),
         ["arid"] = new(["yellow_green", "green"], [("autumn_yellow", 0.5), ("emerald", 0.35), ("autumn_orange", 0.15)], 0.12),
         ["alpine"] = new(["emerald", "blue_green"], [("green", 0.5), ("autumn_yellow", 0.5)], 0.12),
+        ["shore"] = new(["yellow_green", "green"], [("autumn_yellow", 0.6), ("emerald", 0.4)], 0.12),
     };
 
     /// <summary>Rocks: neutral grey matching the terrain's rock tint, warm accents; arid rocks lean warm and sandy.</summary>
@@ -37,13 +42,15 @@ internal sealed class PropTable
         ["swamp"] = new(["grey"], [("blue_grey", 0.6), ("warm_grey", 0.4)], 0.2),
         ["arid"] = new(["warm_grey", "tan"], [("sand", 0.5), ("grey", 0.3), ("red_brown", 0.2)], 0.25),
         ["alpine"] = new(["grey"], [("blue_grey", 0.6), ("warm_grey", 0.4)], 0.15),
+        ["shore"] = new(["sand"], [("warm_grey", 0.6), ("grey", 0.4)], 0.25), // catalogue 41: shore + hue:sand = beach rocks
     };
 
-    private static readonly string[] Biomes = ["temperate", "boreal", "swamp", "arid", "alpine"];
+    private static readonly string[] Biomes = ["temperate", "boreal", "swamp", "arid", "alpine", "shore"];
 
     private readonly Dictionary<(ScatterClass, string), PropModel[]> _slots = [];
 
-    public PropTable(IPropSource source)
+    /// <param name="maxModels">Per scatter class value: models kept per (class, biome) slot, 0 = all (null = all).</param>
+    public PropTable(IPropSource source, IReadOnlyList<int> maxModels = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         Identity = source.Identity;
@@ -55,7 +62,7 @@ internal sealed class PropTable
             var c = (ScatterClass)ci;
             foreach (string b in Biomes)
             {
-                IReadOnlyList<PropChoice> q = source.Query(new PropQuery(c, b));
+                IReadOnlyList<PropChoice> q = Subset(source.Query(new PropQuery(c, b)), maxModels != null && ci < maxModels.Count ? maxModels[ci] : 0);
                 raw[(c, b)] = q;
                 foreach (PropChoice p in q)
                 {
@@ -70,7 +77,8 @@ internal sealed class PropTable
         var dressRaw = new Dictionary<string, IReadOnlyList<PropChoice>>(StringComparer.Ordinal);
         foreach (string role in DressingRoles.Buildings.Concat(DressingRoles.Props))
         {
-            IReadOnlyList<PropChoice> q = source.Dressing(role);
+            (double hMin, double hMax) = DressingRoles.HeightRange(role);
+            IReadOnlyList<PropChoice> q = [.. source.Dressing(role).Where(c => c.HeightM * c.ScaleFix >= hMin && c.HeightM * c.ScaleFix <= hMax)];
             dressRaw[role] = q;
             ScatterClass dc = DressingRoles.IsBuilding(role) ? ScatterClass.Building : ScatterClass.Dressing;
             foreach (PropChoice p in q)
@@ -138,6 +146,27 @@ internal sealed class PropTable
 
     private readonly Dictionary<string, PropModel[]> _dress = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The choices of at most <paramref name="max"/> models (0 = all): an evenly spaced pick over the models sorted by name, so
+    /// the subset is stable and spans the catalogue's range (sizes, shapes) instead of its first few entries.
+    /// </summary>
+    private static IReadOnlyList<PropChoice> Subset(IReadOnlyList<PropChoice> q, int max)
+    {
+        string[] models = [.. q.Select(c => c.Model).Distinct().Order(StringComparer.Ordinal)];
+        if (max <= 0 || models.Length <= max)
+        {
+            return q;
+        }
+
+        var keep = new HashSet<string>(StringComparer.Ordinal);
+        for (int k = 0; k < max; k++)
+        {
+            keep.Add(models[(int)((long)k * models.Length / max)]);
+        }
+
+        return [.. q.Where(c => keep.Contains(c.Model))];
+    }
+
     /// <summary>Largest dressing footprint at scale 1 (sizes the dressing's road index reach; kept out of the scatter reaches).</summary>
     public double DressingFootprintM { get; }
 
@@ -155,8 +184,9 @@ internal sealed class PropTable
                 variants.TryAdd(v.Variant, index[v.AssetId]);
             }
 
-            yield return new PropModel(g.Key, vs[0].Weight, vs.Max(v => v.FootprintRadiusM), vs.Max(v => v.HeightM), vs.Min(v => v.ScaleMin),
-                vs.Max(v => v.ScaleMax), variants, index[vs[0].AssetId]);
+            double fix = vs[0].ScaleFix;
+            yield return new PropModel(g.Key, vs[0].Weight, vs.Max(v => v.FootprintRadiusM) * fix, vs.Max(v => v.HeightM) * fix, vs.Min(v => v.ScaleMin),
+                vs.Max(v => v.ScaleMax), variants, index[vs[0].AssetId], fix);
         }
     }
 

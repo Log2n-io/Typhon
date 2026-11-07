@@ -37,7 +37,8 @@ export interface PropChunkSet {
   forEachProps(cb: (c: PropSourceChunk) => void): void;
 }
 
-const COLORS = ['#3f7a3a', '#8a8580', '#7a5a3a', '#5d8c3e', '#4f8a5a', '#d9c34a', '#b8673a', '#7fae4f', '#2f5f2c', '#6fa84a', '#b08a64', '#8c6a4a']; // placeholder colour per class
+const COLORS = ['#3f7a3a', '#8a8580', '#7a5a3a', '#5d8c3e', '#4f8a5a', '#d9c34a', '#b8673a', '#7fae4f', '#2f5f2c', '#6fa84a', '#9a958f', '#b08a64',
+  '#8c6a4a']; // placeholder colour per class
 const REBUILD_M = 24;
 /** A rebuild caused only by the loaded set changing (streaming arrivals, finished loads) waits at least this long. */
 const DEBOUNCE_MS = 250;
@@ -126,8 +127,8 @@ interface KitImpostor {
 }
 
 export class PropLayer {
-  /** Metres, per class (tree, rock, log, bush, water plant, flower, mushroom, grass, ancient tree, sapling, building, dressing). */
-  readonly drawDistanceM = [1500, 600, 250, 250, 220, 180, 60, 100, 2000, 350, 3000, 350];
+  /** Metres, per class (tree, rock, log, bush, water plant, flower, mushroom, grass, ancient tree, sapling, pebbles, building, dressing). */
+  readonly drawDistanceM = [1500, 600, 250, 250, 220, 180, 60, 100, 2000, 350, 120, 3000, 350];
   density = 1;
   /** LOD switch threshold in pixels of screen-space error (6 px: the 1/3/6/10 px comparison, AVATR's desktop value). */
   thresholdPx = 6;

@@ -364,9 +364,11 @@ Each milestone ends with a report to `mmo-main`. Times are on Loïc's 7950X; fps
 | Ancient trees + saplings (catalogue 39), class byte bits 0–3 | ✅ 68 ancient / 769 saplings over 27 chunks |
 | Dressing: towns (lots, Hex buildings), fortresses, lair / ruin / camp kits | ✅ first pass (m4-dress-*); streets and walls open |
 | Code review (high) after dressing | ✅ 3 high, 5 medium, perf/test/design items fixed (report) |
-| Towns pass 2: street graph, lots fronting streets, dirt streets + grass between lots, density gradient, landmarks, bridges + bank setback, debug-pillar toggle | 🔄 next |
-| Draw budget at the 110 m town view: ≤ 150 draws (proposal; draws-vs-models series in one perf window) | ⏸️ with towns pass 2 |
+| Towns pass 2: street graph, lots fronting streets, dirt streets + grass between lots, density gradient, landmarks, bridges + bank setback, debug-pillar toggle | ✅ (m4-town2-*); RoadStage diagonal crossings fixed |
+| Draw budget at the 110 m town view: ≤ 150 draws (proposal; draws-vs-models series in one perf window) | ✅ 111–121 draws (window #6 series in report); forest 181: impostor-family merge with lighting (no tree model cap: variety, mmo-main 2026-11-07) |
+| GPU budget (proposal, D23): desktop class (RTX 4070 Ti, 1080p) — terrain + water + props ≤ 6 ms p50 in every series view, so with characters (~4.5 ms on the street, AVATR) a frame stays ≤ 11 ms, ≥ 5 ms headroom in 16.6 ms; weak class (iGPU / entry discrete) — fits 33 ms (30 fps) at a higher LOD threshold t and a shorter view distance, settings chosen per class | 🔄 desktop measured 4.0–5.1 ms (window #6); weak class unmeasured: needs a weak device or a throttled-GPU run |
 | Catalogue 41/42: pebbles, driftwood, white flax, `shore`; `style:fantasy` query; bridges; town kit (fences, gates, signposts, bench, lanterns) | ⏸️ after towns pass 2 |
+| REMOVAL ITEM: delete `HexPropScaleFix` (×0.5 on Hex non-building props, `CatalogueDrivenPropSource`) as soon as ASSET publishes the re-curated Hex clutter scale; keep the per-role height-range filter as a permanent guard | ⏸️ waits for ASSET (relayed 2026-11-07) |
 | Terrain lighting: baked AO + horizon maps (schema 3) | ⏸️ queued, design first |
 | Water rendering study | ⏸️ queued, design first |
 
