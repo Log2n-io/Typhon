@@ -19,7 +19,7 @@ public sealed class ShardOptions
     /// <summary>Per-session inbound budget; 30 MoveCmd/s are ~600 B/s, so this is a wide margin, not a target.</summary>
     public int IngressBytesPerSecond { get; init; } = 16 * 1024;
 
-    /// <summary>MoveCmd token bucket: above 30/s so a client's catch-up burst is not refused (SHARD README §3.2).</summary>
+    /// <summary>MoveCmd token bucket: above 30/s so a client's burst after a network stall is accepted; the queue absorbs it (SHARD README §3.2).</summary>
     public int MoveRatePerSecond { get; init; } = 40;
 
     public int MoveBurst { get; init; } = 60;
@@ -66,8 +66,8 @@ public sealed class ShardOptions
 
     public float SpawnRadiusM { get; init; } = 60;
 
-    /// <summary>Motion-segment tolerance: the remote extrapolation error that forces a new segment. Swept 0.2 / 0.5 / 1.0 m (Loïc: 2 cm far too tight).</summary>
-    public double MotionToleranceM { get; init; } = 0.2;
+    /// <summary>Motion-segment tolerance near (bands multiply it ×2/×4/×8 beyond 30/60/120 m). 0.5 m: Loïc's pick, 2026-11-08 (SHARD README §9.2).</summary>
+    public double MotionToleranceM { get; init; } = 0.5;
 
     /// <summary>Heartbeat bounding velocity-rounding drift (engine default 5 s; never sent for a stationary entity).</summary>
     public double MotionMaxAgeS { get; init; } = 5;
@@ -83,4 +83,12 @@ public sealed class ShardOptions
 
     /// <summary>Soak: assert MOTOR's exact overlap after every step (<c>--ac3</c>). Costs a query per step, so off in normal runs.</summary>
     public bool CheckOverlap { get; init; }
+
+    /// <summary>Which town POI the spawn uses (0 = the bundle's first town).</summary>
+    public int SpawnTown { get; init; }
+
+    /// <summary>Diagnostics: player names whose true state is logged every tick (<c>--trace-names a,b</c>) to <see cref="TraceFile"/>.</summary>
+    public string[] TraceNames { get; init; }
+
+    public string TraceFile { get; init; } = "position-trace.csv";
 }

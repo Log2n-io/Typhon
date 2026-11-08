@@ -115,6 +115,9 @@ export interface NetClientOptions {
 /** {@link NetClient.sendMove}: no open session (reconnecting, or closed). Nothing was queued; send the next tick's input as usual. */
 export const SEND_NOT_CONNECTED = -2;
 
+/** {@link NetClient.sendMove}: a later session is open but onSession has not fired yet (its first SELF). Nothing was queued; retry next tick. */
+export const SEND_SESSION_PENDING = -3;
+
 /** The shard refused the login token: resume is impossible, log in again (SHARD README §5). */
 export const CLOSE_UNKNOWN_TOKEN = 4101;
 
@@ -156,22 +159,35 @@ export class Remotes {
   readonly store: ArchetypeStore;
   heroNetId = 0;
   private readonly heightAt: HeightAt;
-  private readonly yaw: Float64Array;
-  private readonly mode: Float64Array;
-  private readonly mounted: Float64Array;
-  private readonly kind: Float64Array;
-  private readonly seed: Float64Array;
-  private readonly names: string[];
+  // Column views, re-fetched whenever the store grows: ArchetypeStore reallocates its columns and bumps `version`, so a view taken once
+  // goes stale (mmo-clint found every remote frozen at its early yaw). Checked per call: one integer compare.
+  private version = -1;
+  private yaw!: Float64Array;
+  private mode!: Float64Array;
+  private mounted!: Float64Array;
+  private kind!: Float64Array;
+  private seed!: Float64Array;
+  private names!: string[];
 
   constructor(store: ArchetypeStore, heightAt: HeightAt) {
     this.store = store;
     this.heightAt = heightAt;
-    this.yaw = store.field('yaw') as Float64Array;
-    this.mode = store.field('mode') as Float64Array;
-    this.mounted = store.field('mounted') as Float64Array;
-    this.kind = store.field('kind') as Float64Array;
-    this.seed = store.field('appearanceSeed') as Float64Array;
-    this.names = store.textAt(store.fieldIndex('name'));
+    this.refresh();
+  }
+
+  private refresh(): void {
+    const s = this.store;
+    if (s.version === this.version) {
+      return;
+    }
+
+    this.version = s.version;
+    this.yaw = s.field('yaw') as Float64Array;
+    this.mode = s.field('mode') as Float64Array;
+    this.mounted = s.field('mounted') as Float64Array;
+    this.kind = s.field('kind') as Float64Array;
+    this.seed = s.field('appearanceSeed') as Float64Array;
+    this.names = s.textAt(s.fieldIndex('name'));
   }
 
   /**
@@ -184,28 +200,34 @@ export class Remotes {
 
   /** Facing yaw ψ (MOTOR: f = (−sin ψ, −cos ψ), ψ = 0 faces North). Rendering only. */
   yawOf(slot: number): number {
+    this.refresh();
     return this.yaw[slot]!;
   }
 
   /** MOTOR MoveMode (0 Ground, 1 Air, 2 Swim). */
   modeOf(slot: number): number {
+    this.refresh();
     return this.mode[slot]!;
   }
 
   mountedOf(slot: number): boolean {
+    this.refresh();
     return this.mounted[slot]! !== 0;
   }
 
   /** 0 human, 1 bot (sent on enter). */
   kindOf(slot: number): number {
+    this.refresh();
     return this.kind[slot]!;
   }
 
   appearanceSeedOf(slot: number): number {
+    this.refresh();
     return this.seed[slot]!;
   }
 
   nameOf(slot: number): string {
+    this.refresh();
     return this.names[slot] ?? '';
   }
 }
@@ -318,7 +340,8 @@ export class NetClient {
 
   /**
    * Queues one tick of input (typed, zero allocation) and sends it now. Never throws, since it runs on the tick path: returns the seq (> 0), or
-   * {@link SEND_NOT_CONNECTED} while no session is open (between a drop and the resume, or after close), or another negative code if the queue
+   * {@link SEND_NOT_CONNECTED} while no session is open (between a drop and the resume, or after close), {@link SEND_SESSION_PENDING} between a
+   * later session's WELCOME and its onSession, or another negative code if the queue
    * refused it (the SDK's CommandRefused).
    */
   sendMove(input: MoveInput): number {
@@ -326,6 +349,12 @@ export class NetClient {
     const conn = this.connection;
     if (q === null || conn === null) {
       return SEND_NOT_CONNECTED;
+    }
+
+    // A later session is open but its first SELF (onSession) has not arrived: inputs sent now would carry the new session's seqs while the
+    // client still predicts on the old history. Refuse until the client has rebound.
+    if (this.sessionPending) {
+      return SEND_SESSION_PENDING;
     }
 
     const m = this.move;

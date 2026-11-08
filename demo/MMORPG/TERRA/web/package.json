@@ -5,7 +5,8 @@
   "description": "TERRA web: the world view package (src/index.ts: streamer, patches, props, grass, roads, sky, sea; decodeChunk) and the prototype editor (src/main.ts) that renders world bundles from the TERRA dev host (doc/design/TERRA/README.md §5.2).",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./bundle": "./src/bundle/index.ts"
   },
   "engines": {
     "node": ">=22.12"

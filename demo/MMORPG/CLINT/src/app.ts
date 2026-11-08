@@ -11,6 +11,8 @@ import { Intent } from './input/intent';
 import { RemoteDriver } from './actors/remotes';
 import { FakeNetClient } from './net/fake-net';
 import { loginShard, RealNetClient } from './net/real-net';
+import { Reconnector } from './net/reconnector';
+import { storeKey } from './store/asset-store';
 import type { NetClient } from './net/net-client';
 import { HeroLoop, spawnAt } from './sim/hero-loop';
 import { type AssetStore, networkFetch } from './store/asset-store';
@@ -38,6 +40,8 @@ export interface ClientConfig {
   /** Fake loopback (until mmo-shard's client): bot count and motion tolerance (m). */
   bots: number;
   toleranceM: number;
+  /** `?walk=1`: scripted hero walk (perf checkpoint), no keyboard needed. */
+  walk: boolean;
   /** Hero appearance seed (until CHARS exists). */
   look: number;
   viewDistanceM: number;
@@ -60,6 +64,7 @@ export function readConfig(loc: Location): ClientConfig {
     lagMs: num('lag', 0),
     lossPct: num('loss', 0),
     look: num('look', 3),
+    walk: q.get('walk') === '1',
     bots: num('bots', 50),
     toleranceM: num('tol', 0.2),
     viewDistanceM: num('view', 1500),
@@ -117,6 +122,9 @@ export class ClientApp {
     const store = await openAssetStore({ net: networkFetch(), origin: location.origin, isImmutable, now: () => Date.now() });
     const get = store.fetchBytes;
     const manifest = await loadManifest(cfg.worldBase, get);
+    // D26 manifest GC: chunks of this world stored under another build are stale for good (immutable names): drop them.
+    const chunkPrefix = storeKey(`${cfg.worldBase}/chunks/`, location.origin);
+    void store.retain((k) => !k.startsWith(chunkPrefix) || k.endsWith(`?b=${manifest.build}`));
     // D26: every catalogue read (descriptors, GLB, textures, KTX2 arrays, decoders) goes through the store (ASSET revision 62).
     // Shard mode: log in first, the catalogue must be the version the shard's colliders came from (bit-identity, §5.4).
     const shardLogin = cfg.free || cfg.fake ? null : await loginShard(location.origin, cfg.name);
@@ -155,8 +163,10 @@ export class ClientApp {
       await layer.preload([...models]);
       const hero = await layer.createHero(look.model, look.colours);
       const table = await buildColliderTable(manifest, catalogue); // descriptors through the store (D26)
-      const ring = new MotorRing(manifest, cfg.worldBase, get, table);
-      game = { ring, rig, intent: new Intent(canvas, rig), layer, hero, loop: null, net: null, remotes: null };
+      const ring = new MotorRing(manifest, cfg.worldBase, get, table, { invalidate: (u) => store.invalidate(u) });
+      const intent = new Intent(canvas, rig);
+      intent.scripted = cfg.walk;
+      game = { ring, rig, intent, layer, hero, loop: null, net: null, remotes: null };
       if (shardLogin) {
         const g0 = game;
         const ground = (x: number, z: number) => {
@@ -174,16 +184,17 @@ export class ClientApp {
     const hud = new Hud(hudEl);
     const app = new ClientApp(cfg, engine, scene, store, world, camera, game, manifest, catalogue?.version ?? 0, hud, instr);
     app.wireHud(manifest);
-    window.addEventListener('keydown', (e) => e.code === 'F3' && (e.preventDefault(), hud.toggle()));
-    window.addEventListener('resize', () => engine.resize());
-    // A throwing frame must not kill the loop (Babylon does not reschedule after an exception): log once per message, go on.
+    app.listen(window, 'keydown', (e) => e.code === 'F3' && (e.preventDefault(), hud.toggle()));
+    app.listen(window, 'resize', () => engine.resize());
+    // A throwing frame must not kill the loop (Babylon does not reschedule after an exception): log each distinct message
+    // once (at most 32 kept, so varying messages cannot grow it), keep going.
     const seen = new Set<string>();
     engine.runRenderLoop(() => {
       try {
         app.frame(performance.now());
       } catch (e) {
         const msg = String(e);
-        if (!seen.has(msg)) {
+        if (!seen.has(msg) && seen.size < 32) {
           seen.add(msg);
           console.error('[CLINT] frame error (loop continues):', e);
         }
@@ -201,7 +212,8 @@ export class ClientApp {
     this.world.update(this.camera);
     this.game?.layer.update(this.camera, dtS);
     this.scene.render();
-    this.frameMs.push(performance.now() - t0);
+    this.lastCpuMs = performance.now() - t0;
+    this.frameMs.push(this.lastCpuMs);
     this.fps = this.engine.getFps();
     this.hud.update(nowMs);
   }
@@ -230,22 +242,64 @@ export class ClientApp {
     g.remotes!.heroZ = loop.render.z;
     g.remotes!.frame(nowMs);
     const r = loop.render;
-    g.hero.set(r.x, r.y, r.z, r.fx, r.fz, r.vx, r.vz, r.mode, r.flags);
-    const eye = g.rig.update(r.x, r.y, r.z, dtS, (x, z) => g.ring.groundAt(x, z), this.eye);
+    const f = g.intent.renderFacing();
+    g.hero.set(r.x, r.y, r.z, f ? f.fx : r.fx, f ? f.fz : r.fz, r.vx, r.vz, r.mode, r.flags);
+    const eye = g.rig.update(r.x, r.y, r.z, dtS, (this.ringGround ??= (x, z) => g.ring.groundAt(x, z)), this.eye);
     const cam = this.camera as TargetCamera;
     cam.position.set(eye.x, eye.y, eye.z);
     this.pivot.set(r.x, r.y + g.rig.p.pivotY, r.z);
     cam.setTarget(this.pivot);
   }
 
-  /**
-   * Creates the hero loop once its spawn is known and the collision ring around it is resident. Shard: the spawn is the
-   * first SELF state. Fake: the configured spawn, dropped 1 m above the ground. False while waiting.
-   */
-  /** Reconnect state: the pending new client (null while logging in), next attempt time, attempts so far. */
-  private reconnect: { next: RealNetClient | null; busy: boolean; at: number; tries: number } | null = null;
+  /** Pending fresh login after a session ended for good (null while connected). */
+  private reconnect: Reconnector<RealNetClient> | null = null;
   reconnects = 0;
   resumes = 0;
+  /** The camera's ground query, allocated once (not a closure per frame). */
+  private ringGround: ((x: number, z: number) => number) | null = null;
+  private readonly disposers: (() => void)[] = [];
+  private lastCpuMs = 0;
+  private readonly probeOut = { cpu: 0, draws: 0, remotes: 0, drawnChars: 0, corrections: 0, chunks: 0 };
+
+  /**
+   * One frame's numbers for tools/perf-trace (`--probe "window.clint.probe()"`, D17): `cpu` = page CPU of the last frame
+   * (hero loop + world + characters + render). Reused object (no allocation per call).
+   */
+  probe(): Readonly<Record<string, number>> {
+    const o = this.probeOut;
+    o.cpu = this.lastCpuMs;
+    o.draws = this.instr.drawCallsCounter.current;
+    o.remotes = this.game?.remotes?.stats.alive ?? 0;
+    o.drawnChars = this.game?.layer.stats().drawn ?? 0;
+    o.corrections = this.game?.loop?.predictor.stats.corrected ?? 0;
+    o.chunks = this.world.stats.chunksLoaded;
+    return o;
+  }
+
+  /**
+   * True once the hero has predicted 2 s of ticks (`--ready "window.clint?.ready"`). Not streaming-idle: a walking hero
+   * keeps streaming, so idle would never hold during a scripted walk.
+   */
+  get ready(): boolean {
+    return (this.game?.loop?.predictor.seq ?? 0) > 60;
+  }
+
+  /** Adds a DOM listener removed by dispose(). */
+  listen<K extends keyof WindowEventMap>(t: Window, type: K, f: (e: WindowEventMap[K]) => void): void {
+    t.addEventListener(type, f as EventListener);
+    this.disposers.push(() => t.removeEventListener(type, f as EventListener));
+  }
+
+  /** Releases everything this client owns: listeners, input, network, store, engine (and with it scene, cameras, layers). */
+  dispose(): void {
+    for (const d of this.disposers) d();
+    this.disposers.length = 0;
+    this.game?.intent.dispose();
+    this.game?.net?.close();
+    this.store.close();
+    this.engine.stopRenderLoop();
+    this.engine.dispose();
+  }
 
   /**
    * Session lost (design §5, mmo-shard resume/retire): log in again with a new client, wait for its spawn SELF and the
@@ -253,23 +307,13 @@ export class ClientApp {
    * 0.5 s doubling to 10 s between failed attempts.
    */
   private reconnectFrame(g: Game): void {
-    const r = (this.reconnect ??= { next: null, busy: false, at: 0, tries: 0 });
-    if (!r.next && !r.busy && performance.now() >= r.at) {
-      r.busy = true;
-      r.tries++;
-      void (async () => {
-        try {
-          const l = await loginShard(location.origin, this.cfg.name);
-          r.next = await RealNetClient.connect(l, { bundleId: this.manifest.bundle_id, build: this.manifest.build, catalogue: this.catalogueVersion }, this.heightAt(g));
-        } catch (e) {
-          console.warn(`[CLINT] reconnect ${r.tries} failed: ${String(e)}`);
-          r.at = performance.now() + Math.min(10_000, 250 * 2 ** r.tries);
-        } finally {
-          r.busy = false;
-        }
-      })();
-    }
-    const n = r.next;
+    const loaded = { bundleId: this.manifest.bundle_id, build: this.manifest.build, catalogue: this.catalogueVersion };
+    this.reconnect ??= new Reconnector(
+      async () => RealNetClient.connect(await loginShard(location.origin, this.cfg.name), loaded, this.heightAt(g)),
+      () => performance.now(),
+      (n, e) => console.warn(`[CLINT] reconnect ${n} failed: ${String(e)}`),
+    );
+    const n = this.reconnect.poll();
     if (!n || !n.spawn) return;
     g.ring.update(n.spawn.x, n.spawn.z);
     if (!g.ring.ready(n.spawn.x, n.spawn.z)) return;
@@ -280,6 +324,10 @@ export class ClientApp {
     this.reconnects++;
   }
 
+  /**
+   * Creates the hero loop once its spawn is known and the collision ring around it is resident. Shard: the spawn is the
+   * first SELF state. Fake: the configured spawn, dropped 1 m above the ground. False while waiting.
+   */
   private startHero(g: Game): boolean {
     const ground = this.heightAt(g);
     if (g.net instanceof RealNetClient) {
@@ -303,6 +351,11 @@ export class ClientApp {
       g.loop = new HeroLoop(g.ring, net, spawn, 0, () => g.intent.sample(), net.login.motorParams);
     }
     g.remotes = new RemoteDriver(g.net!, g.layer, ground, 2);
+    // D26 pins: the chunks around the spawn and the pointers, never evicted under the budget.
+    const p = g.loop.predictor.state;
+    const keep = g.ring.urlsAround(p.x, p.z, 2);
+    keep.push(`${this.cfg.worldBase}/world.json`);
+    this.store.pin(keep.map((u) => this.store.keyOf(u)));
     return true;
   }
 
@@ -366,7 +419,8 @@ export class ClientApp {
     }
     this.hud.add('world', () =>
       `${m.bundle_id} ${m.build}  chunks ${w.chunksLoaded} +${w.chunksInFlight} q${w.chunksQueued}${w.idle ? ' idle' : ''}`
-      + `  fail ${w.chunkFailures}  lat ${f(w.chunkLatencyMs, 0)} ms  tiles ${f(w.tileMiB)} MiB`);
+      + `  fail ${w.chunkFailures}  lat ${f(w.chunkLatencyMs, 0)} ms  tiles ${f(w.tileMiB)} MiB`
+      + `  props loading ${w.propLoads ?? '–'} stand-ins ${w.propPlaceholders ?? '–'}`);
     this.hud.add('store', () =>
       `${s.backend}${s.persisted === null ? '' : s.persisted ? ' persisted' : ' NOT persisted'}  hit ${s.hits} miss ${s.misses}`
       + ` bad ${s.corrupt} err ${s.storeErrors}  ${s.entries} / ${f(s.storedBytes / 2 ** 20)} MiB  net ${f(s.networkBytes / 2 ** 20)} MiB`);

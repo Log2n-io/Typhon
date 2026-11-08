@@ -22,8 +22,8 @@ function fakeNet(size = 1000) {
   return { n, fetch };
 }
 
-/** Waits until queued IndexedDB transactions have completed. */
-const settle = () => new Promise((r) => setTimeout(r, 20));
+/** Waits until the store's queued IndexedDB work has completed (event-driven, no fixed sleep). */
+const idle = (s: IdbAssetStore) => s.whenIdle();
 
 async function open(net: ReturnType<typeof fakeNet>, idb: IDBFactory, extra: Partial<Parameters<typeof IdbAssetStore.open>[0]> = {}) {
   let t = 0;
@@ -41,7 +41,7 @@ describe('AssetStore (D26)', () => {
     const net = fakeNet();
     const s = await open(net, idb);
     const a = await s.fetchBytes('/x.bin?b=1');
-    await settle();
+    await idle(s);
     const b = await s.fetchBytes('/x.bin?b=1');
     expect(net.n.calls).toBe(1);
     expect(new Uint8Array(b)).toEqual(new Uint8Array(a));
@@ -60,7 +60,7 @@ describe('AssetStore (D26)', () => {
     const a = await s.fetchBytes('/t.bin');
     structuredClone(a, { transfer: [a] }); // detaches a, as a postMessage transfer to a worker does
     expect(a.byteLength).toBe(0);
-    await settle();
+    await idle(s);
     expect((await s.fetchBytes('/t.bin')).byteLength).toBe(1000);
     expect(net.n.calls).toBe(1);
   });
@@ -70,7 +70,7 @@ describe('AssetStore (D26)', () => {
     const net = fakeNet();
     const s = await open(net, idb);
     await s.fetchBytes('/c.bin');
-    await settle();
+    await idle(s);
     s.close();
     // Corrupt the stored blob behind the store's back.
     const db = await new Promise<IDBDatabase>((res) => {
@@ -96,9 +96,9 @@ describe('AssetStore (D26)', () => {
     s.pin(['/a']);
     for (const k of ['/a', '/b', '/c', '/d']) {
       await s.fetchBytes(k);
-      await settle();
+      await idle(s);
     }
-    await settle();
+    await idle(s);
     // 4 000 > 3 500: down to ≤ 3 150, the oldest unpinned (/b) goes; /a stays although older.
     expect(s.stats.evicted).toBe(1);
     expect(s.keyOf('/a')).toBe('/a');
@@ -113,7 +113,7 @@ describe('AssetStore (D26)', () => {
     const s = await open(net, idb);
     await s.fetchBytes('/w/chunks/0_0.bin?b=old');
     await s.fetchBytes('/w/chunks/0_0.bin?b=new');
-    await settle();
+    await idle(s);
     expect(await s.retain((k) => k.endsWith('b=new'))).toBe(1);
     expect(s.stats.entries).toBe(1);
   });
@@ -123,7 +123,7 @@ describe('AssetStore (D26)', () => {
     const net = fakeNet();
     const s = await open(net, idb, { isImmutable: (k) => !k.endsWith('world.json') });
     await s.fetchBytes('/w/world.json');
-    await settle();
+    await idle(s);
     await s.fetchBytes('/w/world.json');
     expect(net.n.calls).toBe(2);
     net.n.offline = true;
@@ -143,5 +143,65 @@ describe('AssetStore (D26)', () => {
     const a = new Uint8Array([1, 2, 3, 4, 5]);
     const b = new Uint8Array([1, 2, 3, 4, 6]);
     expect(hashBytes(a.buffer)).not.toBe(hashBytes(b.buffer));
+  });
+});
+
+describe('AssetStore edge cases (review M4)', () => {
+  it('puts completing during an eviction trigger another one: the store ends under budget', async () => {
+    const idb = new IDBFactory();
+    const net = fakeNet(1000);
+    const s = await open(net, idb, { budgetBytes: 3500 });
+    // Fire many puts at once: several complete while the first eviction runs.
+    await Promise.all(Array.from({ length: 12 }, (_, i) => s.fetchBytes(`/r${i}`)));
+    await idle(s);
+    expect(s.stats.storedBytes).toBeLessThanOrEqual(3500);
+  });
+
+  it('everything pinned and over budget: entries kept, no endless rescans, reads still work', async () => {
+    const idb = new IDBFactory();
+    const net = fakeNet(1000);
+    const s = await open(net, idb, { budgetBytes: 1500 });
+    s.pin(['/p0', '/p1', '/p2']);
+    for (const k of ['/p0', '/p1', '/p2']) {
+      await s.fetchBytes(k);
+      await idle(s);
+    }
+    await idle(s);
+    expect(s.stats.entries).toBe(3);
+    expect(s.stats.evicted).toBe(0);
+    net.n.offline = true;
+    expect((await s.fetchBytes('/p1')).byteLength).toBe(1000);
+  });
+
+  it('invalidate drops a stored copy: the next read goes to the network', async () => {
+    const idb = new IDBFactory();
+    const net = fakeNet();
+    const s = await open(net, idb);
+    await s.fetchBytes('/bad.bin');
+    await idle(s);
+    s.invalidate('/bad.bin');
+    await idle(s);
+    expect(s.stats.entries).toBe(0);
+    await s.fetchBytes('/bad.bin');
+    expect(net.n.calls).toBe(2);
+  });
+
+  it('a database closed underneath: reads fall back to the network, retain and invalidate never throw', async () => {
+    const idb = new IDBFactory();
+    const net = fakeNet();
+    const s = await open(net, idb);
+    await s.fetchBytes('/a');
+    await idle(s);
+    s.close();
+    await expect(s.fetchBytes('/a')).resolves.toBeInstanceOf(ArrayBuffer);
+    await expect(s.retain(() => false)).resolves.toBe(0);
+    expect(() => s.invalidate('/a')).not.toThrow();
+    await idle(s);
+    expect(s.stats.storeErrors).toBeGreaterThan(0);
+  });
+
+  it('an open that never settles (upgrade blocked by another tab) rejects on timeout: the caller falls back', async () => {
+    const hung = { open: () => ({}) as IDBOpenDBRequest } as unknown as IDBFactory;
+    await expect(open(fakeNet(), hung, { openTimeoutMs: 20 })).rejects.toThrow(/timed out/);
   });
 });

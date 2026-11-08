@@ -519,3 +519,7 @@ spawned, not-yet-stepped bodies (rule 5) as airborne.
 at a feet position; 0 = clear. Assert ≤ 1 mm (Skin, then one float32 rounding), skip `Wedged` steps. `StepFlags.Depenetrated`
 (~1 % of SHARD soak steps) is a sub-skin re-entry during wall slides, not "inside a solid". Golden: 867 kit probes in
 `golden/support.json`, C# = TS; `Overlap_StepsLeaveBodiesClear` (3 000 steps in the pile: 0.0000 mm).
+
+**S1.7 input rule 3 removed** (2026-11-08, proposed by mmo-shard/mmo-clint): ✅ exactly one step per tick once started; a burst
+waits in the queue (cap 8). The 2-step catch-up made the true position jump 0.4 m in a tick, which observers saw as 12 m/s
+segments. `golden/input-rule.json` regenerated; C# and TS assert ≤ 1 step every tick.

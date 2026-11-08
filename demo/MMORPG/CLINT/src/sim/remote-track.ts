@@ -8,6 +8,8 @@
 import type { HeightAt, RemoteSample } from '../net/net-client';
 
 const CAP = 16;
+/** Heading updates kept: covers the interpolation delay at one update per tick with margin. */
+const HCAP = 8;
 
 export class RemoteTrack {
   private readonly t0 = new Float64Array(CAP);
@@ -15,8 +17,8 @@ export class RemoteTrack {
   private readonly grounded = new Uint8Array(CAP);
   private n = 0;
   private head = 0; // index of the newest
-  private readonly hTick = new Float64Array(4);
-  private readonly hVal = new Float64Array(4);
+  private readonly hTick = new Float64Array(HCAP);
+  private readonly hVal = new Float64Array(HCAP);
   private hn = 0;
   private hHead = 0;
   mode = 0;
@@ -51,10 +53,15 @@ export class RemoteTrack {
   }
 
   pushHeading(tick: number, psi: number): void {
-    this.hHead = (this.hHead + 1) % 4;
+    this.hHead = (this.hHead + 1) % HCAP;
     this.hTick[this.hHead] = tick;
     this.hVal[this.hHead] = psi;
-    if (this.hn < 4) this.hn++;
+    if (this.hn < HCAP) this.hn++;
+  }
+
+  /** Start tick of the newest segment held; −Infinity before any. */
+  get newestT0(): number {
+    return this.n === 0 ? -Infinity : this.t0[this.head]!;
   }
 
   get segments(): number {
@@ -71,6 +78,7 @@ export class RemoteTrack {
     out.x = this.p[o]! + this.p[o + 3]! * s;
     out.z = this.p[o + 2]! + this.p[o + 5]! * s;
     out.vx = this.p[o + 3]!;
+    out.vy = this.grounded[k] ? 0 : this.p[o + 4]!;
     out.vz = this.p[o + 5]!;
     if (this.grounded[k]) {
       const h = heightAt(out.x, out.z);
@@ -84,17 +92,27 @@ export class RemoteTrack {
     return true;
   }
 
-  /** Heading lerped along the shortest arc between the two updates around `tick`. */
+  /** The newest heading received, NaN before any. */
+  get lastHeading(): number {
+    return this.hn === 0 ? NaN : this.hVal[this.hHead]!;
+  }
+
+  /** Heading lerped along the shortest arc between the two held updates around `tick` (all HCAP entries searched). */
   headingAt(tick: number): number {
     if (this.hn === 0) return 0;
-    const a = this.hHead;
-    if (this.hn === 1 || tick >= this.hTick[a]!) return this.hVal[a]!;
-    const b = (a - 1 + 4) % 4;
-    const ta = this.hTick[a]!;
-    const tb = this.hTick[b]!;
-    if (tick <= tb) return this.hVal[b]!;
-    let d = this.hVal[a]! - this.hVal[b]!;
-    d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;
-    return this.hVal[b]! + d * ((tick - tb) / (ta - tb));
+    let a = this.hHead;
+    if (tick >= this.hTick[a]!) return this.hVal[a]!;
+    for (let i = 1; i < this.hn; i++) {
+      const b = (a - 1 + HCAP) % HCAP;
+      const tb = this.hTick[b]!;
+      if (tick >= tb) {
+        const ta = this.hTick[a]!;
+        let d = this.hVal[a]! - this.hVal[b]!;
+        d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;
+        return ta === tb ? this.hVal[a]! : this.hVal[b]! + d * ((tick - tb) / (ta - tb));
+      }
+      a = b;
+    }
+    return this.hVal[a]!; // older than everything held: the oldest
   }
 }

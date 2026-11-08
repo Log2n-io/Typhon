@@ -90,6 +90,9 @@ public sealed class ShardHost : IDisposable, ISimClock
 
     public MoveSystem Move { get; private set; }
 
+    /// <summary>Per-tick position log of named players (<c>--trace-names</c>), null when off.</summary>
+    public PositionTrace Trace { get; private set; }
+
     private float _spawnX;
     private float _spawnZ;
     private float _spawnRadius;
@@ -98,6 +101,11 @@ public sealed class ShardHost : IDisposable, ISimClock
     public void Build()
     {
         (_spawnX, _spawnZ, _spawnRadius) = (_options.SpawnX, _options.SpawnZ, _options.SpawnRadiusM);
+        if (_options.TraceNames is { Length: > 0 })
+        {
+            Trace = new PositionTrace(_options.TraceNames, _options.TraceFile);
+        }
+
         World = LoadWorld(_options, out var worldEdge);
         var step = new MotorStep(World, MotorParams);
 
@@ -119,8 +127,8 @@ public sealed class ShardHost : IDisposable, ISimClock
 
         Inputs = new InputQueues(_options.MaxSessions);
         var seqs = new SeqRing(_options.MaxSessions);
-        Sessions = new SessionSystem(Inputs, seqs, new SpawnPolicy(_spawnX, _spawnZ, _spawnRadius), World, Tickets, MotorParams);
-        Move = new MoveSystem(Inputs, seqs, step, () => players, _options.MaxSessions, MotorParams, _options.CheckOverlap);
+        Sessions = new SessionSystem(Inputs, seqs, new SpawnPolicy(_spawnX, _spawnZ, _spawnRadius), World, Tickets, MotorParams, Trace);
+        Move = new MoveSystem(Inputs, seqs, step, () => players, _options.MaxSessions, MotorParams, _options.CheckOverlap, Trace);
 
         _runtime = TyphonRuntime.Create(Engine, schedule =>
         {
@@ -174,9 +182,11 @@ public sealed class ShardHost : IDisposable, ISimClock
         // Spawn at a town (slice brief §1): the bundle's first town POI, inside half its radius, unless the options name a spawn point.
         if (o.SpawnX == 0 && o.SpawnZ == 0)
         {
+            // The town POI number SpawnTown (0 = the bundle's first).
+            var town = 0;
             foreach (var poi in doc.RootElement.GetProperty("pois").EnumerateArray())
             {
-                if (poi.GetProperty("type").GetString() == "town")
+                if (poi.GetProperty("type").GetString() == "town" && town++ == o.SpawnTown)
                 {
                     _spawnX = (float)poi.GetProperty("x").GetDouble();
                     _spawnZ = (float)poi.GetProperty("z").GetDouble();
@@ -214,6 +224,7 @@ public sealed class ShardHost : IDisposable, ISimClock
     public void Dispose()
     {
         _runtime?.Dispose();
+        Trace?.Dispose();
         _scope?.Dispose();
         _services?.Dispose();
     }

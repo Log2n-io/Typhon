@@ -1,8 +1,8 @@
 // RealNetClient: CLINT's NetClient over mmo-shard's @mmorpg/netwk (Typhon Subscriptions SDK). Design §6.
 //
-// - Acks: SELF's AckSeq (u16) = last input STEPPED, unwrapped; lastSeq (received) is diagnostics only.
-// - Seqs: the SDK assigns the MoveCmd seq; the predictor counts its own. The offset is fixed at the first send and every
-//   ack is mapped back (a drift would be a protocol bug: counted, never hidden).
+// - Acks: SELF's AckSeq (u16) = last input STEPPED; lastSeq (received) is diagnostics only.
+// - Seqs: the SDK numbers MoveCmds with a wrapping u16; the predictor counts its own. AckMapper keeps one unwrapped copy
+//   and the offset (review M4 #1). Only accepted sends are predicted, so the counters move together (#4).
 // - SELF: an ack-only SELF (hasState false) means "state unchanged": the last full state is re-used.
 // - Remotes: keyed by netId (stable across slot reuse); the hero's own slot is skipped.
 // - Render tick: newest server tick + elapsed time since its frame arrived; CLINT subtracts its own delay (§4.3).
@@ -10,7 +10,10 @@
 import type { MotorParams, MoveInput, MoverState } from '@mmorpg/motor';
 import { CLOSE_UNKNOWN_TOKEN, login as netLogin, MOTION_CHANGE_BIT, NetClient as SdkClient, segmentEntryAt, sha256Hex, type HeroState, type LoginInfo as SdkLogin, type Remotes } from '@mmorpg/netwk';
 import type { CorrectionSink, HeightAt, LoginInfo, NetClient, NetStats, RemoteInfo, RemoteSample, RemoteSet } from './net-client';
+import { AckMapper } from './ack-mapper';
 import type { SelfState } from './offline';
+import { RemoteTrack } from '../sim/remote-track';
+import { ServerClock } from '../sim/server-clock';
 
 /** C# MotorParams JSON (PascalCase) → MOTOR TS params (camelCase). Same values (MOTOR README §1). */
 export function motorParamsFromJson(json: string): MotorParams {
@@ -37,9 +40,12 @@ export class RealNetClient implements NetClient {
   readonly login: LoginInfo;
   readonly stats: NetStats = { bytesIn: 0, bytesOut: 0, segmentsIn: 0 };
   onCorrection: CorrectionSink | null = null;
-  /** Ack seqs that did not map (SDK seq ≠ predictor seq + offset), and refused sends. Both should stay 0. */
-  seqMismatch = 0;
+  /** Sends not accepted (no open session, refused). The tick is then not predicted. */
   refused = 0;
+  /** SDK seqs that did not follow by exactly one (a protocol drift; should stay 0). */
+  get seqMismatch(): number {
+    return this.acks.mismatches;
+  }
   /** Set when the session closed (the SDK never reconnects on its own: the app does, with a new client). */
   closed: { code: number; reason: string } | null = null;
   /**
@@ -52,15 +58,20 @@ export class RealNetClient implements NetClient {
   readonly remotes: RemoteSet;
 
   private sdk!: SdkClient;
-  private offset = NaN;
-  private lastSent = 0;
+  private readonly acks = new AckMapper();
+  /**
+   * Per remote: its motion segments and heading history, copied from the SDK ring as they arrive, evaluated by CLINT
+   * (newest segment's extrapolation, no one-tick crossing: every correction becomes a discontinuity RemoteBlend glides).
+   */
+  private readonly tracks = new Map<number, RemoteTrack>();
   private selfCb: ((m: Readonly<SelfState>) => void) | null = null;
   private readonly self: SelfState = {
     ackSeq: 0, serverTick: 0, queueDepth: 0, repeats: 0,
     state: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, fx: 0, fz: -1, mode: 0, flags: 0 },
   };
   private latestTick = 0;
-  private latestAtMs = NaN;
+  /** Smooth render clock (arrival jitter filtered): remotes are evaluated on it. */
+  private readonly clock: ServerClock;
   private periodMs: number;
   private readonly entered: number[] = [];
   private readonly left: number[] = [];
@@ -69,8 +80,9 @@ export class RealNetClient implements NetClient {
   private readonly pos = new Float64Array(6);
   private sdkRemotes: Remotes | null = null;
 
-  private constructor(sdkLogin: SdkLogin) {
+  private constructor(sdkLogin: SdkLogin, private readonly now: () => number) {
     this.periodMs = 1000 / sdkLogin.tickRateHz;
+    this.clock = new ServerClock(this.periodMs);
     this.login = {
       entityId: 0,
       serverTick: 0,
@@ -98,8 +110,13 @@ export class RealNetClient implements NetClient {
    * Connects with what this client actually loaded; the SDK refuses any bundle / catalogue / MotorParams mismatch (and a
    * stale generated catalog).
    */
-  static async connect(l: SdkLogin, loaded: { bundleId: string; build: string; catalogue: number }, heightAt: HeightAt): Promise<RealNetClient> {
-    const c = new RealNetClient(l);
+  static async connect(
+    l: SdkLogin,
+    loaded: { bundleId: string; build: string; catalogue: number },
+    heightAt: HeightAt,
+    now: () => number = () => performance.now(),
+  ): Promise<RealNetClient> {
+    const c = new RealNetClient(l, now);
     c.sdk = await SdkClient.connect({
       login: l,
       loaded: { bundleId: loaded.bundleId, bundleBuild: loaded.build, catalogueVersion: loaded.catalogue, motorParamsHash: await sha256Hex(l.motorParams) },
@@ -118,24 +135,26 @@ export class RealNetClient implements NetClient {
     return c;
   }
 
-  sendMove(seq: number, input: MoveInput): void {
-    // Tick-path call: must never throw (an exception escaping the frame stops Babylon's render loop for good). While the
-    // SDK is between sessions it throws "the connection is not open"; that tick's input is simply not sent.
+  sendMove(seq: number, input: MoveInput): boolean {
+    // Tick-path call: never throws (an exception escaping the frame stops Babylon's render loop). Between sessions the SDK
+    // answers SEND_NOT_CONNECTED; a session pending its rebind (first SELF seen, app not yet rebound) sends nothing either.
+    if (this.session) {
+      this.refused++;
+      return false;
+    }
     let s: number;
     try {
       s = this.sdk.sendMove(input);
     } catch {
-      this.refused++;
-      return;
+      s = -1;
     }
     if (s < 0) {
       this.refused++;
-      return;
+      return false;
     }
-    this.lastSent = s;
-    if (Number.isNaN(this.offset)) this.offset = s - seq;
-    else if (s - seq !== this.offset) this.seqMismatch++;
+    this.acks.onSent(s, seq);
     this.stats.bytesOut += 15;
+    return true;
   }
 
   onSelf(cb: (m: Readonly<SelfState>) => void): void {
@@ -148,8 +167,18 @@ export class RealNetClient implements NetClient {
   }
 
   serverTickAt(nowMs: number): number {
-    if (Number.isNaN(this.latestAtMs)) return this.latestTick;
-    return this.latestTick + Math.min(2, (nowMs - this.latestAtMs) / this.periodMs);
+    const t = this.clock.at(nowMs);
+    return Number.isNaN(t) ? this.latestTick : t;
+  }
+
+  /**
+   * The SDK's adaptive render clock (what SWG renders remotes on): its delay tracks arrival jitter so the segment due next
+   * is already held, and it advances smoothly between frames.
+   */
+  renderTickAt(nowMs: number): number {
+    const c = this.sdk.clock;
+    c.update(nowMs);
+    return c.renderTick + c.renderFrac;
   }
 
   get rttMs(): number {
@@ -167,8 +196,8 @@ export class RealNetClient implements NetClient {
 
   /** A later session's first SELF: seq and AckSeq restart, every remote leaves (the store re-enters what is in interest). */
   private onSdkSession(kind: 'resumed' | 'new', h: Readonly<HeroState>): void {
-    this.offset = NaN;
-    this.lastSent = 0;
+    this.acks.reset();
+    this.tracks.clear();
     for (const id of this.slotOf.keys()) this.left.push(id);
     this.slotOf.clear();
     this.infos.clear();
@@ -195,16 +224,15 @@ export class RealNetClient implements NetClient {
     }
     if (h.serverTick > this.latestTick) {
       this.latestTick = h.serverTick;
-      this.latestAtMs = performance.now();
+      this.clock.onTick(h.serverTick, this.now());
     }
     // Nothing sent yet on this session, or a new session not yet rebound by the app: no seq to compare.
-    if (Number.isNaN(this.offset) || !this.spawn || this.session) return;
+    if (!this.acks.started || !this.spawn || this.session) return;
     const m = this.self;
     // Reconcile on the last input actually STEPPED (AckSeq, a u16 in the state's own block), never on lastSeq (received).
-    // Unwrapped against the last SDK seq sent: the true ack is at most 2^15 behind it.
-    const sent = this.lastSent;
-    const full = sent - ((sent - h.ackSeq) & 0xffff);
-    m.ackSeq = full - this.offset;
+    const ack = this.acks.toPredictor(h.ackSeq);
+    if (!(ack >= 0)) return; // an ack from before this session's first send
+    m.ackSeq = ack;
     m.serverTick = h.serverTick;
     m.queueDepth = h.queueDepth;
     m.repeats = h.repeats;
@@ -218,6 +246,7 @@ export class RealNetClient implements NetClient {
       const id = s.left[i]!;
       if (this.slotOf.delete(id)) {
         this.infos.delete(id);
+        this.tracks.delete(id);
         this.left.push(id);
       }
     }
@@ -227,7 +256,16 @@ export class RealNetClient implements NetClient {
       if (id === 0 || id === r.heroNetId) continue;
       this.slotOf.set(id, slot);
       this.infos.set(id, { id, kind: r.kindOf(slot), name: r.nameOf(slot), appearanceSeed: r.appearanceSeedOf(slot) });
+      this.tracks.set(id, new RemoteTrack(this.periodMs / 1000));
       this.entered.push(id);
+    }
+    // Heading history: the SDK holds only the current yaw. Record each change at the newest tick, so the heading is sampled
+    // at the render tick like the position (review M4: it led the position by the interpolation delay).
+    for (const [id, slot] of this.slotOf) {
+      const tr = this.tracks.get(id)!;
+      const yaw = r.yawOf(slot);
+      if (tr.lastHeading !== yaw) tr.pushHeading(this.latestTick, yaw);
+      this.ingest(s, slot, tr);
     }
     // New motion segments: the visible correction each causes = the jump between the previous segment extrapolated to the
     // new segment's start tick and the new start (#1615 tolerance check). The start tick is read from the SDK's ring.
@@ -249,20 +287,33 @@ export class RealNetClient implements NetClient {
     }
   }
 
-  private sample(id: number, tick: number, _h: HeightAt, out: RemoteSample): boolean {
+  /**
+   * Copies the slot's segments newer than the track's newest, oldest first, from the SDK ring. Velocities there are per
+   * TICK (engine motion codec): ×tick rate → m/s. A grounded segment carries no height (NaN, #1616).
+   */
+  private ingest(s: Remotes['store'], slot: number, tr: RemoteTrack): void {
+    const b8 = slot * s.motionRecordBytes;
+    const count = s.motionU8[b8 + s.motionCountOffset]!;
+    const head = s.motionU8[b8 + s.motionHeadOffset]!;
+    const hist = s.segmentHistory;
+    const b32 = b8 / 4;
+    const rate = this.login.tickRate;
+    for (let i = count - 1; i >= 0; i--) {
+      const entry = (head - i + hist) % hist;
+      const t0 = s.motionU32[b32 + entry]!;
+      if (t0 <= tr.newestT0) continue;
+      const o = s.segmentOffset(slot, entry);
+      const f = s.motionF64;
+      const y = f[o + 1]!;
+      tr.pushSegment(t0, f[o]!, Number.isNaN(y) ? 0 : y, f[o + 2]!, f[o + 3]! * rate, f[o + 4]! * rate, f[o + 5]! * rate, Number.isNaN(y));
+    }
+  }
+
+  private sample(id: number, tick: number, h: HeightAt, out: RemoteSample): boolean {
     const r = this.sdkRemotes;
     const slot = this.slotOf.get(id);
-    if (!r || slot === undefined) return false;
-    const t = Math.floor(tick);
-    r.positionAt(slot, t, tick - t, this.pos);
-    const p = this.pos;
-    if (Number.isNaN(p[0]!)) return false;
-    out.x = p[0]!;
-    out.y = p[1]!;
-    out.z = p[2]!;
-    out.vx = p[3]!;
-    out.vz = p[5]!;
-    out.heading = r.yawOf(slot);
+    const tr = this.tracks.get(id);
+    if (!r || slot === undefined || !tr || !tr.sample(tick, h, out)) return false;
     out.mode = r.modeOf(slot);
     out.mounted = r.mountedOf(slot);
     return true;

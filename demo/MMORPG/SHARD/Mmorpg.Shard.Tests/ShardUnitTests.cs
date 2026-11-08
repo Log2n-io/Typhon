@@ -82,11 +82,10 @@ public class SeqRingTests
             s.Push(1, seq);
         }
 
-        // Backlog 3 > 2: two steps this tick (rule 3).
-        var steps = q.StepsThisTick(1);
-        Assert.That(steps, Is.EqualTo(2));
-        for (var i = 0; i < steps; i++)
+        // A backlog of 3 still steps once per tick (no catch-up since rule 3 was deleted): two ticks consume 10 and 11.
+        for (var tick = 0; tick < 2; tick++)
         {
+            Assert.That(q.StepsThisTick(1), Is.EqualTo(1), "never two steps in one tick");
             q.Pop(1, out var repeated);
             s.Consumed(1, repeated);
         }

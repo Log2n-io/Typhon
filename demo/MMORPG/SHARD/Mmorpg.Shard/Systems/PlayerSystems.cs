@@ -13,7 +13,8 @@ namespace Mmorpg.Shard.Systems;
 /// Serial, first in the tick: an opened session gets a body, its profile and <c>Control</c>; a session gone for good loses its body. A resumable
 /// close keeps the body standing until <c>Opened{ResumedFrom}</c> re-binds it or <c>ResumeExpired</c> retires it (SUB-12).
 /// </summary>
-public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy spawn, MotorWorld world, TicketTable tickets, MotorParams prm)
+public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy spawn, MotorWorld world, TicketTable tickets, MotorParams prm,
+    PositionTrace trace = null)
 {
     public const string Name = "Sessions";
 
@@ -33,10 +34,16 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
 
     public int ClosedResumable;
 
-    public void Execute(TickContext ctx) => Process(ctx.Subscriptions, new TransactionBodies(ctx.Transaction));
+    public void Execute(TickContext ctx)
+    {
+        // A struct store passed by constrained generic ref: no box per tick (it was boxed as IBodyStore, measured in the residual allocation).
+        var bodies = new TransactionBodies(ctx.Transaction);
+        Process(ctx.Subscriptions, ref bodies);
+    }
 
     /// <summary>The lifecycle logic, over the engine's session seam and a body store, so T1 drives it with fakes (RecordingSessionRequests).</summary>
-    public void Process(ISessionRequests subs, IBodyStore bodies)
+    public void Process<TBodies>(ISessionRequests subs, ref TBodies bodies)
+        where TBodies : IBodyStore
     {
         foreach (ref readonly var e in subs.SessionEvents)
         {
@@ -45,20 +52,21 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
                 case SessionEventKind.Opened:
                     Opened += e.ResumedFrom.IsValid ? 0 : 1;
                     Resumed += e.ResumedFrom.IsValid ? 1 : 0;
-                    Open(subs, bodies, in e);
+                    Open(subs, ref bodies, in e);
                     break;
                 case SessionEventKind.Closed when e.Resumable:
                     ClosedResumable++;
                     break;
                 case SessionEventKind.Closed when !e.Resumable:
                 case SessionEventKind.ResumeExpired:
-                    Retire(bodies, e.Session);
+                    Retire(ref bodies, e.Session);
                     break;
             }
         }
     }
 
-    private void Open(ISessionRequests subs, IBodyStore bodies, in SessionEvent e)
+    private void Open<TBodies>(ISessionRequests subs, ref TBodies bodies, in SessionEvent e)
+        where TBodies : IBodyStore
     {
         var isBot = e.SessionKind == SessionKinds.Bot;
         var slot = Slot(e.Session);
@@ -68,6 +76,12 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
         if (e.ResumedFrom.IsValid && _bodies.Remove(e.ResumedFrom.Value, out var resumed))
         {
             _bodies[e.Session.Value] = resumed;
+            if (trace != null && trace.IsTraced(e.ResumedFrom.Value, out var traced))
+            {
+                trace.Unbind(e.ResumedFrom.Value);
+                trace.Bind(e.Session.Value, traced);
+            }
+
             bodies.Rebind(resumed.Body, e.Session.Value);
             subs.Session(e.Session).Profile(isBot ? Profiles.Bot : Profiles.Player).Control(resumed.Body);
             return;
@@ -98,6 +112,7 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
 
         var id = bodies.Spawn(in mover, in look, e.Session.Value);
         _bodies[e.Session.Value] = (id, ticket.Token);
+        trace?.Bind(e.Session.Value, ticket.Name);
         subs.Session(e.Session).Profile(isBot ? Profiles.Bot : Profiles.Player).Control(id);
     }
 
@@ -105,8 +120,10 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
     /// Never resets the session's input slot: after a resumable close the engine may already have recycled that slot for another session by the time
     /// <c>ResumeExpired</c> arrives, and <see cref="Open"/> resets a slot before any body uses it anyway.
     /// </remarks>
-    private void Retire(IBodyStore bodies, SessionId session)
+    private void Retire<TBodies>(ref TBodies bodies, SessionId session)
+        where TBodies : IBodyStore
     {
+        trace?.Unbind(session.Value);
         if (_bodies.Remove(session.Value, out var held))
         {
             bodies.Destroy(held.Body);
@@ -204,7 +221,8 @@ public static class Profiles
 /// input through MOTOR's step, then the components, the spatial index and the push (SHARD README §3.2). The queue rule and the step are MOTOR's
 /// (Mmorpg.Motor.Ecs); this system composes them with session slots, the spatial write and replication.
 /// </summary>
-public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step, Func<ViewBase> players, int maxSessions, MotorParams prm, bool checkOverlap)
+public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step, Func<ViewBase> players, int maxSessions, MotorParams prm, bool checkOverlap,
+    PositionTrace trace = null)
     : QuerySystem
 {
     public const string SystemName = "Move";
@@ -227,7 +245,7 @@ public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step,
     {
         var subs = ctx.Subscriptions;
         var all = subs.Commands<MoveCmd>();
-        long bodies = 0, offTerrain = 0, airborne = 0, swimming = 0, hitWall = 0, steep = 0, wading = 0, turns = 0, under = 0, inside = 0, wedged = 0, overlapping = 0, worstMicro = 0;
+        long bodies = 0, offTerrain = 0, airborne = 0, swimming = 0, hitWall = 0, steep = 0, wading = 0, turns = 0, under = 0, inside = 0, wedged = 0, overlapping = 0, worstMicro = 0, dropped = 0;
 
         using var clusters = ctx.ClusterIds != null
             ? ctx.Accessor.GetClusterEnumerator<Player>(ctx.ClusterIds, ctx.StartClusterIndex, ctx.EndClusterIndex)
@@ -260,6 +278,7 @@ public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step,
                     if (inputs.Push(slot, c.Value))
                     {
                         st.Dropped++;
+                        dropped++;
                     }
 
                     seqs.Push(slot, c.Seq);
@@ -346,6 +365,11 @@ public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step,
                 // Server-only presentation angle (not twinned, D4): ψ with f = (−sin ψ, −cos ψ).
                 place.Yaw = Facing.YawOf(m.Fx, m.Fz);
                 cluster.WriteSpatial(Player.Placement, idx, in place);
+                if (trace != null && trace.IsTraced(sessions[idx].Session, out var tracedName))
+                {
+                    trace.Record(ctx.TickNumber, tracedName, in m, place.OnGround);
+                }
+
                 subs.Replicate(in cluster, idx);
             }
         }
@@ -361,6 +385,7 @@ public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step,
         Interlocked.Add(ref UnderTerrainSteps, under);
         Interlocked.Add(ref DepenetratedSteps, inside);
         Interlocked.Add(ref WedgedSteps, wedged);
+        Interlocked.Add(ref DroppedInputs, dropped);
         Interlocked.Add(ref OverlapSteps, overlapping);
         long seen;
         while ((seen = Interlocked.Read(ref WorstOverlapMicrometres)) < worstMicro
@@ -397,6 +422,9 @@ public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step,
 
     /// <summary>Steps MOTOR flagged Wedged (move reverted); excluded from the overlap check, as in MOTOR's own soak.</summary>
     public long WedgedSteps;
+
+    /// <summary>Inputs dropped at the queue cap (rule 4): a client sending faster than the tick. Owner corrections follow; should stay ~0.</summary>
+    public long DroppedInputs;
 
     /// <summary>Deepest overlap seen, micrometres.</summary>
     public long WorstOverlapMicrometres;

@@ -11,6 +11,7 @@ namespace Mmorpg.Terra.Tests;
 public sealed class PoiRoadTests() : PoiRoadChecks(10);
 
 /// <summary>The same checks on 1 seed: T1.</summary>
+[Category("Slow")] // R7 (2026-11-08): plans a 16 km world in OneTimeSetUp (~1 s of fixture time); 8 km holds too few towns
 public sealed class PoiRoadSmokeTests() : PoiRoadChecks(1);
 
 /// <summary>M3 acceptance checks (README §7): POI spacing, road connectivity, grades, water, road beds across seams.</summary>
@@ -137,6 +138,7 @@ public abstract class PoiRoadChecks(int seedCount)
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void RoadBeds_AreSeamIdentical_AndCrossChunkBorders()
     {
         WorldPlan plan = Plans().First();
@@ -247,6 +249,7 @@ public abstract class PoiRoadChecks(int seedCount)
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void EveryWetRoadPoint_LiesOnABridgeFlaggedSegment()
     {
         WorldPlan plan = WorldGenerator.Plan(1, new WorldParams { SizeM = 16384, SpacingM = 4, CellsPerChunk = 64 });

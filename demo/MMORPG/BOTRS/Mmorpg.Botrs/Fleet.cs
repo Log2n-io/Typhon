@@ -22,6 +22,11 @@ public sealed class BotOptions
 
     public uint Seed { get; init; } = 1;
 
+    /// <summary>"wander" (default) or "straight": constant run speed along the X axis, reversing every <see cref="LegSeconds"/>.</summary>
+    public string Mode { get; init; } = "wander";
+
+    public double LegSeconds { get; init; } = 16;
+
     public int TickRateHz { get; init; } = 30;
 
     public static BotOptions Parse(string[] a)
@@ -40,6 +45,8 @@ public sealed class BotOptions
             ConnectRatePerSecond = int.Parse(Arg("--connect-rate", "200")),
             Seconds = int.Parse(Arg("--seconds", "0")),
             Seed = uint.Parse(Arg("--seed", "1")),
+            Mode = Arg("--mode", "wander"),
+            LegSeconds = double.Parse(Arg("--leg-seconds", "16"), System.Globalization.CultureInfo.InvariantCulture),
         };
     }
 }
@@ -55,7 +62,6 @@ public sealed class Fleet(BotOptions options, string[] tokens)
     private readonly ConcurrentDictionary<ushort, int> _closeCodes = new();
     private long _sent;
     private long _connectFailures;
-    private long _tickOverruns;
     private long _rateLimited;
 
     public async Task RunAsync(CancellationToken ct)
@@ -64,13 +70,20 @@ public sealed class Fleet(BotOptions options, string[] tokens)
         var gap = TimeSpan.FromSeconds(1d / options.ConnectRatePerSecond);
         for (var i = 0; i < tokens.Length && !ct.IsCancellationRequested; i++)
         {
-            var bot = _bots[i] = new Bot(i, options.Seed);
+            var bot = _bots[i] = new Bot(i, options.Seed, options.Mode == "straight" ? options.LegSeconds : 0);
             connects.Add(ConnectAsync(bot, tokens[i], ct));
             await Task.Delay(gap, ct).ContinueWith(_ => { }, TaskScheduler.Default);
         }
 
         await Task.WhenAll(connects);
-        await DriveAsync(ct);
+        // Inputs are sent from each bot's frame handler (paced by the server); this only waits for the run to end.
+        try
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+        catch (OperationCanceledException)
+        {
+        }
         foreach (var b in _bots)
         {
             if (b?.Client != null)
@@ -114,6 +127,27 @@ public sealed class Fleet(BotOptions options, string[] tokens)
             bot.StateUpdates += players.UpdatedCount - moved;
             bot.Enters += players.EnteredCount;
             bot.HeldSum += players.LiveCount;
+
+            // Paced by the server's own frames, not a wall-clock timer: one MoveCmd per received tick frame, two on the first so the queue holds one
+            // spare. A timer's jitter built backlogs > 2, which the input rule steps twice in one tick (a real 0.4 m stutter, mmo-clint 2026-11-08).
+            if (bot.Client is { IsConnected: true } c)
+            {
+                for (var n = bot.Frames == 1 ? 2 : 1; n > 0; n--)
+                {
+                    var cmd = bot.Next(bot.InputTick++, options.TickRateHz);
+                    var seq = c.Enqueue(in cmd);
+                    if (seq == CommandRefused.RateLimited)
+                    {
+                        Interlocked.Increment(ref _rateLimited);
+                    }
+                    else if (seq > 0)
+                    {
+                        Interlocked.Increment(ref _sent);
+                    }
+                }
+
+                _ = c.FlushCommandsAsync();
+            }
         };
         try
         {
@@ -124,67 +158,6 @@ public sealed class Fleet(BotOptions options, string[] tokens)
         {
             Interlocked.Increment(ref _connectFailures);
             await client.DisposeAsync();
-        }
-    }
-
-    private async Task DriveAsync(CancellationToken ct)
-    {
-        var period = TimeSpan.FromSeconds(1d / options.TickRateHz);
-        using var timer = new PeriodicTimer(period);
-        var flushes = new List<Task>(_bots.Length);
-        var tick = 0L;
-        try
-        {
-            while (await timer.WaitForNextTickAsync(ct))
-            {
-                var start = Stopwatch.GetTimestamp();
-                flushes.Clear();
-                var sent = 0;
-                foreach (var bot in _bots)
-                {
-                    if (bot?.Client is not { IsConnected: true } c)
-                    {
-                        continue;
-                    }
-
-                    // Typed and allocation-free (#1614): the struct goes through its generated accessors into a reused buffer.
-                    var cmd = bot.Next(tick, options.TickRateHz);
-                    var seq = c.Enqueue(in cmd);
-                    if (seq == CommandRefused.RateLimited)
-                    {
-                        Interlocked.Increment(ref _rateLimited);
-                        continue;
-                    }
-
-                    if (seq == CommandRefused.NotConnected)
-                    {
-                        continue;
-                    }
-
-                    sent++;
-                    var flush = c.FlushCommandsAsync(ct);
-                    if (!flush.IsCompletedSuccessfully)
-                    {
-                        flushes.Add(flush.AsTask());
-                    }
-                }
-
-                if (flushes.Count > 0)
-                {
-                    await Task.WhenAll(flushes);
-                }
-
-                Interlocked.Add(ref _sent, sent);
-                if (Stopwatch.GetElapsedTime(start) > period)
-                {
-                    Interlocked.Increment(ref _tickOverruns);
-                }
-
-                tick++;
-            }
-        }
-        catch (OperationCanceledException)
-        {
         }
     }
 
@@ -254,12 +227,13 @@ public sealed class Fleet(BotOptions options, string[] tokens)
 
         var codes = string.Join(",", _closeCodes.Select(kv => $"{kv.Key}x{kv.Value}"));
         perClient += ServerStats();
-        return $"connected {connected}/{_bots.Length}, failures {_connectFailures}, sent {_sent}, rate-limited {_rateLimited}, overruns {_tickOverruns}, closes [{codes}] | {perClient}";
+        return $"connected {connected}/{_bots.Length}, failures {_connectFailures}, sent {_sent}, rate-limited {_rateLimited}, closes [{codes}] | {perClient}";
     }
 
-    private sealed class Bot(int index, uint seed)
+    private sealed class Bot(int index, uint seed, double straightLegSeconds)
     {
         private readonly Wanderer _persona = new(seed, index);
+        private MoveCmd _straight = new() { Forward = 1, Fx = 1, Fz = 0 };
 
         public int Index => index;
 
@@ -271,6 +245,20 @@ public sealed class Fleet(BotOptions options, string[] tokens)
         public long Enters;
         public long HeldSum;
 
-        public MoveCmd Next(long tick, int hz) => _persona.Next(tick, hz);
+        /// <summary>Inputs sent so far: the persona's tick (straight legs and wander holds count server-paced ticks).</summary>
+        public long InputTick;
+
+        public MoveCmd Next(long tick, int hz)
+        {
+            if (straightLegSeconds <= 0)
+            {
+                return _persona.Next(tick, hz);
+            }
+
+            // Straight: East, then West, reversing every leg (no other turn, no jump), so remote motion is a constant-velocity line.
+            var leg = (long)(straightLegSeconds * hz);
+            _straight.Fx = (tick / leg) % 2 == 0 ? 1 : -1;
+            return _straight;
+        }
     }
 }

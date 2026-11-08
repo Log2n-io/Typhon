@@ -47,6 +47,7 @@ public sealed class RiverCourseTests
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void NoRiver_RunsStraightAlongAGridAxis_ForMoreThan60m_16km()
     {
         WorldPlan plan = WorldGenerator.Plan(1, new WorldParams { SizeM = 16384, SpacingM = 4, CellsPerChunk = 64 });

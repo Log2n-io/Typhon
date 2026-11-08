@@ -52,7 +52,8 @@ public class EcsTests
         // The rule's own claims, independent of the recorded vector.
         Assert.That(expect.Take(3).All(x => x["steps"].AsArray().Count == 0), "rule 5: no step before the first input");
         Assert.That(expect[5]["steps"].AsArray().Select(x => (int)x), Is.EqualTo(new[] { -2 }), "rule 2: empty → repeat last");
-        Assert.That(expect[7]["steps"].AsArray().Count, Is.EqualTo(2), "rule 3: backlog > 2 → 2 this tick");
+        Assert.That(expect.All(x => x["steps"].AsArray().Count <= 1), "exactly one step per tick, bursts included (rule 3 removed)");
+        Assert.That(expect[7]["depth"].GetValue<int>(), Is.EqualTo(3), "a burst of 4 waits in the queue");
         Assert.That(dropped, Is.EqualTo(4u), "rule 4: 12 pushed onto an empty queue of 8 → 4 dropped");
         Assert.That(expect.Skip(20).Take(4).All(x => x["steps"].AsArray().Count == 0), "rule 5 re-armed by a reset");
 

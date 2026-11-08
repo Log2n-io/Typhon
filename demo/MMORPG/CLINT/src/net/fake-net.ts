@@ -27,6 +27,8 @@ export interface FakeNetOptions {
   lossPct: number;
   /** Motion tolerance (m) before a new segment is sent (#1615: 0.2 m near is the first candidate). */
   toleranceM: number;
+  /** Clock in ms (R9). Default performance.now. */
+  now?: () => number;
 }
 
 function hash01(n: number): number {
@@ -103,9 +105,10 @@ export class FakeNetClient implements NetClient {
     });
   }
 
-  sendMove(seq: number, input: MoveInput): void {
+  sendMove(seq: number, input: MoveInput): boolean {
     this.shard.send(seq, input);
     this.stats.bytesOut += 15;
+    return true;
   }
 
   onSelf(cb: (m: Readonly<SelfState>) => void): void {
@@ -118,6 +121,10 @@ export class FakeNetClient implements NetClient {
     return this.tick - this.o.lagTicks + Math.min(1, (nowMs - this.tickAtMs) / (this.p.dt * 1000));
   }
 
+  renderTickAt(nowMs: number): number {
+    return this.serverTickAt(nowMs) - 2; // the loopback has no jitter: 2 ticks hold the next segment
+  }
+
   /** One client tick = one server tick here (same clock, one process). */
   ackChanges(): void {
     this.entered.length = 0;
@@ -126,7 +133,7 @@ export class FakeNetClient implements NetClient {
 
   pump(): void {
     this.tick++;
-    this.tickAtMs = performance.now();
+    this.tickAtMs = (this.o.now ?? (() => performance.now()))();
     this.shard.tick();
     this.shard.receive((m) => {
       this.stats.bytesIn += 46;

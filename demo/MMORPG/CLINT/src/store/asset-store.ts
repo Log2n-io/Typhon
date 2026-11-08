@@ -28,6 +28,8 @@ export interface AssetStore {
   pin(keys: Iterable<string>): void;
   /** Manifest GC: deletes every stored entry whose key `keep` rejects. Returns the number deleted. */
   retain(keep: (key: string) => boolean): Promise<number>;
+  /** Drops the stored copy of a URL that a consumer found unusable (bad bytes the hash could not catch). Never throws. */
+  invalidate(url: string): void;
   /** Store key of a URL (also what `pin` and `retain` see). */
   keyOf(url: string): string;
   close(): void;
@@ -70,6 +72,7 @@ export class PassThroughStore implements AssetStore {
   }
 
   pin(): void {}
+  invalidate(): void {}
   async retain(): Promise<number> {
     return 0;
   }

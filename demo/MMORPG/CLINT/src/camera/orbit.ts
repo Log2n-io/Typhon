@@ -33,6 +33,8 @@ export interface OrbitParams {
   clearance: number;
   /** Boom march step, metres. */
   marchStep: number;
+  /** Shortest boom after a collision pull-in: keeps the eye out of the hero's head (review M4). */
+  nearDist: number;
   /** Easing of a zoom back out after a pull-in, 1/s. */
   easeOut: number;
 }
@@ -45,6 +47,7 @@ export const DEFAULT_ORBIT: OrbitParams = {
   maxPitch: (30 * Math.PI) / 180,
   clearance: 0.3,
   marchStep: 0.5,
+  nearDist: 0.6,
   easeOut: 4,
 };
 
@@ -81,7 +84,7 @@ export class OrbitRig {
     for (let d = this.p.marchStep; d <= this.dist + 1e-9; d += this.p.marchStep) {
       const g = groundAt(px - f.x * d, pz - f.z * d);
       if (!Number.isNaN(g) && py - f.y * d < g + this.p.clearance) {
-        allowed = Math.max(0, d - this.p.marchStep);
+        allowed = Math.max(this.p.nearDist, d - this.p.marchStep);
         break;
       }
     }

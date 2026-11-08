@@ -181,6 +181,17 @@ export class PropLayer {
   private impLayer: Float32Array = new Float32Array(0); // per asset index: layer in that array (0 without one)
   private sizes: Float32Array = new Float32Array(0); // per asset: footprint, height
   private loads = 0;
+  /** Model / impostor loads in flight (at most MAX_LOADS). */
+  get loadsInFlight(): number {
+    return this.loads;
+  }
+
+  /** Instances drawn as placeholders at the last rebuild (their model not loaded yet, or unknown to the catalogue). */
+  get placeholdersDrawn(): number {
+    let n = 0;
+    for (const b of this.placeholders) n += b.count;
+    return n;
+  }
   private dirty = true;
   private lastVersion = -1;
   private lastX = Infinity;

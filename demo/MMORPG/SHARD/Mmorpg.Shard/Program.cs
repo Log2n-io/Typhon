@@ -19,9 +19,12 @@ var options = new ShardOptions
     Port = int.Parse(Arg("--port") ?? "5400"),
 
     // Network sweep knobs (SHARD README §3.1): none changes code.
-    MotionToleranceM = double.Parse(Arg("--tolerance") ?? "0.2", System.Globalization.CultureInfo.InvariantCulture),
+    MotionToleranceM = double.Parse(Arg("--tolerance") ?? "0.5", System.Globalization.CultureInfo.InvariantCulture),
     BandTolerance = (Arg("--band-tol") ?? "on") != "off",
     CheckOverlap = args.Contains("--ac3"),
+    SpawnTown = int.Parse(Arg("--spawn-town") ?? "0"),
+    TraceNames = Arg("--trace-names")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+    TraceFile = Arg("--trace-file") ?? "position-trace.csv",
     HeadingToleranceDeg = double.Parse(Arg("--heading-tol") ?? "5", System.Globalization.CultureInfo.InvariantCulture),
     DistanceBands = (Arg("--bands") ?? "on") != "off",
     BotRadiusM = double.Parse(Arg("--bot-radius") ?? "64", System.Globalization.CultureInfo.InvariantCulture),
@@ -133,7 +136,7 @@ using var statsTimer = new Timer(_ =>
     var perTick = tick > lastTick ? (alloc - lastAlloc) / (double)(tick - lastTick) : 0;
     (lastAlloc, lastTick) = (alloc, tick);
     Console.WriteLine($"ac3: under-terrain steps {Interlocked.Read(ref m.UnderTerrainSteps)}, overlap>1mm steps {Interlocked.Read(ref m.OverlapSteps)} " +
-                      $"(worst {Interlocked.Read(ref m.WorstOverlapMicrometres) / 1000d:F3} mm, wedged {Interlocked.Read(ref m.WedgedSteps)}), depenetrated {Interlocked.Read(ref m.DepenetratedSteps)} | " +
+                      $"(worst {Interlocked.Read(ref m.WorstOverlapMicrometres) / 1000d:F3} mm, wedged {Interlocked.Read(ref m.WedgedSteps)}), depenetrated {Interlocked.Read(ref m.DepenetratedSteps)}, dropped inputs {Interlocked.Read(ref m.DroppedInputs)} | " +
                       $"alloc {perTick:F0} B/tick (process), gen0 {GC.CollectionCount(0)} gen1 {GC.CollectionCount(1)} gen2 {GC.CollectionCount(2)}, tick {tick}");
     var bodies = Math.Max(1, Interlocked.Read(ref m.BodySteps));
     Console.WriteLine($"stats: body-steps {bodies}, grounded off-terrain {100d * Interlocked.Read(ref m.OffTerrainSteps) / bodies:F2} %, " +

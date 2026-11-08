@@ -85,7 +85,9 @@ One archetype for humans and bots: bots are players through the real protocol (b
   1. exactly **one** input per tick per player, in seq order = one MOTOR step;
   2. queue empty → step with the last input again (counted); the next SELF corrects the client, which only happens under
      loss or jitter (AC2 allows it);
-  3. backlog > 2 → that tick consumes 2 (the only catch-up);
+  3. ~~backlog > 2 → that tick consumes 2~~: **deleted 2026-11-08.** Two steps in one tick make the TRUE position jump (0.4 m at run
+     speed), and observers then get segments at 12 m/s and 5.5 m/s for a body walking 6 m/s. A burst now waits in the queue, and the
+     client's lead control (queueDepth → ~1) drains it. Clients pace inputs to the server's frames (CLINT, BOTRS);
   4. queue cap 8, oldest dropped (counted);
   5. a session that has never sent an input is not stepped at all; rule 2 starts with its first input. Otherwise the
      steps before the first input arrives would make every login start with a correction (mmo-clint measured 333 mm).
@@ -211,8 +213,10 @@ Swap when `Mmorpg.Motor.Ecs` lands: delete `IMover`/`StraightLineMover`/`InputQu
 - An earlier run spawned at world (0, 0) in rough terrain: 2.5× the segments, from steep-facet slides (0.71 per body-second) that wanderers walk
   into and players avoid. That run also exposed a MOTOR snap-down bug (fixed by mmo-motor) and a counting artifact (bodies not yet stepped).
 - Engine follow-ups filed by mmo-typhon: #1615 per-band tolerance, #1616 ground-clamped motion mode.
-- Default 0.5 m + bands until Loïc picks after the CLINT visual check. Near precision comes later from per-band tolerance (engine request to
-  mmo-typhon, separate PR from #1614).
+- **Default (Loïc, 2026-11-08):** tolerance **0.5 m near**, with band tolerance ×2 / ×4 / ×8 beyond 30 / 60 / 120 m (#1615, a 160 m sphere).
+  Baseline: **7.1 KB/s per client and 0.68 segments per entity per second** with ~485 held in the town crowd. That was measured at 0.5 m with
+  rate-only bands; the band multipliers can only lower it, but the default as shipped has not been re-measured yet. 0.2 m with band tolerance cost
+  9.1 KB/s and 0.92 in the same crowd, because most remotes sit within 60 m.
 
 ### 9.3 Reconnect (2026-11-08)
 
@@ -241,10 +245,16 @@ Real world (dev-8k, catalogue-79), town spawn, tolerance 0.2 m with band toleran
   ([#1623](https://github.com/Log2n-io/Typhon/issues/1623)). SHARD's share is negligible. At 50 bots the process allocates ~14 KB/tick.
 - **p99:** not load-driven and not replication. At 50 bots tick p50 is 0.44 ms, while "p99" still reaches 5–33 ms with the subscriptions
   track at 0.2 ms. STATS `tick.p99` covers a 1 s window of ~30 samples, so it is effectively that second's slowest tick (reported to
-  mmo-typhon). The likely cause is scheduler wake-up and CPU contention on a shared box. Deferred: one ETW trace by mmo-typhon when the box is
-  quiet.
+  mmo-typhon). **Closed (window #14, mmo-typhon's ETW trace):** the spikes were the box's degraded scheduling. On a fresh boot tick p99 is
+  2.31 ms (15 slow ticks in 121 s), so **AC4 tick p99 passes**. Method: re-measure perf on a freshly booted box, since scheduling degrades
+  over uptime.
 - **AC3 exact:** `--ac3` asserts MOTOR's `MotorQuery.Overlap` ≤ 1 mm after every step (`Wedged` steps counted apart). `Depenetrated` (~1 %)
   is expected (mmo-motor): a push-out after float32 rounding along walls.
+
+**After #1624 (merged 74f069b4):** steady-state allocation is ~3.0 KB/tick at 500 bots (−98 %) and ~4.7–6.4 KB/tick at 2 048 (−97 %), with gen0
+flat. The residual types (Int64[], boxed integers, ComponentTable[], Comparison<FenceWorkItem>, PooledEntityList, one closure) are all engine-side,
+passed to mmo-typhon as low priority. AC3 is unchanged: 0 overlap > 1 mm, 0 wedged, 0 under the terrain. Spawn now accepts only overlap-free spots;
+before that fix, bodies spawned inside buildings stayed wedged.
 
 **p99 repro (quiet box, for the ETW trace):**
 

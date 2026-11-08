@@ -24,7 +24,9 @@ export interface RemoteSample {
   x: number;
   y: number;
   z: number;
+  /** Velocity in m/s (AVATR's locomotion blend reads it). */
   vx: number;
+  vy: number;
   vz: number;
   /** Heading ψ (MOTOR §2: f = (−sin ψ, −cos ψ)). */
   heading: number;
@@ -63,8 +65,12 @@ export type CorrectionSink = (id: number, jumpM: number) => void;
 
 export interface NetClient {
   readonly login: LoginInfo;
-  /** One MoveCmd per client tick (CommandQueue.enqueueTyped on the real client, #1614). Returns its seq. */
-  sendMove(seq: number, input: MoveInput): void;
+  /**
+   * One MoveCmd per client tick (CommandQueue.enqueueTyped on the real client, #1614), labelled with the predictor's seq it
+   * will carry. Returns false when the input was not sent (no open session, refused): the caller then does not predict it,
+   * so the predictor and the wire never disagree on which inputs exist. Never throws.
+   */
+  sendMove(seq: number, input: MoveInput): boolean;
   /** Hero authority (SELF). The state object is reused. */
   onSelf(cb: (m: Readonly<SelfState>) => void): void;
   /** Advances the transport: delivers SELF and remote changes. Called once per client tick. */
@@ -74,6 +80,11 @@ export interface NetClient {
   ackChanges(): void;
   /** Estimated current server tick (fractional) at `nowMs`. */
   serverTickAt(nowMs: number): number;
+  /**
+   * Render tick for remotes at `nowMs`: behind the server by a delay large enough that the segment due next is already
+   * held (design §4.3). Called once per frame.
+   */
+  renderTickAt(nowMs: number): number;
   readonly rttMs: number;
   readonly stats: NetStats;
   /** Remote correction observer (HUD tolerance readout). */

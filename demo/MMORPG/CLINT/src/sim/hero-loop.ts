@@ -17,6 +17,18 @@ const LEAD_TARGET = 1;
 /** Largest clock correction per SELF (30 per second → up to 4.5 % rate change). */
 const NUDGE_MS = 1.5;
 
+const STATE_KEYS = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'fx', 'fz', 'mode', 'flags'] as const;
+const CORRECTIONS_KEPT = 32;
+
+interface CorrectionRecord {
+  seq: number;
+  tick: number;
+  repeats: number;
+  queue: number;
+  /** server − predicted per STATE_KEYS field. */
+  diff: Float32Array;
+}
+
 export interface RenderPose {
   x: number;
   y: number;
@@ -49,7 +61,9 @@ export class HeroLoop {
   private flagsSinceFrame = 0;
   private queueEma = LEAD_TARGET;
   private readonly scratch: MoverState = newState();
-  readonly lastCorrections: { seq: number; tick: number; repeats: number; queue: number; diff: Record<string, number> }[] = [];
+  /** Last CORRECTIONS_KEPT corrections (dev console: clint.game.loop.corrections()), preallocated ring: no allocation. */
+  private readonly corr: CorrectionRecord[] = Array.from({ length: CORRECTIONS_KEPT }, () => ({ seq: 0, tick: 0, repeats: 0, queue: 0, diff: new Float32Array(10) }));
+  private corrN = 0;
   private lastFrameMs = NaN;
 
   constructor(
@@ -91,10 +105,11 @@ export class HeroLoop {
     for (let i = 0; i < n; i++) {
       this.ring.update(pr.state.x, pr.state.z);
       const input = this.sample();
-      if (this.ring.ready(pr.state.x, pr.state.z) && pr.canPredict) {
-        const seq = pr.predict(input);
+      // Send first, predict only what was sent (review M4 #4, #6): a refused or disconnected tick is neither on the wire nor
+      // in the history, so the two never disagree and the hero does not walk on alone while the link is down.
+      if (this.ring.ready(pr.state.x, pr.state.z) && pr.canPredict && this.net.sendMove(pr.seq + 1, input)) {
+        pr.predict(input);
         this.flagsSinceFrame |= pr.lastFlags;
-        this.net.sendMove(seq, input);
       } else {
         this.stats.pausedTicks++;
       }
@@ -119,6 +134,19 @@ export class HeroLoop {
     this.flagsSinceFrame = 0;
   }
 
+  /** Dev console: the recent corrections, oldest first, with the non-zero field differences named. */
+  corrections(): { seq: number; tick: number; repeats: number; queue: number; diff: Record<string, number> }[] {
+    const out = [];
+    const n = Math.min(this.corrN, CORRECTIONS_KEPT);
+    for (let i = this.corrN - n; i < this.corrN; i++) {
+      const c = this.corr[i % CORRECTIONS_KEPT]!;
+      const diff: Record<string, number> = {};
+      for (let k = 0; k < STATE_KEYS.length; k++) if (c.diff[k] !== 0) diff[STATE_KEYS[k]!] = c.diff[k]!;
+      out.push({ seq: c.seq, tick: c.tick, repeats: c.repeats, queue: c.queue, diff });
+    }
+    return out;
+  }
+
   private onSelf(m: Readonly<SelfState>): void {
     this.stats.serverTick = m.serverTick;
     this.stats.queueDepth = m.queueDepth;
@@ -132,13 +160,13 @@ export class HeroLoop {
     const before = this.predictor.predictedAt(m.ackSeq, this.scratch) ? this.scratch : null;
     const res = this.predictor.reconcile(m.ackSeq, m.state);
     if (res.kind === ReconcileKind.Corrected && before) {
-      // Diagnostics (dev console: clint.game.loop.lastCorrections): which fields diverged, by how much.
-      const d = { seq: m.ackSeq, tick: m.serverTick, repeats: m.repeats, queue: m.queueDepth, diff: {} as Record<string, number> };
-      for (const k of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'fx', 'fz', 'mode', 'flags'] as const) {
-        if (before[k] !== m.state[k]) d.diff[k] = m.state[k] - before[k];
-      }
-      this.lastCorrections.push(d);
-      if (this.lastCorrections.length > 32) this.lastCorrections.shift();
+      // Diagnostics: which fields diverged, by how much (server − predicted), into the preallocated ring.
+      const d = this.corr[this.corrN++ % CORRECTIONS_KEPT]!;
+      d.seq = m.ackSeq;
+      d.tick = m.serverTick;
+      d.repeats = m.repeats;
+      d.queue = m.queueDepth;
+      for (let k = 0; k < STATE_KEYS.length; k++) d.diff[k] = m.state[STATE_KEYS[k]!] - before[STATE_KEYS[k]!];
     }
     if (res.kind === ReconcileKind.Corrected || res.kind === ReconcileKind.Snap) {
       const mm = Math.hypot(res.dx, res.dy, res.dz) * 1000;

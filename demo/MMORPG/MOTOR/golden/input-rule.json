@@ -116,14 +116,24 @@
     },
     {
       "steps": [
-        3,
+        3
+      ],
+      "depth": 3
+    },
+    {
+      "steps": [
         4
+      ],
+      "depth": 3
+    },
+    {
+      "steps": [
+        5
       ],
       "depth": 2
     },
     {
       "steps": [
-        5,
         6
       ],
       "depth": 1
@@ -136,33 +146,36 @@
     },
     {
       "steps": [
-        -7
+        12
       ],
-      "depth": 0
+      "depth": 7
     },
     {
       "steps": [
-        -7
-      ],
-      "depth": 0
-    },
-    {
-      "steps": [
-        12,
         13
       ],
       "depth": 6
     },
     {
       "steps": [
-        14,
+        14
+      ],
+      "depth": 5
+    },
+    {
+      "steps": [
         15
       ],
       "depth": 4
     },
     {
       "steps": [
-        16,
+        16
+      ],
+      "depth": 3
+    },
+    {
+      "steps": [
         17
       ],
       "depth": 2
@@ -176,24 +189,6 @@
     {
       "steps": [
         19
-      ],
-      "depth": 0
-    },
-    {
-      "steps": [
-        -19
-      ],
-      "depth": 0
-    },
-    {
-      "steps": [
-        -19
-      ],
-      "depth": 0
-    },
-    {
-      "steps": [
-        -19
       ],
       "depth": 0
     },
@@ -221,7 +216,12 @@
     },
     {
       "steps": [
-        21,
+        21
+      ],
+      "depth": 2
+    },
+    {
+      "steps": [
         22
       ],
       "depth": 1
@@ -229,12 +229,6 @@
     {
       "steps": [
         23
-      ],
-      "depth": 0
-    },
-    {
-      "steps": [
-        -23
       ],
       "depth": 0
     },
@@ -312,7 +306,7 @@
     }
   ],
   "totals": {
-    "repeats": 18,
+    "repeats": 12,
     "dropped": 4
   }
 }

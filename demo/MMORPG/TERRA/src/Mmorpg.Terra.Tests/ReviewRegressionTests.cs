@@ -198,6 +198,7 @@ public class ReviewRegressionTests
     private const string GoldenSmallWorldSha256 = "c87e18ffd1e1249e460394216719cc2b57c983b72be811e54f105ec1a1a9f3b0"; // 0.7.4: market stalls
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void GoldenBytes_SmallWorld()
     {
         WorldPlan plan = WorldGenerator.Plan(1, Small);
@@ -220,6 +221,7 @@ public class ReviewRegressionTests
     // --- Bundle writer ------------------------------------------------------------------------------------------------
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void BundleWriter_SerialAndParallel_WriteIdenticalChunkFiles_AndAnIndex()
     {
         WorldPlan plan = WorldGenerator.Plan(4, Small);
@@ -274,6 +276,7 @@ public class ReviewRegressionTests
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void PlanCache_RespectsTheChunkByteBudget()
     {
         var cache = new PlanCache(chunkBudgetBytes: 100_000);

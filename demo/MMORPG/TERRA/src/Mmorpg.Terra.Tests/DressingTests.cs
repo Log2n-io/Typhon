@@ -12,17 +12,27 @@ namespace Mmorpg.Terra.Tests;
 /// overlapping footprints, and each item is emitted by exactly one chunk (the one owning its centre). 16 km plan, placeholder
 /// props (one box per role, so every role resolves).
 /// </summary>
-public sealed class DressingTests
+[Category("Slow")]
+public sealed class DressingTests() : DressingChecks(16384);
+
+/// <summary>The same checks on an 8 km plan (seed 1: 2 towns and a road): T1 since R7 (2026-11-08). Checks that need
+/// 16 km features carry their own Slow category.</summary>
+public sealed class DressingSmokeTests() : DressingChecks(8192);
+
+public abstract class DressingChecks(int sizeM)
 {
-    private static readonly WorldParams World16 = new() { SizeM = 16384, SpacingM = 4, CellsPerChunk = 64 };
+    private WorldParams World16 => new() { SizeM = sizeM, SpacingM = 4, CellsPerChunk = 64 }; // 16 km (Slow) or 8 km (smoke)
     private WorldPlan _plan;
 
     [OneTimeSetUp]
     public void Plan() => _plan = WorldGenerator.Plan(1, World16);
 
     [Test]
+
+    [Category("Slow")] // needs a 16 km feature (R7 split)
     public void EveryPoi_IsDressed_TownsWithManyBuildings()
     {
+        Assume.That(sizeM, Is.EqualTo(16384), "a 16 km feature: the 8 km smoke plan does not hold it");
         int dens = 0, camps = 0;
         foreach (Poi q in _plan.Pois)
         {
@@ -156,6 +166,7 @@ public sealed class DressingTests
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void EachItem_IsEmittedByExactlyOneChunk_AtPadHeight_OnTheGround()
     {
         WorldGrid g = _plan.Grid;
@@ -200,6 +211,7 @@ public sealed class DressingTests
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void Layout_IsAPureFunctionOfThePlan()
     {
         WorldPlan fresh = WorldGenerator.Plan(1, World16);
@@ -314,8 +326,10 @@ public sealed class DressingTests
     }
 
     [Test]
+    [Category("Slow")] // needs a 16 km feature (R7 split)
     public void EveryRoadRiverCrossing_HasBridgesSpanningIt()
     {
+        Assume.That(sizeM, Is.EqualTo(16384), "a 16 km feature: the 8 km smoke plan does not hold it");
         (Dressing.Item Item, double Y)[] bridges = Dressing.Bridges(_plan);
         int wet = 0;
         foreach (Road road in _plan.Roads.Roads)

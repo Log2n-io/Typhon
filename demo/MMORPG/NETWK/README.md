@@ -27,7 +27,7 @@ points to (pinned for the run), HTTP and WebSocket on `http://localhost:5400` (`
 | `--catalogue <N>` | 0 = follow `catalogue.json` | pin `catalogue-<N>.json` |
 | `--port <p>` | 5400 | HTTP/WS; bots use `--bot-port` (default p + 1) |
 | `--bot-tokens <n> <file>` | — | issue n bot tokens for BOTRS |
-| `--tolerance <m>` | 0.2 | motion tolerance (base, near band) |
+| `--tolerance <m>` | 0.5 | motion tolerance near; bands ×2/×4/×8 beyond 30/60/120 m (Loïc's pick) |
 | `--band-tol on\|off` | on | bands multiply tolerance ×2/×4/×8 (#1615) |
 | `--bands on\|off` | on | distance bands at all |
 | `--heading-tol <deg>` | 5 | heading deadband |
@@ -57,9 +57,10 @@ net.remotes!.positionAt(slot, tick, frac, out);                      // interpol
   session's resume token, so the SAME body comes back. `onSession('resumed' | 'new', hero)` fires on each later session's first SELF: reset
   prediction (seqs restart, `ackSeq` 0) and take the hero from it. `onClosed(code)` then means the client is done: **4101** (`CLOSE_UNKNOWN_TOKEN`)
   = the shard no longer knows the login (grace expired and the body retired, or the shard restarted), so log in again for a new body at the town
-  spawn; 1000 = `close()`.
+  spawn; 1000 = `close()`. `sendMove` returns `SEND_NOT_CONNECTED` (−2) with no open session and `SEND_SESSION_PENDING` (−3) between a later
+  session's WELCOME and its `onSession`, and never throws.
 - **Resume by hand:** `node ts/scripts/cut-relay.mjs --target <shard port>` relays on target + 2 (target + 1 is the shard's bot port) with a
   control endpoint on target + 9: `curl http://127.0.0.1:<control>/cut` resets every relayed connection (link-dead, so resumable).
 - **Reconcile on `hero.ackSeq`** (the last input the server stepped), never on `hero.lastSeq` (received, possibly still queued).
 - Regenerate after any contract change: dump the catalog, then `npm run codegen` in `ts/`.
-- Live tests: `SHARD_URL=http://127.0.0.1:5400 vitest run test/live.smoke.test.ts` (needs a few bots running, for remotes) and `test/live.resume.test.ts` (a local TCP relay is reset mid-session; resume must return the same body).
+- Live tests: `SHARD_URL=http://127.0.0.1:5400 vitest run test/live.smoke.test.ts` (needs a few bots running, for remotes), `test/live.resume.test.ts` (a local TCP relay is reset mid-session; resume must return the same body) and `test/live.facing.test.ts` (~100 bots: remote fields stay live after the store grows).

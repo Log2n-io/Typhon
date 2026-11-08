@@ -2,7 +2,7 @@
 // (RST, a link that dies, not a goodbye): NetClient with reconnect 'resume' must come back on the SAME body and report onSession('resumed').
 import net from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { login, NetClient, SEND_NOT_CONNECTED, sha256Hex } from '../src/index.js';
+import { login, NetClient, SEND_NOT_CONNECTED, SEND_SESSION_PENDING, sha256Hex } from '../src/index.js';
 
 const url = process.env['SHARD_URL'];
 
@@ -76,7 +76,7 @@ describe.skipIf(url === undefined)('NetClient resume against a live shard', () =
     const deadline = Date.now() + 8000;
     while (sessions.length === 0 && Date.now() < deadline) {
       const r = client.sendMove({ forward: 0, strafe: 0, buttons: 0, fx: 0, fz: -1 });
-      expect(r === SEND_NOT_CONNECTED || r > 0).toBe(true);
+      expect(r === SEND_NOT_CONNECTED || r === SEND_SESSION_PENDING || r > 0).toBe(true);
       notConnected += r === SEND_NOT_CONNECTED ? 1 : 0;
       await new Promise((resolve) => setTimeout(resolve, 33));
     }

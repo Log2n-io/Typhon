@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RemoteSample } from '../src/net/net-client';
 import { RemoteTrack } from '../src/sim/remote-track';
 
-const out = (): RemoteSample => ({ x: 0, y: 0, z: 0, vx: 0, vz: 0, heading: 0, mode: 0, mounted: false });
+const out = (): RemoteSample => ({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, heading: 0, mode: 0, mounted: false });
 const flat = () => 5;
 
 describe('RemoteTrack (§4.3, #1616)', () => {
@@ -41,6 +41,14 @@ describe('RemoteTrack (§4.3, #1616)', () => {
     t.pushHeading(10, -Math.PI + 0.1);
     const h = t.headingAt(5);
     expect(Math.abs(Math.abs(h) - Math.PI)).toBeLessThan(1e-9);
+  });
+
+  it('heading at a render tick older than the last two updates is found among all held entries (2-tick delay)', () => {
+    const t = new RemoteTrack(0.1);
+    for (let k = 0; k <= 5; k++) t.pushHeading(100 + k, k * 0.1); // one update per tick
+    expect(t.headingAt(102.5)).toBeCloseTo(0.25, 9); // between entries 102 and 103, not clamped to 104
+    expect(t.headingAt(90)).toBeCloseTo(0, 9); // older than all: the oldest held
+    expect(t.lastHeading).toBeCloseTo(0.5, 9);
   });
 
   it('holds the oldest segment start before it, and reports no data when empty', () => {

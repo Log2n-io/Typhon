@@ -12,9 +12,16 @@ namespace Mmorpg.Terra.Tests;
 /// sweep, and no duplicate / missing instance across chunk borders. One 16 km plan (placeholder props); three 3×3 chunk
 /// blocks: around a town (pads, farmland, roads), along a road, and the densest forest block found.
 /// </summary>
-public sealed class ScatterTests
+[Category("Slow")]
+public sealed class ScatterTests() : ScatterChecks(16384);
+
+/// <summary>The same checks on an 8 km plan (seed 1: 2 towns and a road): T1 since R7 (2026-11-08). Checks that need
+/// 16 km features carry their own Slow category.</summary>
+public sealed class ScatterSmokeTests() : ScatterChecks(8192);
+
+public abstract class ScatterChecks(int sizeM)
 {
-    private static readonly WorldParams World16 = new() { SizeM = 16384, SpacingM = 4, CellsPerChunk = 64 };
+    private WorldParams World16 => new() { SizeM = sizeM, SpacingM = 4, CellsPerChunk = 64 }; // 16 km (Slow) or 8 km (smoke)
     private WorldPlan _plan;
     private List<(int Cx, int Cz, ChunkData C)> _chunks;
 
@@ -80,8 +87,11 @@ public sealed class ScatterTests
     private double Footprint(PropInstance i) => (_footprints ??= [.. _plan.AssetInfo().Select(a => a.FootprintM)])[i.Asset] * i.Scale / ChunkCodec.ScaleOne;
 
     [Test]
+
+    [Category("Slow")] // needs a 16 km feature (R7 split)
     public void EveryClassIsPresent_AndInstancesAreMany()
     {
+        Assume.That(sizeM, Is.EqualTo(16384), "a 16 km feature: the 8 km smoke plan does not hold it");
         int[] perClass = new int[P.ScatterClasses.Count];
         foreach ((_, PropInstance i, _, _) in All())
         {
@@ -102,6 +112,7 @@ public sealed class ScatterTests
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void NoInstance_OnWater_Roads_OrPads()
     {
         RoadParams rp = _plan.Params.Road;
@@ -148,6 +159,7 @@ public sealed class ScatterTests
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void NoOverlap_AcrossClasses_IncludingAcrossChunkBorders()
     {
         var list = All().Select(a => (a.I, a.X, a.Z, Fp: Footprint(a.I))).ToList();
@@ -286,6 +298,7 @@ public sealed class ScatterTests
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void ChunkBakedAlone_EqualsTheSameChunkFromAFreshPlan_Instances()
     {
         WorldPlan fresh = WorldGenerator.Plan(1, World16);
@@ -366,6 +379,7 @@ public sealed class PropTableTests
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void RoadMask_Holds_EvenWhenTheRoadShoulderIsNarrowerThanTheClearance()
     {
         // Shoulder 0.5 m: the shared road index reaches 3 m, but clearance + footprint is ~5.4 m (placeholder tree 1.9 × 1.2).

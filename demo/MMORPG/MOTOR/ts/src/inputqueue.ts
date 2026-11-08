@@ -4,7 +4,6 @@
 import type { MoveInput } from './types';
 
 export const INPUT_CAPACITY = 8;
-export const CATCH_UP_THRESHOLD = 2;
 
 export class InputQueue {
   private readonly buf: (MoveInput | null)[] = new Array<MoveInput | null>(INPUT_CAPACITY).fill(null);
@@ -27,9 +26,9 @@ export class InputQueue {
     return dropped;
   }
 
-  /** 0 before the first input ever (rule 5), 2 when the backlog exceeds the threshold (rule 3), else 1. */
+  /** 0 before the first input ever (rule 5), else exactly 1: a burst waits in the queue (rule 3 removed, slice 1: a 2-step tick made observers stutter). */
   stepsThisTick(): number {
-    return !this.started ? 0 : this.count > CATCH_UP_THRESHOLD ? 2 : 1;
+    return this.started ? 1 : 0;
   }
 
   /** Oldest queued input, or the last one again when empty (rule 2, `repeated`). */

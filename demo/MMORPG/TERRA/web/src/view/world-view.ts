@@ -63,6 +63,9 @@ export interface WorldViewStats {
   propDraws: number;
   grassDraws: number;
   grassDrawn: number;
+  /** Prop model loads in flight, and instances still drawn as placeholders: 0 and 0 = the props around the camera are final. */
+  propLoads: number;
+  propPlaceholders: number;
 }
 
 /** Road width from the params the bundle was generated with (road.width_m), default 5 m. */
@@ -116,7 +119,7 @@ export class TerraWorldView {
   readonly sea: Mesh;
   readonly stats: WorldViewStats = {
     chunksLoaded: 0, chunksInFlight: 0, chunksQueued: 0, idle: false, tileMiB: 0, chunkLatencyMs: 0, chunkFailures: 0,
-    propDraws: 0, grassDraws: 0, grassDrawn: 0,
+    propDraws: 0, grassDraws: 0, grassDrawn: 0, propLoads: 0, propPlaceholders: 0,
   };
   manageClipPlanes: boolean;
   private world: WorldManifest;
@@ -273,6 +276,8 @@ export class TerraWorldView {
     st.propDraws = this.props.kitDraws + this.props.impostorDraws + this.props.placeholderDraws;
     st.grassDraws = this.grass.draws;
     st.grassDrawn = this.grass.drawn;
+    st.propLoads = this.props.loadsInFlight;
+    st.propPlaceholders = this.props.placeholdersDrawn;
   }
 
   /** Releases everything the view created (workers, meshes, textures, materials, lights). Idempotent. */

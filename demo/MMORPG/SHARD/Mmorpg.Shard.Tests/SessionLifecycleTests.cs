@@ -50,7 +50,7 @@ public class SessionLifecycleTests
             _subs.Raise(in e);
         }
 
-        _system.Process(_subs, _bodies);
+        _system.Process(_subs, ref _bodies);
         _subs.NextTick();
     }
 
@@ -137,6 +137,34 @@ public class SessionLifecycleTests
         Assert.That(_bodies.Live, Has.Count.EqualTo(1), "only Bram's body remains");
         Assert.That(_tickets.TryIssue("Aria", false, out _), Is.EqualTo(LoginError.None));
         Assert.That(_inputs.Depth(3), Is.EqualTo(1), "Bram's queued input survives Aria's expiry");
+    }
+
+    [Test]
+    public void IdleTick_AllocatesNothing()
+    {
+        // Steady state: no session events. With a struct store passed by constrained generic ref there is no box per tick (it was one, measured).
+        var store = new NullBodies();
+        _system.Process(_subs, ref store); // warm (JIT, first-call paths)
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++)
+        {
+            _system.Process(_subs, ref store);
+        }
+
+        Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero, "0 B over 1 000 idle ticks");
+    }
+
+    private struct NullBodies : IBodyStore
+    {
+        public EntityId Spawn(in Mover mover, in PlayerLook look, uint session) => EntityId.Null;
+
+        public void Rebind(EntityId body, uint session)
+        {
+        }
+
+        public void Destroy(EntityId body)
+        {
+        }
     }
 
     private sealed class FakeBodies : IBodyStore

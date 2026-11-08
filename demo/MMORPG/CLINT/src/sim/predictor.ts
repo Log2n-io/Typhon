@@ -149,7 +149,9 @@ export class Predictor {
     r.dx = r.dy = r.dz = 0;
     r.replayed = 0;
     if (ackSeq <= this.ackSeq || ackSeq > this.seq) {
-      // Older than an ack already handled, or ahead of what we predicted (we paused): not comparable.
+      // Older than an ack already handled, or ahead of what we predicted (we paused): not comparable. A server repeat (rule 2:
+      // starved tick) arrives with the SAME ackSeq and a moved state: it is Stale here by design, and corrected by the next
+      // real ack (whose state includes the repeat), so a correction waits at most one input.
       if (ackSeq > this.seq) {
         this.adopt(ackSeq, server, r);
         return r;
@@ -198,6 +200,8 @@ export class Predictor {
       write(s, this.states, i * FIELDS);
     }
     if (replay === 0) Object.assign(this.prev, s);
+    // lastFlags is deliberately not updated by the replay: Jumped/Landed edges of re-simulated ticks were already shown when
+    // first predicted, re-raising them would play the jump twice.
     r.kind = ReconcileKind.Corrected;
     r.dx = ox - s.x;
     r.dy = oy - s.y;

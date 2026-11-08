@@ -20,7 +20,7 @@ namespace Mmorpg.Shard.Tests;
 [Category("Slow")]
 public class ShardLoopTests
 {
-    // 7 moves + 1 stop = the queue cap: one burst is never dropped (rule 4), drains at 2 then 1 per tick (rule 3), and once empty the repeated
+    // 7 moves + 1 stop = the queue cap: one burst is never dropped (rule 4), drains one per tick (rule 1; no catch-up), and once empty the repeated
     // input is the stop, which moves nothing (rule 2). Deterministic whatever the client's timer jitter.
     private const int Inputs = InputQueues.Capacity - 1;
 

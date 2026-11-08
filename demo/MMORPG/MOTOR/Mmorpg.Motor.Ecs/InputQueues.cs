@@ -4,7 +4,8 @@ namespace Mmorpg.Motor.Ecs;
 
 /// <summary>
 /// One bounded FIFO of <see cref="MoveCmd"/> per session slot, and the agreed consume rule (SHARD README §3.2):
-/// 1 input per tick in seq order; empty → repeat the last (counted); backlog &gt; 2 → 2 that tick; cap 8, oldest dropped (counted).
+/// exactly 1 input per tick in seq order, a burst waits (the 2-step catch-up was removed: it made observers stutter); empty → repeat
+/// the last (counted); cap 8, oldest dropped (counted).
 /// A session that has never sent an input is not stepped at all (rule 2 starts with its first input): the client cannot predict steps taken
 /// before it spoke, so a repeat there would make every login start with a correction (mmo-clint, 2026-11-07).
 /// </summary>
@@ -15,7 +16,6 @@ namespace Mmorpg.Motor.Ecs;
 public sealed class InputQueues
 {
     public const int Capacity = 8;
-    public const int CatchUpThreshold = 2;
 
     private readonly MoveCmd[] _buffer;
     private readonly byte[] _head;
@@ -49,8 +49,8 @@ public sealed class InputQueues
         return dropped;
     }
 
-    /// <summary>How many steps this tick: 0 before the first input ever, 2 when the backlog exceeds the threshold, else 1 (a repeat when empty).</summary>
-    public int StepsThisTick(int slot) => !_started[slot] ? 0 : _count[slot] > CatchUpThreshold ? 2 : 1;
+    /// <summary>How many steps this tick: 0 before the first input ever, else 1 (a repeat when empty).</summary>
+    public int StepsThisTick(int slot) => _started[slot] ? 1 : 0;
 
     /// <summary>Next input: the oldest queued, or the last one again when empty (<paramref name="repeated"/>).</summary>
     public MoveCmd Pop(int slot, out bool repeated)

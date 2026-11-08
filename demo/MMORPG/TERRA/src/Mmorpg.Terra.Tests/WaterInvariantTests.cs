@@ -10,7 +10,9 @@ namespace Mmorpg.Terra.Tests;
 [Category("Slow")]
 public sealed class WaterInvariantTests() : WaterInvariantChecks(10);
 
-/// <summary>The same checks on 2 seeds: T1, inside the per-edit budget.</summary>
+/// <summary>The same checks on 2 seeds. Slow since R7 (2026-11-08): its OneTimeSetUp plans two 8 km worlds (seconds of
+/// fixture time outside the per-test durations); T1 keeps the water seams on a tiny lake (TinyWorldTests).</summary>
+[Category("Slow")]
 public sealed class WaterInvariantSmokeTests() : WaterInvariantChecks(2);
 
 /// <summary>M2 acceptance checks (README §7): rivers, lakes, biome borders, water seams, fine-tier water.</summary>
@@ -121,6 +123,7 @@ public abstract class WaterInvariantChecks(int seedCount)
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void BiomeBorders_HaveAlmostNoSingleCellIslands()
     {
         long cells = 0, islands = 0;
@@ -154,6 +157,7 @@ public abstract class WaterInvariantChecks(int seedCount)
     }
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void WaterPosts_AreBitIdenticalAcrossChunkEdges()
     {
         long wetEdges = 0, wetZEdges = 0;

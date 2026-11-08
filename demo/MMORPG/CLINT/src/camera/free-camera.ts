@@ -26,7 +26,13 @@ export function createFreeCamera(scene: Scene, canvas: HTMLCanvasElement, s: Fre
   cam.keysDownward = [81]; // Q
   cam.attachControl(canvas, true);
   // Shift = fast travel over the 8 km bundle.
-  window.addEventListener('keydown', (e) => e.key === 'Shift' && (cam.speed = 40));
-  window.addEventListener('keyup', (e) => e.key === 'Shift' && (cam.speed = 4));
+  const down = (e: KeyboardEvent) => e.key === 'Shift' && (cam.speed = 40);
+  const up = (e: KeyboardEvent) => e.key === 'Shift' && (cam.speed = 4);
+  window.addEventListener('keydown', down);
+  window.addEventListener('keyup', up);
+  cam.onDisposeObservable.addOnce(() => {
+    window.removeEventListener('keydown', down);
+    window.removeEventListener('keyup', up);
+  });
   return cam;
 }

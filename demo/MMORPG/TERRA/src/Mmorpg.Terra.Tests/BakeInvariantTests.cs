@@ -25,13 +25,32 @@ public class BakeInvariantTests
     public void Seams_AreBitIdentical_16km() => AssertSeams(WorldGenerator.Plan(11, Full));
 
     [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void Bake_IsDeterministic_SerialVsParallel_AndAcrossPlans_Small() => AssertDeterministic(7, Small);
 
     [Test]
     [Category("Slow")]
     public void Bake_IsDeterministic_SerialVsParallel_AndAcrossPlans_16km() => AssertDeterministic(7, Full);
 
+    /// <summary>T1 (R7, 2026-11-08): 512 m, 32-cell chunks — 16 chunks with every border kind, ~3 ms per chunk in Release.</summary>
+    internal static readonly WorldParams Tiny = new() { SizeM = 512, SpacingM = 4, CellsPerChunk = 32 };
+
     [Test]
+    public void Bake_IsDeterministic_SerialVsParallel_AndAcrossPlans_Tiny() => AssertDeterministic(3, Tiny);
+
+    [Test]
+    public void ChunkBakedAlone_EqualsChunkFromFullBake_Tiny()
+    {
+        Dictionary<(int, int), byte[]> full = BakeAll(WorldGenerator.Plan(3, Tiny), parallel: true);
+        WorldPlan fresh = WorldGenerator.Plan(3, Tiny); // a second plan, as a host serving one chunk would build
+        foreach ((int cx, int cz) in new[] { (0, 0), (3, 3), (1, 2) })
+        {
+            Assert.That(ChunkCodec.Encode(WorldGenerator.BakeChunk(fresh, cx, cz)), Is.EqualTo(full[(cx, cz)]), $"chunk ({cx}, {cz})");
+        }
+    }
+
+    [Test]
+    [Category("Slow")] // R7: > 0.1 s in Release (2026-11-08)
     public void ChunkBakedAlone_EqualsChunkFromFullBake()
     {
         WorldPlan a = WorldGenerator.Plan(3, Small);
