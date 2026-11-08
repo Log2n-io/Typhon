@@ -1,9 +1,0 @@
-// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
-
-exports[`appearanceOf > pins its first values (bots and clients must agree across sessions) 1`] = `
-[
-  2,
-  2,
-  26,
-]
-`;

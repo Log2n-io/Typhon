@@ -1,7 +1,0 @@
-<Solution>
-  <Project Path="Mmorpg.Motor/Mmorpg.Motor.csproj" />
-  <Project Path="Mmorpg.Motor.Sources/Mmorpg.Motor.Sources.csproj" />
-  <Project Path="Mmorpg.Motor.Ecs/Mmorpg.Motor.Ecs.csproj" />
-  <Project Path="Mmorpg.Motor.Tests/Mmorpg.Motor.Tests.csproj" />
-  <Project Path="Mmorpg.Motor.Cli/Mmorpg.Motor.Cli.csproj" />
-</Solution>

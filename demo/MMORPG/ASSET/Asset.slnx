@@ -1,5 +1,0 @@
-<Solution>
-  <!-- Focused solution for ASSET work. The projects are also in ../Mmorpg.slnx (mmo-main's): tell mmo-main when one is added or renamed. -->
-  <Project Path="Mmorpg.Asset/Mmorpg.Asset.csproj" />
-  <Project Path="Mmorpg.Asset.Tests/Mmorpg.Asset.Tests.csproj" />
-</Solution>

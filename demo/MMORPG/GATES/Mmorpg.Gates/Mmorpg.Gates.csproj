@@ -1,9 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <!-- GATES skeleton (slice 1): name → token, admission lookup, login rate limit. Pure: KERNL only (R2, §5 deps). -->
-  <PropertyGroup>
-    <RootNamespace>Mmorpg.Gates</RootNamespace>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="../../KERNL/Mmorpg.Kernl/Mmorpg.Kernl.csproj" />
-  </ItemGroup>
-</Project>
