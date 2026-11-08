@@ -7,6 +7,7 @@ is a stopgap until TERRA's per-cell surface layer (D25, ask C) draws wear in the
 
 **Resume here (paused 2026-11-07)**
 1. Ask C: when TERRA's per-cell surface layer (D25) lands, write wear into it (u8 per 2 m cell, 128², row-major z-outer, `tiles/<cx>_<cz>@<rev>.u8`) and retire DYNTR's overlay pass. Nothing else is open (D4 cancelled by Loïc).
+2. DYNTR/web no longer typechecks against current TERRA: `@terra/render/roads` was removed (roads became the D25 terrain layer), and PanelCallbacks needs `waterDetail`. On resume, move to the @mmorpg/terra package (world view, loadManifest, decodeChunk) instead of aliasing TERRA's sources.
 
 **Design:** [`rnd-dynamic-terrain.md`](../doc/design/0MAIN/rnd-dynamic-terrain.md) (the R&D note is the design; §5 = this plan, §6 = Loïc's decisions), D24, D25
 **Consumes:** TERRA's library (`Mmorpg.Terra`) and host (`PlanCache`) through their public API; TERRA's web modules read-only through

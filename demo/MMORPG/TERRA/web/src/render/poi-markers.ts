@@ -3,7 +3,7 @@
 // float32 relative to the mesh at the origin: ≤ 0.5 mm error within ±8 km, plenty for markers.
 
 import { Color3, type Mesh, MeshBuilder, type Scene, StandardMaterial } from '@babylonjs/core';
-import type { WorldManifest } from '../api';
+import type { WorldManifest } from '../bundle/manifest';
 import { POI_COLORS } from '../editor/map2d';
 
 type PoiType = keyof typeof POI_COLORS;

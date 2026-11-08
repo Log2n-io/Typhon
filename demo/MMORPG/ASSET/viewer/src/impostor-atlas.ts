@@ -46,7 +46,7 @@ void main() {
   const albedo = new Set<string>();
   const normal = new Set<string>();
   for (const id of cat.ids()) {
-    const imp = cat.get(id).impostor;
+    const imp = (await cat.descriptor(id)).impostor;
     if (imp) {
       albedo.add(imp.albedo);
       normal.add(imp.normal);

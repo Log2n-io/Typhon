@@ -125,6 +125,7 @@ Revision numbers are `ASSET_FORMAT.md` format revisions; the catalogue version i
 | A4c | Held props: guns + kit, `style:` tags, `weapon` block, grips, `hand_scale` (§5) | AVATR, game content | ✅ rev 17, 19, 20: 52 props, all 34 held grips verified (bombs at `hand_scale` 0.35), `sheath` |
 | A4d | Character textures as KTX2 arrays (512² / 1024², D14) | RENDR memory | ✅ rev 21 + 27: 22 × 512² + 7 × 1024² layers (worst 3.7/255), manifest + `max_mip`; reader `loadCharacterArrays` (BC7/ASTC sRGB, 17.5 MB, checked in `viewer/arrays.html`) |
 | A5 | Release/fetch + lock; S3 upload path drafted for INFRA | fresh clone works | 🔄 `asset.py release` / `fetch` + `assets.lock.json` built and round-trip tested (catalogue 35: 167 MB, 9 529 files); ⏸️ upload to a GitHub Release needs Loïc's go; 🔄 S3 path drafted for INFRA (`10-s3-delivery.md`: credential-free `s3-plan` + INFRA executor), plan format to agree before building |
+| A6 | Custom models in the KayKit style (Blender scripts `custom/<pack>/<name>.py`, `custom/build.py` export, `cu.<pack>.<name>` ids) | steampunk content (Loïc) | 🔄 rev 61, catalogue 78: pipeline source + `cu.steam.hoverbike` (4 268 tris, one material on the RPG Tools palette, firebox + pod glow `_FLAGS`, box collider); next assets on Loïc's pick |
 
 Acceptance for A0: a prototype loads any KayKit model by id through the TS reader from `asset serve`, with no path
 to `C:\media` in its code.

@@ -1709,5 +1709,18 @@ class MotorSoakColliderTests(unittest.TestCase):
         self.assertTrue(colliders.prop_colliders({"class": "torch"}, pts)[2])  # 0.62 m footprint: an obstacle box
 
 
+class CustomPackTests(unittest.TestCase):
+    """Revision 61: our own Blender models as a second source (custom packs)."""
+
+    def test_custom_pack_names_cu_ids_and_resolves_under_custom_root(self):
+        e = asset.name_source("Custom Steampunk/hoverbike.gltf")
+        self.assertEqual((e["id"], e["pack"], e["tags"]), ("cu.steam.hoverbike", "steam", ["pack:steam"]))
+        self.assertEqual(asset.src_path("C:/kaykit", "Custom Steampunk/hoverbike.gltf"),
+                         os.path.join(asset.CUSTOM_ROOT, "Custom Steampunk/hoverbike.gltf"))
+        self.assertEqual(asset.name_source("KayKit Medieval Hexagon Pack 1.0.1/Assets/gltf/barrel.gltf")["id"], "kk.hex.barrel")
+        self.assertEqual(asset.src_path("C:/kaykit", "KayKit Medieval Hexagon Pack 1.0.1/x.gltf"),
+                         os.path.join("C:/kaykit", "KayKit Medieval Hexagon Pack 1.0.1/x.gltf"))
+
+
 if __name__ == "__main__":
     unittest.main()

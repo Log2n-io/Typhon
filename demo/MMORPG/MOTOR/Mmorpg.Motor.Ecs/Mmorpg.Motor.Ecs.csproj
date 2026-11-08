@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- MOTOR's Typhon adapter (slice 1, R2): the Mover component, the input-queue rule (SHARD README §3.2, pinned by
+       golden/input-rule.json) and the MOTOR step on a Mover. SHARD's MoveSystem composes them. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <LangVersion>default</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Mmorpg.Motor.Ecs</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Mmorpg.Motor.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Mmorpg.Motor/Mmorpg.Motor.csproj" />
+    <ProjectReference Include="../../NETWK/Mmorpg.Netwk.Contracts/Mmorpg.Netwk.Contracts.csproj" />
+    <ProjectReference Include="../../../../src/Typhon.Engine/Typhon.Engine.csproj" />
+    <ProjectReference Include="../../../../src/Typhon.Schema.Definition/Typhon.Schema.Definition.csproj" />
+    <ProjectReference Include="../../../../src/Typhon.Protocol/Typhon.Protocol.csproj" />
+    <ProjectReference Include="../../../../src/Typhon.Analyzers/Typhon.Analyzers.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
+    <ProjectReference Include="../../../../src/Typhon.Generators/Typhon.Generators.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
+  </ItemGroup>
+</Project>

@@ -6,10 +6,8 @@ import { decodeChunk } from './chunk-codec';
 import { type ChunkTile, fullTile } from '../render/patch-tile';
 import { packProps } from '../render/prop-layer-stride';
 
-export interface ChunkRequest {
-  id: number;
-  url: string;
-}
+/** Either a URL the worker fetches, or bytes the main thread already fetched (ChunkStreamer.fetchBytes, transferred). */
+export type ChunkRequest = { id: number; url: string } | { id: number; bytes: ArrayBuffer; fetchMs: number };
 
 export interface ChunkResult {
   id: number;
@@ -43,15 +41,23 @@ export interface ChunkError {
 const FETCH_TIMEOUT_MS = 15_000;
 
 self.onmessage = async (e: MessageEvent<ChunkRequest>) => {
-  const { id, url } = e.data;
+  const req = e.data, id = req.id;
   try {
     const t0 = performance.now();
-    // A hung request must not hold a streaming slot for ever (review): abort after a timeout.
-    const r = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const buf = await r.arrayBuffer();
+    let buf: ArrayBuffer, bakeMs = Number.NaN, fetchMs = 0;
+    if ('bytes' in req) {
+      buf = req.bytes; // fetched by the caller (fetchBytes): decode only
+      fetchMs = req.fetchMs;
+    } else {
+      // A hung request must not hold a streaming slot for ever (review): abort after a timeout.
+      const r = await fetch(req.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      buf = await r.arrayBuffer();
+      bakeMs = Number(r.headers.get('X-Terra-Bake-Ms') ?? 'NaN');
+    }
     const chunk = decodeChunk(buf);
     const t1 = performance.now();
+    if (!('bytes' in req)) fetchMs = t1 - t0;
     const tile = fullTile(chunk, true); // the decoded chunk is ours: the tile takes its arrays without copying
     let minY = Infinity, maxY = -Infinity;
     for (const v of chunk.heights) {
@@ -69,8 +75,7 @@ self.onmessage = async (e: MessageEvent<ChunkRequest>) => {
     const t2 = performance.now();
     const msg: ChunkResult = {
       id, ok: true, cx: chunk.cx, cz: chunk.cz, originX: chunk.originX, originZ: chunk.originZ, tile, diagonal, props, classStart, dropped, minY, maxY,
-      cells: chunk.cells, spacing: chunk.spacing, bytes: buf.byteLength, bakeMs: Number(r.headers.get('X-Terra-Bake-Ms') ?? 'NaN'),
-      fetchMs: t1 - t0, buildMs: t2 - t1,
+      cells: chunk.cells, spacing: chunk.spacing, bytes: buf.byteLength, bakeMs, fetchMs, buildMs: t2 - t1,
     };
     const transfer: Transferable[] = [props.buffer, classStart.buffer, diagonal.buffer, tile.H.buffer, tile.G.buffer, tile.E.buffer, tile.F.buffer];
     if (tile.W) transfer.push(tile.W.buffer);

@@ -17,8 +17,7 @@ import {
 import '@babylonjs/core/Shaders/ShadersInclude/fogFragment'; // registers the include replaced below, whatever the import order
 import { SHADE_COLOR } from './terrain-patch';
 
-/** Sky dome + sky fog on (default); `?skyfog=0` keeps Babylon's flat fog and no dome: the A/B switch for perf windows. */
-export const SKY_FOG_ON = typeof location === 'undefined' || new URLSearchParams(location.search).get('skyfog') !== '0';
+import { terraFlags } from './flags';
 
 /** Uniforms of the sky function, the same names in the plugin UBO, the dome and the impostors. */
 export const SKY_UNIFORMS = ['terraSunW', 'terraZenith', 'terraHorizon', 'terraGlow', 'terraFogP', 'terraFogQ'] as const;
@@ -143,8 +142,12 @@ class SkyFogPlugin extends MaterialPluginBase {
   }
 }
 
-// Every Standard and PBR material created from here on (terrain, water, sea, roads, placeholders, glTF props).
-if (SKY_FOG_ON) {
+// Every Standard and PBR material created after the first Sky (terrain, water, sea, roads, placeholders, glTF props — and the
+// caller's own materials: one fog for the whole frame). Registered once, from the Sky constructor, when terraFlags.skyFog.
+let skyFogRegistered = false;
+function registerSkyFog(): void {
+  if (skyFogRegistered || !terraFlags.skyFog) return;
+  skyFogRegistered = true;
   RegisterMaterialPlugin('TerraSkyFog', (m) => {
     const cls = m.getClassName();
     return cls === 'StandardMaterial' || cls === 'PBRMaterial' ? new SkyFogPlugin(m) : null;
@@ -270,6 +273,7 @@ export class Sky {
     this.scene = scene;
     this.sun = sun;
     this.hemi = hemi;
+    registerSkyFog();
     ShaderStore.ShadersStore['terraSkyVertexShader'] = DOME_VS;
     ShaderStore.ShadersStore['terraSkyFragmentShader'] = DOME_FS;
     const mat = new ShaderMaterial('terraSky', scene, 'terraSky', {
@@ -291,9 +295,15 @@ export class Sky {
     this.dome.infiniteDistance = true;
     this.dome.isPickable = false;
     this.dome.alwaysSelectAsActiveMesh = true;
-    this.dome.setEnabled(SKY_FOG_ON);
+    this.dome.setEnabled(terraFlags.skyFog);
     scene.fogMode = Scene.FOGMODE_LINEAR; // keeps the FOG define on; the sky-fog branch replaces the maths
     this.setTime(this.hours);
+  }
+
+  /** Removes the dome (the process-wide fog plugin stays registered: it only acts on materials while a sky state exists). */
+  dispose(): void {
+    this.dome.dispose(false, true);
+    this.dimmed.length = 0;
   }
 
   /** Scale an unlit material's emissive colour (its current value = full daylight) with the light level. */

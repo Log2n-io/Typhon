@@ -50,6 +50,15 @@ public static class AssetSource
         return result;
     }
 
+    /// <summary>
+    /// The bundle resolver for <see cref="TerraSource.LoadBundle"/>: a <c>world.json</c> asset entry's <c>id</c> → its catalogue
+    /// descriptor's colliders (empty = walk-through). CLINT builds the same table with the TS twin (<c>toLocal</c> per descriptor),
+    /// so server and client collide alike as long as both load the SAME catalogue version. A missing id throws.
+    /// Blocks on the catalogue's async read: call at load, never in a tick.
+    /// </summary>
+    public static Func<System.Text.Json.JsonElement, LocalCollider[]> CatalogueResolver(AssetCatalogue catalogue) =>
+        a => ToLocal(catalogue.DescriptorAsync(a.GetProperty("id").GetString()).GetAwaiter().GetResult().Colliders);
+
     private static ColliderRole Role(string role) => role switch
     {
         "obstacle" => ColliderRole.Obstacle,

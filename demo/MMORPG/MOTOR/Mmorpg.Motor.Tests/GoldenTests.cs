@@ -19,7 +19,7 @@ public class GoldenTests
         string path = Path.Combine(Golden.Root, "vectors", name + ".json");
         JsonNode node = JsonNode.Parse(File.ReadAllText(path));
         Golden.Vector v = Golden.Parse(node);
-        MotorWorld world = Golden.LoadFixture(v.Fixture);
+        MotorWorld world = Golden.LoadFixture(v);
         double chunk = world.SpacingM * 64;
         int steep = 0, landed = 0, jumps = 0, fell = 0, seams = 0, grounded = 0, caps = 0, rim = 0, walls = 0, slideCaps = 0, high = 0, crossings = 0, swim = 0, wade = 0, fast = 0;
         double inside = 0, contactSpeed = 0;

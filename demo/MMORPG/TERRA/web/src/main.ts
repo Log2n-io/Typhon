@@ -1,140 +1,77 @@
 // TERRA editor entry (README §5.2). Renders bundles from the dev host; never generates (R3).
 
-import { Color3, Color4, DirectionalLight, Engine, HemisphericLight, MeshBuilder, Ray, Scene, StandardMaterial, Vector3 } from '@babylonjs/core';
+import { Color3, Color4, Engine, Ray, Scene, Vector3 } from '@babylonjs/core';
 import { GpuTimer } from '../../../tools/perf-trace/browser/gpu-timer';
 import { StateProbe } from '../../../tools/perf-trace/browser/state-probe';
 import { fetchSchema, generate, type WorldManifest, type WorldParams } from './api';
+import { devBundleBase, loadManifest } from './bundle/manifest';
 import { FlyCamera } from './cameras/fly-camera';
 import { fetchMapRaster, Map2D } from './editor/map2d';
 import { buildPanel, mergeParams } from './editor/panel';
 import { isMobile, setupMobile } from './editor/mobile';
 import { readUrlState, writeUrlState } from './editor/url-state';
 import { PerfPanel } from './perf/perf-panel';
-import { GrassLayer } from './render/grass-layer';
+import { terraFlags } from './render/flags';
 import { PoiMarkers } from './render/poi-markers';
-import { PropLayer } from './render/prop-layer';
-import { AssetCatalogue } from '@mmorpg/asset';
-import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
+import { TerraWorldView } from './view/world-view';
 
-const ASSET_SERVE = new URLSearchParams(location.search).get('assets') ?? `${location.origin}/asset-serve/`; // proxied to 5300 (vite.config)
-import { RoadLayer } from './render/road-layer';
-import { LanternLights, MAX_LIGHTS } from './render/lantern-lights';
-import { Sky } from './render/sky';
-import { TerrainPatches } from './render/terrain-patch';
-import { ChunkStreamer } from './stream/streamer';
-
-/** Road width from the params actually used (road.width_m), for the ribbons. */
-function roadWidth(p: WorldParams): number {
-  const r = p['road'];
-  const w = r && typeof r === 'object' && !Array.isArray(r) ? (r as { [k: string]: unknown })['width_m'] : undefined;
-  return typeof w === 'number' ? w : 5;
-}
+const URL_ARGS = new URLSearchParams(location.search);
+const ASSET_SERVE = URL_ARGS.get('assets') ?? `${location.origin}/asset-serve/`; // proxied to 5300 (vite.config)
 
 async function main(): Promise<void> {
   const canvas = document.getElementById('view') as HTMLCanvasElement;
   const status = document.getElementById('status')!;
 
-  // D6: 64-bit CPU matrices + floating origin. WebGL2 (Babylon's default when available).
-  // `?lwr=0` turns it off: a diagnostic switch for the D6 spike, never the default.
-  const lwr = new URLSearchParams(location.search).get('lwr') !== '0';
-  // alpha: false: an opaque canvas. The impostor shaders write coverage into alpha (for alpha-to-coverage); with an alpha
-  // canvas the page composited those edges over its background, so fully fogged trees showed as light specks in the sky.
-  const engine = new Engine(canvas, true, { useLargeWorldRendering: lwr, preserveDrawingBuffer: true, stencil: false, alpha: false });
+  // A/B switches for perf windows (process-wide, before the view builds its shaders): ?skyfog=0, ?ao=0.
+  terraFlags.skyFog = URL_ARGS.get('skyfog') !== '0';
+  terraFlags.terrainLight = URL_ARGS.get('ao') !== '0';
+
+  // The view's engine options (D6 floating origin, opaque canvas); `?lwr=0` is the D6 spike's diagnostic switch, never the
+  // default. preserveDrawingBuffer: the editor's screenshots and perf captures read the canvas back.
+  const lwr = URL_ARGS.get('lwr') !== '0';
+  const engine = new Engine(canvas, true, { ...TerraWorldView.preferredEngineOptions, useLargeWorldRendering: lwr, preserveDrawingBuffer: true });
   const scene = new Scene(engine);
   scene.useRightHandedSystem = true; // D12: before anything is created or loaded
   scene.clearColor = new Color4(0, 0, 0, 1);
   scene.fogColor = new Color3();
   scene.skipPointerMovePicking = true;
-
-  // Item 4: the sky dome, sky-coloured fog and the day ramp drive both lights (render/sky.ts). Before any material.
-  const hemi = new HemisphericLight('sky', new Vector3(0, 1, 0), scene);
-  const sun = new DirectionalLight('sun', new Vector3(0, -1, 0), scene);
-  const sky = new Sky(scene, sun, hemi);
   const state = readUrlState();
-  sky.setTime(state.timeOfDay ?? 11);
-
-  // D24: terrain and water are patch meshes whose shaders read the chunk texture arrays (render/terrain-patch.ts).
-  const terrainMat = new StandardMaterial('terrain', scene);
-  terrainMat.diffuseColor = Color3.White();
-  terrainMat.specularColor = Color3.Black();
-  terrainMat.maxSimultaneousLights = MAX_LIGHTS; // 4c: sun + hemisphere + the lantern pool
 
   const schema = await fetchSchema();
   let params: WorldParams = mergeParams(schema.defaults, state.params);
   let seed = state.seed;
-  let world: WorldManifest = await generate(seed, params);
+  // `?bundle=<base>`: a static baked bundle (world.json + chunks/ under base, e.g. /world/dev-4k-seed3) instead of the dev
+  // host's /generate — the game client's path. Regenerate goes back to the host.
+  const staticBase = URL_ARGS.get('bundle');
+  let world: WorldManifest = staticBase ? await loadManifest(staticBase) : await generate(seed, params);
+  let base = staticBase ?? devBundleBase(world.bundle_id);
 
-  // Lakes and rivers (per-chunk water posts). Unlit + emissive: no normals needed, cheap, reads as water at this stage.
-  const waterMat = new StandardMaterial('water', scene);
-  waterMat.disableLighting = true;
-  waterMat.emissiveColor = new Color3(0.24, 0.48, 0.7);
-  waterMat.alpha = 0.8;
-  waterMat.backFaceCulling = false;
-  // Z-fight fix (2026-11-06): lakes and rivers win near-coplanar ties against the terrain (polygon offset towards the camera).
-  waterMat.zOffset = -2;
-  waterMat.zOffsetUnits = -4;
-  waterMat.forceDepthWrite = true; // hides the sea plane under standing water (see the sea's alphaIndex below)
-  sky.dimEmissive(waterMat);
+  // Everything that draws the world (streamer, patches, props, grass, roads, sky, sea, lanterns): the package's world view,
+  // the same object the game client composes. KayKit props through the ASSET reader from asset serve (5300; never C:\media).
+  const mobile = isMobile();
+  const view = await TerraWorldView.create({
+    scene, manifest: world, chunkBaseUrl: base, assetBaseUrl: ASSET_SERVE,
+    viewDistanceM: state.viewDistanceM ?? (mobile ? 800 : 1500), // phone GPUs: a shorter default unless the URL sets one
+    timeOfDay: state.timeOfDay ?? 11,
+    grass: URL_ARGS.get('grass') !== '0', // A/B switch for perf windows
+  });
+  const { streamer, patches, props, grass, sky } = view;
 
-  const patches = new TerrainPatches(scene, terrainMat, waterMat);
-  const streamer = new ChunkStreamer(scene, world, patches);
   const markers = new PoiMarkers(scene);
   markers.setWorld(world);
-  markers.visible = new URLSearchParams(location.search).get('markers') === '1';
+  markers.visible = URL_ARGS.get('markers') === '1';
   window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyM' && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLSelectElement)) markers.visible = !markers.visible;
   });
-  const props = new PropLayer(scene);
-  props.setWorld(world);
-  // KayKit props through the ASSET reader, from asset serve (5300; never C:\media). Without it, placeholders stay.
-  registerBuiltInLoaders();
-  // Item 4b: near-camera grass, tinted from the ground; `?grass=0` turns it off (A/B switch for perf windows).
-  // 4c: the nearest lanterns light the ground at night (pool of point lights), all of them glow (kit-draw GlowPlugin).
-  const lanterns = new LanternLights(scene);
-  props.lanterns = lanterns;
-  const grass = new GrassLayer(scene);
-  grass.enabled = new URLSearchParams(location.search).get('grass') !== '0';
-  grass.setWorld(world, roadWidth(params));
-  AssetCatalogue.load(ASSET_SERVE).then((c) => {
-    props.setCatalogue(c);
-    grass.setCatalogue(c);
-  }, (e) => console.warn(`[TERRA] no asset catalogue: ${String(e)}`));
-  // Item 6 (D25): roads are a terrain layer (a distance field read by the terrain material), no road geometry.
-  const roads = new RoadLayer(scene, terrainMat);
-  roads.setWorld(world, roadWidth(params));
 
   // Right-handed Babylon camera: yaw 0 faces −Z (north, D16); negative pitch looks down (measured, recorded in D12).
   const cam0 = state.cam ?? { x: 0, y: 300, z: 0, pitch: -0.35, yaw: 0 };
-  const fly = new FlyCamera(scene, canvas, new Vector3(cam0.x, cam0.y, cam0.z), cam0.pitch, cam0.yaw, (x, z) => streamer.groundAt(x, z));
+  const fly = new FlyCamera(scene, canvas, new Vector3(cam0.x, cam0.y, cam0.z), cam0.pitch, cam0.yaw, (x, z) => view.groundAt(x, z));
   fly.seaLevelM = world.sea_level_m;
 
-  // Sea: one plane at sea level following the camera. Per-chunk lake/river water arrives with M2's water posts.
-  const sea = MeshBuilder.CreateGround('sea', { width: 1, height: 1 }, scene);
-  const seaMat = new StandardMaterial('sea', scene);
-  seaMat.diffuseColor = new Color3(0.2, 0.42, 0.62);
-  seaMat.specularColor = new Color3(0.15, 0.15, 0.15);
-  seaMat.alpha = 0.82;
-  // The sea loses ties against flat beaches (offset away from the camera); lakes and rivers never overlap it (shader rule).
-  seaMat.zOffset = 2;
-  seaMat.zOffsetUnits = 4;
-  sea.material = seaMat;
-  sea.isPickable = false;
-  // Transparent meshes sort by alphaIndex first (default MAX_VALUE): lake and river water (alphaIndex 0, writing depth) draw
-  // before the sea, so the sea plane fails the depth test under any water standing above it — a lake whose bed dips under sea
-  // level shows only its own water (2026-11-07).
-  sea.alphaIndex = 1;
-
-  const setViewDistance = (m: number) => {
-    streamer.viewDistanceM = m;
-    fly.camera.maxZ = m + 1000;
-    scene.fogStart = m * 0.6;
-    scene.fogEnd = m;
-    sea.scaling.set(m * 2.2, 1, m * 2.2);
-  };
-  // Mobile: touch layout + controls, and a shorter default view (phone GPUs) unless the URL sets one.
-  const mobile = isMobile();
+  const setViewDistance = (m: number) => view.setViewDistance(m);
+  // Mobile: touch layout + controls (the shorter default view is set at create).
   if (mobile) setupMobile(fly, canvas);
-  setViewDistance(state.viewDistanceM ?? (mobile ? 800 : 1500));
 
   const perf = new PerfPanel(document.getElementById('perf')!, engine, scene, streamer, () => fly.camera.position);
   perf.props = props;
@@ -151,7 +88,7 @@ async function main(): Promise<void> {
     const mySeq = ++mapSeq;
     const forWorld = world, layer = map.layer;
     try {
-      const raster = await fetchMapRaster(forWorld.bundle_id, layer, forWorld.build);
+      const raster = await fetchMapRaster(base, layer, forWorld.build);
       if (mySeq === mapSeq) await map.setRaster(raster, layer, forWorld);
     } catch (e) {
       if (mySeq === mapSeq) status.textContent = String(e);
@@ -195,11 +132,9 @@ async function main(): Promise<void> {
       seed = s;
       params = p;
       fly.seaLevelM = world.sea_level_m;
-      streamer.setWorld(world);
+      base = devBundleBase(world.bundle_id);
+      view.setWorld(world, base);
       markers.setWorld(world);
-      props.setWorld(world);
-      roads.setWorld(world, roadWidth(params));
-      grass.setWorld(world, roadWidth(params));
       await loadMap();
       showStatus();
       syncUrl();
@@ -208,7 +143,10 @@ async function main(): Promise<void> {
     }
   };
   // The host lost the bundle (evicted or restarted): plan it again, same id, and carry on streaming.
-  streamer.onBundleLost = () => void generate(seed, params).catch((e: unknown) => (status.textContent = String(e)));
+  streamer.onBundleLost = () => {
+    if (base !== devBundleBase(world.bundle_id)) return; // a static bundle: nothing to re-plan
+    void generate(seed, params).catch((e: unknown) => (status.textContent = String(e)));
+  };
 
   buildPanel(document.getElementById('panel')!, schema, seed, params, streamer.viewDistanceM, sky.time, {
     regenerate,
@@ -288,17 +226,7 @@ async function main(): Promise<void> {
     // put periodic spikes into p95/p99).
     const t0 = performance.now();
     const c = fly.camera.position;
-    streamer.update(c.x, c.y, c.z);
-    sea.position.set(c.x, world.sea_level_m, c.z);
-    props.update(streamer, c.x, c.y, c.z);
-    lanterns.update();
-    grass.update(streamer, c.x, c.y, c.z);
-    // Depth precision (z-fight fix): a 24-bit depth buffer resolves ~d² / (near · 2²⁴); near = 0.25 m against a 9 km far plane
-    // left ~0.24 m at 1 km and ~15 m at 8 km. The near plane follows the eye's height above the ground (walking keeps 0.25 m).
-    const gy = streamer.groundAt(c.x, c.z);
-    const above = c.y - Math.max(Number.isNaN(gy) ? world.sea_level_m : gy, world.sea_level_m);
-    fly.camera.minZ = Math.min(6, Math.max(0.25, above * 0.02));
-    sky.update(c.y, world.sea_level_m, streamer.viewDistanceM);
+    view.update(fly.camera); // streaming, props, grass, sea, sky, near/far planes
     scene.render();
     perf.recordCpu(performance.now() - t0);
     perf.tick();

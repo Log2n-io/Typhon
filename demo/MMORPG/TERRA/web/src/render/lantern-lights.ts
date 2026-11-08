@@ -39,6 +39,12 @@ export class LanternLights {
     }
   }
 
+  dispose(): void {
+    for (const l of this.lights) l.dispose();
+    this.lights.length = 0;
+    this.n = 0;
+  }
+
   /** Starts a props rebuild (no candidates yet). */
   begin(): void {
     this.n = 0;
@@ -81,7 +87,7 @@ export class LanternLights {
         }
       }
     }
-    for (let k = 0; k < POOL; k++) {
+    for (let k = 0; k < this.lights.length; k++) { // none once disposed
       const l = this.lights[k]!;
       if (k >= used) {
         l.position.set(0, -10000, 0);

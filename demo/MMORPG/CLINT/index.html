@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CLINT</title>
+    <link rel="icon" href="data:," />
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+      #view { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+      #hud {
+        position: fixed; top: 8px; left: 8px; padding: 6px 8px; font: 12px/1.35 ui-monospace, Consolas, monospace;
+        color: #e8e8e8; background: rgba(0, 0, 0, 0.55); white-space: pre; pointer-events: none; border-radius: 4px;
+      }
+      #status { position: fixed; bottom: 8px; left: 8px; font: 12px ui-monospace, monospace; color: #f0c060; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud"></div>
+    <div id="status"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

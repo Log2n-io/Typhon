@@ -1,5 +1,6 @@
 {
  "assets": {
+  "cu.steam.hoverbike": 2,
   "kk.adv.ammo_crate": 3,
   "kk.adv.ammo_crate_withlid": 3,
   "kk.adv.arrow_bow": 1,
@@ -4787,6 +4788,7 @@
   "mm.resource.wood_log_b_fallen": 3
  },
  "textures": {
+  "cu.steam.tools_bits_texture": 1,
   "kk.adv.barbarian_texture": 1,
   "kk.adv.barbarian_texture.uastc1024": 1,
   "kk.adv.druid_texture": 1,

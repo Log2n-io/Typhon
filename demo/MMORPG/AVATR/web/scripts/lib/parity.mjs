@@ -4,9 +4,9 @@
 // two modes are compared against a tolerance.
 import { chromium } from 'playwright-core';
 
-/** Pixels whose max channel difference exceeds 8/255, and the mean difference. */
-async function diff(page, a, c) {
-  return page.evaluate(async ([a, c]) => {
+/** Pixels whose max channel difference exceeds 8/255 (or `over`), and the mean difference. */
+export async function diff(page, a, c, over = 8) {
+  return page.evaluate(async ([a, c, over]) => {
     const load = async (s) => createImageBitmap(await (await fetch('data:image/png;base64,' + s)).blob());
     const [ia, ic] = await Promise.all([load(a), load(c)]);
     const cv = new OffscreenCanvas(ia.width, ia.height);
@@ -14,9 +14,9 @@ async function diff(page, a, c) {
     const rd = (i) => { x.drawImage(i, 0, 0); return x.getImageData(0, 0, ia.width, ia.height).data; };
     const A = rd(ia), C = rd(ic);
     let n = 0, sum = 0;
-    for (let i = 0; i < A.length; i += 4) { const v = Math.max(Math.abs(A[i] - C[i]), Math.abs(A[i + 1] - C[i + 1]), Math.abs(A[i + 2] - C[i + 2])); sum += v; if (v > 8) n++; }
+    for (let i = 0; i < A.length; i += 4) { const v = Math.max(Math.abs(A[i] - C[i]), Math.abs(A[i + 1] - C[i + 1]), Math.abs(A[i + 2] - C[i + 2])); sum += v; if (v > over) n++; }
     return { pixelsOver8: n, total: A.length / 4, meanDiff: sum / (A.length / 4) };
-  }, [a, c]);
+  }, [a, c, over]);
 }
 
 /**

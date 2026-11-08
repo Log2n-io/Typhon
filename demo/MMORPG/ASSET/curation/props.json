@@ -970,6 +970,12 @@
    "kit": [
     "street"
    ]
+  },
+  {
+   "match": "^cu\\.steam\\.hoverbike$",
+   "class": "vehicle",
+   "use": "dressing",
+   "_note": "revision 61 (Loic 2026-11-07): custom steampunk pack, our own Blender models in the KayKit style; style:fantasy (ancient world with engines)"
   }
  ],
  "lod_defaults": {
@@ -1096,7 +1102,8 @@
   "proto": "modern",
   "city": "modern",
   "furniture": "modern",
-  "space": "scifi"
+  "space": "scifi",
+  "steam": "fantasy"
  },
  "style_character": "fantasy",
  "height_m_by_class": {
@@ -1172,6 +1179,10 @@
   "bench": [
    0.3,
    1.5
+  ],
+  "vehicle": [
+   0.5,
+   4
   ],
   "lantern": [
    0.2,

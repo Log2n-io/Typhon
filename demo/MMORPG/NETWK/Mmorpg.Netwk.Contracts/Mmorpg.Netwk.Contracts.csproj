@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- NETWK: the wire contract's single source (R6). Commands as [ReplicatedMessage] structs and the login DTOs. References only
+       Typhon.Protocol and KERNL, so SHARD, BOTRS and tests share it without the engine. TS is generated from the catalog SHARD exports. -->
+  <PropertyGroup>
+    <RootNamespace>Mmorpg.Netwk</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../../src/Typhon.Protocol/Typhon.Protocol.csproj" />
+    <ProjectReference Include="../../../../src/Typhon.Generators.Protocol/Typhon.Generators.Protocol.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
+    <ProjectReference Include="../../KERNL/Mmorpg.Kernl/Mmorpg.Kernl.csproj" />
+  </ItemGroup>
+</Project>

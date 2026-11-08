@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- CODEX skeleton: game data tables (items, skills, creatures...) generated to C# + TS from one source (R6).
+       Empty until a slice needs data; slice 1 needs none. References KERNL only. -->
+  <PropertyGroup>
+    <RootNamespace>Mmorpg.Codex</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\KERNL\Mmorpg.Kernl\Mmorpg.Kernl.csproj" />
+  </ItemGroup>
+</Project>

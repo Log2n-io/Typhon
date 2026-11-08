@@ -75,6 +75,20 @@ PACKS = {
     "KayKit Space Base Bits 1.0": "space",
 }
 
+# Custom packs (revision 61): models built by our own Blender scripts (custom/<sub>/<name>.py), exported by
+# custom/build.py to build/custom/<pack folder>/. Same layout as a KayKit pack; ids `cu.<pack>.<name>`.
+CUSTOM_ROOT = os.path.join(ROOT, "build", "custom")
+CUSTOM_PACKS = {
+    "Custom Steampunk": "steam",
+}
+CUSTOM_COLLECTION = "MMORPG custom models (custom/*.py)"
+
+
+def src_path(source, rel):
+    """Absolute path of a source file: custom packs live under CUSTOM_ROOT, everything else in the KayKit collection."""
+    return os.path.join(CUSTOM_ROOT if rel.split("/")[0] in CUSTOM_PACKS else source, rel)
+
+
 # Folders that hold the same models in another colour (or without water): they become the id's variant.
 VARIANT_FOLDERS = {f"color{i}" for i in range(1, 9)} | {"blue", "green", "red", "yellow", "neutral", "waterless"}
 # Folders that only say where the files sit in the pack; they add nothing to ids or tags.
@@ -95,18 +109,20 @@ class IndexError_(Exception):
 def discover(source):
     """Every glTF/GLB of the collection with its id and provenance tags, sorted by relative path."""
     found = []
-    for pack_dir in sorted(os.listdir(source)):
-        full = os.path.join(source, pack_dir)
-        if not os.path.isdir(full):
-            continue
-        if pack_dir not in PACKS:
-            raise IndexError_(f"unknown pack folder '{pack_dir}': add it to PACKS in asset.py")
-        for dirpath, dirnames, filenames in os.walk(full):
-            dirnames[:] = sorted(d for d in dirnames if d.lower() not in SKIP_FOLDERS)
-            for fn in sorted(filenames):
-                if fn.lower().endswith((".gltf", ".glb")):
-                    rel = os.path.relpath(os.path.join(dirpath, fn), source).replace("\\", "/")
-                    found.append(name_source(rel))
+    roots = [(source, PACKS)] + ([(CUSTOM_ROOT, CUSTOM_PACKS)] if os.path.isdir(CUSTOM_ROOT) else [])
+    for root, packs in roots:
+        for pack_dir in sorted(os.listdir(root)):
+            full = os.path.join(root, pack_dir)
+            if not os.path.isdir(full):
+                continue
+            if pack_dir not in packs:
+                raise IndexError_(f"unknown pack folder '{pack_dir}' in {root}: add it to PACKS / CUSTOM_PACKS in asset.py")
+            for dirpath, dirnames, filenames in os.walk(full):
+                dirnames[:] = sorted(d for d in dirnames if d.lower() not in SKIP_FOLDERS)
+                for fn in sorted(filenames):
+                    if fn.lower().endswith((".gltf", ".glb")):
+                        rel = os.path.relpath(os.path.join(dirpath, fn), root).replace("\\", "/")
+                        found.append(name_source(rel))
     # A file shipped several times with the same content (and the same images) is one asset. The animation GLBs are
     # copied into six packs: the `anim` pack's copy is canonical. Otherwise the first path wins (hex:
     # projectile_catapult sits in buildings/ and units/). Other copies are listed in the descriptor's source.
@@ -135,7 +151,7 @@ CANONICAL_PACK = "anim"
 
 def source_digest(source, rel):
     """Digest of a source file with the buffers and images it references."""
-    path = os.path.join(source, rel)
+    path = src_path(source, rel)
     h = hashlib.sha256()
     with open(path, "rb") as f:
         data = f.read()
@@ -165,7 +181,8 @@ def match_rig(rest, rigs):
 def name_source(rel):
     """Id and provenance tags of a source file, from its path relative to the collection root."""
     parts = rel.split("/")
-    pack = PACKS[parts[0]]
+    custom = parts[0] in CUSTOM_PACKS
+    pack = CUSTOM_PACKS[parts[0]] if custom else PACKS[parts[0]]
     stem = os.path.splitext(parts[-1])[0]
     tags = [f"pack:{pack}"]
     variant, group = None, []
@@ -190,7 +207,7 @@ def name_source(rel):
         tags.append(f"group:{'.'.join(group)}")
     if re.search(r"(^|_)large(_|$)", name):
         tags.append("size:large")
-    asset_id = f"kk.{pack}.{name}" + (f".{variant}" if variant else "")
+    asset_id = f"{'cu' if custom else 'kk'}.{pack}.{name}" + (f".{variant}" if variant else "")
     return {"id": asset_id, "pack": pack, "source": rel, "tags": tags}
 
 
@@ -208,7 +225,7 @@ def load_scales():
         return {"packs": {}, "rules": [], "assets": {}}
     with open(SCALES, encoding="utf-8") as f:
         s = json.load(f)
-    unknown = set(s.get("packs", {})) - set(PACKS.values())
+    unknown = set(s.get("packs", {})) - set(PACKS.values()) - set(CUSTOM_PACKS.values())
     if unknown:
         raise IndexError_(f"curation/scale.json: unknown pack(s) {sorted(unknown)}")
     rules = [(re.compile(r["match"]), float(r["factor"])) for r in s.get("rules", [])]
@@ -231,7 +248,7 @@ CURATED_TAG_KEYS = ("class", "shape", "biome", "use", "kit", "building", "style"
 KNOWN_VALUES = {
     "class": {"tree", "bush", "rock", "grass", "flower", "mushroom", "log", "tree_cluster", "landform", "building",
               "ruin", "town_wall", "fence", "clutter", "weapon", "ammo", "effect", "emplacement", "gear", "water_plant", "sapling", "ground_cover",
-              "pebbles", "gate", "signpost", "bench", "lantern", "litter", "fern", "stall"},
+              "pebbles", "gate", "signpost", "bench", "lantern", "litter", "fern", "stall", "vehicle"},
     "shape": {"broadleaf_round", "broadleaf_box", "umbrella", "conifer_stacked", "pine", "bare"},
     "biome": {"temperate", "boreal", "arid", "alpine", "swamp", "shore"},
     "use": {"scatter", "dressing", "building", "terrain", "weapon", "effect"},
@@ -388,7 +405,7 @@ def build_asset(source, e):
     (KayKit swatches are light at the top: t = 1 = light). Returns (doc, binary, images)."""
     import builders
     import charlod
-    rdoc, rbin, images = gltfio.load(os.path.join(source, e["source"]))
+    rdoc, rbin, images = gltfio.load(src_path(source, e["source"]))
     uvs = [uv for m in rdoc["meshes"] for p in m["primitives"] if "TEXCOORD_0" in p["attributes"]
            for uv in gltfio.read_accessor(rdoc, rbin, p["attributes"]["TEXCOORD_0"])]
     u0, u1 = min(u for u, _ in uvs), max(u for u, _ in uvs)
@@ -433,7 +450,7 @@ def build_asset(source, e):
 def merge_parts(source, parts):
     """The merged glTF of a `merge` derived asset: each part's scene under a root node carrying its placement
     (translation, yaw about +Y, uniform scale). Returns (doc, binary, images); all parts must reference one atlas."""
-    loaded = [gltfio.load(os.path.join(source, p["source"])) for p in parts]
+    loaded = [gltfio.load(src_path(source, p["source"])) for p in parts]
     uris = {tuple(u for u, _ in imgs.values()) for _, _, imgs in loaded}
     if len(uris) != 1:
         raise IndexError_(f"merge: parts {[p['id'] for p in parts]} use different textures {sorted(uris)}")
@@ -1731,7 +1748,7 @@ def flame_node(e, doc, binary, images, spec, source, entries):
             doc, binary, _ = flames.split(doc, binary, png)
         else:
             donor = next(o for o in entries if o["id"] == spec["graft"])
-            ddoc, dbin, dimg = gltfio.load(os.path.join(source, donor["source"]))
+            ddoc, dbin, dimg = gltfio.load(src_path(source, donor["source"]))
             (duri, ddata), = dimg.values()
             dpng = charlod._png_rows(ddata)
             mode = spec["anchor"]
@@ -1841,7 +1858,7 @@ def bind_named_textures(doc, images, source, rel):
             continue
         here = os.path.dirname(rel).replace("\\", "/")
         best = max(cands, key=lambda c: len(os.path.commonprefix([here, os.path.dirname(c)])))
-        with open(os.path.join(source, best), "rb") as f:
+        with open(src_path(source, best), "rb") as f:
             data = f.read()
         doc.setdefault("images", []).append({"uri": os.path.basename(best)})
         images[len(doc["images"]) - 1] = (os.path.basename(best), data)
@@ -1859,10 +1876,11 @@ def _pack_pngs(source, top):
     key = (source, top)
     if key not in _PNG_INDEX:
         found = {}
-        for root, _, files in os.walk(os.path.join(source, top)):
+        for root, _, files in os.walk(src_path(source, top)):
             for f in files:
                 if f.lower().endswith(".png"):
-                    rel = os.path.relpath(os.path.join(root, f), source).replace("\\", "/")
+                    base = CUSTOM_ROOT if top in CUSTOM_PACKS else source
+                    rel = os.path.relpath(os.path.join(root, f), base).replace("\\", "/")
                     found.setdefault(os.path.splitext(f)[0].lower(), []).append(rel)
         _PNG_INDEX[key] = found
     return _PNG_INDEX[key]
@@ -2222,7 +2240,7 @@ def _stride_k(source, entries):
     if "k" not in _STRIDE_K:
         aid, clip = STRIDE_CALIBRATION
         e = next(x for x in entries if x["id"] == aid)
-        doc, binary, _ = gltfio.load(os.path.join(source, e["source"]))
+        doc, binary, _ = gltfio.load(src_path(source, e["source"]))
         meta = load_clip_metadata()[aid][clip]
         _STRIDE_K["k"] = clipstride.calibrate(doc, binary, clip, meta["natural_speed_mps"])
     return _STRIDE_K["k"]
@@ -2259,7 +2277,7 @@ def clip_metadata(e, clips, clip_meta, source, entries):
                 c.update(natural_speed_mps=m["natural_speed_mps"], direction=m["direction"], speed_source="contacts")
             elif re.search(r"(^|_)Run", c["name"]):
                 import clipstride
-                doc, binary, _ = gltfio.load(os.path.join(source, e["source"]))
+                doc, binary, _ = gltfio.load(src_path(source, e["source"]))
                 v = clipstride.stride_speed(doc, binary, c["name"], _stride_k(source, entries))
                 c.update(natural_speed_mps=round(v, 2), direction=[0, 1], speed_source="stride",
                          speed_note="no measurable foot contact (flight phase): estimated from the feet's fore-aft "
@@ -2275,7 +2293,7 @@ def clip_metadata(e, clips, clip_meta, source, entries):
 
     def tracks(joints, name):
         if "doc" not in loaded:
-            loaded["doc"] = gltfio.load(os.path.join(source, e["source"]))[:2]
+            loaded["doc"] = gltfio.load(src_path(source, e["source"]))[:2]
         doc, binary = loaded["doc"]
         return clipstride.joint_tracks(doc, binary, name, joints, 96)[0]
     annotated = []
@@ -2306,7 +2324,7 @@ def check_root_on_ground(source, entries, tracks=None):
         if aid not in by_id:
             continue
         if tracks is None:
-            doc, binary, _ = gltfio.load(os.path.join(source, by_id[aid]["source"]))
+            doc, binary, _ = gltfio.load(src_path(source, by_id[aid]["source"]))
             ys = [p[1] for p in clipstride.joint_tracks(doc, binary, clip, ["root"], 48)[0]["root"]]
         else:
             ys = tracks(aid, clip)
@@ -2520,7 +2538,7 @@ def index(source, gltfpack=None, ktx=None):
         elif e.get("derive", {}).get("build"):
             doc, binary, images = build_asset(source, e)
         else:
-            doc, binary, images = gltfio.load(os.path.join(source, e["source"]))
+            doc, binary, images = gltfio.load(src_path(source, e["source"]))
         e["bound_textures"] = bind_named_textures(doc, images, source, e["source"])
         e["extracted"] = extract_embedded_images(doc, binary, images) if e["id"] in char_lods else 0
         cur0 = curate(e["id"], props)
@@ -2600,10 +2618,11 @@ def index(source, gltfpack=None, ktx=None):
             key = (e["pack"], sha256(data))
             if key not in tex_by_digest:
                 stem = snake(os.path.splitext(os.path.basename(uri))[0])
-                tex_id = f"kk.{e['pack']}.{stem}"
+                pre = "cu" if e["pack"] in CUSTOM_PACKS.values() else "kk"
+                tex_id = f"{pre}.{e['pack']}.{stem}"
                 n = 2
                 while tex_id in textures:  # same file name, other bytes, same pack
-                    tex_id, n = f"kk.{e['pack']}.{stem}_{n}", n + 1
+                    tex_id, n = f"{pre}.{e['pack']}.{stem}_{n}", n + 1
                 tex_by_digest[key] = tex_id
                 textures[tex_id] = {"data": data, "size": gltfio.png_size(data)}
             e["tex"][i] = tex_by_digest[key]
@@ -2633,7 +2652,7 @@ def index(source, gltfpack=None, ktx=None):
         rev = revs["assets"].setdefault(e["id"], 1)
         glb_name, desc_name = f"{e['id']}-{rev}.glb", f"{e['id']}-{rev}.json"
         if e["source"].lower().endswith(".glb") and not e["bound_textures"] and not e["extracted"]:
-            with open(os.path.join(source, e["source"]), "rb") as f:
+            with open(src_path(source, e["source"]), "rb") as f:
                 glb = f.read()
         else:
             for i, tex_id in e["tex"].items():
@@ -2777,7 +2796,7 @@ def index(source, gltfpack=None, ktx=None):
             "processed": bool(lods),
             "frame": FRAME,
             "tags": tags,
-            "source": {"collection": COLLECTION, "file": e["source"], "duplicates": e.get("duplicates", []),
+            "source": {"collection": CUSTOM_COLLECTION if e["source"].split("/")[0] in CUSTOM_PACKS else COLLECTION, "file": e["source"], "duplicates": e.get("duplicates", []),
                        "license": "CC0-1.0", **({"scale": e["scale"]} if e["scale"] != 1.0 else {}),
                        **({"bound_textures": e["bound_textures"]} if e["bound_textures"] else {}),
                        **({"derived_from": e["derived_from"], "derive": e["derive"]} if e.get("derived_from") else {})},

@@ -41,6 +41,12 @@ internal static class Golden
 
         /// <summary>Starts on the fast mount (vector field <c>mounted</c>).</summary>
         public bool Mounted { get; init; }
+
+        /// <summary>Re-loads the fixture's colliders in another order (vector field <c>reload</c>, see <see cref="Reload"/>).</summary>
+        public string Reload { get; init; }
+
+        /// <summary>Overlapping obstacles added around the centre before the reload (vector field <c>pile</c>, see <see cref="Pile"/>).</summary>
+        public int Pile { get; init; }
     }
 
     public static Vector Parse(JsonNode n) => new(
@@ -50,7 +56,80 @@ internal static class Golden
         DoorsOpen = Bits(n["doorsOpen"]),
         RunForward = n["runForward"] is JsonNode rf ? (double)rf : 0,
         Mounted = n["mounted"] is JsonNode mo && (bool)mo,
+        Reload = (string)n["reload"],
+        Pile = n["pile"] is JsonNode pi ? (int)pi : 0,
     };
+
+    /// <summary>
+    /// Removes every collider group and adds the colliders back in groups of 5, in another order: <c>fwd</c> (slot order),
+    /// <c>rev</c> (reversed), <c>stride</c> (slot (i·7919) mod n), <c>readd</c> (fwd, then groups 2 and 3 removed and re-added
+    /// as 3, 2). Canonical collider order (README §3.1) makes all four step identically. TS twin: golden.ts reload.
+    /// </summary>
+    /// <summary>
+    /// <paramref name="count"/> overlapping obstacles within ±3 m of (cx, cz): boxes on exact unit axes and cylinders, low
+    /// (step-up band) and high, so walking through the pile meets several colliders at once and depenetration, support and
+    /// slide all see multi-candidate cells, where candidate order would matter without the canonical order. TS twin: pile.
+    /// </summary>
+    public static PlacedCollider[] Pile(int count, double cx, double cz)
+    {
+        double[][] axes = [[1, 0], [0.6, 0.8], [0.8, -0.6], [0, 1]];
+        var r = new PlacedCollider[count];
+        for (int k = 0; k < count; k++)
+        {
+            double x = cx + ((k * 37) % 13 - 6) * 0.5, z = cz + ((k * 53) % 11 - 5) * 0.5, top = 0.3 + (k % 4) * 0.4;
+            r[k] = k % 3 == 2
+                ? new PlacedCollider { Shape = ColliderShape.Cylinder, Role = ColliderRole.Obstacle, Cx = x, Cz = z, Y0 = 0, Y1 = top, Radius = 0.3 + (k % 5) * 0.1 }
+                : new PlacedCollider
+                {
+                    Shape = ColliderShape.Obb, Role = ColliderRole.Obstacle, Cx = x, Cz = z, Y0 = 0, Y1 = top, Hx = 0.4 + (k % 3) * 0.3,
+                    Hz = 0.25 + (k % 2) * 0.2, Ax = axes[k % 4][0], Az = axes[k % 4][1],
+                };
+        }
+        return r;
+    }
+
+    public static void Reload(MotorWorld w, string mode)
+    {
+        var all = new List<PlacedCollider>();
+        for (int id = 0; id < w.ColliderSlots; id++)
+        {
+            if (w.Collider(id).Shape != ColliderShape.None)
+            {
+                all.Add(w.Collider(id));
+            }
+        }
+        for (int g = 1; g <= w.GroupCount; g++)
+        {
+            if (w.IsGroupLive(g))
+            {
+                w.RemoveColliders(g);
+            }
+        }
+        int n = all.Count;
+        var order = new PlacedCollider[n];
+        for (int i = 0; i < n; i++)
+        {
+            order[i] = mode switch
+            {
+                "rev" => all[n - 1 - i],
+                "stride" => all[(int)((long)i * 7919 % n)],
+                _ => all[i],
+            };
+        }
+        var groups = new List<(int Id, PlacedCollider[] Cols)>();
+        for (int i = 0; i < n; i += 5)
+        {
+            PlacedCollider[] g = order[i..Math.Min(n, i + 5)];
+            groups.Add((w.AddColliders(g), g));
+        }
+        if (mode == "readd" && groups.Count >= 3)
+        {
+            w.RemoveColliders(groups[1].Id);
+            w.RemoveColliders(groups[2].Id);
+            w.AddColliders(groups[2].Cols);
+            w.AddColliders(groups[1].Cols);
+        }
+    }
 
     private static uint[] Bits(JsonNode ids)
     {
@@ -158,6 +237,20 @@ internal static class Golden
     }
 
     public static MotorWorld LoadFixture(string name) => TerraSource.LoadFixture(Path.Combine(Root, "fixtures", name));
+
+    public static MotorWorld LoadFixture(Vector v)
+    {
+        MotorWorld w = LoadFixture(v.Fixture);
+        if (v.Pile > 0)
+        {
+            w.AddColliders(Pile(v.Pile, v.CenterX, v.CenterZ));
+        }
+        if (v.Reload != null)
+        {
+            Reload(w, v.Reload);
+        }
+        return w;
+    }
 
     /// <summary>The scripted walker: new random intent every <c>period</c> steps, steers home beyond <c>radius</c>, rare jumps.</summary>
     private sealed class Walker(Vector v)

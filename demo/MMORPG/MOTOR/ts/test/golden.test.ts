@@ -2,7 +2,7 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { GOLDEN, loadFixture, readVector, run } from './golden';
+import { GOLDEN, loadVectorWorld, readVector, run } from './golden';
 
 const names = readdirSync(join(GOLDEN, 'vectors'))
   .filter((f) => f.endsWith('.json'))
@@ -14,7 +14,7 @@ describe('golden vectors (C# = TS)', () => {
     it(name, async () => {
       const v = readVector(name);
       expect(v.sha256, `${name}: no sha256 (run the C# suite with MOTOR_GOLDEN_WRITE=1)`).toBeTruthy();
-      const world = await loadFixture(v.fixture);
+      const world = await loadVectorWorld(v);
       const { sha, checkpoints } = run(v, world);
       for (const k of Object.keys(v.checkpoints!).sort((a, b) => Number(a) - Number(b))) {
         expect(checkpoints[k], `${name}: first diverging checkpoint at step ${k}`).toBe(v.checkpoints![k]);

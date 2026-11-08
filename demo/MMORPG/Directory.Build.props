@@ -1,0 +1,11 @@
+<Project>
+  <!-- demo/MMORPG shared settings (wave 0, mmo-main). Imports the repo root props first. Projects may override. -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+  <PropertyGroup>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <LangVersion>default</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <MmorpgRoot>$(MSBuildThisFileDirectory)</MmorpgRoot>
+  </PropertyGroup>
+</Project>

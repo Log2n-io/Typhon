@@ -786,6 +786,9 @@ export class InstanceBatches {
     casts = true,
     /** Tier-based reception: false = drawn without shadow reception (multi-draw path: its twin mesh). */
     receives = true,
+    /** Heading about +y as (cos, sin) of the angle (Babylon RotationY convention); default unrotated. */
+    cy = 1,
+    sy = 0,
   ): boolean {
     if (visible === false) {
       return false;
@@ -798,7 +801,7 @@ export class InstanceBatches {
       return false;
     }
     f.indexed = false;
-    InstanceBatches.write(f, t.assetLocal, x, y, z, scale, row, tint, colours, vat, casts, receives);
+    InstanceBatches.write(f, t.assetLocal, x, y, z, scale, row, tint, colours, vat, casts, receives, cy, sy);
     return true;
   }
 
@@ -807,13 +810,13 @@ export class InstanceBatches {
    * through `addRef`. Returns the record index, −1 when out of capacity. `A` = the asset-local matrix (all parts share it:
    * buildTemplate checks).
    */
-  addRecord(A: Float32Array, x: number, y: number, z: number, scale: number, row: number, tint: Float32Array, colours: Float32Array, vat: Float32Array): number {
+  addRecord(A: Float32Array, x: number, y: number, z: number, scale: number, row: number, tint: Float32Array, colours: Float32Array, vat: Float32Array, cy = 1, sy = 0): number {
     const f = this.records;
     if (f.count >= f.rows.length) {
       return -1;
     }
     const k = f.count;
-    InstanceBatches.write(f, A, x, y, z, scale, row, tint, colours, vat, true, true);
+    InstanceBatches.write(f, A, x, y, z, scale, row, tint, colours, vat, true, true, cy, sy);
     return k;
   }
 
@@ -845,21 +848,26 @@ export class InstanceBatches {
     vat: Float32Array | undefined,
     casts: boolean,
     receives: boolean,
+    cy: number,
+    sy: number,
   ): void {
     const k = f.count;
     const m = f.matrices;
     const o = k * 16;
-    // placement (uniform scale, translation) × assetLocal, in Babylon's row-major layout: rows = A's rows scaled, then
-    // the translation added to the last row.
-    for (let i = 0; i < 12; i++) {
-      m[o + i] = (A[i] ?? 0) * scale;
+    // assetLocal × scale × RotationY × translation, in Babylon's row-major layout (row vectors): each of A's rows (a0, a1,
+    // a2) becomes (a0·c + a2·s, a1, a2·c − a0·s) scaled, and the translation is added to the last row.
+    for (let r = 0; r < 4; r++) {
+      const a0 = (A[r * 4] ?? 0) * scale;
+      const a1 = (A[r * 4 + 1] ?? 0) * scale;
+      const a2 = (A[r * 4 + 2] ?? 0) * scale;
+      m[o + r * 4] = a0 * cy + a2 * sy;
+      m[o + r * 4 + 1] = a1;
+      m[o + r * 4 + 2] = a2 * cy - a0 * sy;
+      m[o + r * 4 + 3] = 0;
     }
-    m[o + 3] = 0;
-    m[o + 7] = 0;
-    m[o + 11] = 0;
-    m[o + 12] = (A[12] ?? 0) * scale + x;
-    m[o + 13] = (A[13] ?? 0) * scale + y;
-    m[o + 14] = (A[14] ?? 0) * scale + z;
+    m[o + 12] = (m[o + 12] as number) + x;
+    m[o + 13] = (m[o + 13] as number) + y;
+    m[o + 14] = (m[o + 14] as number) + z;
     m[o + 15] = 1;
     f.rows[k] = row;
     const tb = f.tint;

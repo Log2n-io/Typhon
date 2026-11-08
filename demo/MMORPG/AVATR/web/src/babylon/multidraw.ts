@@ -203,6 +203,16 @@ export class MultiDraw {
     return this.core.meshes;
   }
 
+  /** Floating origin (RENDR `setOrigin`): instance placements are written relative to it. */
+  setOrigin(x: number, y: number, z: number): void {
+    this.core.setOrigin(x, y, z);
+  }
+
+  /** This frame's instance bounds, relative to the origin. */
+  setBounds(min: Vector3, max: Vector3): void {
+    this.core.setBounds(min, max);
+  }
+
   /** Packs this frame's instances (already culled by InstanceBatches) and uploads once. */
   update(batches: InstanceBatches): void {
     this.source.batches = batches;

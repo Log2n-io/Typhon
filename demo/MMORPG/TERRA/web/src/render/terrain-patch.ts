@@ -27,6 +27,7 @@ import {
 } from '@babylonjs/core';
 import { buildPatchPositions, buildWaterPatchPositions, WATER_MAX_LOD } from './patch-layout';
 import { type ChunkTile, downsample, packTile, tileDims } from './patch-tile';
+import { terraFlags } from './flags';
 
 /**
  * Tiles per LOD atlas. Sized for the 8 km maximum view with the default rings (LOD k out to 384 m · 2^k, 3D distance):
@@ -61,8 +62,6 @@ const MAX_ATLAS_SIDE = 8192;
  */
 const SUN_SHARE = 0.6;
 
-/** Baked AO + horizon shading on (default); `?ao=0` compiles it out: the A/B switch for perf windows. */
-const TERRA_LIGHT = typeof location === 'undefined' || new URLSearchParams(location.search).get('ao') !== '0';
 
 /**
  * Colour the terrain's light tends to as it darkens (AO, contact and horizon shade): a cool sky ambient, so shade reads as
@@ -96,7 +95,7 @@ class PatchPlugin extends MaterialPluginBase {
 
   override prepareDefines(defines: { [k: string]: unknown }): void {
     defines['TERRA_PATCH'] = true;
-    defines['TERRA_LIGHT'] = TERRA_LIGHT;
+    defines['TERRA_LIGHT'] = terraFlags.terrainLight;
   }
 
   override getSamplers(samplers: string[]): void {
@@ -481,19 +480,30 @@ export class TerrainPatches {
     }
   }
 
+  private disposeAtlases(): void {
+    for (const a of this.atlases) {
+      a.heights.dispose();
+      a.flags.dispose();
+      a.light.dispose();
+      a.water?.dispose();
+      a.mesh.dispose();
+      a.waterMesh?.dispose();
+    }
+    this.atlases.length = 0;
+  }
+
+  /** Releases the atlases and patch meshes (the materials belong to the caller that passed them in). */
+  dispose(): void {
+    this.disposeAtlases();
+    this.slots.clear();
+    this.cells = 0;
+  }
+
   /** (Re)creates atlases and patches for a world's chunk size; drops every slot. */
   setWorld(cells: number, spacing: number, maxLod: number, seaLevel: number, chunksPerSide = 0): void {
     TerrainPatches.validateWorld(cells, maxLod, chunksPerSide);
     if (cells !== this.cells || this.atlases.length !== maxLod + 1) {
-      for (const a of this.atlases) {
-        a.heights.dispose();
-        a.flags.dispose();
-        a.light.dispose();
-        a.water?.dispose();
-        a.mesh.dispose();
-        a.waterMesh?.dispose();
-      }
-      this.atlases.length = 0;
+      this.disposeAtlases();
       for (let lod = 0; lod <= maxLod; lod++) this.atlases.push(this.buildAtlas(cells, lod));
       this.cells = cells;
     }

@@ -15,7 +15,8 @@ import { Color3, Constants, DirectionalLight, HemisphericLight, Mesh, RawTexture
   Vector3, VertexData } from '@babylonjs/core';
 import { type AssetCatalogue, type Descriptor } from '@mmorpg/asset';
 import { createImpostor, createImpostorAtlases, enableAlphaToCoverage, type ImpostorAtlases } from '@mmorpg/asset/babylon';
-import { bindSky, SKY_FOG_GLSL, SKY_FOG_ON, SKY_UNIFORM_DECL, SKY_UNIFORMS } from './sky';
+import { bindSky, SKY_FOG_GLSL, SKY_UNIFORM_DECL, SKY_UNIFORMS } from './sky';
+import { terraFlags } from './flags';
 
 const BASE = 'mmorpgImpostor';
 const NAME = 'terraImpostorPool';
@@ -77,12 +78,12 @@ export function derivePoolShaders(vs: string, fs: string): { v: string; f: strin
     // impostor had been double-decoded since TERRA's array variant).
     .replace('vec3 c = toLinear(a.rgb) *', 'vec3 c = a.rgb *')
     .replace('gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), clamp(cov, 0.0, 1.0));',
-      SKY_FOG_ON ? 'gl_FragColor = vec4(terraFogMix(pow(c, vec3(1.0 / 2.2)), vTerraRelW), clamp(cov, 0.0, 1.0));'
+      terraFlags.skyFog ? 'gl_FragColor = vec4(terraFogMix(pow(c, vec3(1.0 / 2.2)), vTerraRelW), clamp(cov, 0.0, 1.0));'
         : 'gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), clamp(cov, 0.0, 1.0));');
   const ok = v.includes('attribute float impLayer;') && v.includes('vec3 center = e0.xyz;') && v.includes('vTerraRelW =')
     && f.includes('sampler2DArray albedoTex') && !f.includes('texture2D(') && !f.includes('fadeStart') && f.includes('vFade.x')
     && f.includes('vec3 c = a.rgb *')
-    && (!SKY_FOG_ON || f.includes('terraFogMix(pow('));
+    && (!terraFlags.skyFog || f.includes('terraFogMix(pow('));
   if (!ok) throw new Error('the ASSET reader impostor shader changed: the TERRA pooled variant could not be derived');
   return { v, f };
 }
@@ -304,6 +305,12 @@ export class ImpostorPools {
 
   begin(perErr: number): void {
     for (const p of this.blocks) p.begin(perErr);
+  }
+
+  dispose(): void {
+    for (const p of this.blocks) p.dispose();
+    this.blocks.length = 0;
+    this.onReady = null;
   }
 
   put(e: PooledImpostor, x: number, y: number, z: number, cy: number, sn: number, s: number): void {

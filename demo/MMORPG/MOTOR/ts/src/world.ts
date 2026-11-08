@@ -85,6 +85,8 @@ export class MotorWorld {
   private readonly colliders: PlacedCollider[] = [];
   private readonly groupStart: number[] = [];
   private readonly groupCount: number[] = [];
+  private readonly free: { start: number; count: number }[] = [];
+  private readonly order = (x: number, y: number): number => compareColliders(this.colliders[x]!, this.colliders[y]!);
   private readonly blockCells: (number[] | null)[];
   private readonly blockIds: (number[] | null)[];
   private readonly blockStart: (Int32Array | null)[];
@@ -112,14 +114,18 @@ export class MotorWorld {
 
   /** Adds world-space colliders; returns their group id (>= 1). */
   addColliders(colliders: readonly PlacedCollider[]): number {
-    const start = this.colliders.length;
-    const dirty = new Set<number>();
-    const r = { gx0: 0, gz0: 0, gx1: 0, gz1: 0 };
     for (let k = 0; k < colliders.length; k++) {
       const c = colliders[k]!;
       if (c.shape === ColliderShape.None || c.role === ColliderRole.None) throw new Error(`MotorWorld: collider ${k} has no shape or role`);
-      const id = this.colliders.length;
-      this.colliders.push(c);
+      for (const f of NUM_FIELDS) if (!Number.isFinite(c[f])) throw new Error(`MotorWorld: collider ${k} has a non-finite field`);
+    }
+    const start = this.allocate(colliders.length);
+    const dirty = new Set<number>();
+    const r = { gx0: 0, gz0: 0, gx1: 0, gz1: 0 };
+    for (let k = 0; k < colliders.length; k++) {
+      const c = normalized(colliders[k]!);
+      const id = start + k;
+      this.colliders[id] = c;
       const b = bounds(c);
       this.subRange(b[0], b[1], b[2], b[3], r);
       for (let gz = r.gz0; gz <= r.gz1; gz++) {
@@ -147,8 +153,17 @@ export class MotorWorld {
     const start = this.groupStart[group - 1]!;
     const end = start + this.groupCount[group - 1]!;
     this.groupCount[group - 1] = -1;
+    const blocks = new Set<number>();
+    const r = { gx0: 0, gz0: 0, gx1: 0, gz1: 0 };
+    for (let id = start; id < end; id++) {
+      const bb = bounds(this.colliders[id]!);
+      this.subRange(bb[0], bb[1], bb[2], bb[3], r);
+      for (let bz = Math.floor(r.gz0 / this.sub); bz <= Math.floor(r.gz1 / this.sub); bz++) {
+        for (let bx = Math.floor(r.gx0 / this.sub); bx <= Math.floor(r.gx1 / this.sub); bx++) blocks.add(bz * this.chunksX + bx);
+      }
+    }
     const dirty = new Set<number>();
-    for (let b = 0; b < this.blockCells.length; b++) {
+    for (const b of blocks) {
       const cells = this.blockCells[b];
       const ids = this.blockIds[b];
       if (!cells || !ids) continue;
@@ -166,14 +181,61 @@ export class MotorWorld {
         dirty.add(b);
       }
     }
-    for (let id = start; id < end; id++) this.colliders[id] = { ...this.colliders[id]!, shape: ColliderShape.None };
+    for (let id = start; id < end; id++) this.colliders[id] = blankCollider();
+    if (end > start) this.release(start, end - start);
     this.compile(dirty);
   }
 
+  /** See MotorWorld.Free (C#): sorted insert, merged with neighbours. */
+  private release(start: number, count: number): void {
+    let k = 0;
+    while (k < this.free.length && this.free[k]!.start < start) k++;
+    this.free.splice(k, 0, { start, count });
+    const f = this.free;
+    if (k + 1 < f.length && f[k]!.start + f[k]!.count === f[k + 1]!.start) {
+      f[k] = { start: f[k]!.start, count: f[k]!.count + f[k + 1]!.count };
+      f.splice(k + 1, 1);
+    }
+    if (k > 0 && f[k - 1]!.start + f[k - 1]!.count === f[k]!.start) {
+      f[k - 1] = { start: f[k - 1]!.start, count: f[k - 1]!.count + f[k]!.count };
+      f.splice(k, 1);
+    }
+  }
+
+  /** @internal Free slot ranges (sorted, merged); for tests. */
+  get freeRanges(): number {
+    return this.free.length;
+  }
+
+  /** See MotorWorld.Allocate (C#): first free range that fits, else the end. */
+  private allocate(n: number): number {
+    for (let k = 0; k < this.free.length && n > 0; k++) {
+      const f = this.free[k]!;
+      if (f.count >= n) {
+        const s = f.start;
+        if (f.count === n) this.free.splice(k, 1);
+        else this.free[k] = { start: s + n, count: f.count - n };
+        return s;
+      }
+    }
+    const s = this.colliders.length;
+    for (let k = 0; k < n; k++) this.colliders.push(null as unknown as PlacedCollider);
+    return s;
+  }
+
   /** @internal */
-  /** Number of colliders ever added (removed ones keep their slot with shape None); for debug draw. */
+  /** Slots ever allocated (removed ones read as shape None until reused); for debug draw. */
   get colliderCount(): number {
     return this.colliders.length;
+  }
+
+  /** Group ids handed out so far (1..groups). */
+  get groups(): number {
+    return this.groupStart.length;
+  }
+
+  isGroupLive(group: number): boolean {
+    return group >= 1 && group <= this.groupStart.length && this.groupCount[group - 1]! >= 0;
   }
 
   collider(id: number): PlacedCollider {
@@ -230,6 +292,7 @@ export class MotorWorld {
         const c = bc[k]!;
         items[st[c]! + fill[c]!++] = ids[k]!;
       }
+      for (let c = 0; c < cells; c++) if (st[c + 1]! - st[c]! > 1) items.subarray(st[c]!, st[c + 1]!).sort(this.order);
       this.blockStart[b] = st;
       this.blockItems[b] = items;
     }
@@ -355,4 +418,30 @@ function bounds(c: PlacedCollider): [number, number, number, number] {
         Math.max(c.fz, c.tz) + c.halfWidth,
       ];
   }
+}
+
+/** A removed slot (C# writes default: every field 0). */
+function blankCollider(): PlacedCollider {
+  return { shape: ColliderShape.None, role: ColliderRole.None, doorId: 0, cx: 0, cz: 0, y0: 0, y1: 0, hx: 0, hz: 0, ax: 0, az: 0, radius: 0, fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0, halfWidth: 0 };
+}
+
+/** -0 -> +0 in every number field (see MotorWorld.Normalized, C#). */
+function normalized(c: PlacedCollider): PlacedCollider {
+  const r = { ...c };
+  for (const k of NUM_FIELDS) (r as unknown as Record<string, number>)[k] = (c as unknown as Record<string, number>)[k]! + 0;
+  return r;
+}
+
+const NUM_FIELDS = ['cx', 'cz', 'y0', 'y1', 'hx', 'hz', 'ax', 'az', 'radius', 'fx', 'fy', 'fz', 'tx', 'ty', 'tz', 'halfWidth'] as const;
+const ORDER_FIELDS = ['shape', 'role', 'doorId', ...NUM_FIELDS] as const;
+
+/** Total order on collider content; twin of MotorWorld.CompareColliders (C#), same field order. */
+export function compareColliders(a: PlacedCollider, b: PlacedCollider): number {
+  for (const k of ORDER_FIELDS) {
+    const x = (a as unknown as Record<string, number>)[k]!;
+    const y = (b as unknown as Record<string, number>)[k]!;
+    if (x < y) return -1;
+    if (x > y) return 1;
+  }
+  return 0;
 }

@@ -208,6 +208,21 @@ export function step(world: MotorWorld, p: MotorParams, s: MoverState, input: Mo
         flags |= StepFlags.Landed;
       }
     }
+    if (!grounded && wasGrounded) {
+      // Walked off a collider top onto terrain within snapDown: snap to it (see Motor.cs).
+      const eu = (px - world.originX) / sp;
+      const ev = (pz - world.originZ) / sp;
+      const ei = Math.floor(eu);
+      const ej = Math.floor(ev);
+      if (world.tryFacet(ei, ej, eu - ei, ev - ej, 0, 0, fs) && !fs.hole) {
+        const hs = fs.heightAt(eu - ei, ev - ej);
+        if (hs <= y && hs >= y - p.snapDown) {
+          y = hs;
+          vy = 0;
+          grounded = true;
+        }
+      }
+    }
     if (!grounded && vy > 0) {
       const head = p.height - HEAD_TOLERANCE;
       const ceil = ceiling(world, cand, n, doorsOpen, p, px, pz, y0 + head, y + head);

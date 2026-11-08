@@ -1,9 +1,12 @@
 {
-  "name": "avatr-lab",
+  "name": "@mmorpg/avatr",
   "version": "0.0.0",
   "private": true,
-  "description": "AVATR prototype: KayKit character lab on Babylon.js (doc/design/AVATR/README.md).",
+  "description": "AVATR: KayKit characters on Babylon.js. Package = the character layer (src/index.ts, hero + crowd on RENDR); the lab page (R8) is this folder's Vite app (doc/design/AVATR/README.md).",
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "engines": {
     "node": ">=22.12"
   },
@@ -14,13 +17,17 @@
     "preview": "vite preview",
     "test": "vitest run"
   },
-  "dependencies": {
+  "peerDependencies": {
     "@babylonjs/core": "9.26.2",
-    "@babylonjs/loaders": "9.26.2",
+    "@babylonjs/loaders": "9.26.2"
+  },
+  "dependencies": {
     "@mmorpg/asset": "file:../../ASSET/reader-ts",
     "@mmorpg/rendr": "file:../../RENDR"
   },
   "devDependencies": {
+    "@babylonjs/core": "9.26.2",
+    "@babylonjs/loaders": "9.26.2",
     "playwright-core": "^1.61.1",
     "typescript": "6.0.3",
     "vite": "8.3.0",

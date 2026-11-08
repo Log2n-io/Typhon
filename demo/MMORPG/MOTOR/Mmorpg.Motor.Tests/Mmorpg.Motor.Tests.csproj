@@ -15,5 +15,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Mmorpg.Motor\Mmorpg.Motor.csproj" />
     <ProjectReference Include="..\Mmorpg.Motor.Sources\Mmorpg.Motor.Sources.csproj" />
+    <ProjectReference Include="..\Mmorpg.Motor.Ecs\Mmorpg.Motor.Ecs.csproj" />
   </ItemGroup>
 </Project>

@@ -464,3 +464,53 @@ door record: door id = record index + 1, matched by the record's openable boxes 
 - `DoorIdTests` (fixture `golden/fixtures/dungeon-doors.json`, seed 5002): with only door A open the body walks through
   A but not B, and the reverse.
 - The CLI cross-check and soak open every id.
+
+## 12. Slice 1 (2026-11-07)
+
+| Item | Status |
+|---|---|
+| S1.1 Canonical collider order + load-order golden | ✅ |
+| S1.2 TS AssetSource twin (`@mmorpg/motor/sources`: `toLocal`, `chunkColliders`) | ✅ toLocal = C# on the 6 kit descriptors; C# `TerraSource.ChunkColliders` extracted as its twin |
+| S1.3 `Mmorpg.Motor.Ecs` (Mover, InputRing, MotorStepSystem; input policy from SHARD/README + rule 5) | ✅ see below |
+
+**S1.3 `Mmorpg.Motor.Ecs`** (refs Motor, NETWK contracts, Typhon.Engine/Protocol/Schema):
+- `Mover`: the Typhon component, MoverState's layout, exact F32 owner codec (moved from SHARD); `ToState` / `From`.
+- `InputQueues`: SHARD README §3.2 rules 1–5 (moved from SHARD's interim, unchanged behaviour); TS twin `InputQueue`
+  (`ts/src/inputqueue.ts`). `golden/input-rule.json` (40 ticks: late start, gap, burst, overflow, reset) is written by C#
+  and replayed tick by tick by TS; the C# test also asserts each rule directly.
+- `MotorStep`: `Motor.Step` on a `Mover` from a `MoveCmd`, with the per-realm `doorsOpen`; equal to `Motor.Step` bit for
+  bit (300-step test).
+- Deviation from the M0 sketch: the parallel system body stays SHARD's `MoveSystem` (it already owns sessions, slots and
+  replication). It composes `InputQueues` + `MotorStep`, so the step and the rule are MOTOR's, the plumbing SHARD's.
+
+**S1.1 canonical order.** Client and server load colliders in different orders and groups. A cell's candidates are now
+sorted by collider **content** (`MotorWorld.CompareColliders` / `compareColliders`: shape, role, doorId, then every geometry field
+in a fixed order), never by id or insertion order. No placement key is needed: colliders with equal content are
+interchangeable, so ties need no tie-break. Fields are normalised −0 → +0 at add.
+- Why it matters: `Depenetrate` applies pushes sequentially (Gauss-Seidel) and `Slide` keeps the first of equal-`t` hits, so
+  both depend on candidate order when the body touches several solids at once.
+- Streaming: removed slot ranges are reused (first fit), and `RemoveColliders` only rescans the blocks under the group.
+- Tests:
+  - `OrderTests` / `order.test.ts`: the same world (kit plus a 40-collider overlapping pile) built in fwd, rev, stride and
+    remove + re-add order gathers the identical content sequence at 1 089 probes. With the sort disabled, rev and stride
+    fail in both twins (mutant checked).
+  - Goldens `order-{fwd,rev,stride,readd}`: 10 000 steps through the pile from a spawn inside it. The four orders give one
+    sha256 (`3d7829e8…`), byte-identical in C# and TS.
+  - The 15 earlier goldens are unchanged by the sort.
+
+**S1.4 `MotorQuery.SupportAt` / `supportAt`**, the first MotorQuery call: ✅. No current consumer (CLINT/SHARD switched to sending a real y off plain terrain); kept for PATHS (first user) and bots, per mmo-main.
+- Rule: the highest of the terrain under (x, z) (solid, any height) and the collider surfaces with top ≤ yHint + StepUp,
+  through the step's own `Contact.Support` (disc, ramp line, headroom guard); y rounded to float32 once; `None` (hole,
+  unloaded, outside) leaves y unchanged.
+- yHint = the previous y: climbs ≤ StepUp per call, descends without limit (a ledge or a stair top lands below), and a
+  deck above the window is ignored (under a bridge stays under). Callers evaluate per server tick with the hint chained,
+  seeded by a real y on enter or after a gap (CLINT/SHARD contract (a)–(c)).
+- `golden/support.json`: 8 chained paths (stair ramp 0 → 4 m and a 4 m drop off its top, box ledge, table, doorway,
+  terra-hills, across the world edge), [kind, float32 bits] per point, C# = TS. `LedgeStepDown_LandsBelow` pins
+  mmo-main's ledge case. 150 ns/call, 0 B (kit).
+
+**S1.5 snap-down onto terrain after a collider** (mmo-shard network sweep, 2026-11-07): ✅ walking off a collider top onto
+terrain within SnapDown fell for 1–2 steps (149 of 737 ground→air transitions in a 570 k-step dev-8k probe, 500 wanderers,
+catalogue-78 colliders). Step 7 now snaps to the terrain facet, as it does onto a lower collider. Both twins; all goldens
+regenerated (C# = TS). Probe after: Air 2.29 %, every transition a real drop > 0.45 m off a collider. SHARD's 12.6 % counted
+spawned, not-yet-stepped bodies (rule 5) as airborne.

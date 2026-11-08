@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "WebWorker"],
+    "strict": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["vite/client", "node"],
+    "paths": {
+      "@babylonjs/core": ["./node_modules/@babylonjs/core"],
+      "@babylonjs/core/*": ["./node_modules/@babylonjs/core/*"],
+      "@babylonjs/loaders": ["./node_modules/@babylonjs/loaders"],
+      "@babylonjs/loaders/*": ["./node_modules/@babylonjs/loaders/*"]
+    }
+  },
+  "include": ["src", "test", "vite.config.ts"]
+}

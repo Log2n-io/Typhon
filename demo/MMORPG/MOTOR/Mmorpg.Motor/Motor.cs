@@ -213,6 +213,25 @@ public static class Motor
                     r.Flags |= StepFlags.Landed;
                 }
             }
+            if (!grounded && wasGrounded)
+            {
+                // Walked off a collider top onto terrain within SnapDown: snap to it, as onto a lower collider (slice 1, air-step
+                // probe: these fell for a step or two).
+                double eu = (px - world.OriginX) / sp;
+                double ev = (pz - world.OriginZ) / sp;
+                int ei = (int)Math.Floor(eu);
+                int ej = (int)Math.Floor(ev);
+                if (world.TryFacet(ei, ej, eu - ei, ev - ej, 0, 0, out Facet fs) && !fs.Hole)
+                {
+                    double hs = fs.HeightAt(eu - ei, ev - ej);
+                    if (hs <= y && hs >= y - p.SnapDown)
+                    {
+                        y = hs;
+                        vy = 0;
+                        grounded = true;
+                    }
+                }
+            }
             if (!grounded && vy > 0)
             {
                 double head = p.Height - Contact.HeadTolerance; // the band's effective height (a tolerated head overlap is not a ceiling yet)

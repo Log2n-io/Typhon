@@ -5,7 +5,7 @@
 // the source refetches the chunk, and the old tile stays drawn until the new one is in (no hole).
 
 import type { Scene } from '@babylonjs/core';
-import { chunkUrl, type WorldManifest } from '../api';
+import { bundleChunkUrl, devBundleBase, type WorldManifest } from '../bundle/manifest';
 import { getBit } from '../bundle/chunk-codec';
 import type { ChunkError, ChunkRequest, ChunkResult } from '../bundle/chunk.worker';
 import { cellHeight } from '../render/cell-triangles';
@@ -67,6 +67,8 @@ interface Candidate {
 
 const WORKERS = 4;
 const MAX_IN_FLIGHT = 8;
+/** Timeout of a caller-fetched chunk (fetchBytes): the same as the worker's own fetch (chunk.worker.ts FETCH_TIMEOUT_MS). */
+const CHUNK_FETCH_TIMEOUT_MS = 15_000;
 const LATENCY_WINDOW = 256;
 const MAX_LOD = 4;
 /** Arrivals uploaded per frame: spreads a burst over frames instead of one long frame (M2). */
@@ -112,9 +114,15 @@ export class ChunkStreamer implements PropChunkSet {
   private readonly reloads = new Set<number>(); // loaded chunks to refetch (reload), issued before new chunks
   /**
    * The URL a chunk is fetched from. Overridable (DYNTR, ask B1: revisioned chunk URLs); read at request time, so a change
-   * applies to the next request. Default: the dev host's bundle URL.
+   * applies to the next request. Default: the dev host's bundle URL (the world view points it at its bundle base).
    */
-  chunkUrlFor: (bundleId: string, cx: number, cz: number, build: string) => string = chunkUrl;
+  chunkUrlFor: (bundleId: string, cx: number, cz: number, build: string) => string =
+    (id, cx, cz, build) => bundleChunkUrl(devBundleBase(id), cx, cz, build);
+  /**
+   * Optional: the caller fetches each chunk's bytes (CLINT D26: every network read through its persistent store). Called on
+   * the main thread with the chunkUrlFor URL; null (default): the worker fetches. Timeout and retry/backoff stay here.
+   */
+  fetchBytes: ((url: string) => Promise<ArrayBuffer>) | null = null;
   private nextRequestId = 1;
   private nextStamp = 1;
   private generation = 0;
@@ -197,8 +205,29 @@ export class ChunkStreamer implements PropChunkSet {
     const worker = key % WORKERS;
     this.pending.set(id, { key, t0: now, worker, reload });
     this.inFlightKeys.add(key);
-    const req: ChunkRequest = { id, url: this.chunkUrlFor(w.bundle_id, key % side, Math.floor(key / side), w.build) };
-    this.workers[worker]!.postMessage(req);
+    const url = this.chunkUrlFor(w.bundle_id, key % side, Math.floor(key / side), w.build);
+    const fetchBytes = this.fetchBytes;
+    if (!fetchBytes) {
+      const req: ChunkRequest = { id, url };
+      this.workers[worker]!.postMessage(req);
+      return;
+    }
+    // The caller's fetch (CLINT D26: its persistent store) on the main thread; the bytes go to the worker as a transfer and
+    // the worker only decodes. Same timeout and backoff as the worker's own fetch: a failure takes the fail() path.
+    let timer = 0;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timeout after ${CHUNK_FETCH_TIMEOUT_MS} ms`)), CHUNK_FETCH_TIMEOUT_MS) as unknown as number;
+    });
+    Promise.race([fetchBytes(url), timeout]).then((bytes) => {
+      clearTimeout(timer);
+      if (!this.pending.has(id) || this.workers.length === 0) return; // superseded (world switch) or disposed
+      const req: ChunkRequest = { id, bytes, fetchMs: performance.now() - now };
+      this.workers[worker]!.postMessage(req, [bytes]);
+    }, (e: unknown) => {
+      clearTimeout(timer);
+      const p = this.pending.get(id);
+      if (p) this.fail(id, p, String(e));
+    });
   }
 
   /**
@@ -226,6 +255,7 @@ export class ChunkStreamer implements PropChunkSet {
 
   /** Called once per frame with the camera's world position. */
   update(camX: number, camY: number, camZ: number): void {
+    if (this.workers.length === 0) return; // disposed
     const w = this.world;
     this.camX = camX;
     this.camY = Math.max(0, camY - w.sea_level_m);
@@ -386,6 +416,27 @@ export class ChunkStreamer implements PropChunkSet {
     if (cx < 0 || cz < 0 || cx >= w.chunks_per_side || cz >= w.chunks_per_side) return 0;
     const l = this.loaded.get(cz * w.chunks_per_side + cx);
     return l && l.diagonal && l.source.lod === 0 ? l.stamp : 0;
+  }
+
+  /**
+   * Stops streaming for good: the workers are terminated and every request and loaded chunk is dropped (late results are
+   * ignored: their request is gone). The patches' GPU resources belong to TerrainPatches.dispose.
+   */
+  dispose(): void {
+    for (const w of this.workers) {
+      w.onmessage = null;
+      w.onerror = null;
+      w.onmessageerror = null;
+      w.terminate();
+    }
+    this.workers.length = 0;
+    this.loaded.clear();
+    this.pending.clear();
+    this.uploading.clear();
+    this.inFlightKeys.clear();
+    this.arrivals.length = 0;
+    this.reloads.clear();
+    this.retryAt.clear();
   }
 
   private spawnWorker(index: number): Worker {

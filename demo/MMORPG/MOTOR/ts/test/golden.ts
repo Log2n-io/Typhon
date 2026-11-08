@@ -7,6 +7,7 @@ import { loadFixture as load, type FixtureJson } from '../sources/terra';
 import { step } from '../src/motor';
 import { MoveButtons, MoveMode, MoverFlags, defaultParams, newResult, newState, type MoveInput, type MoverState, type StepResult } from '../src/types';
 import type { MotorWorld } from '../src/world';
+import { ColliderRole, ColliderShape, type PlacedCollider } from '../src/colliders';
 
 export const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'golden');
 export const RECORD_BYTES = 36;
@@ -24,6 +25,8 @@ export interface Vector {
   doorsOpen?: number[];
   runForward?: number;
   mounted?: boolean;
+  reload?: 'fwd' | 'rev' | 'stride' | 'readd';
+  pile?: number;
   sha256?: string;
   checkpoints?: Record<string, string>;
 }
@@ -41,6 +44,60 @@ export async function loadFixture(name: string): Promise<MotorWorld> {
   const dir = join(GOLDEN, 'fixtures', name);
   const json = JSON.parse(readFileSync(join(dir, 'fixture.json'), 'utf8')) as FixtureJson;
   return load(json, async (file) => fileBuffer(join(dir, file)));
+}
+
+/** Twin of Golden.Pile (C#). */
+export function pile(count: number, cx: number, cz: number): PlacedCollider[] {
+  const axes = [[1, 0], [0.6, 0.8], [0.8, -0.6], [0, 1]] as const;
+  const r: PlacedCollider[] = [];
+  for (let k = 0; k < count; k++) {
+    const x = cx + (((k * 37) % 13) - 6) * 0.5;
+    const z = cz + (((k * 53) % 11) - 5) * 0.5;
+    const top = 0.3 + (k % 4) * 0.4;
+    const c: PlacedCollider = { shape: ColliderShape.Obb, role: ColliderRole.Obstacle, doorId: 0, cx: x, cz: z, y0: 0, y1: top, hx: 0, hz: 0, ax: 0, az: 0, radius: 0, fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0, halfWidth: 0 };
+    if (k % 3 === 2) {
+      c.shape = ColliderShape.Cylinder;
+      c.radius = 0.3 + (k % 5) * 0.1;
+    } else {
+      c.hx = 0.4 + (k % 3) * 0.3;
+      c.hz = 0.25 + (k % 2) * 0.2;
+      c.ax = axes[k % 4]![0];
+      c.az = axes[k % 4]![1];
+    }
+    r.push(c);
+  }
+  return r;
+}
+
+/** Twin of Golden.Reload (C#): same orders, groups of 5. */
+export function reload(w: MotorWorld, mode: string): void {
+  const all: PlacedCollider[] = [];
+  for (let id = 0; id < w.colliderCount; id++) {
+    const c = w.collider(id);
+    if (c && c.shape !== ColliderShape.None) all.push(c);
+  }
+  for (let g = 1; g <= w.groups; g++) if (w.isGroupLive(g)) w.removeColliders(g);
+  const n = all.length;
+  const order: PlacedCollider[] = [];
+  for (let i = 0; i < n; i++) order.push(mode === 'rev' ? all[n - 1 - i]! : mode === 'stride' ? all[(i * 7919) % n]! : all[i]!);
+  const groups: { id: number; cols: PlacedCollider[] }[] = [];
+  for (let i = 0; i < n; i += 5) {
+    const cols = order.slice(i, Math.min(n, i + 5));
+    groups.push({ id: w.addColliders(cols), cols });
+  }
+  if (mode === 'readd' && groups.length >= 3) {
+    w.removeColliders(groups[1]!.id);
+    w.removeColliders(groups[2]!.id);
+    w.addColliders(groups[2]!.cols);
+    w.addColliders(groups[1]!.cols);
+  }
+}
+
+export async function loadVectorWorld(v: Vector): Promise<MotorWorld> {
+  const w = await loadFixture(v.fixture);
+  if (v.pile) w.addColliders(pile(v.pile, v.center[0], v.center[1]));
+  if (v.reload) reload(w, v.reload);
+  return w;
 }
 
 export function start(world: MotorWorld, v: Vector): MoverState {

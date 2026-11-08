@@ -1,6 +1,13 @@
 <Solution>
   <!-- demo/MMORPG: every C# project of every module. Owned by mmo-main (0MAIN). Modules keep their own .slnx for
        focused work; a project added there must also be added here (mmo-main does it on request). -->
+  <Folder Name="/KERNL/">
+    <Project Path="KERNL/Mmorpg.Kernl/Mmorpg.Kernl.csproj" />
+    <Project Path="KERNL/Mmorpg.Kernl.Tests/Mmorpg.Kernl.Tests.csproj" />
+  </Folder>
+  <Folder Name="/CODEX/">
+    <Project Path="CODEX/Mmorpg.Codex/Mmorpg.Codex.csproj" />
+  </Folder>
   <Folder Name="/ASSET/">
     <Project Path="ASSET/Mmorpg.Asset/Mmorpg.Asset.csproj" />
     <Project Path="ASSET/Mmorpg.Asset.Tests/Mmorpg.Asset.Tests.csproj" />
@@ -16,5 +23,30 @@
     <Project Path="DUNGN/src/Mmorpg.Dungn.Cli/Mmorpg.Dungn.Cli.csproj" />
     <Project Path="DUNGN/src/Mmorpg.Dungn.Host/Mmorpg.Dungn.Host.csproj" />
     <Project Path="DUNGN/src/Mmorpg.Dungn.Tests/Mmorpg.Dungn.Tests.csproj" />
+  </Folder>
+  <Folder Name="/DYNTR/">
+    <Project Path="DYNTR/src/Mmorpg.Dyntr/Mmorpg.Dyntr.csproj" />
+    <Project Path="DYNTR/src/Mmorpg.Dyntr.Host/Mmorpg.Dyntr.Host.csproj" />
+    <Project Path="DYNTR/src/Mmorpg.Dyntr.Tests/Mmorpg.Dyntr.Tests.csproj" />
+  </Folder>
+  <Folder Name="/MOTOR/">
+    <Project Path="MOTOR/Mmorpg.Motor/Mmorpg.Motor.csproj" />
+    <Project Path="MOTOR/Mmorpg.Motor.Sources/Mmorpg.Motor.Sources.csproj" />
+    <Project Path="MOTOR/Mmorpg.Motor.Cli/Mmorpg.Motor.Cli.csproj" />
+    <Project Path="MOTOR/Mmorpg.Motor.Tests/Mmorpg.Motor.Tests.csproj" />
+  </Folder>
+  <Folder Name="/GATES/">
+    <Project Path="GATES/Mmorpg.Gates/Mmorpg.Gates.csproj" />
+    <Project Path="GATES/Mmorpg.Gates.Tests/Mmorpg.Gates.Tests.csproj" />
+  </Folder>
+  <Folder Name="/NETWK/">
+    <Project Path="NETWK/Mmorpg.Netwk.Contracts/Mmorpg.Netwk.Contracts.csproj" />
+  </Folder>
+  <Folder Name="/SHARD/">
+    <Project Path="SHARD/Mmorpg.Shard/Mmorpg.Shard.csproj" />
+    <Project Path="SHARD/Mmorpg.Shard.Tests/Mmorpg.Shard.Tests.csproj" />
+  </Folder>
+  <Folder Name="/BOTRS/">
+    <Project Path="BOTRS/Mmorpg.Botrs/Mmorpg.Botrs.csproj" />
   </Folder>
 </Solution>

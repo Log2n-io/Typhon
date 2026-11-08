@@ -23,7 +23,7 @@ import { loadAssetContainer, lodLevels, pixelsPerMetreAtOneMetre } from '@mmorpg
 import { ImpostorPools, type PooledImpostor } from './impostor-pool';
 import { KitDraw, type KitTemplate } from './kit-draw';
 import type { LanternLights } from './lantern-lights';
-import type { WorldManifest } from '../api';
+import type { WorldManifest } from '../bundle/manifest';
 import { CLASSES, CLASS_NAMES, PROP_STRIDE } from './prop-layer-stride';
 
 export interface PropSourceChunk {
@@ -51,6 +51,8 @@ const TURN_COS = Math.cos((10 * Math.PI) / 180);
 const CULL_MARGIN_M = 48;
 const REBASE_M = 1024;
 const MAX_LOADS = 6;
+/** A model or impostor load that has not settled after this is failed (warned, slot freed, retried after RETRY_MS). */
+const LOAD_TIMEOUT_MS = 30_000;
 const RETRY_MS = 30_000;
 
 /** Per-instance colour-variant offset added to the albedo UV after the material's texture transform. */
@@ -170,6 +172,9 @@ export class PropLayer {
   private poolsFailed = false;
   private catalogue: AssetCatalogue | null = null;
   private assetIds: string[] = [];
+  /** Base ids already reported missing from the catalogue (warn once each), and the bundle's prop source for the message. */
+  private readonly missing = new Set<string>();
+  private propSource = '';
   private baseOf: string[] = []; // per asset index: the base model id its mesh levels come from
   private uvOff: Float32Array = new Float32Array(0); // per asset index: du, dv
   private impKey: string[] = []; // per asset index: impostor array base, or the asset id
@@ -207,6 +212,24 @@ export class PropLayer {
     }
   }
 
+  private disposed = false;
+
+  /**
+   * Releases the kit meshes, impostor pools and placeholders. Loads still in flight finish into nothing (their containers are
+   * disposed on arrival). The layer must not be updated afterwards.
+   */
+  dispose(): void {
+    this.disposed = true;
+    this.kit.dispose();
+    this.pools?.dispose();
+    this.pools = null;
+    for (const b of this.placeholders) b.mesh.dispose(false, true);
+    this.placeholders.length = 0;
+    this.bases.clear();
+    this.imps.clear();
+    this.lanterns = null;
+  }
+
   /** The published catalogue (asset serve); without one, everything stays a placeholder. */
   setCatalogue(c: AssetCatalogue): void {
     this.catalogue = c;
@@ -219,6 +242,7 @@ export class PropLayer {
     // in-flight load, no leaked materials on a world switch; review 2026-11-06). Only the index → asset mapping changes.
     this.sizes = new Float32Array(world.assets.length * 2);
     this.assetIds = world.assets.map((a) => a.id);
+    this.propSource = world.prop_source;
     for (const a of world.assets) {
       this.sizes[a.index * 2] = Math.max(0.1, a.footprint);
       this.sizes[a.index * 2 + 1] = Math.max(0.1, a.height);
@@ -424,7 +448,15 @@ export class PropLayer {
     const hit = this.bases.get(id);
     if (hit && !(hit.state === 'failed' && performance.now() - hit.failedAt > RETRY_MS)) return hit;
     const cat = this.catalogue;
-    if (!cat || !cat.has(id) || this.loads >= MAX_LOADS) return null;
+    if (cat && !cat.has(id)) {
+      // Said once per id: a bundle baked against assets this catalogue lacks stays placeholders (CLINT M1, 2026-11-07: silent).
+      if (!this.missing.has(id)) {
+        this.missing.add(id);
+        console.warn(`[TERRA] prop ${id}: not in catalogue ${cat.version} (bundle props ${this.propSource}); drawn as a placeholder`);
+      }
+      return null;
+    }
+    if (!cat || this.loads >= MAX_LOADS) return null;
     const entry: KitBase = { state: 'loading', levels: [], errors: [], failedAt: 0, live: false, light: null };
     this.bases.set(id, entry);
     this.track(this.loadBase(cat, id, entry), () => (entry.state = 'ready'), (e) => {
@@ -469,7 +501,7 @@ export class PropLayer {
       // The family base's descriptor gives the shape (variants share geometry); the variant's own albedo layer file.
       const desc = await cat.descriptor(family ? key : id);
       const imp = desc.impostor;
-      if (!imp || !desc.render.lods.some((l) => l.kind === 'impostor')) {
+      if (this.disposed || !imp || !desc.render.lods.some((l) => l.kind === 'impostor')) {
         entry.state = 'none';
         return;
       }
@@ -492,9 +524,19 @@ export class PropLayer {
     return null;
   }
 
+  /**
+   * Runs one load in a concurrency slot. A load that never settles (a fetch the source never answers) would hold its slot for
+   * ever, and once MAX_LOADS slots hang no further asset is ever requested — silently (CLINT M1, 2026-11-07: every building
+   * stayed a placeholder). So a load fails after LOAD_TIMEOUT_MS: it warns with its id, frees the slot and is retried later.
+   */
   private track(p: Promise<void>, ok: () => void, fail: (e: unknown) => void): void {
     this.loads++;
-    p.then(ok, fail).finally(() => {
+    let timer = 0;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`no answer after ${LOAD_TIMEOUT_MS} ms`)), LOAD_TIMEOUT_MS) as unknown as number;
+    });
+    Promise.race([p, timeout]).then(ok, fail).finally(() => {
+      clearTimeout(timer);
       this.loads--;
       this.dirty = true;
     });
@@ -502,6 +544,10 @@ export class PropLayer {
 
   private async loadBase(cat: AssetCatalogue, id: string, entry: KitBase): Promise<void> {
     const [container, descriptor] = await Promise.all([loadAssetContainer(this.scene, cat, id), cat.descriptor(id)]);
+    if (this.disposed || entry.state !== 'loading') {
+      container.dispose(); // finished after dispose() or after its timeout (a retry owns the id now): nothing of it is kept
+      return;
+    }
     const levels = lodLevels(container, descriptor, this.pixelsFactor(), this.thresholdPx);
     entry.light = descriptor.light ?? null;
     const src = levels.length > 0 ? levels

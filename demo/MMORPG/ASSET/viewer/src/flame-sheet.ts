@@ -74,7 +74,7 @@ const label = document.getElementById('labels') as HTMLDivElement;
       sm.disableLighting = true;
       s.material = sm;
     }
-    const b = d.bounds.render;
+    const b = d.bounds.render!;
     const size = Math.max(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]);
     const target = new Vector3((b[0][0] + b[1][0]) / 2, (lt.pos[1] + (b[0][1] + b[1][1]) / 2) / 2, (b[0][2] + b[1][2]) / 2).addInPlace(off);
     const cam = new ArcRotateCamera(`c_${i}`, alpha, beta, size * 1.5 + 0.3, target, scene);

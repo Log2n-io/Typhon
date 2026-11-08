@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- KERNL: shared primitives every module may use (no references). Grows only when a second module needs a type. -->
+  <PropertyGroup>
+    <RootNamespace>Mmorpg.Kernl</RootNamespace>
+  </PropertyGroup>
+</Project>

@@ -84,36 +84,50 @@ public static class TerraSource
             table.Add(resolve(a) ?? []);
         }
         instanceColliders = 0;
-        var placed = new List<PlacedCollider>();
         for (int cz = 0; cz < n; cz++)
         {
             for (int cx = 0; cx < n; cx++)
             {
                 ChunkData c = ChunkCodec.Decode(File.ReadAllBytes(Path.Combine(directory, "chunks", $"{cx}_{cz}.bin")));
                 world.AddTerrainChunk(c.Cx, c.Cz, View(c));
-                placed.Clear();
-                foreach (PropInstance i in c.Instances)
+                PlacedCollider[] placed = ChunkColliders(c, table);
+                if (placed.Length > 0)
                 {
-                    LocalCollider[] cols = table[i.Asset];
-                    if (cols.Length == 0)
-                    {
-                        continue;
-                    }
-                    DetMath.YawU16(i.Yaw, out double cos, out double sin);
-                    double scale = i.Scale / ChunkCodec.ScaleOne;
-                    foreach (LocalCollider l in cols)
-                    {
-                        placed.Add(Placement.Place(in l, c.OriginX + i.X, i.Y, c.OriginZ + i.Z, cos, sin, scale, 0));
-                    }
-                }
-                if (placed.Count > 0)
-                {
-                    world.AddColliders(placed.ToArray());
-                    instanceColliders += placed.Count;
+                    world.AddColliders(placed);
+                    instanceColliders += placed.Length;
                 }
             }
         }
         return world;
+    }
+
+    /// <summary>
+    /// A chunk's prop instances as world colliders: yaw u16, scale u16 / 4096, position chunk origin + instance offset;
+    /// <paramref name="table"/>[i] = colliders of bundle asset i (empty or null = walk-through; an index outside the table throws). One group per chunk; load order does
+    /// not matter (canonical collider order, README §12). Twin: <c>ts/sources/asset.ts</c> chunkColliders.
+    /// </summary>
+    public static PlacedCollider[] ChunkColliders(ChunkData c, IReadOnlyList<LocalCollider[]> table)
+    {
+        var placed = new List<PlacedCollider>();
+        foreach (PropInstance i in c.Instances)
+        {
+            if (i.Asset >= table.Count)
+            {
+                throw new InvalidDataException($"MOTOR: chunk {c.Cx},{c.Cz} instance asset {i.Asset} is outside the table ({table.Count})");
+            }
+            LocalCollider[] cols = table[i.Asset];
+            if (cols == null || cols.Length == 0)
+            {
+                continue;
+            }
+            DetMath.YawU16(i.Yaw, out double cos, out double sin);
+            double scale = i.Scale / ChunkCodec.ScaleOne;
+            foreach (LocalCollider l in cols)
+            {
+                placed.Add(Placement.Place(in l, c.OriginX + i.X, i.Y, c.OriginZ + i.Z, cos, sin, scale, 0));
+            }
+        }
+        return placed.ToArray();
     }
 
     /// <summary>Fixture JSON of one <see cref="LocalCollider"/> (all fields; zero where unused).</summary>

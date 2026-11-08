@@ -70,13 +70,18 @@ public sealed class MotorWorld
     private readonly bool _terrain;
 
     // Colliders (README §3.1): a flat array, groups as ranges, and per chunk-sized block a CSR index over sub-cells of
-    // one terrain cell (4 m; 16 m overflowed the 1 024-candidate buffer in dense dungeons, M4). Built at load; queries never allocate. Insertion order is preserved, so C# and TS iterate alike.
+    // one terrain cell (4 m; 16 m overflowed the 1 024-candidate buffer in dense dungeons, M4). Built at load; queries never allocate.
+    // Canonical order: a cell's items are sorted by collider CONTENT (CompareColliders), never by id or insertion order, so
+    // the same world loaded in any order, by C# or TS, gathers identically (slice 1, client/server stream chunks differently).
+    // Colliders with equal content are interchangeable, so ties need no tie-break. Freed slot ranges are reused.
     private readonly int _sub;
     private readonly double _subSize;
     private PlacedCollider[] _colliders = new PlacedCollider[64];
     private int _colliderCount;
     private readonly List<int> _groupStart = [];
     private readonly List<int> _groupCount = [];
+    private readonly List<(int Start, int Count)> _free = [];
+    private readonly ContentOrder _order;
     private readonly List<long>[] _blockEntries;
     private readonly int[][] _blockStart;
     private readonly int[][] _blockItems;
@@ -114,6 +119,7 @@ public sealed class MotorWorld
         _blockEntries = new List<long>[chunksX * chunksZ];
         _blockStart = new int[chunksX * chunksZ][];
         _blockItems = new int[chunksX * chunksZ][];
+        _order = new ContentOrder(this);
     }
 
     /// <summary>False for a collider-only realm (see the constructor).</summary>
@@ -122,21 +128,24 @@ public sealed class MotorWorld
     /// <summary>Adds world-space colliders; returns their group id (≥ 1) for <see cref="RemoveColliders"/>.</summary>
     public int AddColliders(ReadOnlySpan<PlacedCollider> colliders)
     {
-        int start = _colliderCount;
-        if (_colliderCount + colliders.Length > _colliders.Length)
-        {
-            Array.Resize(ref _colliders, Math.Max(_colliders.Length * 2, _colliderCount + colliders.Length));
-        }
-        var dirty = new HashSet<int>();
         for (int k = 0; k < colliders.Length; k++)
         {
-            ref readonly PlacedCollider c = ref colliders[k];
-            if (c.Shape == ColliderShape.None || c.Role == ColliderRole.None)
+            if (colliders[k].Shape == ColliderShape.None || colliders[k].Role == ColliderRole.None)
             {
                 throw new ArgumentException($"MotorWorld: collider {k} has no shape or role");
             }
-            int id = _colliderCount++;
-            _colliders[id] = c;
+            if (!Finite(in colliders[k]))
+            {
+                throw new ArgumentException($"MotorWorld: collider {k} has a non-finite field");
+            }
+        }
+        int start = Allocate(colliders.Length);
+        var dirty = new HashSet<int>();
+        for (int k = 0; k < colliders.Length; k++)
+        {
+            int id = start + k;
+            _colliders[id] = Normalized(in colliders[k]);
+            ref readonly PlacedCollider c = ref _colliders[id];
             Bounds(in c, out double x0, out double z0, out double x1, out double z1);
             SubRange(x0, z0, x1, z1, out int gx0, out int gz0, out int gx1, out int gz1);
             for (int gz = gz0; gz <= gz1; gz++)
@@ -165,8 +174,21 @@ public sealed class MotorWorld
         int start = _groupStart[group - 1];
         int end = start + _groupCount[group - 1];
         _groupCount[group - 1] = -1;
+        var blocks = new HashSet<int>();
+        for (int id = start; id < end; id++)
+        {
+            Bounds(in _colliders[id], out double x0, out double z0, out double x1, out double z1);
+            SubRange(x0, z0, x1, z1, out int gx0, out int gz0, out int gx1, out int gz1);
+            for (int bz = gz0 / _sub; bz <= gz1 / _sub; bz++)
+            {
+                for (int bx = gx0 / _sub; bx <= gx1 / _sub; bx++)
+                {
+                    blocks.Add(bz * _chunksX + bx);
+                }
+            }
+        }
         var dirty = new HashSet<int>();
-        for (int b = 0; b < _blockEntries.Length; b++)
+        foreach (int b in blocks)
         {
             List<long> list = _blockEntries[b];
             if (list != null && list.RemoveAll(e => (int)(uint)e >= start && (int)(uint)e < end) > 0)
@@ -176,15 +198,124 @@ public sealed class MotorWorld
         }
         for (int id = start; id < end; id++)
         {
-            _colliders[id].Shape = ColliderShape.None;
+            _colliders[id] = default;
+        }
+        if (end > start)
+        {
+            Free(start, end - start);
         }
         Compile(dirty);
     }
 
-    internal ref readonly PlacedCollider Collider(int id) => ref _colliders[id];
+    public ref readonly PlacedCollider Collider(int id) => ref _colliders[id];
+
+    /// <summary>Group ids handed out so far (1..GroupCount); see <see cref="IsGroupLive"/>.</summary>
+    public int GroupCount => _groupStart.Count;
+
+    public bool IsGroupLive(int group) => group >= 1 && group <= _groupStart.Count && _groupCount[group - 1] >= 0;
+
+    /// <summary>Slots ever allocated (removed ones read as shape None until reused); for debug draw.</summary>
+    public int ColliderSlots => _colliderCount;
+
+    /// <summary>First free range that fits (the remainder stays free), else the end of the array.</summary>
+    private int Allocate(int n)
+    {
+        for (int k = 0; k < _free.Count && n > 0; k++)
+        {
+            (int s, int c) = _free[k];
+            if (c >= n)
+            {
+                if (c == n)
+                {
+                    _free.RemoveAt(k);
+                }
+                else
+                {
+                    _free[k] = (s + n, c - n);
+                }
+                return s;
+            }
+        }
+        int start = _colliderCount;
+        if (_colliderCount + n > _colliders.Length)
+        {
+            Array.Resize(ref _colliders, Math.Max(_colliders.Length * 2, _colliderCount + n));
+        }
+        _colliderCount += n;
+        return start;
+    }
+
+    /// <summary>Returns a range to the free list, kept sorted by start and merged with its neighbours (no fragmentation creep).</summary>
+    private void Free(int start, int count)
+    {
+        int k = 0;
+        while (k < _free.Count && _free[k].Start < start)
+        {
+            k++;
+        }
+        _free.Insert(k, (start, count));
+        if (k + 1 < _free.Count && _free[k].Start + _free[k].Count == _free[k + 1].Start)
+        {
+            _free[k] = (_free[k].Start, _free[k].Count + _free[k + 1].Count);
+            _free.RemoveAt(k + 1);
+        }
+        if (k > 0 && _free[k - 1].Start + _free[k - 1].Count == _free[k].Start)
+        {
+            _free[k - 1] = (_free[k - 1].Start, _free[k - 1].Count + _free[k].Count);
+            _free.RemoveAt(k);
+        }
+    }
+
+    /// <summary>Free slot ranges (sorted, merged); for tests.</summary>
+    internal int FreeRanges => _free.Count;
+
+    private static bool Finite(in PlacedCollider c) =>
+        double.IsFinite(c.Cx) && double.IsFinite(c.Cz) && double.IsFinite(c.Y0) && double.IsFinite(c.Y1) && double.IsFinite(c.Hx)
+        && double.IsFinite(c.Hz) && double.IsFinite(c.Ax) && double.IsFinite(c.Az) && double.IsFinite(c.Radius) && double.IsFinite(c.Fx)
+        && double.IsFinite(c.Fy) && double.IsFinite(c.Fz) && double.IsFinite(c.Tx) && double.IsFinite(c.Ty) && double.IsFinite(c.Tz)
+        && double.IsFinite(c.HalfWidth);
+
+    /// <summary>−0 → +0 in every field, so content order and every downstream sign agree whatever the source wrote.</summary>
+    private static PlacedCollider Normalized(in PlacedCollider c)
+    {
+        PlacedCollider r = c;
+        r.Cx += 0.0; r.Cz += 0.0; r.Y0 += 0.0; r.Y1 += 0.0; r.Hx += 0.0; r.Hz += 0.0; r.Ax += 0.0; r.Az += 0.0; r.Radius += 0.0;
+        r.Fx += 0.0; r.Fy += 0.0; r.Fz += 0.0; r.Tx += 0.0; r.Ty += 0.0; r.Tz += 0.0; r.HalfWidth += 0.0;
+        return r;
+    }
+
+    /// <summary>Total order on collider content (TS twin: compareColliders). Field order is part of the contract.</summary>
+    internal static int CompareColliders(in PlacedCollider a, in PlacedCollider b)
+    {
+        int d = ((int)a.Shape).CompareTo((int)b.Shape);
+        if (d != 0) { return d; }
+        if ((d = ((int)a.Role).CompareTo((int)b.Role)) != 0) { return d; }
+        if ((d = a.DoorId.CompareTo(b.DoorId)) != 0) { return d; }
+        if ((d = a.Cx.CompareTo(b.Cx)) != 0) { return d; }
+        if ((d = a.Cz.CompareTo(b.Cz)) != 0) { return d; }
+        if ((d = a.Y0.CompareTo(b.Y0)) != 0) { return d; }
+        if ((d = a.Y1.CompareTo(b.Y1)) != 0) { return d; }
+        if ((d = a.Hx.CompareTo(b.Hx)) != 0) { return d; }
+        if ((d = a.Hz.CompareTo(b.Hz)) != 0) { return d; }
+        if ((d = a.Ax.CompareTo(b.Ax)) != 0) { return d; }
+        if ((d = a.Az.CompareTo(b.Az)) != 0) { return d; }
+        if ((d = a.Radius.CompareTo(b.Radius)) != 0) { return d; }
+        if ((d = a.Fx.CompareTo(b.Fx)) != 0) { return d; }
+        if ((d = a.Fy.CompareTo(b.Fy)) != 0) { return d; }
+        if ((d = a.Fz.CompareTo(b.Fz)) != 0) { return d; }
+        if ((d = a.Tx.CompareTo(b.Tx)) != 0) { return d; }
+        if ((d = a.Ty.CompareTo(b.Ty)) != 0) { return d; }
+        if ((d = a.Tz.CompareTo(b.Tz)) != 0) { return d; }
+        return a.HalfWidth.CompareTo(b.HalfWidth);
+    }
+
+    private sealed class ContentOrder(MotorWorld w) : IComparer<int>
+    {
+        public int Compare(int x, int y) => CompareColliders(in w._colliders[x], in w._colliders[y]);
+    }
 
     /// <summary>
-    /// Collider ids whose cells meet the box, in a fixed order (sub-cells z then x, insertion order within a cell). A collider
+    /// Collider ids whose cells meet the box, in a fixed order (sub-cells z then x, collider content order within a cell). A collider
     /// spanning cells appears once per cell: every consumer is idempotent. Throws when <paramref name="buf"/> is too small.
     /// </summary>
     internal int Gather(double minX, double minZ, double maxX, double maxZ, Span<int> buf)
@@ -288,6 +419,13 @@ public sealed class MotorWorld
             {
                 int cell = (int)(e >> 32);
                 items[st[cell] + fill[cell]++] = (int)(uint)e;
+            }
+            for (int c = 0; c < cells; c++)
+            {
+                if (st[c + 1] - st[c] > 1)
+                {
+                    Array.Sort(items, st[c], st[c + 1] - st[c], _order);
+                }
             }
             _blockStart[b] = st;
             _blockItems[b] = items;

@@ -1,5 +1,7 @@
 # RENDR — render core (`@mmorpg/rendr`)
 
+**Design page** (purpose, ownership vs TERRA / AVATR, decisions, pitfalls, roadmap and milestones): [`doc/design/RENDR/README.md`](../doc/design/RENDR/README.md). This file is the code-level README.
+
 **Steward:** mmo-avatr (author of the multi-draw core). **Consumers:** AVATR (skinned / VAT / part-assembly layer on top),
 TERRA (static kit meshes, after its visual items). Layer L4 (module map): depends on ASSET's TS reader only (here only the
 lab does, as a dev dependency).
@@ -54,6 +56,11 @@ md.update({ frame: (t) => view.get(t) ?? null, write: (t, i, dst, o) => writeSta
   pass (`lastTriangles`, `lastVertices`, `lastInstances`, `lastShadowTriangles`, `lastShadowVertices`: Babylon's
   `getActiveIndices()` counts a class mesh's merged index buffer once whatever the instances), `grows`,
   `capacity`; `ensureCapacity(slots, indexEntries)` grows by hand when `autoGrow: false`.
+- **Large worlds (D6):** `setOrigin(x, y, z)` puts every class mesh and twin at a floating origin near the camera; write
+  placements relative to it (subtracted in doubles). Babylon offsets each mesh's world matrix by the scene's floating origin, never
+  the instance data. `setBounds(min, max)` (origin-relative) gives the class meshes this frame's box: culling and the light's
+  shadow fit. Keep templates out of the shadow casters: the auto-extend reads every caster's box, hidden or disabled ones too, and
+  a template's sits at the world origin (AVATR, 15 km out: frustum 19 km wide, no shadows).
 - **Custom layouts** (AVATR: 11 texels): your plugin declares `MDRAW`, `MDRAW_SPR`, `MDRAW_TPS` (`multiDrawDefines(layout)`) in
   `super()`, adds `MD_SAMPLERS`, includes the two chunks and reads `mdTexel(k)` / `mdPlacement()`; `bindMultiDraw(effect, mesh)`
   in `bindForSubMesh`.
@@ -94,6 +101,8 @@ RENDR/
 
 ## Changelog
 
+- **0.1.3** (2026-11-07): `setOrigin` / `setBounds` (floating origin for large worlds, AVATR's character layer; geometry identical
+  15 km out vs the origin, AVATR `layer-check.mjs`). No change to the merge, the packing or the shaders.
 - **0.1.2** (2026-11-07): tints above 1 (TERRA: props to 1.14, grass accents 1.10): `new StaticInstancePlugin(mat, layout, { tintMax })` +
   `packTint(r, g, b, tintMax)` / `writeStatic(…, flags, tintMax)`, q = round(x / tintMax × 255), decoded × tintMax / 255; the same
   value on both sides. Default 1 = the 0.1.1 encoding and shader byte for byte.

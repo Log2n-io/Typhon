@@ -21,7 +21,7 @@ SMALL_WALK = {"bush", "mushroom", "mine", "torch", "debris"}  # walk-through und
 SMALL_M = 0.5  # footprint (largest horizontal side) under which a bush/mushroom is walk-through
 BOX_CLASSES = {"rock", "bush", "log", "clutter", "signpost", "bench", "lantern", "furniture", "storage", "loot", "debris",
                "shelf", "mine", "torch", "ammo", "emplacement", "gear", "tree_cluster", "landform", "ruin",
-               "town_wall", "fence"}
+               "town_wall", "fence", "vehicle"}
 TRUNK_BAND = 0.15  # share of the height, from the bottom, where the trunk radius is measured
 TRUNK_SPREAD = 2.0  # a vertex farther than this x the trunk radius from the axis is a branch or the canopy
 

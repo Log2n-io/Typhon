@@ -45,7 +45,11 @@ export class AssetLibrary {
 
   /** `version`: a pinned catalogue (before/after evidence on immutable published files); undefined = the current one. */
   static async open(baseUrl: string, version?: number): Promise<AssetLibrary> {
-    const catalogue = await AssetCatalogue.load(baseUrl, version === undefined ? {} : { version });
+    return AssetLibrary.of(await AssetCatalogue.load(baseUrl, version === undefined ? {} : { version }));
+  }
+
+  /** Over a catalogue the host already loaded (CLINT's AssetStore, D26): every read goes through it, none of our own. */
+  static async of(catalogue: AssetCatalogue): Promise<AssetLibrary> {
     const allCharacters = catalogue.query({ kind: 'character' }).map(([id]) => id);
     const curated = await Promise.all(allCharacters.map(async (id) => ((await catalogue.descriptor(id)).processed ? id : null)));
     const characters = curated.filter((id): id is string => id !== null);

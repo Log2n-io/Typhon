@@ -1,9 +1,12 @@
 {
-  "name": "terra-editor",
-  "version": "0.0.0",
+  "name": "@mmorpg/terra",
+  "version": "0.1.0",
   "private": true,
-  "description": "TERRA prototype editor: renders world bundles from the TERRA dev host, edits parameters, measures (doc/design/TERRA/README.md §5.2).",
+  "description": "TERRA web: the world view package (src/index.ts: streamer, patches, props, grass, roads, sky, sea; decodeChunk) and the prototype editor (src/main.ts) that renders world bundles from the TERRA dev host (doc/design/TERRA/README.md §5.2).",
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "engines": {
     "node": ">=22.12"
   },
@@ -14,13 +17,18 @@
     "preview": "vite preview",
     "test": "vitest run"
   },
-  "dependencies": {
+  "peerDependencies": {
     "@babylonjs/core": "9.26.2",
     "@babylonjs/loaders": "9.26.2",
-    "@mmorpg/asset": "file:../../ASSET/reader-ts",
+    "@mmorpg/asset": "*"
+  },
+  "dependencies": {
     "@mmorpg/rendr": "file:../../RENDR"
   },
   "devDependencies": {
+    "@babylonjs/core": "9.26.2",
+    "@babylonjs/loaders": "9.26.2",
+    "@mmorpg/asset": "file:../../ASSET/reader-ts",
     "@types/node": "22.20.3",
     "typescript": "6.0.3",
     "vite": "8.3.0",

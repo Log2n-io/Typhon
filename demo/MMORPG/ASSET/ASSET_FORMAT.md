@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 60** (2026-11-07). Every change to what is published gets a revision and an entry in the
+**Format revision 61** (2026-11-07). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -382,6 +382,10 @@ in a known namespace is a value you have no use for, not an error.
   Merged derived assets (revision 33: several KayKit models placed into one, e.g. a pebble patch):
   `mm.<pack>.<name>[.<variant>]`, `source.derived_from` = the first part, `source.derive.merge` lists every part. `derive.yaw` (34): a baked turn about +Y in degrees; `derive.tilt` (42): a lean about +X; `derive.drop_uv` (42): the
   triangles sampling those UV rects removed (a tree's canopy: a snag).
+- **Custom assets** (revision 61): models built by our own Blender scripts (`custom/<pack>/<name>.py`, exported by
+  `custom/build.py`): asset id `cu.<pack>.<name>`, texture id `cu.<pack>.<image file name>`, `source.collection`
+  `"MMORPG custom models (custom/*.py)"`, `source.file` relative to the export folder. Otherwise processed and curated
+  like any KayKit source.
 - **Texture id** `kk.<pack>.<image file name>`; identical images in one pack are one texture.
 - One content, one asset: a file KayKit ships in several places with identical bytes is published once (the animation
   GLBs, copied into six packs, are `kk.anim.*`).
@@ -401,6 +405,13 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
+
+### Revision 61: 2026-11-07 (custom pack, Loïc)
+- **Custom assets** *(additive)*: a second source next to the KayKit collection, our own Blender models in the KayKit
+  style (one palette atlas, one material). Ids `cu.<pack>.<name>`, textures `cu.<pack>.<stem>` (§ ids). First pack
+  `steam` (steampunk: an ancient world with engines), first asset `cu.steam.hoverbike` (catalogue 78): `class:vehicle`
+  (new class value, collider: an obstacle box), `style:fantasy`, a `light` with `emissive: "flags"` (the firebox grate
+  and the two hover-pod glow rings). A reader that filters on `kk.` prefixes misses them; nothing else changes.
 
 ### Revision 60: 2026-11-07 (curation, Loïc via mmo-main)
 - **Street lanterns glow**: the curated road and town lanterns (`kk.halloween.lantern_hanging`, `lantern_standing`,

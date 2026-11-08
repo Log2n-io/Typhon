@@ -40,6 +40,10 @@ const variantSel = $<HTMLSelectElement>('variant');
 const groupSel = $<HTMLSelectElement>('group');
 const search = $<HTMLInputElement>('search');
 const list = $<HTMLUListElement>('list');
+const tagBox = $<HTMLDivElement>('tags');
+const tagSum = $<HTMLElement>('tagsum');
+/** Tags picked in the tag panel: an asset must carry all of them. */
+const picked = new Set<string>();
 const count = $<HTMLDivElement>('count');
 const info = $<HTMLDivElement>('info');
 const perf = $<HTMLDivElement>('perf');
@@ -56,7 +60,7 @@ const scene = new Scene(engine);
 scene.useRightHandedSystem = true; // D12: before anything is loaded
 scene.clearColor = new Color4(0.16, 0.18, 0.22, 1);
 const camera = new ArcRotateCamera('cam', Math.PI / 4, Math.PI / 3, 6, Vector3.Zero(), scene);
-camera.attachControl(canvas, true);
+camera.attachControl(canvas, false); // false: the wheel zooms without scrolling the page
 camera.wheelPrecision = 40;
 camera.minZ = 0.01;
 new HemisphericLight('sky', new Vector3(0, 1, 0), scene).intensity = 0.7;
@@ -156,8 +160,13 @@ async function place(id: string, at: Vector3): Promise<Placed> {
 }
 
 function frame(lo: Vector3, hi: Vector3) {
+  // Fit the bounding sphere in the narrower of the vertical / horizontal fields of view.
   camera.setTarget(lo.add(hi).scale(0.5));
-  camera.radius = Math.max(hi.subtract(lo).length() * 1.1, 0.5);
+  const r = Math.max(hi.subtract(lo).length() / 2, 0.05);
+  const aspect = engine.getRenderWidth() / Math.max(1, engine.getRenderHeight());
+  const half = Math.min(camera.fov / 2, Math.atan(Math.tan(camera.fov / 2) * aspect));
+  camera.radius = (r / Math.sin(half)) * 1.05;
+  camera.minZ = Math.max(0.01, camera.radius / 1000);
 }
 
 function height(b: Aabb | null) {
@@ -182,7 +191,9 @@ function currentQuery(): AssetQuery {
 
 function renderList() {
   const needle = search.value.trim().toLowerCase();
-  const rows = catalogue.query(currentQuery()).filter(([id]) => !needle || id.includes(needle));
+  const base = catalogue.query(currentQuery()).filter(([id]) => !needle || id.includes(needle));
+  const rows = base.filter(([, a]) => matchesPicked(a));
+  renderTags(base);
   count.textContent = `${rows.length} / ${catalogue.size} assets · catalogue ${catalogue.version}`;
   list.replaceChildren(
     ...rows.slice(0, 3000).map(([id, a]) => {
@@ -193,6 +204,66 @@ function renderList() {
       return li;
     }),
   );
+}
+
+/** Prefixes the tag panel leaves out: `family:` (≈ one model each, the id filter finds them) and the dropdown ones. */
+const HIDDEN_PREFIXES = new Set(['family', 'kind', 'pack', 'variant', 'group']);
+const prefixOf = (t: string) => (t.includes(':') ? t.slice(0, t.indexOf(':')) : '(other)');
+/** Prefixes the user expanded in the panel (kept across re-renders). */
+const openPrefixes = new Set<string>();
+
+/** Faceted match: OR between the picked values of one prefix, AND between prefixes. `skip`: ignore that prefix. */
+function matchesPicked(a: CatalogueAsset, skip?: string) {
+  const by = new Map<string, string[]>();
+  for (const t of picked) {
+    const p = prefixOf(t);
+    if (p !== skip) by.set(p, [...(by.get(p) ?? []), t]);
+  }
+  for (const vs of by.values()) if (!vs.some((t) => a.tags.includes(t))) return false;
+  return true;
+}
+
+/** Tag panel: picked tags on top, then one collapsible group per prefix. A value's count is what the list would hold
+ *  with it added (facet counts: the rows are filtered by every other prefix's picks, not its own). */
+function renderTags(base: [string, CatalogueAsset][]) {
+  const prefixes = new Set<string>();
+  for (const [, a] of base) for (const t of a.tags) if (!HIDDEN_PREFIXES.has(prefixOf(t))) prefixes.add(prefixOf(t));
+  for (const t of picked) prefixes.add(prefixOf(t));
+  const chip = (t: string, label: string, on: boolean) => {
+    const b = document.createElement('span');
+    b.className = on ? 'tag on' : 'tag';
+    b.textContent = label;
+    b.dataset['tag'] = t;
+    return b;
+  };
+  const top = document.createElement('div');
+  top.className = 'picked';
+  top.append(...[...picked].sort().map((t) => chip(t, `${t} ×`, true)));
+  const groups = [...prefixes].sort().map((pre) => {
+    const counts = new Map<string, number>();
+    for (const [, a] of base) {
+      if (!matchesPicked(a, pre)) continue;
+      for (const t of a.tags) if (prefixOf(t) === pre) counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    const d = document.createElement('details');
+    d.open = openPrefixes.has(pre);
+    d.addEventListener('toggle', () => (d.open ? openPrefixes.add(pre) : openPrefixes.delete(pre)));
+    const sum = document.createElement('summary');
+    const n = [...picked].filter((t) => prefixOf(t) === pre).length;
+    sum.textContent = `${pre} (${counts.size})${n ? ` · ${n} picked` : ''}`;
+    const box = document.createElement('div');
+    box.className = 'chips';
+    const all = [...counts.keys()].every((t) => picked.has(t)) && counts.size > 0;
+    const allChip = chip('', all ? 'none' : 'all', false);
+    allChip.className = 'tag all';
+    allChip.dataset['all'] = pre;
+    box.append(allChip, ...[...counts].sort((x, y) => y[1] - x[1]).map(([t, c]) =>
+      chip(t, `${t.slice(pre.length + 1)} ${c}`, picked.has(t))));
+    d.append(sum, box);
+    return d;
+  });
+  tagBox.replaceChildren(top, ...groups);
+  tagSum.textContent = picked.size ? `tags: ${[...picked].join(', ')}` : `tags (${groups.length} groups)`;
 }
 
 function fillSelect(sel: HTMLSelectElement, label: string, values: readonly string[]) {
@@ -212,6 +283,7 @@ async function show(id: string) {
   const p = await place(id, Vector3.Zero());
   const entry = catalogue.get(id);
   single = { id, groups: [] };
+  for (const li of list.children) li.classList.toggle('sel', (li as HTMLElement).dataset['id'] === id);
   const b = entry.bounds;
   if (b) frame(new Vector3(...b[0]), new Vector3(...b[1]));
   const desc = await catalogue.descriptor(id);
@@ -322,6 +394,37 @@ function setUrl(extra: Record<string, string>) {
 list.addEventListener('click', (ev) => {
   const id = (ev.target as HTMLElement).dataset['id'];
   if (id) void show(id).catch((e: unknown) => setStatus(String(e)));
+});
+// Up / down (also when the list has focus) select the previous / next asset instead of scrolling.
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return;
+  const t = ev.target as HTMLElement;
+  if (t === canvas || t instanceof HTMLSelectElement || (t instanceof HTMLInputElement && t !== search)) return; // canvas: camera keys
+  const items = [...list.children] as HTMLElement[];
+  if (!items.length) return;
+  ev.preventDefault();
+  const cur = items.findIndex((li) => li.classList.contains('sel'));
+  const next = items[Math.min(items.length - 1, Math.max(0, cur < 0 ? 0 : cur + (ev.key === 'ArrowDown' ? 1 : -1)))]!;
+  if (next.classList.contains('sel')) return;
+  next.scrollIntoView({ block: 'nearest' });
+  void show(next.dataset['id']!).catch((e: unknown) => setStatus(String(e)));
+});
+tagBox.addEventListener('click', (ev) => {
+  const el = ev.target as HTMLElement;
+  const pre = el.dataset['all'];
+  if (pre) {
+    // all / none: every value of the group (OR inside a group = "carries any `pre:` tag").
+    const vals = [...el.parentElement!.querySelectorAll<HTMLElement>('[data-tag]')].map((c) => c.dataset['tag']!).filter(Boolean);
+    const on = vals.every((t) => picked.has(t));
+    for (const t of vals) on ? picked.delete(t) : picked.add(t);
+    renderList();
+    return;
+  }
+  const t = el.dataset['tag'];
+  if (!t) return;
+  if (picked.has(t)) picked.delete(t);
+  else picked.add(t);
+  renderList();
 });
 for (const el of [kindSel, packSel, variantSel, groupSel]) el.addEventListener('change', renderList);
 search.addEventListener('input', renderList);

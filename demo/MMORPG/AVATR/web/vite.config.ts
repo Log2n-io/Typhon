@@ -24,6 +24,7 @@ export default defineConfig({
   // second Babylon whose SceneLoader has no glTF plugin registered ("No plugin or fallback for .glb").
   resolve: { dedupe: ['@babylonjs/core', '@babylonjs/loaders'] },
   // Build chunks under _lab/, not Vite's default assets/: /assets is the proxy to asset serve (collided in preview).
-  build: { target: 'es2022', assetsDir: '_lab' },
+  // two pages: the lab (R8) and the character-layer page (layer.html, @mmorpg/avatr as CLINT drives it)
+  build: { target: 'es2022', assetsDir: '_lab', rollupOptions: { input: { main: 'index.html', layer: 'layer.html' } } },
   test: { include: ['test/**/*.test.ts'], environment: 'node' },
 });

@@ -1,0 +1,32 @@
+{
+  "name": "@mmorpg/clint",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CLINT: the game client. Composes TERRA's world view, AVATR's character layer, MOTOR TS prediction and the NETWK client (doc/design/CLINT/README.md).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@babylonjs/core": "9.26.2",
+    "@babylonjs/loaders": "9.26.2",
+    "@mmorpg/asset": "file:../ASSET/reader-ts",
+    "@mmorpg/avatr": "file:../AVATR/web",
+    "@mmorpg/motor": "file:../MOTOR/ts",
+    "@mmorpg/rendr": "file:../RENDR",
+    "@mmorpg/terra": "file:../TERRA/web"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.3",
+    "fake-indexeddb": "6.2.6",
+    "typescript": "6.0.3",
+    "vite": "8.3.0",
+    "vitest": "5.0.1"
+  }
+}

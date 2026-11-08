@@ -17,7 +17,7 @@
 import { type Mesh, type Scene, Vector3 } from '@babylonjs/core';
 import { type AssetCatalogue } from '@mmorpg/asset';
 import { loadAssetContainer } from '@mmorpg/asset/babylon';
-import type { WorldManifest } from '../api';
+import type { WorldManifest } from '../bundle/manifest';
 import type { GroundInfo } from '../stream/streamer';
 import { KitDraw, type KitTemplate } from './kit-draw';
 import { boxVisible, type PropSourceChunk } from './prop-layer';
@@ -243,6 +243,16 @@ export class GrassLayer {
     this.kit = new KitDraw(scene, 'grass');
   }
 
+  private disposed = false;
+
+  /** Releases the grass meshes (KitDraw); loads in flight finish into nothing. The layer must not be updated afterwards. */
+  dispose(): void {
+    this.disposed = true;
+    this.kit.dispose();
+    this.batches = [null, null, null, null, null];
+    this.tiles.clear();
+  }
+
   setWorld(world: WorldManifest, roadWidthM: number): void {
     this.tiles.clear();
     if (world.surfaces.length !== SURFACE_DENSITY.length) {
@@ -302,6 +312,10 @@ export class GrassLayer {
 
   private async load(cat: AssetCatalogue, id: string, radiusFlag: number, withUv = false): Promise<Batch> {
     const container = await loadAssetContainer(this.scene, cat, id);
+    if (this.disposed) {
+      container.dispose(); // finished after dispose(): nothing of it is kept
+      throw new Error('grass layer disposed');
+    }
     const src = container.meshes.find((m) => m.getTotalVertices() > 0) as Mesh | undefined;
     if (!src) throw new Error(`${id}: no mesh`);
     src.computeWorldMatrix(true);

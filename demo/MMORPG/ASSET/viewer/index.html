@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Asset browser</title>
     <style>
-      html, body { margin: 0; height: 100%; font: 13px system-ui, sans-serif; background: #1d2026; color: #dde; }
+      html, body { margin: 0; height: 100%; overflow: hidden; font: 13px system-ui, sans-serif; background: #1d2026; color: #dde; }
       #app { display: grid; grid-template-columns: 340px 1fr; height: 100%; }
       #side { display: flex; flex-direction: column; gap: 6px; padding: 8px; overflow: hidden; border-right: 1px solid #333; }
       #side input, #side select, #side button { font: inherit; background: #2a2e36; color: #dde; border: 1px solid #444; padding: 4px; }
@@ -18,6 +18,14 @@
       canvas { width: 100%; height: 100%; display: block; outline: none; }
       #perf { position: absolute; top: 6px; right: 8px; font: 12px ui-monospace, monospace; background: #000a; padding: 4px 6px; }
       #status { position: absolute; bottom: 6px; left: 8px; font: 12px ui-monospace, monospace; }
+      #tags { max-height: 260px; overflow: auto; padding-top: 4px; }
+      #tags details { margin: 2px 0 2px 8px; }
+      .chips, .picked { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px 0; }
+      .tag { background: #2a2e36; border: 1px solid #444; border-radius: 3px; padding: 1px 5px; cursor: pointer; font-size: 11px; }
+      .tag:hover { background: #333a46; }
+      .tag.all { font-style: italic; border-style: dashed; }
+      .tag.on { background: #3b5b8c; border-color: #5b7bac; }
+      summary { cursor: pointer; }
       .row { display: flex; gap: 6px; }
       .row > * { flex: 1; min-width: 0; }
     </style>
@@ -32,8 +40,9 @@
           <button id="scale" title="mannequins next to a spread of the pack, on the 1 m grid">scale check</button>
           <label style="display:flex;align-items:center;gap:4px"><input id="bounds" type="checkbox" checked /> bounds</label>
         </div>
+        <details id="tagpanel"><summary id="tagsum">tags</summary><div id="tags"></div></details>
         <div id="count"></div>
-        <ul id="list"></ul>
+        <ul id="list" tabindex="0" style="outline:none"></ul>
         <div class="row"><select id="clip"></select><button id="play">play</button></div>
         <div id="info"></div>
       </div>

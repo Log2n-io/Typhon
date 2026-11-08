@@ -263,6 +263,17 @@ export class KitDraw {
 
   private readonly source = { frame: this.frame, write: this.write };
 
+  /** Releases every group: its MultiDraw, its template meshes and their materials and textures (all owned here). */
+  dispose(): void {
+    for (const g of this.groups.values()) {
+      g.md?.dispose();
+      g.md = null;
+      for (const t of g.templates) for (const m of t.meshes) m.dispose(false, true);
+      g.material.dispose(true, true);
+    }
+    this.groups.clear();
+  }
+
   /** Packs and uploads every group (rebuilding those whose template set changed); class meshes sit at (ox, 0, oz). */
   flush(ox: number, oz: number): number {
     if (!this.supported) return 0;

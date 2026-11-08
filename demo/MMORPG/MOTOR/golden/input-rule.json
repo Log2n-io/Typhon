@@ -1,0 +1,318 @@
+{
+  "doc": "SHARD README 3.2 input rule (owned by Mmorpg.Motor.Ecs InputQueues, TS twin ts/src/inputqueue.ts). Per tick: events (push seqs, reset), then StepsThisTick pops. expect[t].steps: consumed seq, or -seq when a repeat of seq. Written by C# (MOTOR_GOLDEN_WRITE=1).",
+  "ticks": 40,
+  "events": [
+    {
+      "tick": 3,
+      "push": [
+        1
+      ]
+    },
+    {
+      "tick": 4,
+      "push": [
+        2
+      ]
+    },
+    {
+      "tick": 7,
+      "push": [
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "tick": 8,
+      "push": [
+        7
+      ]
+    },
+    {
+      "tick": 12,
+      "push": [
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ]
+    },
+    {
+      "tick": 20,
+      "reset": true
+    },
+    {
+      "tick": 24,
+      "push": [
+        20
+      ]
+    },
+    {
+      "tick": 25,
+      "push": [
+        21,
+        22,
+        23
+      ]
+    },
+    {
+      "tick": 30,
+      "push": [
+        24
+      ]
+    },
+    {
+      "tick": 30,
+      "push": [
+        25
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "steps": [],
+      "depth": 0
+    },
+    {
+      "steps": [],
+      "depth": 0
+    },
+    {
+      "steps": [],
+      "depth": 0
+    },
+    {
+      "steps": [
+        1
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        2
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -2
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -2
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        3,
+        4
+      ],
+      "depth": 2
+    },
+    {
+      "steps": [
+        5,
+        6
+      ],
+      "depth": 1
+    },
+    {
+      "steps": [
+        7
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -7
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -7
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        12,
+        13
+      ],
+      "depth": 6
+    },
+    {
+      "steps": [
+        14,
+        15
+      ],
+      "depth": 4
+    },
+    {
+      "steps": [
+        16,
+        17
+      ],
+      "depth": 2
+    },
+    {
+      "steps": [
+        18
+      ],
+      "depth": 1
+    },
+    {
+      "steps": [
+        19
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -19
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -19
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -19
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [],
+      "depth": 0
+    },
+    {
+      "steps": [],
+      "depth": 0
+    },
+    {
+      "steps": [],
+      "depth": 0
+    },
+    {
+      "steps": [],
+      "depth": 0
+    },
+    {
+      "steps": [
+        20
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        21,
+        22
+      ],
+      "depth": 1
+    },
+    {
+      "steps": [
+        23
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -23
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -23
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -23
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        24
+      ],
+      "depth": 1
+    },
+    {
+      "steps": [
+        25
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -25
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -25
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -25
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -25
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -25
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -25
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -25
+      ],
+      "depth": 0
+    },
+    {
+      "steps": [
+        -25
+      ],
+      "depth": 0
+    }
+  ],
+  "totals": {
+    "repeats": 18,
+    "dropped": 4
+  }
+}

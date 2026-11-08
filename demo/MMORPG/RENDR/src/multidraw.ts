@@ -494,6 +494,34 @@ export class MultiDraw<T extends DrawTemplate> {
     return this.batches.map((b) => b.mesh);
   }
 
+  /**
+   * Floating origin (D6, large-world rendering): every class mesh and twin sits at (x, y, z), and the host writes instance
+   * placements relative to it (subtracted in doubles, so float32 instance data keeps its precision far from the world
+   * origin). Babylon offsets each mesh's world matrix by the scene's floating origin; the instance data is never offset.
+   */
+  setOrigin(x: number, y: number, z: number): void {
+    for (const top of this.batches) {
+      for (const b of [top, top.twin]) {
+        if (b) {
+          b.mesh.position.set(x, y, z);
+          const bi = b.mesh.getBoundingInfo();
+          bi.reConstruct(bi.minimum, bi.maximum, b.mesh.computeWorldMatrix(true));
+        }
+      }
+    }
+  }
+
+  /** This frame's instance bounds relative to the origin (frustum culling of the class meshes and the shadow fit). */
+  setBounds(min: Vector3, max: Vector3): void {
+    for (const top of this.batches) {
+      for (const b of [top, top.twin]) {
+        if (b) {
+          b.mesh.getBoundingInfo().reConstruct(min, max, b.mesh.computeWorldMatrix(false));
+        }
+      }
+    }
+  }
+
   private bindTexturesHook: ((effect: Effect, mesh: Mesh) => void) | null = null;
 
   private patchDraw(b: Batch<T>): void {

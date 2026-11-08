@@ -7,11 +7,10 @@ import { Camera, Color3, DirectionalLight, EngineInstrumentation, MeshBuilder, Q
 import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
 import { bindClip, clipTime, sampleClip, type BoundClip } from './core/clip';
 import { Pose } from './core/pose';
-import { rigRatio, retargetClip, type RestMap } from './core/retarget';
-import { Mixer, REACT_MASK, ROLE_CLIPS, type ClipRef } from './core/mixer';
+import { retargetClip } from './core/retarget';
+import { REACT_MASK, type ClipRef, type Mixer } from './core/mixer';
 import { SCENARIOS, eventsBetween, lateralAt, loopTime, speedAt, type Scenario, type ScenarioEvent } from './core/scenarios';
 import { Aim } from './core/aim';
-import type { Clip } from './core/clip';
 import { worldMatrices } from './core/skeleton';
 import { DirectSkin } from './babylon/direct-skin';
 import { BoneRows, InstanceBatches, buildTemplate, resetSharedMaterials, setCharacterArrays, splitParts, vatState, type ModelTemplate } from './babylon/instanced';
@@ -24,6 +23,7 @@ import { VatAtlas, type VatRole } from './babylon/vat';
 import { VatPlayer, type VatClip, type VatSample } from './core/vat-player';
 import { createLabScene } from './babylon/scene';
 import { AssetLibrary, type RigName } from './babylon/library';
+import { RoleClips, type ActorModel } from './babylon/roles';
 import { attachProp, attachPropAt, heldScale, loadCharacter, writePose, type Attachment, type CharacterInstance } from './babylon/character';
 import { PerfPanel, type PerfSource } from './lab/perf';
 import { validateClips, type ValidateOptions } from './lab/validate-clips';
@@ -143,17 +143,6 @@ if (stateProbe) {
 if (gpuMode === 'own') {
   lab.scene.onBeforeRenderObservable.add(() => gpuOwn.begin());
   lab.scene.onAfterRenderObservable.add(() => gpuOwn.end());
-}
-
-/** What the pose core needs from a character model: shared by skinned instances and instancing templates. */
-interface ActorModel {
-  readonly id: string;
-  readonly rig: RigName;
-  readonly joints: CharacterInstance['joints'];
-  readonly topology: CharacterInstance['topology'];
-  readonly rest: Pose;
-  readonly restMap: CharacterInstance['restMap'];
-  readonly height: number;
 }
 
 interface Actor {
@@ -1362,94 +1351,33 @@ function phase(i: number): number {
 }
 
 /**
- * Role clips for the mixer, per rig: the first ROLE_CLIPS name the rig has; Rig_Large falls back to the Medium clip
- * through the translation-delta retarget (cross-rig, README §4.5) and records it, so the M2 grade can list them.
+ * Role clips (babylon/roles.ts), shared with the character layer. Loaded by the modes that mix (scenarios, play, loco);
+ * single-clip modes resolve against an unloaded set, i.e. no role clip (the VAT tier then bakes only the `clip` role).
  */
-const roleClips = new Map<RigName, Map<string, { clip: Clip; rest: RestMap; crossRig: boolean; speed: number; mannequin: RestMap | null; displacement: readonly (readonly [number, number, number])[] | null; cancel: number | undefined }>>();
-/** Rest maps of the rigs' mannequins: ASSET publishes clip speeds at mannequin size (scaled to a character by the hips ratio). */
-const mannequinRest = new Map<RigName, RestMap>();
-const MANNEQUIN: Readonly<Record<RigName, string>> = { medium: 'kk.anim.mannequin_medium', large: 'kk.anim.mannequin_large' };
+let roles: RoleClips | null = null;
+let rolesReported = false;
 
-async function preloadRoles(l: AssetLibrary): Promise<void> {
-  for (const rig of ['medium', 'large'] as const) {
-    if (roleClips.has(rig)) {
-      continue;
-    }
-    for (const r of ['medium', 'large'] as const) {
-      if (!mannequinRest.has(r) && l.catalogue.has(MANNEQUIN[r])) {
-        const m = await loadCharacter(lab.scene, l, MANNEQUIN[r], { shadows: null, merge: false });
-        mannequinRest.set(r, m.restMap);
-        m.dispose();
-      }
-    }
-    const map = new Map<string, { clip: Clip; rest: RestMap; crossRig: boolean; speed: number; mannequin: RestMap | null; displacement: readonly (readonly [number, number, number])[] | null; cancel: number | undefined }>();
-    for (const [role, names] of Object.entries(ROLE_CLIPS)) {
-      let found = false;
-      for (const r of rig === 'large' ? (['large', 'medium'] as const) : (['medium'] as const)) {
-        const name = names.find((n) => l.clips.get(r)?.has(n));
-        if (name) {
-          const { clip, rest } = await l.clip(lab.scene, r, name);
-          const speed = l.clips.get(r)?.get(name)?.naturalSpeed ?? 0;
-          const displacement = l.clips.get(r)?.get(name)?.displacement ?? null;
-          map.set(role, { clip, rest, crossRig: r !== rig, speed, mannequin: mannequinRest.get(r) ?? null, displacement, cancel: l.clips.get(r)?.get(name)?.cancel });
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        console.warn(`no clip for role '${role}' on rig ${rig}`);
-      }
-    }
-    roleClips.set(rig, map);
-  }
+function roleClips(): RoleClips {
+  roles ??= new RoleClips(lib as AssetLibrary);
+  return roles;
 }
 
-/** A mixer for one character: role clips retargeted to its rest (cached per model). */
-const resolverCache = new Map<string, Map<string, ClipRef | null>>();
-const LOCO_ROLES: ReadonlySet<string> = new Set(['walk', 'run', 'walk_back', 'strafe_l', 'strafe_r']);
+function preloadRoles(_l: AssetLibrary): Promise<void> {
+  const r = roleClips();
+  return r.preload(lab.scene).then(() => {
+    if (r.missing.length > 0 && !rolesReported) {
+      rolesReported = true;
+      console.info(`roles without a clip: ${r.missing.join(' ')}`);
+    }
+  });
+}
 
 function roleResolver(model: ActorModel): (role: string) => ClipRef | null {
-  let cache = resolverCache.get(model.id);
-  if (!cache) {
-    cache = new Map();
-    resolverCache.set(model.id, cache);
-  }
-  const c = cache;
-  const resolve = (role: string): ClipRef | null => {
-    if (c.has(role)) {
-      return c.get(role) ?? null;
-    }
-    const src = roleClips.get(model.rig)?.get(role);
-    let ref: ClipRef | null = null;
-    if (src) {
-      const bound = bindClip(retargetClip(src.clip, src.rest, model.restMap), model.joints);
-      // Cycle roles carry ASSET's published speed (revision 26, AVATR's clip analysis), measured on the source rig's
-      // mannequin: scaled to this character by the hips ratio, like the clip's translations (README §4.5).
-      const naturalSpeed = LOCO_ROLES.has(role) && src.speed > 0 && src.mannequin ? src.speed * rigRatio(src.mannequin, model.restMap) : 0;
-      // moving one-shots: the published hips travel, scaled to this character like the speeds (flat [phase, dx, dz]…)
-      let displacement: Float32Array | undefined;
-      if (src.displacement && src.mannequin) {
-        const k = rigRatio(src.mannequin, model.restMap);
-        displacement = new Float32Array(src.displacement.length * 3);
-        src.displacement.forEach(([ph, dx, dz], i) => {
-          displacement?.set([ph, dx * k, dz * k], i * 3);
-        });
-      }
-      ref = { bound, duration: src.clip.duration, naturalSpeed, ...(displacement ? { displacement } : {}), ...(src.cancel !== undefined ? { cancel: src.cancel } : {}) };
-    }
-    c.set(role, ref);
-    return ref;
-  };
-  return resolve;
+  return roleClips().resolver(model);
 }
 
 function makeMixer(model: ActorModel): Mixer {
-  const resolve = roleResolver(model);
-  // Fallbacks only, for a rig whose cycle clip has no measurable gait: the measured natural speeds win.
-  const k = model.height / 2.3;
-  const m = new Mixer(model.joints, model.rest, resolve, { walkSpeed: 1.5 * k, runSpeed: 4.0 * k });
-  m.topology = model.topology; // orientation warp
-  return m;
+  return roleClips().mixer(model);
 }
 
 async function bindActor(a: Actor, name: string): Promise<boolean> {

@@ -12,8 +12,9 @@ export interface MapRasterData {
   values: Float32Array;
 }
 
-export async function fetchMapRaster(bundleId: string, layer: string, build: string): Promise<MapRasterData> {
-  const r = await fetch(`/api/bundles/${bundleId}/map/${layer}.bin?b=${build}`);
+/** `<base>/map/<layer>.bin` (base: a bundle base, dev host or static). */
+export async function fetchMapRaster(base: string, layer: string, build: string): Promise<MapRasterData> {
+  const r = await fetch(`${base}/map/${layer}.bin?b=${build}`);
   if (!r.ok) throw new Error(`map ${layer}: HTTP ${r.status}`);
   const buf = await r.arrayBuffer();
   const v = new DataView(buf);

@@ -143,11 +143,11 @@ write in wave 0):
 | MINDS | KERNL (perception and action are interfaces it owns) |
 | `*.Ecs` adapters | their module + Typhon.Engine + NETWK |
 | GATES | KERNL |
-| SHARD | every `*.Ecs`, GATES, NETWK, TERRA/DUNGN bundle readers |
+| SHARD | every `*.Ecs`, GATES, NETWK, TERRA/DUNGN bundle readers, ASSET reader (catalogue for MOTOR sources, 2026-11-07) |
 | RENDR | ASSET (TS reader) |
 | AVATR, VISFX | RENDR |
 | UIKIT | — (pure UI) |
-| CLINT | NETWK (TS), RENDR, AVATR, VISFX, UIKIT, MOTOR (TS) |
+| CLINT | NETWK (TS), RENDR, AVATR, VISFX, UIKIT, MOTOR (TS), TERRA (TS world view), ASSET (TS reader) |
 | BOTRS | NETWK (C#), MINDS, PATHS, MOTOR, CODEX — **never SHARD** |
 | ADMIN | NETWK (TS), UIKIT |
 | INFRA | no code references; consumes built artifacts (SHARD/BOTRS binaries, CLINT build, ASSET Release + catalogue) |
@@ -265,6 +265,8 @@ full history (a module can have several owning sessions over its life). Links op
 | `ASSET` | `mmo-asset` | [session](https://claude.ai/code/session_01UCUesuR1Hj7eNCNHrUVj6y) | 2026-11-06 | Asset pipeline (real module) |
 | `TERRA` | `mmo-terra` | [session](https://claude.ai/code/session_01UCUesuC6QN1teD8sESJsNM) | 2026-11-06 | World generator prototype; first consumer of `RENDR` static multi-draw |
 | `DUNGN` | `mmo-dungn` | [session](https://claude.ai/code/session_01UCUesvRrAUdaERQwoKWDFo) | 2026-11-06 | Dungeon generator prototype (⏸️ paused by Loïc 2026-11-07); also owns `DYNTR` (dynamic terrain prototype: flatten stamps + worn paths, `demo/MMORPG/DYNTR/`, from 2026-11-07) |
-| `AVATR` | `mmo-avatr` | [session](https://claude.ai/code/session_01UCUestHmC75DWuUB3FNKFi) | 2026-11-06 | Character prototype (⏸️ paused by Loïc 2026-11-07); **steward of `RENDR`** (`@mmorpg/rendr`, static multi-draw core) until RENDR gets its own session (2026-11-07) |
+| `AVATR` | `mmo-avatr` | [session](https://claude.ai/code/session_01UCUestHmC75DWuUB3FNKFi) | 2026-11-06 | Character prototype (woken for slice 1: hero + crowd package); **steward of `RENDR`** (`@mmorpg/rendr`, static multi-draw core) until RENDR gets its own session (2026-11-07) |
 | `MOTOR` | `mmo-motor` | — | 2026-11-07 | Movement & collision (wave 2): kinematic controller + collision queries, C#/TS twin pinned by golden vectors; brief [motor-brief.md](motor-brief.md) |
+| `SHARD` | `mmo-shard` | — | 2026-11-07 | Slice 1: SHARD + GATES skeleton, NETWK, minimal BOTRS ([slice1-brief.md](slice1-brief.md)) |
+| `CLINT` | `mmo-clint` | — | 2026-11-07 | Slice 1: game client (`CLINT/`) composing TERRA, AVATR/RENDR, MOTOR TS, NETWK TS |
 

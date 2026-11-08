@@ -9,7 +9,7 @@
 // building footprints), 64 MB at 16 km.
 
 import { type Material, MaterialPluginBase, RawTexture, type Scene, type UniformBuffer, Constants } from '@babylonjs/core';
-import type { WorldManifest } from '../api';
+import type { WorldManifest } from '../bundle/manifest';
 
 export const ROAD_RES_M = 4;
 /** Metres per encoded step, and the encoding's range (±16 m around the edge). */
@@ -237,6 +237,13 @@ export class RoadLayer {
   constructor(scene: Scene, terrainMat: Material) {
     this.scene = scene;
     this.plugin = new TerraRoadPlugin(terrainMat);
+  }
+
+  /** Releases the field texture (the plugin goes with the terrain material). */
+  dispose(): void {
+    this.tex?.dispose();
+    this.tex = null;
+    this.plugin.tex = null;
   }
 
   setWorld(world: WorldManifest, widthM: number): void {
