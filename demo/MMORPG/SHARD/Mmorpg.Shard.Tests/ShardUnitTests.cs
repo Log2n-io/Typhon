@@ -119,3 +119,34 @@ public class SeqRingTests
         Assert.That(s.Stepped(0), Is.Zero);
     }
 }
+
+/// <summary>T1: the spawn never places a body where the probe says a solid is (a body spawned inside a building stays wedged for ever).</summary>
+public class SpawnClearTests
+{
+    [Test]
+    public void SkipsBlockedCandidates_Deterministically()
+    {
+        var spawn = new SpawnPolicy(0, 0, 50);
+        var blocked = new HashSet<(float, float)>();
+        for (var a = 0; a < 3; a++)
+        {
+            blocked.Add(spawn.PositionFor(7 + (a * 4099)));
+        }
+
+        (bool, float) Probe(float x, float z) => (!blocked.Contains((x, z)), 12.5f);
+        var first = spawn.FindClear(7, Probe);
+        Assert.That(first, Is.EqualTo(spawn.FindClear(7, Probe)), "deterministic");
+        Assert.That(blocked.Contains((first.X, first.Z)), Is.False);
+        Assert.That((first.X, first.Z), Is.EqualTo(spawn.PositionFor(7 + (3 * 4099))), "the first clear candidate");
+        Assert.That(first.Y, Is.EqualTo(12.5f), "the probe's ground height");
+        Assert.That(spawn.Failures, Is.Zero);
+    }
+
+    [Test]
+    public void NoClearSpot_CountsAFailure()
+    {
+        var spawn = new SpawnPolicy(0, 0, 50);
+        spawn.FindClear(1, (_, _) => (false, 0f));
+        Assert.That(spawn.Failures, Is.EqualTo(1));
+    }
+}

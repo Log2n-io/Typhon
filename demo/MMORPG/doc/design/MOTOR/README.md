@@ -514,3 +514,8 @@ terrain within SnapDown fell for 1–2 steps (149 of 737 ground→air transition
 catalogue-78 colliders). Step 7 now snaps to the terrain facet, as it does onto a lower collider. Both twins; all goldens
 regenerated (C# = TS). Probe after: Air 2.29 %, every transition a real drop > 0.45 m off a collider. SHARD's 12.6 % counted
 spawned, not-yet-stepped bodies (rule 5) as airborne.
+
+**S1.6 `MotorQuery.Overlap` / `overlap`** (SHARD AC3, 2026-11-08): ✅ deepest overlap (m) into a blocking solid in the body band
+at a feet position; 0 = clear. Assert ≤ 1 mm (Skin, then one float32 rounding), skip `Wedged` steps. `StepFlags.Depenetrated`
+(~1 % of SHARD soak steps) is a sub-skin re-entry during wall slides, not "inside a solid". Golden: 867 kit probes in
+`golden/support.json`, C# = TS; `Overlap_StepsLeaveBodiesClear` (3 000 steps in the pile: 0.0000 mm).

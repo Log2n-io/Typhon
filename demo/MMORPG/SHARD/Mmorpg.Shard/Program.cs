@@ -21,6 +21,7 @@ var options = new ShardOptions
     // Network sweep knobs (SHARD README §3.1): none changes code.
     MotionToleranceM = double.Parse(Arg("--tolerance") ?? "0.2", System.Globalization.CultureInfo.InvariantCulture),
     BandTolerance = (Arg("--band-tol") ?? "on") != "off",
+    CheckOverlap = args.Contains("--ac3"),
     HeadingToleranceDeg = double.Parse(Arg("--heading-tol") ?? "5", System.Globalization.CultureInfo.InvariantCulture),
     DistanceBands = (Arg("--bands") ?? "on") != "off",
     BotRadiusM = double.Parse(Arg("--bot-radius") ?? "64", System.Globalization.CultureInfo.InvariantCulture),
@@ -118,9 +119,22 @@ Console.WriteLine($"shard: http://localhost:{options.Port} (ws /ws, /auth/login)
                   $"world {shard.BundleId}/{shard.BundleBuild}, catalogue-{shard.CatalogueVersion}.json, tolerance {options.MotionToleranceM} m, " +
                   $"heading {options.HeadingToleranceDeg}°, bands {(options.DistanceBands ? "on" : "off")}/band-tol {(options.BandTolerance ? "on" : "off")}, radius player {options.PlayerRadiusM} / bot {options.BotRadiusM} m");
 // Every 5 s: how often y had to be sent (off terrain = on a collider; airborne) — the network report's y attribution.
+// --alloc-probe: sum GC allocation samples by type, printed every 10 s (diagnostics; SHARD README §9.4).
+using var allocProbe = args.Contains("--alloc-probe") ? new AllocProbe() : null;
+using var probeTimer = allocProbe == null ? null : new Timer(_ => Console.WriteLine(allocProbe.TakeTop(15)), null, 20_000, 10_000);
+
+var lastAlloc = GC.GetTotalAllocatedBytes(precise: true);
+var lastTick = 0L;
 using var statsTimer = new Timer(_ =>
 {
     var m = shard.Move;
+    var alloc = GC.GetTotalAllocatedBytes(precise: true);
+    var tick = shard.Runtime.CurrentTickNumber;
+    var perTick = tick > lastTick ? (alloc - lastAlloc) / (double)(tick - lastTick) : 0;
+    (lastAlloc, lastTick) = (alloc, tick);
+    Console.WriteLine($"ac3: under-terrain steps {Interlocked.Read(ref m.UnderTerrainSteps)}, overlap>1mm steps {Interlocked.Read(ref m.OverlapSteps)} " +
+                      $"(worst {Interlocked.Read(ref m.WorstOverlapMicrometres) / 1000d:F3} mm, wedged {Interlocked.Read(ref m.WedgedSteps)}), depenetrated {Interlocked.Read(ref m.DepenetratedSteps)} | " +
+                      $"alloc {perTick:F0} B/tick (process), gen0 {GC.CollectionCount(0)} gen1 {GC.CollectionCount(1)} gen2 {GC.CollectionCount(2)}, tick {tick}");
     var bodies = Math.Max(1, Interlocked.Read(ref m.BodySteps));
     Console.WriteLine($"stats: body-steps {bodies}, grounded off-terrain {100d * Interlocked.Read(ref m.OffTerrainSteps) / bodies:F2} %, " +
                       $"airborne {100d * Interlocked.Read(ref m.AirborneSteps) / bodies:F2} %, swimming {100d * Interlocked.Read(ref m.SwimmingSteps) / bodies:F2} % | " +

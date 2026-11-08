@@ -225,6 +225,36 @@ Swap when `Mmorpg.Motor.Ecs` lands: delete `IMover`/`StraightLineMover`/`InputQu
 - **Engine PR #1618** (pending): a session-event test seam (`SessionEvent.Create`, `ISessionRequests`, `RecordingSessionRequests`). Once it
   merges, the session system's lifecycle gets T1 tests, and NETWK drops its `@ts-nocheck` post-processing.
 
+### 9.4 Soak and checkpoint (2026-11-08)
+
+Real world (dev-8k, catalogue-79), town spawn, tolerance 0.2 m with band tolerance, bot radius 64 m. Tick figures come from the engine's own STATS.
+
+| | Result |
+|---|---|
+| AC3, 500 bots × 5 min, 4.37 M body-steps | **0 under the terrain**; 0 connect failures and closes. `Depenetrated` on ~1 % of steps (asked of mmo-motor: wall-slide push-out or a real overlap) |
+| AC4, 500 bots | tick p50 1.2 ms, p99 20–45 ms; ~2.9 KB/s per client (~65 held) |
+| AC4, 2 048 bots | tick p50 4.2 ms, p99 26–39 ms; ~4.6 KB/s per client (~210 held) |
+| Allocation | ~130 KB/tick (500) and ~235 KB/tick (2 048), whole process: **fails "≈ 0"**, not yet attributed |
+
+**Attribution (profile, 2026-11-08):**
+- **Allocation:** 96 % is `TcpSubscriptionLink.ReadUpToAsync`, an engine-side async state machine boxed per inbound read
+  ([#1623](https://github.com/Log2n-io/Typhon/issues/1623)). SHARD's share is negligible. At 50 bots the process allocates ~14 KB/tick.
+- **p99:** not load-driven and not replication. At 50 bots tick p50 is 0.44 ms, while "p99" still reaches 5–33 ms with the subscriptions
+  track at 0.2 ms. STATS `tick.p99` covers a 1 s window of ~30 samples, so it is effectively that second's slowest tick (reported to
+  mmo-typhon). The likely cause is scheduler wake-up and CPU contention on a shared box. Deferred: one ETW trace by mmo-typhon when the box is
+  quiet.
+- **AC3 exact:** `--ac3` asserts MOTOR's `MotorQuery.Overlap` ≤ 1 mm after every step (`Wedged` steps counted apart). `Depenetrated` (~1 %)
+  is expected (mmo-motor): a push-out after float32 rounding along walls.
+
+**p99 repro (quiet box, for the ETW trace):**
+
+```bash
+dotnet run --project demo/MMORPG/SHARD/Mmorpg.Shard -c Release -- --port 5450 --bot-tokens 500 bots.txt &
+dotnet run --project demo/MMORPG/BOTRS/Mmorpg.Botrs -c Release -- --tokens bots.txt --endpoint tcp://127.0.0.1:5451 --seconds 120
+```
+
+The bot log prints the engine's tick p50/p99 and track p99 every 5 s. The shard prints allocation per tick and the AC3 counters.
+
 ## 10. Open points
 
 1. ✅ **Heading** is built (`ArchetypeProjectionBuilder.Heading`); #1613 was closed as filed in error.

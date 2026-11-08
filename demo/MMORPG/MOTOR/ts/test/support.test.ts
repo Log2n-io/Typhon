@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { supportAt, type SupportOut } from '../src/query';
+import { overlap, supportAt, type SupportOut } from '../src/query';
 import { defaultParams } from '../src/types';
 import type { MotorWorld } from '../src/world';
 import { GOLDEN, loadFixture } from './golden';
@@ -35,5 +35,12 @@ describe('supportAt (golden/support.json, written by C# SupportTests)', () => {
         expect([out.kind, bits.getInt32(0, true)], `${q.fixture} point ${k}`).toEqual(q.expect[k]);
       }
     }
+  });
+
+  it('overlap = C# probes (golden/support.json overlap)', async () => {
+    const g = JSON.parse(readFileSync(join(GOLDEN, 'support.json'), 'utf8')) as { overlap: [number, number, number, number][] };
+    const w = await loadFixture('kit');
+    const p = defaultParams();
+    for (const [x, y, z, d] of g.overlap) expect(overlap(w, p, x, y, z), `${x},${z}`).toBe(d);
   });
 });

@@ -23,7 +23,7 @@ public class ResumeTests
     [CancelAfter(20_000)]
     public async Task LinkCut_ThenResume_GetsTheSameBodyBack()
     {
-        using var shard = Start(graceMs: 10_000, out var port);
+        using var shard = Start(graceMs: 1_500, out var port);
         using var proxy = new CutProxy(port);
         shard.Tickets.TryIssue("Aria", isBot: false, out var ticket);
         await using var a = await Connect(proxy.Port, ticket.Token, resumeToken: null);
@@ -49,8 +49,6 @@ public class ResumeTests
         proxy.Cut();
         await Until(() => !a.IsConnected);
 
-        // The shard must have seen the link die before the token is armed: a resume racing that detection opens a fresh session instead.
-        await Until(() => shard.Sessions.ClosedResumable == 1);
         Assert.That(shard.Sessions.Bodies, Is.EqualTo(1), "the body stands during the grace");
 
         await using var back = await Connect(port, ticket.Token, token);
@@ -58,6 +56,14 @@ public class ResumeTests
         Assert.That(Owner(back, "X"), Is.EqualTo(before.X), $"same body, same pose: resumed, not respawned (opened {shard.Sessions.Opened}, resumed {shard.Sessions.Resumed}, closed-resumable {shard.Sessions.ClosedResumable}; before {before.X},{before.Z}; after {Owner(back, "X")},{Owner(back, "Z")}; ack {Owner(back, "AckSeq")})");
         Assert.That(Owner(back, "Z"), Is.EqualTo(before.Z));
         Assert.That(shard.Sessions.Bodies, Is.EqualTo(1), "no second body");
+
+        // Reconnected immediately, before the shard may have noticed the cut: #1622 takes the old session over (Closed{Resumable} then Opened{ResumedFrom}).
+        await Until(() => shard.Sessions.ClosedResumable == 1);
+        Assert.That((shard.Sessions.Opened, shard.Sessions.Resumed, shard.Sessions.ClosedResumable), Is.EqualTo((1, 1, 1)), "one fresh session, one resume, one resumable close");
+
+        // Past the grace: the resumed body must not be retired by a stale ResumeExpired.
+        await Task.Delay(2_000);
+        Assert.That(shard.Sessions.Bodies, Is.EqualTo(1), "no ResumeExpired after a successful resume");
     }
 
     [Test]

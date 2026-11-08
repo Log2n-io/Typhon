@@ -119,8 +119,8 @@ public sealed class ShardHost : IDisposable, ISimClock
 
         Inputs = new InputQueues(_options.MaxSessions);
         var seqs = new SeqRing(_options.MaxSessions);
-        Sessions = new SessionSystem(Inputs, seqs, new SpawnPolicy(_spawnX, _spawnZ, _spawnRadius), World, Tickets);
-        Move = new MoveSystem(Inputs, seqs, step, () => players, _options.MaxSessions);
+        Sessions = new SessionSystem(Inputs, seqs, new SpawnPolicy(_spawnX, _spawnZ, _spawnRadius), World, Tickets, MotorParams);
+        Move = new MoveSystem(Inputs, seqs, step, () => players, _options.MaxSessions, MotorParams, _options.CheckOverlap);
 
         _runtime = TyphonRuntime.Create(Engine, schedule =>
         {

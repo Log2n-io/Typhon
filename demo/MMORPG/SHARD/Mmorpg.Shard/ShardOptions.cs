@@ -80,4 +80,7 @@ public sealed class ShardOptions
 
     /// <summary>Bands also multiply the tolerance (#1615): ×2 / ×4 / ×8 outward. Off = rate-only bands.</summary>
     public bool BandTolerance { get; init; } = true;
+
+    /// <summary>Soak: assert MOTOR's exact overlap after every step (<c>--ac3</c>). Costs a query per step, so off in normal runs.</summary>
+    public bool CheckOverlap { get; init; }
 }

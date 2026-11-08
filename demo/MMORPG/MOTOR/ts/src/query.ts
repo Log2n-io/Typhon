@@ -1,5 +1,5 @@
 // Twin of Mmorpg.Motor/MotorQuery.cs (golden/support.json).
-import { NO_SUPPORT, support } from './contact';
+import { HEAD_TOLERANCE, NO_SUPPORT, penetration, penetrationOut, solid, support } from './contact';
 import { MAX_CANDIDATES } from './motor';
 import type { MotorParams } from './types';
 import type { GroundHit, MotorWorld } from './world';
@@ -39,4 +39,21 @@ export function supportAt(world: MotorWorld, p: MotorParams, x: number, z: numbe
   if (kind !== SupportKind.None) out.y = Math.fround(best);
   out.kind = kind;
   return kind;
+}
+
+/** See MotorQuery.Overlap (C#): deepest overlap (m) into a blocking solid in the body band; 0 = clear. Assert <= 1 mm, not == 0. */
+export function overlap(world: MotorWorld, p: MotorParams, x: number, y: number, z: number, doorsOpen: Uint32Array = NO_DOORS): number {
+  const lo = y + p.stepUp;
+  const hi = y + p.height - HEAD_TOLERANCE;
+  const reach = p.radius + 0.5;
+  const n = world.gather(x - reach, z - reach, x + reach, z + reach, cand);
+  let worst = 0;
+  for (let k = 0; k < n; k++) {
+    const c = world.collider(cand[k]!);
+    if (solid(c, doorsOpen) && c.y1 > lo && c.y0 < hi && penetration(c, x, z, p.radius)) {
+      const d = penetrationOut().depth;
+      if (d > worst) worst = d;
+    }
+  }
+  return worst;
 }

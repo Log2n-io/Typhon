@@ -54,16 +54,60 @@ public class SupportTests
                 ["fixture"] = q.Fixture, ["x0"] = q.X0, ["z0"] = q.Z0, ["x1"] = q.X1, ["z1"] = q.Z1, ["hint"] = q.Hint, ["n"] = q.N, ["expect"] = pts,
             });
         }
+        // Overlap probes: a grid over the box, table and doorway at feet 0 (C# double, round-tripped by JSON).
+        var ov = new JsonArray();
+        MotorWorld kit = cache["kit"];
+        int inside = 0;
+        foreach ((double cx, double cz) in new[] { (0.0, 20.0), (-5.0, 18.0), (20.0, -20.0) })
+        {
+            for (double dx = -2; dx <= 2; dx += 0.25)
+            {
+                for (double dz = -2; dz <= 2; dz += 0.25)
+                {
+                    double d = MotorQuery.Overlap(kit, in p, cx + dx, 0, cz + dz, []);
+                    inside += d > 0 ? 1 : 0;
+                    ov.Add(new JsonArray(cx + dx, 0.0, cz + dz, d));
+                }
+            }
+        }
+        Assert.That(inside, Is.GreaterThan(20), "the probes must hit solids");
+        Assert.That(inside, Is.LessThan(ov.Count), "and miss them");
+
         Assert.That(down, Is.GreaterThanOrEqualTo(2), "paths must step down by more than stepUp (seeded high, box ledge) and land below");
 
         if (Environment.GetEnvironmentVariable("MOTOR_GOLDEN_WRITE") == "1")
         {
-            File.WriteAllText(path, new JsonObject { ["doc"] = "MotorQuery.SupportAt paths, hint chained; expect = [kind, float32 bits]. Written by C# SupportTests.", ["paths"] = paths }
+            File.WriteAllText(path, new JsonObject { ["doc"] = "MotorQuery.SupportAt paths, hint chained; expect = [kind, float32 bits]. Written by C# SupportTests.", ["paths"] = paths, ["overlap"] = ov }
                 .ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
             Assert.Ignore("support.json written");
         }
         JsonNode g = JsonNode.Parse(File.ReadAllText(path));
         Assert.That(paths.ToJsonString(), Is.EqualTo(g["paths"].ToJsonString()));
+        Assert.That(ov.ToJsonString(), Is.EqualTo(g["overlap"].ToJsonString()));
+    }
+
+    [Test]
+    public void Overlap_StepsLeaveBodiesClear()
+    {
+        // The AC3 assertion shape: after every step the body is at most 1 mm into a solid (Skin, then one float32 rounding).
+        MotorWorld w = Golden.LoadFixture("kit");
+        w.AddColliders(Golden.Pile(40, 0, 20));
+        MotorParams p = MotorParams.Default;
+        var s = new MoverState { X = 0.2f, Y = 0.5f, Z = 20.1f, Fz = -1, Mode = MoveMode.Air };
+        double worst = 0;
+        int depen = 0;
+        for (int k = 0; k < 3000; k++)
+        {
+            var input = new MoveInput { Forward = 1, Fx = (float)Math.Sin(k * 0.013), Fz = (float)-Math.Cos(k * 0.017) };
+            StepResult r = Motor.Step(w, in p, ref s, in input);
+            depen += (r.Flags & StepFlags.Depenetrated) != 0 ? 1 : 0;
+            if ((r.Flags & StepFlags.Wedged) == 0)
+            {
+                worst = Math.Max(worst, MotorQuery.Overlap(w, in p, s.X, s.Y, s.Z, []));
+            }
+        }
+        Assert.That(worst, Is.LessThanOrEqualTo(0.001), "inside a solid by more than 1 mm after a step");
+        TestContext.Out.WriteLine($"worst overlap {worst * 1000:F4} mm, Depenetrated on {depen} of 3000 steps");
     }
 
     [Test]

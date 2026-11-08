@@ -13,9 +13,12 @@ namespace Mmorpg.Shard.Systems;
 /// Serial, first in the tick: an opened session gets a body, its profile and <c>Control</c>; a session gone for good loses its body. A resumable
 /// close keeps the body standing until <c>Opened{ResumedFrom}</c> re-binds it or <c>ResumeExpired</c> retires it (SUB-12).
 /// </summary>
-public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy spawn, MotorWorld world, TicketTable tickets)
+public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy spawn, MotorWorld world, TicketTable tickets, MotorParams prm)
 {
     public const string Name = "Sessions";
+
+    // The continent's doors, for the spawn's overlap test: none open in slice 1.
+    private static readonly uint[] NoDoors = [];
 
     // Serial system state: touched only from this system's single thread.
     // Session → its body and the login token behind it (released when the body retires, so the name can log in again).
@@ -30,9 +33,11 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
 
     public int ClosedResumable;
 
-    public void Execute(TickContext ctx)
+    public void Execute(TickContext ctx) => Process(ctx.Subscriptions, new TransactionBodies(ctx.Transaction));
+
+    /// <summary>The lifecycle logic, over the engine's session seam and a body store, so T1 drives it with fakes (RecordingSessionRequests).</summary>
+    public void Process(ISessionRequests subs, IBodyStore bodies)
     {
-        var subs = ctx.Subscriptions;
         foreach (ref readonly var e in subs.SessionEvents)
         {
             switch (e.Kind)
@@ -40,22 +45,21 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
                 case SessionEventKind.Opened:
                     Opened += e.ResumedFrom.IsValid ? 0 : 1;
                     Resumed += e.ResumedFrom.IsValid ? 1 : 0;
-                    Open(ctx, in e);
+                    Open(subs, bodies, in e);
                     break;
                 case SessionEventKind.Closed when e.Resumable:
                     ClosedResumable++;
                     break;
                 case SessionEventKind.Closed when !e.Resumable:
                 case SessionEventKind.ResumeExpired:
-                    Retire(ctx, e.Session);
+                    Retire(bodies, e.Session);
                     break;
             }
         }
     }
 
-    private void Open(TickContext ctx, in SessionEvent e)
+    private void Open(ISessionRequests subs, IBodyStore bodies, in SessionEvent e)
     {
-        var subs = ctx.Subscriptions;
         var isBot = e.SessionKind == SessionKinds.Bot;
         var slot = Slot(e.Session);
         inputs.Reset(slot);
@@ -63,24 +67,28 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
 
         if (e.ResumedFrom.IsValid && _bodies.Remove(e.ResumedFrom.Value, out var resumed))
         {
-            var held = resumed.Body;
             _bodies[e.Session.Value] = resumed;
-            if (ctx.Transaction.TryOpenMut(held, out var body))
-            {
-                body.Set(Player.Session, new PlayerSession { Session = e.Session.Value });
-            }
-
-            subs.Session(e.Session).Profile(isBot ? Profiles.Bot : Profiles.Player).Control(held);
+            bodies.Rebind(resumed.Body, e.Session.Value);
+            subs.Session(e.Session).Profile(isBot ? Profiles.Bot : Profiles.Player).Control(resumed.Body);
             return;
         }
 
         var ticket = e.AppData is Ticket t ? t : default;
-        var (x, z) = spawn.PositionFor(slot);
 
-        // Spawned standing on the terrain (Ground, exact f32 terrain height): a fresh remote sends no y (it is on the terrain), and its client gets
-        // this exact pose in SELF. No step runs before the first input (rule 5). A spawn over a collider is depenetrated by MOTOR's first step.
-        var ground = world.GroundAt(x, z, out var gy, out _, out _, out _) ? gy : 0d;
-        var mover = new Mover { X = x, Y = (float)ground, Z = z, Fz = -1, Mode = (byte)MoveMode.Ground };
+        // Spawned standing on the terrain (Ground, exact f32 terrain height) at a spot MOTOR reports free of solids: a body placed inside a building
+        // stays wedged for ever (MOTOR deliberately has no free-space search; mmo-motor 2026-11-08). A fresh remote then sends no y, and its client gets
+        // this exact pose in SELF. No step runs before the first input (rule 5).
+        var (x, z, ground) = spawn.FindClear(slot, (cx, cz) =>
+        {
+            if (!world.GroundAt(cx, cz, out var gy, out _, out _, out _))
+            {
+                return (false, 0f);
+            }
+
+            var y = (float)gy;
+            return (MotorQuery.Overlap(world, in prm, cx, y, cz, NoDoors) == 0, y);
+        });
+        var mover = new Mover { X = x, Y = ground, Z = z, Fz = -1, Mode = (byte)MoveMode.Ground };
         var look = new PlayerLook
         {
             Kind = (byte)(isBot ? 1 : 0),
@@ -88,13 +96,7 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
             Name = ticket.Name ?? "?",
         };
 
-        var id = ctx.Transaction.Spawn<Player>(
-            Player.Placement.Set(new PlayerPlacement { Bounds = PlayerPlacement.BoxAt(x, mover.Y, z), OnGround = 1, Yaw = 0 }),
-            Player.Move.Set(in mover),
-            Player.Input.Set(default(InputStats)),
-            Player.Look.Set(in look),
-            Player.Session.Set(new PlayerSession { Session = e.Session.Value }));
-
+        var id = bodies.Spawn(in mover, in look, e.Session.Value);
         _bodies[e.Session.Value] = (id, ticket.Token);
         subs.Session(e.Session).Profile(isBot ? Profiles.Bot : Profiles.Player).Control(id);
     }
@@ -103,11 +105,11 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
     /// Never resets the session's input slot: after a resumable close the engine may already have recycled that slot for another session by the time
     /// <c>ResumeExpired</c> arrives, and <see cref="Open"/> resets a slot before any body uses it anyway.
     /// </remarks>
-    private void Retire(TickContext ctx, SessionId session)
+    private void Retire(IBodyStore bodies, SessionId session)
     {
         if (_bodies.Remove(session.Value, out var held))
         {
-            ctx.Transaction.Destroy(held.Body);
+            bodies.Destroy(held.Body);
             if (held.Token != null)
             {
                 tickets.Release(held.Token);
@@ -118,9 +120,69 @@ public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy 
     internal static int Slot(SessionId session) => (int)(session.Value & 0xFFFF);
 }
 
+/// <summary>Where player bodies live: the tick's transaction in the shard, a fake in T1.</summary>
+public interface IBodyStore
+{
+    EntityId Spawn(in Mover mover, in PlayerLook look, uint session);
+
+    void Rebind(EntityId body, uint session);
+
+    void Destroy(EntityId body);
+}
+
+/// <summary>The shard's <see cref="IBodyStore"/>: the tick's transaction.</summary>
+public readonly struct TransactionBodies(Transaction tx) : IBodyStore
+{
+    public EntityId Spawn(in Mover mover, in PlayerLook look, uint session) => tx.Spawn<Player>(
+        Player.Placement.Set(new PlayerPlacement { Bounds = PlayerPlacement.BoxAt(mover.X, mover.Y, mover.Z), OnGround = 1, Yaw = 0 }),
+        Player.Move.Set(in mover),
+        Player.Input.Set(default(InputStats)),
+        Player.Look.Set(in look),
+        Player.Session.Set(new PlayerSession { Session = session }));
+
+    public void Rebind(EntityId body, uint session)
+    {
+        if (tx.TryOpenMut(body, out var e))
+        {
+            e.Set(Player.Session, new PlayerSession { Session = session });
+        }
+    }
+
+    public void Destroy(EntityId body) => tx.Destroy(body);
+}
+
 /// <summary>Where a new body appears. Slice 1: a ring around the town spawn, spread by session slot so bodies never overlap.</summary>
 public sealed class SpawnPolicy(float centerX, float centerZ, float radiusM)
 {
+    /// <summary>Candidates tried per spawn before giving up on a clear spot.</summary>
+    public const int MaxAttempts = 64;
+
+    /// <summary>
+    /// The slot's spiral position if <paramref name="probe"/> says it is clear, else the next candidates (deterministic: the slot's position shifted by
+    /// a prime stride along the same spiral). After <see cref="MaxAttempts"/> it returns the slot's own position and counts a failure.
+    /// </summary>
+    public (float X, float Z, float Y) FindClear(int slot, Func<float, float, (bool Clear, float Y)> probe)
+    {
+        for (var a = 0; a < MaxAttempts; a++)
+        {
+            var (x, z) = PositionFor(slot + (a * 4099));
+            var (clear, y) = probe(x, z);
+            if (clear)
+            {
+                return (x, z, y);
+            }
+        }
+
+        Interlocked.Increment(ref _failures);
+        var (fx, fz) = PositionFor(slot);
+        return (fx, fz, probe(fx, fz).Y);
+    }
+
+    /// <summary>Spawns that found no clear spot in <see cref="MaxAttempts"/> tries (should stay 0; a non-zero count means the disc is too built-up).</summary>
+    public long Failures => Interlocked.Read(ref _failures);
+
+    private long _failures;
+
     public (float X, float Z) PositionFor(int slot)
     {
         // Golden-angle spiral: deterministic, evenly spread, no RNG.
@@ -142,7 +204,8 @@ public static class Profiles
 /// input through MOTOR's step, then the components, the spatial index and the push (SHARD README §3.2). The queue rule and the step are MOTOR's
 /// (Mmorpg.Motor.Ecs); this system composes them with session slots, the spatial write and replication.
 /// </summary>
-public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step, Func<ViewBase> players, int maxSessions) : QuerySystem
+public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step, Func<ViewBase> players, int maxSessions, MotorParams prm, bool checkOverlap)
+    : QuerySystem
 {
     public const string SystemName = "Move";
 
@@ -164,7 +227,7 @@ public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step,
     {
         var subs = ctx.Subscriptions;
         var all = subs.Commands<MoveCmd>();
-        long bodies = 0, offTerrain = 0, airborne = 0, swimming = 0, hitWall = 0, steep = 0, wading = 0, turns = 0;
+        long bodies = 0, offTerrain = 0, airborne = 0, swimming = 0, hitWall = 0, steep = 0, wading = 0, turns = 0, under = 0, inside = 0, wedged = 0, overlapping = 0, worstMicro = 0;
 
         using var clusters = ctx.ClusterIds != null
             ? ctx.Accessor.GetClusterEnumerator<Player>(ctx.ClusterIds, ctx.StartClusterIndex, ctx.EndClusterIndex)
@@ -216,6 +279,29 @@ public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step,
                     var r = step.Step(ref m, in input, _doorsOpen);
 
                     // Velocity-change attribution (network report): onsets of the MOTOR cases that bend horizontal motion, and facing changes.
+                    // AC3, per step: feet more than 1 mm under the terrain (where there is terrain), or MOTOR had to push the body out of a solid.
+                    if (step.World.GroundAt(m.X, m.Z, out var tgy, out _, out _, out _) && m.Y < tgy - 0.001)
+                    {
+                        under++;
+                    }
+
+                    inside += (r.Flags & StepFlags.Depenetrated) != 0 ? 1 : 0;
+
+                    // AC3 exact (soak only, --ac3): MOTOR's overlap ≤ 1 mm after every step (float32 rounding); Wedged steps revert, counted apart.
+                    if (checkOverlap)
+                    {
+                        if ((r.Flags & StepFlags.Wedged) != 0)
+                        {
+                            wedged++;
+                        }
+                        else
+                        {
+                            var depth = MotorQuery.Overlap(step.World, in prm, m.X, m.Y, m.Z, _doorsOpen);
+                            overlapping += depth > 0.001 ? 1 : 0;
+                            worstMicro = Math.Max(worstMicro, (long)(depth * 1e6));
+                        }
+                    }
+
                     var on = r.Flags & ~_prevFlags[slot];
                     hitWall += (on & StepFlags.HitWall) != 0 ? 1 : 0;
                     steep += (on & StepFlags.SteepSlide) != 0 ? 1 : 0;
@@ -272,6 +358,15 @@ public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step,
         Interlocked.Add(ref SteepOnsets, steep);
         Interlocked.Add(ref WadingChanges, wading);
         Interlocked.Add(ref FacingChanges, turns);
+        Interlocked.Add(ref UnderTerrainSteps, under);
+        Interlocked.Add(ref DepenetratedSteps, inside);
+        Interlocked.Add(ref WedgedSteps, wedged);
+        Interlocked.Add(ref OverlapSteps, overlapping);
+        long seen;
+        while ((seen = Interlocked.Read(ref WorstOverlapMicrometres)) < worstMicro
+               && Interlocked.CompareExchange(ref WorstOverlapMicrometres, worstMicro, seen) != seen)
+        {
+        }
     }
 
     /// <summary>Cumulative per-body tick counts, for the network report: how often y must be sent (off terrain = on a collider, or airborne).</summary>
@@ -290,6 +385,21 @@ public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step,
     public long WadingChanges;
 
     public long FacingChanges;
+
+    /// <summary>AC3: steps ending with the feet more than 1 mm under the terrain. Must stay 0.</summary>
+    public long UnderTerrainSteps;
+
+    /// <summary>AC3 proxy: steps where MOTOR depenetrated the body out of a solid (it was inside at a step boundary).</summary>
+    public long DepenetratedSteps;
+
+    /// <summary>AC3 exact (with --ac3): steps ending more than 1 mm inside a blocking solid (MotorQuery.Overlap). Must stay 0.</summary>
+    public long OverlapSteps;
+
+    /// <summary>Steps MOTOR flagged Wedged (move reverted); excluded from the overlap check, as in MOTOR's own soak.</summary>
+    public long WedgedSteps;
+
+    /// <summary>Deepest overlap seen, micrometres.</summary>
+    public long WorstOverlapMicrometres;
 
     // Per session slot, touched only by the worker that owns the entity (like InputQueues).
     private readonly StepFlags[] _prevFlags = new StepFlags[maxSessions];

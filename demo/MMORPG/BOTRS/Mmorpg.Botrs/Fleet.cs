@@ -89,6 +89,9 @@ public sealed class Fleet(BotOptions options, string[] tokens)
             Token = token,
             Reconnect = false,
             PingHz = 1,
+
+            // One bot reads the engine's own STATS (tick p50/p99, 1 Hz) for the checkpoint; the others don't pay for it.
+            Caps = bot.Index == 0 ? Capabilities.Stats : 0,
         });
         client.Disconnected += (code, _) => _closeCodes.AddOrUpdate(code, 1, (_, n) => n + 1);
 
@@ -185,6 +188,33 @@ public sealed class Fleet(BotOptions options, string[] tokens)
         }
     }
 
+    /// <summary>The engine's tick p50/p99 (ms) from bot 0's STATS block; empty until it has one.</summary>
+    private string ServerStats()
+    {
+        var store = _bots.Length > 0 ? _bots[0]?.Client?.Store : null;
+        if (store == null)
+        {
+            return "";
+        }
+
+        double Metric(string name)
+        {
+            var metrics = store.Plan.ServerMetrics;
+            for (var i = 0; i < metrics.Length; i++)
+            {
+                if (metrics[i].Name == name)
+                {
+                    var v = store.ServerMetricValues[i];
+                    return v.Length > 0 ? v[0] : double.NaN;
+                }
+            }
+
+            return double.NaN;
+        }
+
+        return $" | server tick p50 {Metric("typhon.tick.p50"):F2} ms, p99 {Metric("typhon.tick.p99"):F2} ms, track p99 {Metric("typhon.subscriptions.track.p99"):F2} ms";
+    }
+
     private long _lastBytes;
     private long _lastSegments;
     private long _lastStates;
@@ -223,12 +253,15 @@ public sealed class Fleet(BotOptions options, string[] tokens)
         (_lastBytes, _lastSegments, _lastStates, _lastEnters, _lastFrames, _lastHeld, _lastAt) = (bytes, segs, states, enters, frames, held, now);
 
         var codes = string.Join(",", _closeCodes.Select(kv => $"{kv.Key}x{kv.Value}"));
+        perClient += ServerStats();
         return $"connected {connected}/{_bots.Length}, failures {_connectFailures}, sent {_sent}, rate-limited {_rateLimited}, overruns {_tickOverruns}, closes [{codes}] | {perClient}";
     }
 
     private sealed class Bot(int index, uint seed)
     {
         private readonly Wanderer _persona = new(seed, index);
+
+        public int Index => index;
 
         public TyphonClient Client { get; set; }
 
