@@ -274,6 +274,7 @@ __pycache__/
 
 # Private development documentation (separate private repo)
 claude/
+nockworld/
 
 # Binary MSBuild Log files
 *.binlog
