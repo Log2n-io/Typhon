@@ -21,7 +21,7 @@ export const JUMP_LAND = 3;
 
 /** Writes [cos θ, sin θ] of the model heading for facing (fx, fz); a zero facing keeps `out`. */
 export function headingOf(fx: number, fz: number, out: Float64Array | number[]): void {
-  const n = Math.hypot(fx, fz);
+  const n = Math.sqrt(fx * fx + fz * fz); // not Math.hypot: allocates per call (per character per frame)
   if (n < 1e-6) {
     return;
   }
@@ -29,14 +29,42 @@ export function headingOf(fx: number, fz: number, out: Float64Array | number[]):
   out[1] = fx / n;
 }
 
+/** `headingOf` on facing (k[i], k[i + 1]): array form for per-frame loops (a double argument is boxed, a typed-array read is not). */
+export function headingAt(k: Float64Array, i: number, out: Float64Array | number[]): void {
+  const fx = k[i] as number;
+  const fz = k[i + 1] as number;
+  const n = Math.sqrt(fx * fx + fz * fz);
+  if (n < 1e-6) {
+    return;
+  }
+  out[0] = fz / n;
+  out[1] = fx / n;
+}
+
+/** `locomotionOf` on velocity (k[iv], k[iv + 1]) and facing (k[ifc], k[ifc + 1]): array form, see `headingAt`. */
+export function locomotionAt(k: Float64Array, iv: number, ifc: number, out: Float64Array | number[]): void {
+  const vx = k[iv] as number;
+  const vz = k[iv + 1] as number;
+  const fx = k[ifc] as number;
+  const fz = k[ifc + 1] as number;
+  const n = Math.sqrt(fx * fx + fz * fz);
+  if (n < 1e-6) {
+    out[0] = Math.sqrt(vx * vx + vz * vz);
+    out[1] = 0;
+    return;
+  }
+  out[0] = (vx * fx + vz * fz) / n;
+  out[1] = (vx * fz - vz * fx) / n;
+}
+
 /**
  * Writes [forward, lateral] (m/s, character frame; lateral + = left, the mixer's convention) of world velocity (vx, vz)
  * for facing (fx, fz). Left of the facing in a right-handed +Y-up frame is (fz, −fx).
  */
 export function locomotionOf(vx: number, vz: number, fx: number, fz: number, out: Float64Array | number[]): void {
-  const n = Math.hypot(fx, fz);
+  const n = Math.sqrt(fx * fx + fz * fz); // not Math.hypot: allocates per call (per character per frame)
   if (n < 1e-6) {
-    out[0] = Math.hypot(vx, vz);
+    out[0] = Math.sqrt(vx * vx + vz * vz);
     out[1] = 0;
     return;
   }

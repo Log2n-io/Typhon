@@ -100,7 +100,18 @@ export class VatPlayer {
     }
   }
 
+  private readonly inputs = new Float64Array(2);
+
   update(dt: number, speed: number, out: VatSample): void {
+    this.inputs[0] = dt;
+    this.inputs[1] = speed;
+    this.updateAt(this.inputs, 0, this.inputs, 1, out);
+  }
+
+  /** `update` with dt at d[id] and the speed at s[is] (per-frame loops: a double argument is boxed, a typed-array read is not). */
+  updateAt(d: Float64Array, id: number, s: Float64Array, is: number, out: VatSample): void {
+    const dt = d[id] as number;
+    const speed = s[is] as number;
     if (this.oneShot === 'hit' && this.a && this.a.time >= this.a.clip.duration) {
       const c = this.locoClip(speed);
       if (c) {

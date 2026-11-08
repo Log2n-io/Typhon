@@ -36,7 +36,9 @@ export class RemoteTrack {
     if (this.n > 0) {
       const o0 = this.head * 6;
       const s = Math.max(0, tick - this.t0[this.head]!) * this.dt;
-      jump = Math.hypot(this.p[o0]! + this.p[o0 + 3]! * s - x, this.p[o0 + 2]! + this.p[o0 + 5]! * s - z);
+      const ex = this.p[o0]! + this.p[o0 + 3]! * s - x;
+      const ez = this.p[o0 + 2]! + this.p[o0 + 5]! * s - z;
+      jump = Math.sqrt(ex * ex + ez * ez);
     }
     this.head = (this.head + 1) % CAP;
     const o = this.head * 6;

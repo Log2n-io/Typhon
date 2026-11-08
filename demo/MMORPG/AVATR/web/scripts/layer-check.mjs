@@ -59,6 +59,39 @@ for (const [k, at] of [['far', '15000,-12000'], ['origin', '0,0']]) {
   shots[k] = png.toString('base64');
   check(errors.length === 0, `${k}: no page error, console error or warning${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 }
+// Allocation guard (CLINT heap profile, 2026-11-08: the layer was ~8.5 % of a 144 kB/frame client). Steady state, 100
+// remotes + hero: V8's sampling heap profiler over 3 s; every allocation whose frame is AVATR (layer, babylon, core) or RENDR
+// code counts. Measured 23 kB/frame before the fix (Math.hypot varargs, doubles boxed into Vector3 fields and call
+// arguments, Map iterators), ~0.8 kB/frame after: the CPU mixer's near-tier helpers, which the bound leaves room for.
+{
+  const ctx = await b.newContext({ viewport: { width: 1280, height: 720 } });
+  const p = await ctx.newPage();
+  await p.goto(`http://127.0.0.1:5331/layer.html?n=100`);
+  await p.waitForFunction('window.__layer?.ready === true && window.__layer.frame >= 300', null, { timeout: 240000 });
+  const c = await ctx.newCDPSession(p);
+  await c.send('HeapProfiler.enable');
+  await c.send('HeapProfiler.startSampling', { samplingInterval: 256, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+  const f0 = await p.evaluate(() => window.__layer.frame);
+  await p.waitForTimeout(3000);
+  const f1 = await p.evaluate(() => window.__layer.frame);
+  const { profile } = await c.send('HeapProfiler.stopSampling');
+  const ours = (u) => /\/src\/(layer|babylon|core)\//.test(u) || u.includes('/RENDR/src/');
+  const by = new Map();
+  const walk = (n) => {
+    if (n.selfSize && ours(n.callFrame.url)) {
+      const k = `${n.callFrame.functionName} ${n.callFrame.url.split('/').slice(-2).join('/').split('?')[0]}`;
+      by.set(k, (by.get(k) ?? 0) + n.selfSize);
+    }
+    n.children.forEach(walk);
+  };
+  walk(profile.head);
+  const frames = Math.max(1, f1 - f0);
+  let sum = 0;
+  for (const v of by.values()) sum += v;
+  const top = [...by.entries()].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${(v / frames / 1024).toFixed(2)}`).join(', ');
+  check(sum / frames < 1.5 * 1024, `steady-state allocation, AVATR + RENDR code: ${(sum / frames / 1024).toFixed(2)} kB/frame over ${frames} frames (bound 1.5; top: ${top || 'none'})`);
+  await ctx.close();
+}
 if (shots.far && shots.origin && page) {
   // Geometry parity: a character displaced or rotated by precision loss moves a silhouette, character against ground
   // (> 64/255). Shading is not compared tightly: the lab's environment probe renders slightly differently 15 km out

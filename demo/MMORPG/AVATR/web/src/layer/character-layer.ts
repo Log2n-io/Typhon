@@ -19,11 +19,11 @@ import { AssetLibrary } from '../babylon/library';
 import { MultiDraw } from '../babylon/multidraw';
 import { RoleClips } from '../babylon/roles';
 import { VatAtlas, type VatRole } from '../babylon/vat';
-import { JUMP_AIR, JUMP_NONE, JUMP_START, appearanceOf, headingOf, jumpEvent, locomotionOf, MODE_GROUND } from '../core/drive';
+import { JUMP_AIR, JUMP_NONE, JUMP_START, appearanceOf, headingAt, jumpEvent, locomotionAt, MODE_GROUND } from '../core/drive';
 import { REACT_MASK, type Mixer } from '../core/mixer';
 import { Pose } from '../core/pose';
 import { worldMatrices } from '../core/skeleton';
-import { DEFAULT_TIERS, selectTier, updatesThisFrame, type TierConfig } from '../core/tiers';
+import { DEFAULT_TIERS, selectTierAt, updatesThisFrame, type TierConfig } from '../core/tiers';
 import { VatPlayer, type VatSample } from '../core/vat-player';
 
 export interface CharacterLayerOptions {
@@ -70,6 +70,14 @@ const ORIGIN_CELL = 64;
 const VAT_ROLES = ['idle', 'walk', 'run', 'hit', 'death'] as const;
 const NO_COLOURS = new Float32Array(12).fill(-1);
 const WHITE = new Float32Array([1, 1, 1]);
+const K_X = 0;
+const K_Y = 1;
+const K_Z = 2;
+const K_FX = 3;
+const K_VX = 5;
+const K_ACC = 7;
+const K_D = 8;
+const K_SPEED = 9;
 
 /** One character's state, pooled by slot (the slot is its bone row). */
 class Slot {
@@ -83,19 +91,16 @@ class Slot {
   world: Float32Array | null = null;
   colours: Float32Array = NO_COLOURS;
   readonly ownColours = new Float32Array(12);
-  x = 0;
-  y = 0;
-  z = 0;
-  fx = 0;
-  fz = 1;
-  vx = 0;
-  vz = 0;
+  /**
+   * Doubles: x, y, z, fx, fz, vx, vz, tier accumulator, distance, speed (K_*). One Float64Array, because a double stored in an
+   * object field or passed as an argument is boxed per frame and a typed-array element never is (heap profile).
+   */
+  readonly k = new Float64Array(10);
   mode = MODE_GROUND;
   prevMode = MODE_GROUND;
   flags = 0;
   readonly heading = new Float64Array([1, 0]);
   tier = 0;
-  tierAcc = 0;
   vat: VatPlayer | null = null;
   vatOn = false;
   /** The bone row holds this character's pose (false after spawn or a VAT spell: the next drawn frame updates). */
@@ -130,6 +135,8 @@ export class CharacterLayer {
   private readonly byId = new Map<number, Slot>();
   private readonly templates = new Map<string, Promise<ModelTemplate>>();
   private readonly ready = new Map<string, ModelTemplate>();
+  /** `ready` as an array, refreshed at each rebuild (per-frame loops iterate it without allocating). */
+  private readyList: ModelTemplate[] = [];
   /** Per template, the characters drawing it (batch reserve). */
   private readonly perTemplate = new Map<ModelTemplate, number>();
   private readonly batches = new InstanceBatches();
@@ -143,6 +150,12 @@ export class CharacterLayer {
   private originSet = false;
   private readonly bmin = new Vector3();
   private readonly bmax = new Vector3();
+  /** This frame's caster box (min xyz, max xyz) and camera position, as doubles that never box. */
+  private readonly box = new Float64Array(6);
+  /** The box last given to the class meshes (padded, origin-relative), and whether it must be re-sent (rebuild, origin move). */
+  private readonly shown = new Float64Array(6);
+  private boundsDirty = true;
+  private readonly cam = new Float64Array(4); // camera x, y, z, this frame's dt
   private readonly loco = new Float64Array(2);
   private readonly sample: VatSample = { rowA0: 0, rowA1: 0, tA: 0, rowB0: -1, rowB1: -1, tB: 0, wB: 0, rowH0: -1, rowH1: -1, tH: 0, wH: 0 };
   private readonly appearanceColours = new Float32Array(12);
@@ -259,13 +272,14 @@ export class CharacterLayer {
 
   /** @internal */
   drive(s: Slot, x: number, y: number, z: number, fx: number, fz: number, vx: number, vz: number, mode: number, flags: number): void {
-    s.x = x;
-    s.y = y;
-    s.z = z;
-    s.fx = fx;
-    s.fz = fz;
-    s.vx = vx;
-    s.vz = vz;
+    const k = s.k;
+    k[0] = x;
+    k[1] = y;
+    k[2] = z;
+    k[3] = fx;
+    k[4] = fz;
+    k[5] = vx;
+    k[6] = vz;
     s.mode = mode;
     s.flags |= flags;
   }
@@ -292,7 +306,8 @@ export class CharacterLayer {
     s.mode = s.prevMode = MODE_GROUND;
     s.flags = 0;
     s.tier = 0;
-    s.tierAcc = 0;
+    s.k.fill(0);
+    s.k[4] = 1; // facing +Z until the first set
     s.vat = null;
     s.vatOn = false;
     s.rowValid = false;
@@ -350,6 +365,7 @@ export class CharacterLayer {
   private rebuild(): void {
     this.dirty = false;
     const all = [...this.ready.values()];
+    this.readyList = all;
     if (all.length === 0) {
       return;
     }
@@ -423,15 +439,24 @@ export class CharacterLayer {
       this.originY = oy;
       this.originZ = oz;
       this.originSet = true;
+      this.boundsDirty = true; // origin-relative box
       this.multi?.setOrigin(ox, oy, oz);
-      for (const t of this.ready.values()) {
+      for (const t of this.readyList) {
         for (const m of t.meshes) {
           m.position.set(ox, oy, oz);
         }
       }
     }
-    this.bmin.set(Infinity, Infinity, Infinity);
-    this.bmax.set(-Infinity, -Infinity, -Infinity);
+    // Doubles live in Float64Arrays: storing one into a Babylon Vector3 field or passing it as an argument boxes it (heap
+    // profile: 6 bounds stores + 3 camera arguments per character were most of the layer's per-frame garbage).
+    const b = this.box;
+    b[0] = b[1] = b[2] = Infinity;
+    b[3] = b[4] = b[5] = -Infinity;
+    const c = this.cam;
+    c[0] = cam.x;
+    c[1] = cam.y;
+    c[2] = cam.z;
+    c[3] = dt;
     this.batches.beginFrame(camera.getTransformationMatrix());
     for (let i = 0; i < this.slots.length; i++) {
       const s = this.slots[i] as Slot;
@@ -446,46 +471,78 @@ export class CharacterLayer {
         }
         this.bind(s, t);
       }
-      this.step(s, dt, cam.x, cam.y, cam.z);
+      this.step(s, dt);
     }
-    if (st.drawn > 0) {
+    // The class meshes' box moves only when this frame's casters leave it, or it is twice too large: a padded box, so the
+    // per-frame BoundingInfo rebuild (RENDR setBounds, ~0.6 kB/frame) runs rarely; the shadow fit is at most PAD looser.
+    const sb = this.shown;
+    const PAD = 4;
+    const inside = b[0]! >= sb[0]! && b[1]! >= sb[1]! && b[2]! >= sb[2]! && b[3]! <= sb[3]! && b[4]! <= sb[4]! && b[5]! <= sb[5]!;
+    const loose = sb[3]! - sb[0]! > 2 * (b[3]! - b[0]!) + 4 * PAD || sb[5]! - sb[2]! > 2 * (b[5]! - b[2]!) + 4 * PAD;
+    if (st.drawn > 0 && (!inside || loose || this.boundsDirty)) {
+      this.boundsDirty = false;
+      for (let q = 0; q < 3; q++) {
+        sb[q] = (b[q] as number) - PAD;
+        sb[q + 3] = (b[q + 3] as number) + PAD;
+      }
+      this.bmin.set(sb[0] as number, sb[1] as number, sb[2] as number);
+      this.bmax.set(sb[3] as number, sb[4] as number, sb[5] as number);
       const r = this.bmax;
       if (this.multi) {
         this.multi.setBounds(this.bmin, r);
       } else {
-        this.batches.setCrowdBounds(this.ready.values(), this.bmin, r);
+        this.batches.setCrowdBounds(this.readyList, this.bmin, r);
       }
     }
     this.vatAtlas?.upload();
-    this.batches.endFrame(this.ready.values());
+    this.batches.endFrame(this.readyList); // an array: Map.values() allocated an iterator and its results per frame
     this.multi?.update(this.batches);
     this.rows.upload();
   }
 
-  private step(s: Slot, dt: number, cx: number, cy: number, cz: number): void {
+  private step(s: Slot, dt: number): void {
+    const cx = this.cam[0] as number;
+    const cy = this.cam[1] as number;
+    const cz = this.cam[2] as number;
     const t = s.tpl as ModelTemplate;
     const mixer = s.mixer as Mixer;
     const st = this.st;
-    headingOf(s.fx, s.fz, s.heading);
-    locomotionOf(s.vx, s.vz, s.fx, s.fz, this.loco);
+    const k = s.k;
+    headingAt(k, K_FX, s.heading);
+    locomotionAt(k, K_VX, K_FX, this.loco);
     const jump = jumpEvent(s.prevMode, s.mode, s.flags);
     s.prevMode = s.mode;
     s.flags = 0;
     const h = t.height;
     const radius = h * 0.75;
-    const d = Math.hypot(s.x - cx, s.y + h * 0.5 - cy, s.z - cz);
-    const visible = this.batches.inFrustum(s.x, s.y, s.z, radius);
-    s.tier = s.hero ? 0 : selectTier(this.tiers, d, s.tier);
+    const sx = k[K_X] as number;
+    const sy = k[K_Y] as number;
+    const sz = k[K_Z] as number;
+    const ddx = sx - cx;
+    const ddy = sy + h * 0.5 - cy;
+    const ddz = sz - cz;
+    const d = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz); // not Math.hypot: its varargs allocate per call (heap profile)
+    k[K_D] = d;
+    const at = this.batches.at;
+    at[0] = sx;
+    at[1] = sy;
+    at[2] = sz;
+    at[4] = radius;
+    const visible = this.batches.inFrustumAt();
+    s.tier = s.hero ? 0 : selectTierAt(this.tiers, k, K_D, s.tier);
     st.tiers[s.tier] = (st.tiers[s.tier] ?? 0) + 1;
-    s.tierAcc += dt;
+    k[K_ACC] = (k[K_ACC] as number) + dt;
     let update = s.hero || (visible && (!s.rowValid || updatesThisFrame(this.tiers, s.tier, this.frame, s.row)));
     let adt = dt;
     if (update) {
-      adt = Math.min(s.tierAcc, 1); // a long skipped spell catches up at most 1 s
-      s.tierAcc = 0;
+      adt = Math.min(k[K_ACC] as number, 1); // a long skipped spell catches up at most 1 s
+      k[K_ACC] = 0;
     }
     // VAT tier: promotion / demotion, then baked playback instead of the mixer
-    const speed = Math.hypot(this.loco[0] ?? 0, this.loco[1] ?? 0);
+    const lf = this.loco[0] ?? 0;
+    const ll = this.loco[1] ?? 0;
+    const speed = Math.sqrt(lf * lf + ll * ll);
+    k[K_SPEED] = speed;
     const wantVat = !s.hero && this.vatAtlas !== null && s.tier >= this.vatFrom;
     if (wantVat && !s.vatOn) {
       s.vatOn = this.promote(s, speed);
@@ -502,7 +559,7 @@ export class CharacterLayer {
     }
     if (s.vatOn && s.vat) {
       st.vat++;
-      s.vat.update(dt, speed, this.sample);
+      s.vat.updateAt(this.cam, 3, k, K_SPEED, this.sample);
       const v = s.vatArr;
       const q = this.sample;
       v[0] = q.rowA0;
@@ -521,7 +578,7 @@ export class CharacterLayer {
     } else {
       s.vatArr[7] = 0;
       if (update) {
-        mixer.setLocomotion(this.loco[0] ?? 0, this.loco[1] ?? 0);
+        mixer.setLocomotionFrom(this.loco, 0);
         (s.pose as Pose).copyFrom(mixer.update(adt));
         st.updates++;
       }
@@ -531,23 +588,28 @@ export class CharacterLayer {
     }
     const casts = this.shadowDist === 0 || d <= this.shadowDist;
     const receives = !this.recvTier || s.tier === 0;
-    const rx = s.x - this.originX;
-    const ry = s.y - this.originY;
-    const rz = s.z - this.originZ;
-    const kept = this.batches.add(t, rx, ry, rz, 1, radius, s.row, WHITE, s.colours, s.vatArr, true, casts, receives, s.heading[0], s.heading[1]);
+    const rx = sx - this.originX;
+    const ry = sy - this.originY;
+    const rz = sz - this.originZ;
+    at[0] = rx;
+    at[1] = ry;
+    at[2] = rz;
+    at[3] = 1;
+    at[5] = s.heading[0] as number;
+    at[6] = s.heading[1] as number;
+    const kept = this.batches.addAt(t, s.row, WHITE, s.colours, s.vatArr, casts, receives);
     if (!kept) {
       return;
     }
     st.drawn++;
     if (casts) {
-      const b0 = this.bmin;
-      const b1 = this.bmax;
-      b0.x = Math.min(b0.x, rx - radius);
-      b0.y = Math.min(b0.y, ry);
-      b0.z = Math.min(b0.z, rz - radius);
-      b1.x = Math.max(b1.x, rx + radius);
-      b1.y = Math.max(b1.y, ry + h);
-      b1.z = Math.max(b1.z, rz + radius);
+      const b = this.box;
+      b[0] = Math.min(b[0] as number, rx - radius);
+      b[1] = Math.min(b[1] as number, ry);
+      b[2] = Math.min(b[2] as number, rz - radius);
+      b[3] = Math.max(b[3] as number, rx + radius);
+      b[4] = Math.max(b[4] as number, ry + h);
+      b[5] = Math.max(b[5] as number, rz + radius);
     }
     if (update && !s.vatOn) {
       worldMatrices(t.topology, s.pose as Pose, s.world as Float32Array);

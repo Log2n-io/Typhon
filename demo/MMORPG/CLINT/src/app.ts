@@ -17,6 +17,8 @@ import type { NetClient } from './net/net-client';
 import { HeroLoop, spawnAt } from './sim/hero-loop';
 import { type AssetStore, networkFetch } from './store/asset-store';
 import { openAssetStore } from './store/open';
+import { GpuTimer } from '../../tools/perf-trace/browser/gpu-timer';
+import { StateProbe } from '../../tools/perf-trace/browser/state-probe';
 import { buildColliderTable, MotorRing } from './world/motor-ring';
 
 export interface ClientConfig {
@@ -179,10 +181,26 @@ export class ClientApp {
     }
     scene.activeCamera = camera;
 
+    // D17 / D21 perf hooks (tools/perf-trace): GPU time only with perfGpu=1 (a timer query inflates page CPU), GL state
+    // counts only with perfState=1 (a call per GL call). Both off in normal play.
+    const q = new URLSearchParams(location.search);
+    const gl = (engine as unknown as { _gl: WebGL2RenderingContext })._gl;
+    const gpuTimer = q.get('perfGpu') === '1' ? new GpuTimer(gl) : null;
+    if (gpuTimer) {
+      scene.onBeforeRenderObservable.add(() => gpuTimer.begin());
+      scene.onAfterRenderObservable.add(() => gpuTimer.end());
+    }
+    const stateProbe = q.get('perfState') === '1' ? new StateProbe(gl) : null;
+    if (stateProbe) {
+      scene.onBeforeRenderObservable.add(() => stateProbe.beginFrame());
+      scene.onAfterRenderObservable.add(() => stateProbe.endFrame());
+    }
     const instr = new SceneInstrumentation(scene);
     instr.captureFrameTime = false;
     const hud = new Hud(hudEl);
     const app = new ClientApp(cfg, engine, scene, store, world, camera, game, manifest, catalogue?.version ?? 0, hud, instr);
+    app.gpuTimer = gpuTimer;
+    app.stateProbe = stateProbe;
     app.wireHud(manifest);
     app.listen(window, 'keydown', (e) => e.code === 'F3' && (e.preventDefault(), hud.toggle()));
     app.listen(window, 'resize', () => engine.resize());
@@ -259,15 +277,22 @@ export class ClientApp {
   private ringGround: ((x: number, z: number) => number) | null = null;
   private readonly disposers: (() => void)[] = [];
   private lastCpuMs = 0;
-  private readonly probeOut = { cpu: 0, draws: 0, remotes: 0, drawnChars: 0, corrections: 0, chunks: 0 };
+  /** D17 GPU timer (perfGpu=1 only). */
+  gpuTimer: GpuTimer | null = null;
+  /** D21 GL state counts (perfState=1 only). */
+  stateProbe: StateProbe | null = null;
+  private readonly probeOut = { cpu: 0, gpu: Number.NaN, draws: 0, remotes: 0, drawnChars: 0, corrections: 0, chunks: 0 };
 
   /**
    * One frame's numbers for tools/perf-trace (`--probe "window.clint.probe()"`, D17): `cpu` = page CPU of the last frame
    * (hero loop + world + characters + render). Reused object (no allocation per call).
    */
   probe(): Readonly<Record<string, number>> {
+    // probeOut is widened by the state counters when perfState=1.
     const o = this.probeOut;
     o.cpu = this.lastCpuMs;
+    o.gpu = this.gpuTimer ? this.gpuTimer.last : Number.NaN;
+    if (this.stateProbe) Object.assign(o, this.stateProbe.last); // gl* counters for --state-pass
     o.draws = this.instr.drawCallsCounter.current;
     o.remotes = this.game?.remotes?.stats.alive ?? 0;
     o.drawnChars = this.game?.layer.stats().drawn ?? 0;

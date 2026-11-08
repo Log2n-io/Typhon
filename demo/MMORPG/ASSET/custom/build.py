@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(globals().get("__file__") or os.path.join
     os.environ.get("MMORPG_ASSET", r"C:\Dev\github\Typhon\.claude\worktrees\mmorpg\demo\MMORPG\ASSET"), "custom", "build.py")))
 OUT = os.path.join(os.path.dirname(HERE), "build", "custom")
 # Script folder -> pack folder name (the key of PACKS / CUSTOM_PACKS in asset.py).
-PACK_FOLDERS = {"steam": "Custom Steampunk"}
+PACK_FOLDERS = {"steam": "Custom Steampunk", "chars": "Custom Characters"}
 
 
 def models(only):
@@ -30,13 +30,16 @@ def models(only):
                 yield os.path.join(d, fn), folder, name
 
 
-def export(obj, path):
+def export(obj, path, animations=False, children=True):
     bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
+    for o in [obj, *(obj.children_recursive if children else [])]:  # a character: the armature and its skinned meshes
+        o.hide_set(False)
+        o.select_set(True)
     bpy.context.view_layer.objects.active = obj
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLTF_SEPARATE", use_selection=True, export_yup=True,
                               export_apply=True, export_materials="EXPORT", export_image_format="AUTO",
-                              export_animations=False, export_extras=False)
+                              export_animations=animations, export_animation_mode="NLA_TRACKS",
+                              export_extras=False)
 
 
 def main(only):
@@ -45,9 +48,16 @@ def main(only):
         g = {"__name__": "custom_model", "__file__": script}
         exec(compile(open(script, encoding="utf-8").read(), script, "exec"), g)
         info = g["build"]()
-        os.makedirs(os.path.join(OUT, folder), exist_ok=True)
-        path = os.path.join(OUT, folder, name + ".gltf")
-        export(info["object"], path)
+        out = os.path.join(OUT, folder, info.get("subdir", ""))
+        os.makedirs(out, exist_ok=True)
+        path = os.path.join(out, name + ".gltf")
+        if info.get("animset"):
+            # KayKit's split: the character without clips, its clips in an animset (skeleton only) in the same
+            # rig_<name>/ folder, so the pipeline tags both rig:<name> and binds the clips by joint name.
+            export(info["object"], path, animations=False)
+            export(info["object"], os.path.join(out, info["animset"] + ".gltf"), animations=True, children=False)
+        else:
+            export(info["object"], path, info.get("animations", False))
         done.append({"model": name, "path": path, "tris": info["tris"], "dims": info["dims"]})
     return done
 

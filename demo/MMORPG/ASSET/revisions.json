@@ -1,5 +1,7 @@
 {
  "assets": {
+  "cu.chars.robot_general": 2,
+  "cu.chars.robot_general_anims": 1,
   "cu.steam.hoverbike": 2,
   "kk.adv.ammo_crate": 3,
   "kk.adv.ammo_crate_withlid": 3,
@@ -4788,6 +4790,9 @@
   "mm.resource.wood_log_b_fallen": 3
  },
  "textures": {
+  "cu.chars.robot_general_base_color": 1,
+  "cu.chars.robot_general_metallic_robot_general_roughness": 1,
+  "cu.chars.robot_general_normal": 1,
   "cu.steam.tools_bits_texture": 1,
   "kk.adv.barbarian_texture": 1,
   "kk.adv.barbarian_texture.uastc1024": 1,

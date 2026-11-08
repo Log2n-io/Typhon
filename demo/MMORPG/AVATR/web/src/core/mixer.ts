@@ -24,11 +24,6 @@ function smoothBand(x: number, e0: number, e1: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Playback rate (cycles/s) of a cycle clip at speed `a`, clamped like the mixer always did. */
-function cycleRate(c: ClipRef | null, a: number, fallback: number): number {
-  return c ? Math.min(1.4, Math.max(0.7, a / (c.naturalSpeed || fallback))) / (c.duration || 1) : 0;
-}
-
 export interface ClipRef {
   readonly bound: BoundClip;
   readonly duration: number;
@@ -497,6 +492,12 @@ export class Mixer {
     this.latTarget = lateralSpeed;
   }
 
+  /** `setLocomotion(a[i], a[i + 1])` (per-frame loops: a double argument is boxed, a typed-array read is not). */
+  setLocomotionFrom(a: Float64Array, i: number): void {
+    this.speedTarget = a[i] as number;
+    this.latTarget = a[i + 1] as number;
+  }
+
   /**
    * Per-direction speed limit (foot-slide option, lab `?loco=1`): clamps a locomotion input's magnitude to the natural speed
    * of the clips that carry its direction, weighted like the blend space's sectors (forward: run, sideways: the run strafe,
@@ -725,13 +726,22 @@ export class Mixer {
   private locomotion(dt: number): void {
     // Speed input filtered by a critically damped spring (~0.25 s settle): a step in the input (a mover that stops or
     // sprints at once, or a scenario loop) must not jump the blend weights in one frame (M2: walk/run step = 1.65x pop).
+    // critSpring (blend.ts) inlined, like the sector and rate maths below: this runs per near-tier character per frame, and
+    // a double passed to or returned from a call that is not inlined is boxed (CLINT heap profile, 2026-11-08).
     const om = 2 * Math.PI * 1.6;
-    const sp = critSpring(this.speed, this.speedVel, this.speedTarget, om, dt, this.springOut);
-    this.speed = sp[0] as number;
-    this.speedVel = sp[1] as number;
-    const la = critSpring(this.lat, this.latVel, this.latTarget, om, dt, this.springOut);
-    this.lat = la[0] as number;
-    this.latVel = la[1] as number;
+    const decay = Math.exp(-om * dt);
+    {
+      const e0 = this.speed - this.speedTarget;
+      const c = this.speedVel + om * e0;
+      this.speed = this.speedTarget + (e0 + c * dt) * decay;
+      this.speedVel = (this.speedVel - om * c * dt) * decay;
+    }
+    {
+      const e0 = this.lat - this.latTarget;
+      const c = this.latVel + om * e0;
+      this.lat = this.latTarget + (e0 + c * dt) * decay;
+      this.latVel = (this.latVel - om * c * dt) * decay;
+    }
     const { idle, walk, run, back, strafeL, strafeR } = this.loco;
     const f = this.speed;
     const l = this.lat;
@@ -745,8 +755,10 @@ export class Mixer {
     const ath = Math.abs(th);
     const deg = Math.PI / 180;
     const hasStrafe = (th >= 0 ? strafeL : strafeR) !== null;
-    let wFwd = 1 - smoothBand(ath, 50 * deg, 70 * deg);
-    let wBack = back ? smoothBand(ath, 110 * deg, 130 * deg) : 0;
+    const tF = Math.min(1, Math.max(0, (ath - 50 * deg) / (20 * deg))); // smoothBand(ath, 50°, 70°)
+    let wFwd = 1 - tF * tF * (3 - 2 * tF);
+    const tB = Math.min(1, Math.max(0, (ath - 110 * deg) / (20 * deg))); // smoothBand(ath, 110°, 130°)
+    let wBack = back ? tB * tB * (3 - 2 * tB) : 0;
     let wSide = hasStrafe ? Math.max(0, 1 - wFwd - wBack) : 0;
     if (!hasStrafe) {
       // no strafe clip on this rig: forward or backward set carries the whole circle, warp does the rest
@@ -775,10 +787,14 @@ export class Mixer {
     // stay in step while the weights move.
     const moving = 1 - wIdle;
     if (moving > 0) {
-      const r =
-        wFwd * (wWalk * cycleRate(walk, a, this.tuning.walkSpeed) + wRun * cycleRate(run, a, this.tuning.runSpeed)) / Math.max(1e-6, wWalk + wRun) +
-        wBack * cycleRate(back, a, this.tuning.walkSpeed) +
-        wSide * cycleRate(side, a, this.tuning.runSpeed);
+      // cycleRate inlined (see above): rate = clamp(a / natural speed, 0.7, 1.4) / duration, 0 without a clip
+      const ws = this.tuning.walkSpeed;
+      const rs = this.tuning.runSpeed;
+      const rWalk = walk ? Math.min(1.4, Math.max(0.7, a / (walk.naturalSpeed || ws))) / (walk.duration || 1) : 0;
+      const rRun = run ? Math.min(1.4, Math.max(0.7, a / (run.naturalSpeed || rs))) / (run.duration || 1) : 0;
+      const rBack = back ? Math.min(1.4, Math.max(0.7, a / (back.naturalSpeed || ws))) / (back.duration || 1) : 0;
+      const rSide = side ? Math.min(1.4, Math.max(0.7, a / (side.naturalSpeed || rs))) / (side.duration || 1) : 0;
+      const r = wFwd * (wWalk * rWalk + wRun * rRun) / Math.max(1e-6, wWalk + wRun) + wBack * rBack + wSide * rSide;
       this.locoPhase = (this.locoPhase + dt * r) % 1;
     }
     this.pose.copyFrom(this.rest);

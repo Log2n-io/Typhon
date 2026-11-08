@@ -83,7 +83,7 @@ export class RemoteBlend {
       const jx = this.rawX[k]! + vx * dtS - x;
       const jy = this.rawY[k]! + vy * dtS - y;
       const jz = this.rawZ[k]! + vz * dtS - z;
-      const j = Math.hypot(jx, jz);
+      const j = Math.sqrt(jx * jx + jz * jz); // not Math.hypot: it allocates its argument list (heap profile)
       if (j > SNAP_M) {
         this.offX[k] = this.offY[k] = this.offZ[k] = 0;
         this.snapped++;
@@ -93,7 +93,10 @@ export class RemoteBlend {
         this.offZ[k]! += jz;
         this.blended++;
       }
-      const m = Math.hypot(this.offX[k]!, this.offY[k]!, this.offZ[k]!);
+      const ox = this.offX[k]!;
+      const oy = this.offY[k]!;
+      const oz = this.offZ[k]!;
+      const m = Math.sqrt(ox * ox + oy * oy + oz * oz);
       if (m > 0) {
         const step = (GLIDE_BASE + m / GLIDE_S) * dtS;
         const d = step >= m ? 0 : (m - step) / m;

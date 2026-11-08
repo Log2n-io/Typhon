@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 62** (2026-11-08). Every change to what is published gets a revision and an entry in the
+**Format revision 63** (2026-11-08). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -405,6 +405,15 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
+
+### Revision 63: 2026-11-08 (custom character, Loïc)
+- **Custom characters** *(additive)*: pack `chars` (`Custom Characters/rig_<name>/`), KayKit's split: a `character`
+  (mesh + skin, no clips) and an `animset` (skeleton + clips) sharing the skeleton, both tagged `rig:<name>`; custom
+  animsets register their rig like the canonical `anim` pack's, so the character's `rig` matches and clips bind by
+  joint name as for KayKit. First: `cu.chars.robot_general` + `cu.chars.robot_general_anims` (`rig:robot`, Mixamo
+  joint names, 65 joints), a Tripo3D model with KayKit Rig_Medium clips retargeted in Blender (Idle_A, Idle_B, Interact,
+  Hit_A, Death_A, Walking_A, Running_A, Jump_Full_Short); world scale 1.9 (1.9 m). Its own PBR textures (base colour,
+  normal, metallic-roughness, 1024²), not a KayKit palette, and no LODs, regions or texture-array layer yet.
 
 ### Revision 62: 2026-11-08 (TS reader, D26, CLINT)
 - **One byte source** *(additive, reader API only; no published file changes)*: `AssetCatalogue.load(base, { fetchBytes })`

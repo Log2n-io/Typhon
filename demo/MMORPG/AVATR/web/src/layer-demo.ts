@@ -138,6 +138,7 @@ async function main(): Promise<void> {
       hud.textContent = `frame ${String(status.frame)} · alive ${String(s.total)} (loading ${String(s.loading)}) · drawn ${String(s.drawn)} · tiers ${s.tiers.join('/')} · vat ${String(s.vat)} · cpu poses ${String(s.updates)} · draws ${String(s.draws)} · at ${String(AX)},${String(AZ)}`;
     }
   });
+  (window as unknown as { __layerObj: unknown }).__layerObj = layer; // diagnostics (heap / optimisation probes)
   (window as unknown as { __layerStats: () => unknown }).__layerStats = () => ({ ...layer.stats(), tiers: [...layer.stats().tiers] });
   status.ready = true;
 }

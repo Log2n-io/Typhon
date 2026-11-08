@@ -4,7 +4,10 @@
   "city": 5.3,
   "hex": 8.9
  },
- "assets": {},
+ "assets": {
+  "cu.chars.robot_general": 1.9,
+  "cu.chars.robot_general_anims": 1.9
+ },
  "rules": [
   {
    "match": "^kk\\.hex\\.(anchor|barrel|boatrack|bow|bucket_|cannonball_pallet|crate_|flag_|hammer|haybale|helmet|ladder|pallet|resource_|sack|shovel|target|trough|weaponrack|wheelbarrow|waterlily_|waterplant_)",

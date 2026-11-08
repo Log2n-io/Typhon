@@ -464,9 +464,43 @@ export class GrassLayer {
     this.drawn = drawn;
     this.draws = draws;
     // LRU: drop tiles not drawn for a while (memory stays bounded while walking).
+    // forEach, not for…of over entries (an array per entry, every rebuild once the cache is full); evicted tiles are recycled.
     if (this.tiles.size > MAX_TILES) {
-      for (const [k, t] of this.tiles) if (stampNo - t.used > 600) this.tiles.delete(k);
+      this.evictStamp = stampNo;
+      this.tiles.forEach(this.evictOld);
     }
+  }
+
+  /** Evicted tiles kept for reuse: a walk rebuilds tiles continuously, and fresh typed arrays per tile fed the GC. */
+  private readonly freeTiles: Tile[] = [];
+  private evictStamp = 0;
+  private readonly evictOld = (t: Tile, k: number): void => {
+    if (this.evictStamp - t.used <= 600) return;
+    this.tiles.delete(k); // deleting the visited entry during Map.forEach is safe
+    if (this.freeTiles.length < 64) this.freeTiles.push(t);
+  };
+
+  /** A tile with room for `cap` instances: a recycled one when big enough, else new. Every field is reset. */
+  private takeTile(cap: number, stamp: number): Tile {
+    for (let i = this.freeTiles.length - 1; i >= 0; i--) {
+      const t = this.freeTiles[i]!;
+      if (t.x.length < cap) continue;
+      this.freeTiles[i] = this.freeTiles[this.freeTiles.length - 1]!;
+      this.freeTiles.pop();
+      t.stamp = stamp;
+      t.count = 0;
+      t.minY = Infinity;
+      t.maxY = -Infinity;
+      t.used = 0;
+      t.uv.fill(0); // only ferns write it; a recycled tile must not carry another tile's offsets
+      return t;
+    }
+    const c = cap + 16; // slack: neighbouring tiles differ by a row of candidates
+    return {
+      stamp, count: 0, x: new Float32Array(c), y: new Float32Array(c), z: new Float32Array(c), yaw: new Float32Array(c),
+      scale: new Float32Array(c), rank: new Uint8Array(c), kind: new Uint8Array(c), tint: new Float32Array(c * 4),
+      uv: new Float32Array(c * 2), minY: Infinity, maxY: -Infinity, used: 0,
+    };
   }
 
   private buildTile(src: GroundSource, x0: number, z0: number, stamp: number): Tile {
@@ -477,11 +511,7 @@ export class GrassLayer {
     };
     const g1 = span(GRID_M), g2 = span(ACCENT_GRID_M);
     const cap = g1.n + g2.n;
-    const t: Tile = {
-      stamp, count: 0, x: new Float32Array(cap), y: new Float32Array(cap), z: new Float32Array(cap), yaw: new Float32Array(cap),
-      scale: new Float32Array(cap), rank: new Uint8Array(cap), kind: new Uint8Array(cap), tint: new Float32Array(cap * 4),
-      uv: new Float32Array(cap * 2), minY: Infinity, maxY: -Infinity, used: 0,
-    };
+    const t = this.takeTile(cap, stamp);
     const roads = this.nearRoads(x0, z0);
     const c = this.cand, g = this.gi;
     const add = (kind: Kind, y: number, scale: number, rank: number) => {

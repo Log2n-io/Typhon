@@ -76,6 +76,8 @@ export class RealNetClient implements NetClient {
   private readonly entered: number[] = [];
   private readonly left: number[] = [];
   private readonly slotOf = new Map<number, number>();
+  /** Live remote ids, dense (per-frame loops iterate this, not the Map: no entry-pair allocation). */
+  private readonly liveIds: number[] = [];
   private readonly infos = new Map<number, RemoteInfo>();
   private readonly pos = new Float64Array(6);
   private sdkRemotes: Remotes | null = null;
@@ -200,6 +202,7 @@ export class RealNetClient implements NetClient {
     this.tracks.clear();
     for (const id of this.slotOf.keys()) this.left.push(id);
     this.slotOf.clear();
+    this.liveIds.length = 0;
     this.infos.clear();
     this.session = {
       kind,
@@ -245,6 +248,9 @@ export class RealNetClient implements NetClient {
     for (let i = 0; i < s.leftCount; i++) {
       const id = s.left[i]!;
       if (this.slotOf.delete(id)) {
+        const i = this.liveIds.indexOf(id);
+        this.liveIds[i] = this.liveIds[this.liveIds.length - 1]!;
+        this.liveIds.pop();
         this.infos.delete(id);
         this.tracks.delete(id);
         this.left.push(id);
@@ -254,6 +260,7 @@ export class RealNetClient implements NetClient {
       const slot = s.entered[i]!;
       const id = s.netIds[slot]!;
       if (id === 0 || id === r.heroNetId) continue;
+      if (!this.slotOf.has(id)) this.liveIds.push(id);
       this.slotOf.set(id, slot);
       this.infos.set(id, { id, kind: r.kindOf(slot), name: r.nameOf(slot), appearanceSeed: r.appearanceSeedOf(slot) });
       this.tracks.set(id, new RemoteTrack(this.periodMs / 1000));
@@ -261,7 +268,9 @@ export class RealNetClient implements NetClient {
     }
     // Heading history: the SDK holds only the current yaw. Record each change at the newest tick, so the heading is sampled
     // at the render tick like the position (review M4: it led the position by the interpolation delay).
-    for (const [id, slot] of this.slotOf) {
+    for (let i = 0; i < this.liveIds.length; i++) {
+      const id = this.liveIds[i]!;
+      const slot = this.slotOf.get(id)!;
       const tr = this.tracks.get(id)!;
       const yaw = r.yawOf(slot);
       if (tr.lastHeading !== yaw) tr.pushHeading(this.latestTick, yaw);
@@ -282,7 +291,9 @@ export class RealNetClient implements NetClient {
       const ax = q[0]!;
       const az = q[2]!;
       r.positionAt(slot, t0, 0, q);
-      const jump = Math.hypot(q[0]! - ax, q[2]! - az);
+      const dx = q[0]! - ax;
+      const dz = q[2]! - az;
+      const jump = Math.sqrt(dx * dx + dz * dz);
       if (Number.isFinite(jump)) this.onCorrection(id, jump);
     }
   }

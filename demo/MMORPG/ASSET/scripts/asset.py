@@ -80,6 +80,7 @@ PACKS = {
 CUSTOM_ROOT = os.path.join(ROOT, "build", "custom")
 CUSTOM_PACKS = {
     "Custom Steampunk": "steam",
+    "Custom Characters": "chars",
 }
 CUSTOM_COLLECTION = "MMORPG custom models (custom/*.py)"
 
@@ -2626,7 +2627,9 @@ def index(source, gltfpack=None, ktx=None):
                 tex_by_digest[key] = tex_id
                 textures[tex_id] = {"data": data, "size": gltfio.png_size(data)}
             e["tex"][i] = tex_by_digest[key]
-        if e["kind"] == "animset" and e["pack"] == CANONICAL_PACK:
+        # Rigs: KayKit's canonical animsets, and custom animsets (revision 63: a custom character's clips, rig:<name>
+        # from its rig_<name>/ folder).
+        if e["kind"] == "animset" and (e["pack"] == CANONICAL_PACK or e["pack"] in CUSTOM_PACKS.values()):
             rig = next((t[4:] for t in e["tags"] if t.startswith("rig:")), None)
             if rig:
                 rig_sets.setdefault(rig, e["rest"])

@@ -36,6 +36,20 @@ export function selectTier(cfg: TierConfig, distance: number, current: number): 
   return t;
 }
 
+/** `selectTier` with the distance at a[i]: array form for per-frame loops (a double argument is boxed, a typed-array read is not). */
+export function selectTierAt(cfg: TierConfig, a: Float64Array, i: number, current: number): number {
+  const distance = a[i] as number;
+  const b = cfg.bounds;
+  let t = Math.min(Math.max(0, current), 3);
+  while (t < 3 && distance >= (b[t] ?? Infinity) * (1 + cfg.hysteresis / 2)) {
+    t++;
+  }
+  while (t > 0 && distance < (b[t - 1] ?? 0) * (1 - cfg.hysteresis / 2)) {
+    t--;
+  }
+  return t;
+}
+
 /** Whether a character in `tier` updates on frame `frame`; `stagger` spreads the decimated updates over the k frames. */
 export function updatesThisFrame(cfg: TierConfig, tier: number, frame: number, stagger: number): boolean {
   const k = Math.max(1, cfg.k[tier] ?? 1);

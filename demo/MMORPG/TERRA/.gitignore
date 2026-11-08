@@ -6,3 +6,4 @@ generated/
 *.user
 .vs/
 .idea/
+.cert/

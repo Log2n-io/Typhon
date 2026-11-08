@@ -5,6 +5,12 @@
 **Status:** ⏸️ **paused 2026-11-07** (Loïc), except slice 1: **S1 character layer ✅ 2026-11-07, accepted by mmo-main** (`@mmorpg/avatr` for CLINT, API agreed with mmo-clint; only CLINT integration questions + RENDR stewardship while paused). Approved by `mmo-main` (2026-11-06). M0 ✅ · M1 ✅ · M2 🔄 (foot slide ✅ accepted by Loïc 2026-11-07, foot IK later; perf-window items left) · M3 ✅ decided (reviewed 2026-11-07; street tier policy = option C + shadow LOD + tier reception, Loïc 2026-11-07; weak-GPU t ⏸️ Loïc) · M4 ✅ (foot IK spike ⏸️ later, Loïc) · M5 ✅ (report.md summary: verdict, acceptance, gaps) · RENDR extracted (steward); detail in §10
 
 > **Resume here (paused 2026-11-07)**
+> - **Allocation task (CLINT, 2026-11-08): STOPPED mid-way per Loïc (token budget), uncommitted.** Layer 23 -> 1.2 kB/frame at 100 remotes
+>   (`layer.html` heap sampling; guard added to `layer-check.mjs`, passes): no Math.hypot, per-slot Float64Array state, array-form helpers
+>   (`headingAt`, `locomotionAt`, `selectTierAt`, `VatPlayer.updateAt`, `Mixer.setLocomotionFrom`), `InstanceBatches.at` placement, padded
+>   class-mesh bounds, mixer locomotion helpers inlined. vat/multidraw/partidx/street/vskin/mix-metrics + vitest 78/78 green;
+>   **play-check FAILED on the last run, cause not investigated** (mixer inlining is the suspect; backup `mixer.bak-alloc` in the session scratchpad).
+>   Resume: diagnose play-check first, or revert the mixer.ts part.
 > - **Slice 1 (S1 ✅):** `@mmorpg/avatr` delivered to mmo-clint (`src/index.ts`, page `/layer.html`, guard `node scripts/layer-check.mjs`).
 >   Next asks come from CLINT integration only (combat requests `play(id, request)`, attachments, swim clips arrive with later slices).
 > - **Weak-GPU fix order** (still to propose; Mac attrib run `tools/perf-trace/remote-results/2026-11-07T08-55-52-399Z-weak-gpu-attrib.json`,

@@ -256,6 +256,12 @@ flat. The residual types (Int64[], boxed integers, ComponentTable[], Comparison<
 passed to mmo-typhon as low priority. AC3 is unchanged: 0 overlap > 1 mm, 0 wedged, 0 under the terrain. Spawn now accepts only overlap-free spots;
 before that fix, bodies spawned inside buildings stayed wedged.
 
+**Window #15 (2026-11-08, after #1632 and the engine's fence allocation fixes, shipped default 0.5 m with band tolerance, no reboot):**
+- 500 bots: allocation **~0.6 KB/tick**; tick p50 1.25 ms, p99 1.6–1.9 ms; ~5.0–5.3 KB/s per client at ~295–340 held (~15.6 B/s per
+  held entity), 0.55–0.57 segments per entity per second; AC3 0 / 0 / 0, 0 dropped inputs.
+- Straight walkers (frame-paced BOTRS, rule 3 deleted): every steady tick is exactly 0.2 m. Steady motion sends only the 5 s heartbeat,
+  which now carries the exact velocity (#1632 fine scale) and so corrects nothing. A reversal costs ~3 segments (the settled-velocity refit).
+
 **p99 repro (quiet box, for the ETW trace):**
 
 ```bash

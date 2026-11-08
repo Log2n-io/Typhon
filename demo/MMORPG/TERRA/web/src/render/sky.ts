@@ -94,18 +94,21 @@ export const skyState = {
   baseY: 0,
 };
 
+/** Binds the sky uniforms. Runs per material per frame: no closure, no allocation (GC, CLINT perf window #15). */
 export function bindSky(e: Effect | UniformBuffer): void {
   const s = skyState;
-  const set3 = (n: string, x: number, y: number, z: number) =>
-    'updateFloat3' in e ? e.updateFloat3(n, x, y, z) : e.setFloat3(n, x, y, z);
-  set3('terraSunW', s.sunW.x, s.sunW.y, s.sunW.z);
-  set3('terraZenith', s.zenith.r, s.zenith.g, s.zenith.b);
-  set3('terraHorizon', s.horizon.r, s.horizon.g, s.horizon.b);
-  set3('terraGlow', s.glow.r, s.glow.g, s.glow.b);
-  if ('updateFloat4' in e) {
+  if ('updateFloat3' in e) {
+    e.updateFloat3('terraSunW', s.sunW.x, s.sunW.y, s.sunW.z);
+    e.updateFloat3('terraZenith', s.zenith.r, s.zenith.g, s.zenith.b);
+    e.updateFloat3('terraHorizon', s.horizon.r, s.horizon.g, s.horizon.b);
+    e.updateFloat3('terraGlow', s.glow.r, s.glow.g, s.glow.b);
     e.updateFloat4('terraFogP', s.fogStart, s.fogEnd, s.density, 1 / s.falloffM);
     e.updateFloat2('terraFogQ', s.eyeY, s.baseY);
   } else {
+    e.setFloat3('terraSunW', s.sunW.x, s.sunW.y, s.sunW.z);
+    e.setFloat3('terraZenith', s.zenith.r, s.zenith.g, s.zenith.b);
+    e.setFloat3('terraHorizon', s.horizon.r, s.horizon.g, s.horizon.b);
+    e.setFloat3('terraGlow', s.glow.r, s.glow.g, s.glow.b);
     e.setFloat4('terraFogP', s.fogStart, s.fogEnd, s.density, 1 / s.falloffM);
     e.setFloat2('terraFogQ', s.eyeY, s.baseY);
   }

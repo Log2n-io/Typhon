@@ -694,6 +694,8 @@ export interface FrameData {
  */
 export class InstanceBatches {
   private readonly bufs = new Map<ModelTemplate, FrameData>();
+  /** `bufs` values as an array (refreshed on reserve): per-frame loops iterate it without allocating. */
+  private bufList: FrameData[] = [];
   private readonly frustum: Plane[] = Frustum.GetPlanes(Matrix.Identity());
   /** Character records (multi-draw part assemblies): one per visible assembled character, its parts index it. */
   records: FrameData = InstanceBatches.makeFrameData(0);
@@ -726,6 +728,7 @@ export class InstanceBatches {
     }
     const f = InstanceBatches.makeFrameData(capacity);
     this.bufs.set(t, f);
+    this.bufList = [...this.bufs.values()];
     for (const m of t.meshes) {
       m.thinInstanceSetBuffer('matrix', f.matrices, 16, false);
       m.thinInstanceSetBuffer('dynTint', f.tint, 4, false);
@@ -749,15 +752,52 @@ export class InstanceBatches {
 
   beginFrame(viewProjection: Matrix): void {
     Frustum.GetPlanesToRef(viewProjection, this.frustum);
-    for (const f of this.bufs.values()) {
-      f.count = 0;
+    const list = this.bufList; // an array: Map.values() allocated an iterator per frame
+    for (let i = 0; i < list.length; i++) {
+      (list[i] as FrameData).count = 0;
     }
     this.records.count = 0;
   }
 
   /** Whether a bounding sphere (centre at ground x, y, z; radius r) is inside this frame's frustum. */
+  /**
+   * Per-character doubles for `inFrustumAt` / `addAt` (x, y, z, scale, radius, cos yaw, sin yaw): a double passed to a call
+   * that is not inlined is boxed, so a crowd loop passing 7 per character allocated ~100 B each per frame (heap profile).
+   */
+  readonly at = new Float64Array(7);
+
+  /** `inFrustum` on `at` (x, y, z, radius = at[4]). */
+  inFrustumAt(): boolean {
+    const a = this.at;
+    const x = a[0] as number;
+    const y = a[1] as number;
+    const z = a[2] as number;
+    const radius = a[4] as number;
+    const fr = this.frustum;
+    for (let i = 0; i < fr.length; i++) {
+      const p = fr[i] as Plane;
+      if (p.normal.x * x + p.normal.y * (y + radius * 0.5) + p.normal.z * z + p.d < -radius) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** `add` with placement from `at`, the caller having tested the frustum (visible). */
+  addAt(t: ModelTemplate, row: number, tint: Float32Array, colours: Float32Array, vat: Float32Array, casts: boolean, receives: boolean): boolean {
+    const f = this.bufs.get(t);
+    if (!f || f.count >= f.rows.length) {
+      return false;
+    }
+    f.indexed = false;
+    InstanceBatches.write(f, t.assetLocal, this.at, row, tint, colours, vat, casts, receives);
+    return true;
+  }
+
   inFrustum(x: number, y: number, z: number, radius: number): boolean {
-    for (const p of this.frustum) {
+    const fr = this.frustum;
+    for (let i = 0; i < fr.length; i++) {
+      const p = fr[i] as Plane;
       if (p.normal.x * x + p.normal.y * (y + radius * 0.5) + p.normal.z * z + p.d < -radius) {
         return false;
       }
@@ -801,7 +841,14 @@ export class InstanceBatches {
       return false;
     }
     f.indexed = false;
-    InstanceBatches.write(f, t.assetLocal, x, y, z, scale, row, tint, colours, vat, casts, receives, cy, sy);
+    const a = this.at;
+    a[0] = x;
+    a[1] = y;
+    a[2] = z;
+    a[3] = scale;
+    a[5] = cy;
+    a[6] = sy;
+    InstanceBatches.write(f, t.assetLocal, a, row, tint, colours, vat, casts, receives);
     return true;
   }
 
@@ -816,7 +863,14 @@ export class InstanceBatches {
       return -1;
     }
     const k = f.count;
-    InstanceBatches.write(f, A, x, y, z, scale, row, tint, colours, vat, true, true, cy, sy);
+    const a = this.at;
+    a[0] = x;
+    a[1] = y;
+    a[2] = z;
+    a[3] = scale;
+    a[5] = cy;
+    a[6] = sy;
+    InstanceBatches.write(f, A, a, row, tint, colours, vat, true, true);
     return k;
   }
 
@@ -838,19 +892,21 @@ export class InstanceBatches {
   private static write(
     f: FrameData,
     A: Float32Array,
-    x: number,
-    y: number,
-    z: number,
-    scale: number,
+    /** Placement as `at`: x, y, z, scale, (radius), cos yaw, sin yaw (doubles in an array never box). */
+    p: Float64Array,
     row: number,
     tint: Float32Array | undefined,
     colours: Float32Array | undefined,
     vat: Float32Array | undefined,
     casts: boolean,
     receives: boolean,
-    cy: number,
-    sy: number,
   ): void {
+    const x = p[0] as number;
+    const y = p[1] as number;
+    const z = p[2] as number;
+    const scale = p[3] as number;
+    const cy = p[5] as number;
+    const sy = p[6] as number;
     const k = f.count;
     const m = f.matrices;
     const o = k * 16;
@@ -906,14 +962,23 @@ export class InstanceBatches {
 
   /** Pushes this frame's instance counts and buffers to the meshes. */
   endFrame(all: Iterable<ModelTemplate>): void {
-    for (const t of all) {
-      if (this.suppressTemplates) {
-        // multi-draw draws these instances from its own texture: no thin-instance upload for meshes that are not drawn
-        for (const m of t.meshes) {
-          (m as AbstractMesh).isVisible = false;
+    if (this.suppressTemplates) {
+      // multi-draw draws these instances from its own texture: no thin-instance upload for meshes that are not drawn.
+      // Indexed over an array, and only when visible: re-hiding every template with for-of every frame allocated (heap
+      // profile, character layer).
+      const list = Array.isArray(all) ? (all as readonly ModelTemplate[]) : [...all];
+      for (let j = 0; j < list.length; j++) {
+        const ms = (list[j] as ModelTemplate).meshes;
+        for (let i = 0; i < ms.length; i++) {
+          const m = ms[i] as AbstractMesh;
+          if (m.isVisible) {
+            m.isVisible = false;
+          }
         }
-        continue;
       }
+      return;
+    }
+    for (const t of all) {
       const k = this.bufs.get(t)?.count ?? 0;
       for (const m of t.meshes) {
         m.thinInstanceCount = k;

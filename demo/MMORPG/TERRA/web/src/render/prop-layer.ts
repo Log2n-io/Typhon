@@ -204,6 +204,10 @@ export class PropLayer {
   // Per rebuild: an asset index's kit entry resolved once (string-keyed map lookups per instance were most of the cost).
   private resolvedStamp = new Int32Array(0);
   private resolvedBase: (KitBase | null)[] = [];
+  // Per rebuild: an asset index's impostor resolved once too (GC, CLINT perf window #15: impostorFor ran per far instance
+  // and was ~24 % of the client's per-frame allocation). The rebuild only asks beyond the base's last switch distance.
+  private resolvedImpStamp = new Int32Array(0);
+  private resolvedImp: (PooledImpostor | null)[] = [];
   private stamp = 0;
   private groupX = 0;
   private groupZ = 0;
@@ -379,6 +383,8 @@ export class PropLayer {
     if (this.resolvedStamp.length !== this.assetIds.length) {
       this.resolvedStamp = new Int32Array(this.assetIds.length);
       this.resolvedBase = new Array<KitBase | null>(this.assetIds.length).fill(null);
+      this.resolvedImpStamp = new Int32Array(this.assetIds.length);
+      this.resolvedImp = new Array<PooledImpostor | null>(this.assetIds.length).fill(null);
     }
     const stamp = ++this.stamp;
     const planes = this.scene.frustumPlanes;
@@ -421,7 +427,16 @@ export class PropLayer {
         // (ASSET 05-impostors; the impostor alone there is stippled and see-through, review 2026-11-06).
         const errs = base.errors;
         const lastSw = errs[errs.length - 1]! * perErr;
-        const imp = d >= lastSw ? this.impostorFor(a, base, d, perErr) : null;
+        let imp: PooledImpostor | null = null;
+        if (d >= lastSw) {
+          if (this.resolvedImpStamp[a] === stamp) {
+            imp = this.resolvedImp[a]!;
+          } else {
+            imp = this.impostorFor(a, base, d, perErr);
+            this.resolvedImp[a] = imp;
+            this.resolvedImpStamp[a] = stamp;
+          }
+        }
         const sw = imp ? imp.errorM * perErr : Infinity;
         if (d >= sw) this.pools!.put(imp!, wx - this.groupX, wy, wz - this.groupZ, co, sn, s);
         if (d < sw * 1.15) {

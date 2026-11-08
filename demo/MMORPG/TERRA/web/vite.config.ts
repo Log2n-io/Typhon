@@ -1,4 +1,4 @@
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
@@ -30,6 +30,13 @@ function staticBundles(): Plugin {
   };
 }
 
+// HTTPS for LAN devices (Loïc 2026-11-08: Android browsers force-upgrade to https): a self-signed certificate in .cert/
+// (gitignored; openssl req -x509 … -addext "subjectAltName=IP:<lan ip>,IP:127.0.0.1,DNS:localhost"). Without it, plain http.
+const CERT = fileURLToPath(new URL('./.cert/', import.meta.url));
+const https = existsSync(CERT + 'cert.pem') && existsSync(CERT + 'key.pem')
+  ? { cert: readFileSync(CERT + 'cert.pem'), key: readFileSync(CERT + 'key.pem') }
+  : undefined;
+
 // TERRA editor (port 5311). The dev host (5310) is proxied under /api so the page and its data share one origin.
 export default defineConfig({
   plugins: [staticBundles()],
@@ -39,6 +46,7 @@ export default defineConfig({
     host: '0.0.0.0', // LAN access (Loïc 2026-11-07); open TCP 5311 in the Windows firewall
     port: 5311,
     strictPort: true,
+    https,
     // The shared D17 GPU timer lives in tools/perf-trace/browser (imported, never copied).
     fs: { allow: ['.', '../../tools/perf-trace/browser', '../../ASSET/reader-ts'] },
     proxy: {
