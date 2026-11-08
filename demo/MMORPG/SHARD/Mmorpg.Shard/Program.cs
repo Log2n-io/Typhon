@@ -16,9 +16,11 @@ var options = new ShardOptions
     WorldBundle = Arg("--world") ?? Path.Combine(mmorpg, "TERRA/generated/bundles/dev-8k-seed1"),
     AssetsDirectory = Arg("--assets") ?? Path.Combine(mmorpg, "ASSET/build/assets"),
     CatalogueVersion = int.Parse(Arg("--catalogue") ?? "0"),
+    Port = int.Parse(Arg("--port") ?? "5400"),
 
     // Network sweep knobs (SHARD README §3.1): none changes code.
-    MotionToleranceM = double.Parse(Arg("--tolerance") ?? "0.5", System.Globalization.CultureInfo.InvariantCulture),
+    MotionToleranceM = double.Parse(Arg("--tolerance") ?? "0.2", System.Globalization.CultureInfo.InvariantCulture),
+    BandTolerance = (Arg("--band-tol") ?? "on") != "off",
     HeadingToleranceDeg = double.Parse(Arg("--heading-tol") ?? "5", System.Globalization.CultureInfo.InvariantCulture),
     DistanceBands = (Arg("--bands") ?? "on") != "off",
     BotRadiusM = double.Parse(Arg("--bot-radius") ?? "64", System.Globalization.CultureInfo.InvariantCulture),
@@ -48,7 +50,23 @@ var motorHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, options.Port));
 builder.Services.AddSingleton(shard.Runtime);
-builder.Services.AddTyphonSubscriptions(o => o.AllowOrigin("http://localhost:5173"));
+// Browser origins allowed on /ws: CLINT (5351) and the Workbench (5173) by default; --allow-origin <url> (repeatable) adds LAN origins.
+var origins = new List<string> { "http://localhost:5351", "http://localhost:5173" };
+for (var i = 0; i < args.Length - 1; i++)
+{
+    if (args[i] == "--allow-origin")
+    {
+        origins.Add(args[i + 1]);
+    }
+}
+
+builder.Services.AddTyphonSubscriptions(o =>
+{
+    foreach (var origin in origins)
+    {
+        o.AllowOrigin(origin);
+    }
+});
 var app = builder.Build();
 app.UseWebSockets();
 app.MapTyphonSubscriptions("/ws");
@@ -66,7 +84,8 @@ app.MapPost("/auth/login", (LoginRequest req, HttpContext http) =>
     return error switch
     {
         LoginError.None => Results.Ok(new LoginReply(
-            ticket.Token, $"ws://localhost:{options.Port}/ws", options.TickRateHz, motorJson, motorHash, shard.BundleId, shard.BundleBuild, shard.CatalogueVersion)),
+            // A path, not an absolute URL: the client dials it on its own origin (CLINT proxies /ws), so LAN browsers work.
+            ticket.Token, "/ws", options.TickRateHz, motorJson, motorHash, shard.BundleId, shard.BundleBuild, shard.CatalogueVersion)),
         LoginError.NameTaken => Results.Conflict(error.ToString()),
         _ => Results.BadRequest(error.ToString()),
     };
@@ -97,7 +116,7 @@ var botPort = botPortAt >= 0 ? int.Parse(args[botPortAt + 1]) : options.Port + 1
 shard.Runtime.StartSubscriptionTransport(new Typhon.Engine.TcpSubscriptionTransport(new Typhon.Engine.TcpSubscriptionOptions { Port = botPort }));
 Console.WriteLine($"shard: http://localhost:{options.Port} (ws /ws, /auth/login), bots tcp://127.0.0.1:{botPort}, {options.TickRateHz} Hz, " +
                   $"world {shard.BundleId}/{shard.BundleBuild}, catalogue-{shard.CatalogueVersion}.json, tolerance {options.MotionToleranceM} m, " +
-                  $"heading {options.HeadingToleranceDeg}°, bands {(options.DistanceBands ? "on" : "off")}, radius player {options.PlayerRadiusM} / bot {options.BotRadiusM} m");
+                  $"heading {options.HeadingToleranceDeg}°, bands {(options.DistanceBands ? "on" : "off")}/band-tol {(options.BandTolerance ? "on" : "off")}, radius player {options.PlayerRadiusM} / bot {options.BotRadiusM} m");
 // Every 5 s: how often y had to be sent (off terrain = on a collider; airborne) — the network report's y attribution.
 using var statsTimer = new Timer(_ =>
 {

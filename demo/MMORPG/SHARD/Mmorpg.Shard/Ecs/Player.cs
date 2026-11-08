@@ -9,8 +9,8 @@ namespace Mmorpg.Shard.Ecs;
 // No replication attributes here: the projection is network policy, declared in ShardReplication with run options (tolerance, heading, bands).
 
 /// <summary>
-/// Where a player is, for the spatial index and remote clients. Horizontal position is the 2D index box (motion segments); height travels
-/// separately (<see cref="AirY"/>) and never inside the position codec, so a climb is not read as a horizontal jump (SWG lesson, PlayerPlacement).
+/// Where a player is, for the spatial index and remote clients: a 3D box centred on the feet. Its motion is ground-clamped (#1616): while
+/// <see cref="OnGround"/> is set, segments omit y and the client takes the terrain height, so slopes cost no segment.
 /// </summary>
 [Component("Mmorpg.PlayerPlacement", 1, StorageMode = StorageMode.SingleVersion)]
 [StructLayout(LayoutKind.Sequential)]
@@ -20,21 +20,25 @@ public struct PlayerPlacement
     public const float HalfExtent = 0.35f;
 
     [Field, SpatialIndex(1.0f)]
-    public AABB2F Bounds;
+    public AABB3F Bounds;
 
     /// <summary>
-    /// Feet height when it is NOT the terrain under the body: airborne, swimming, or standing on a collider (stairs, decks, props). 0 when the body
-    /// stands on the terrain itself, so walking slopes never changes it and forces no update. A client then takes the terrain height at the position
-    /// it renders (TERRA/MOTOR groundAt, single-valued, D7). The hero's exact y is in <see cref="Mover"/>.
+    /// 1 while the body stands on the terrain itself (grounded and within 1 cm of the terrain height under its centre): the motion's ground clamp.
+    /// 0 when airborne, swimming or standing on a collider (stairs, decks, props), where segments carry the real y. The terrain is single-valued in
+    /// (x, z) (D7), so a client never has to guess a level. The hero's exact y is in <see cref="Mover"/>.
     /// </summary>
     [Field]
-    public float AirY;
+    public byte OnGround;
 
     /// <summary>Facing as a yaw (MOTOR convention: f = (−sin ψ, −cos ψ), ψ = 0 faces North). Server-only atan2, outside the twinned path (D4).</summary>
     [Field]
     public float Yaw;
 
-    public static AABB2F BoxAt(float x, float z) => new() { MinX = x - HalfExtent, MinY = z - HalfExtent, MaxX = x + HalfExtent, MaxY = z + HalfExtent };
+    /// <summary>A box centred on the feet, so the motion's position is the feet position.</summary>
+    public static AABB3F BoxAt(float x, float y, float z) => new()
+    {
+        MinX = x - HalfExtent, MinY = y - HalfExtent, MinZ = z - HalfExtent, MaxX = x + HalfExtent, MaxY = y + HalfExtent, MaxZ = z + HalfExtent,
+    };
 }
 
 /// <summary>Per-player input bookkeeping CLINT reads to adapt its input lead (SHARD README §3.1).</summary>
@@ -47,6 +51,12 @@ public struct InputStats
 
     /// <summary>Cumulative steps taken with a repeated input (queue empty).</summary>
     [Field] public uint Repeats;
+
+    /// <summary>
+    /// Seq of the last input actually STEPPED (0 = none yet): the state in this SELF is the state after it. Not the engine's <c>lastSeq</c>, which counts
+    /// inputs drained into the tick, including ones still queued by the input rule. Clients reconcile on this.
+    /// </summary>
+    [Field] public ushort AckSeq;
 
     /// <summary>Cumulative inputs dropped at the queue cap. Server-side only.</summary>
     [Field] public uint Dropped;

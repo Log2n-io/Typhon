@@ -13,14 +13,22 @@ namespace Mmorpg.Shard.Systems;
 /// Serial, first in the tick: an opened session gets a body, its profile and <c>Control</c>; a session gone for good loses its body. A resumable
 /// close keeps the body standing until <c>Opened{ResumedFrom}</c> re-binds it or <c>ResumeExpired</c> retires it (SUB-12).
 /// </summary>
-public sealed class SessionSystem(InputQueues inputs, SpawnPolicy spawn, MotorWorld world)
+public sealed class SessionSystem(InputQueues inputs, SeqRing seqs, SpawnPolicy spawn, MotorWorld world, TicketTable tickets)
 {
     public const string Name = "Sessions";
 
     // Serial system state: touched only from this system's single thread.
-    private readonly Dictionary<uint, EntityId> _bodies = new();
+    // Session → its body and the login token behind it (released when the body retires, so the name can log in again).
+    private readonly Dictionary<uint, (EntityId Body, string Token)> _bodies = new();
 
     public int Bodies => _bodies.Count;
+
+    /// <summary>Session-event counts (diagnostics and tests). Written by this serial system only.</summary>
+    public int Opened;
+
+    public int Resumed;
+
+    public int ClosedResumable;
 
     public void Execute(TickContext ctx)
     {
@@ -30,7 +38,12 @@ public sealed class SessionSystem(InputQueues inputs, SpawnPolicy spawn, MotorWo
             switch (e.Kind)
             {
                 case SessionEventKind.Opened:
+                    Opened += e.ResumedFrom.IsValid ? 0 : 1;
+                    Resumed += e.ResumedFrom.IsValid ? 1 : 0;
                     Open(ctx, in e);
+                    break;
+                case SessionEventKind.Closed when e.Resumable:
+                    ClosedResumable++;
                     break;
                 case SessionEventKind.Closed when !e.Resumable:
                 case SessionEventKind.ResumeExpired:
@@ -46,10 +59,12 @@ public sealed class SessionSystem(InputQueues inputs, SpawnPolicy spawn, MotorWo
         var isBot = e.SessionKind == SessionKinds.Bot;
         var slot = Slot(e.Session);
         inputs.Reset(slot);
+        seqs.Reset(slot);
 
-        if (e.ResumedFrom.IsValid && _bodies.Remove(e.ResumedFrom.Value, out var held))
+        if (e.ResumedFrom.IsValid && _bodies.Remove(e.ResumedFrom.Value, out var resumed))
         {
-            _bodies[e.Session.Value] = held;
+            var held = resumed.Body;
+            _bodies[e.Session.Value] = resumed;
             if (ctx.Transaction.TryOpenMut(held, out var body))
             {
                 body.Set(Player.Session, new PlayerSession { Session = e.Session.Value });
@@ -74,24 +89,30 @@ public sealed class SessionSystem(InputQueues inputs, SpawnPolicy spawn, MotorWo
         };
 
         var id = ctx.Transaction.Spawn<Player>(
-            Player.Placement.Set(new PlayerPlacement { Bounds = PlayerPlacement.BoxAt(x, z), AirY = mover.Y, Yaw = 0 }),
+            Player.Placement.Set(new PlayerPlacement { Bounds = PlayerPlacement.BoxAt(x, mover.Y, z), OnGround = 1, Yaw = 0 }),
             Player.Move.Set(in mover),
             Player.Input.Set(default(InputStats)),
             Player.Look.Set(in look),
             Player.Session.Set(new PlayerSession { Session = e.Session.Value }));
 
-        _bodies[e.Session.Value] = id;
+        _bodies[e.Session.Value] = (id, ticket.Token);
         subs.Session(e.Session).Profile(isBot ? Profiles.Bot : Profiles.Player).Control(id);
     }
 
+    /// <remarks>
+    /// Never resets the session's input slot: after a resumable close the engine may already have recycled that slot for another session by the time
+    /// <c>ResumeExpired</c> arrives, and <see cref="Open"/> resets a slot before any body uses it anyway.
+    /// </remarks>
     private void Retire(TickContext ctx, SessionId session)
     {
-        if (_bodies.Remove(session.Value, out var body))
+        if (_bodies.Remove(session.Value, out var held))
         {
-            ctx.Transaction.Destroy(body);
+            ctx.Transaction.Destroy(held.Body);
+            if (held.Token != null)
+            {
+                tickets.Release(held.Token);
+            }
         }
-
-        inputs.Reset(Slot(session));
     }
 
     internal static int Slot(SessionId session) => (int)(session.Value & 0xFFFF);
@@ -121,7 +142,7 @@ public static class Profiles
 /// input through MOTOR's step, then the components, the spatial index and the push (SHARD README §3.2). The queue rule and the step are MOTOR's
 /// (Mmorpg.Motor.Ecs); this system composes them with session slots, the spatial write and replication.
 /// </summary>
-public sealed class MoveSystem(InputQueues inputs, MotorStep step, Func<ViewBase> players, int maxSessions) : QuerySystem
+public sealed class MoveSystem(InputQueues inputs, SeqRing seqs, MotorStep step, Func<ViewBase> players, int maxSessions) : QuerySystem
 {
     public const string SystemName = "Move";
 
@@ -177,6 +198,8 @@ public sealed class MoveSystem(InputQueues inputs, MotorStep step, Func<ViewBase
                     {
                         st.Dropped++;
                     }
+
+                    seqs.Push(slot, c.Seq);
                 }
 
                 ref var m = ref movers[idx];
@@ -184,6 +207,7 @@ public sealed class MoveSystem(InputQueues inputs, MotorStep step, Func<ViewBase
                 for (var i = 0; i < steps; i++)
                 {
                     var input = inputs.Pop(slot, out var repeated);
+                    seqs.Consumed(slot, repeated);
                     if (repeated)
                     {
                         st.Repeats++;
@@ -203,16 +227,17 @@ public sealed class MoveSystem(InputQueues inputs, MotorStep step, Func<ViewBase
                 }
 
                 st.QueueDepth = inputs.Depth(slot);
+                st.AckSeq = seqs.Stepped(slot);
                 looks[idx].Mode = m.Mode;
                 looks[idx].Mounted = (byte)(((MoverFlags)m.Flags & MoverFlags.Mounted) != 0 ? 1 : 0);
 
                 var place = places[idx];
-                place.Bounds = PlayerPlacement.BoxAt(m.X, m.Z);
-                // 0 = on the terrain itself (the client takes the terrain height at its rendered position); otherwise the real y (air, water,
-                // colliders: the only multi-level cases, so the client never has to guess a level).
+                place.Bounds = PlayerPlacement.BoxAt(m.X, m.Y, m.Z);
+                // Ground clamp (#1616): on the terrain itself the segments omit y; anywhere else (air, water, colliders, the only multi-level cases)
+                // they carry it.
                 var grounded = (MoveMode)m.Mode == MoveMode.Ground;
                 var onTerrain = grounded && OnTerrain(step.World, in m);
-                place.AirY = onTerrain ? 0f : m.Y;
+                place.OnGround = onTerrain ? (byte)1 : (byte)0;
                 if (steps > 0)
                 {
                     // Stepped bodies only: one not yet started (rule 5) holds its spawn pose and is not a mover.
@@ -233,7 +258,7 @@ public sealed class MoveSystem(InputQueues inputs, MotorStep step, Func<ViewBase
                 }
 
                 // Server-only presentation angle (not twinned, D4): ψ with f = (−sin ψ, −cos ψ).
-                place.Yaw = MathF.Atan2(-m.Fx, -m.Fz);
+                place.Yaw = Facing.YawOf(m.Fx, m.Fz);
                 cluster.WriteSpatial(Player.Placement, idx, in place);
                 subs.Replicate(in cluster, idx);
             }
@@ -272,6 +297,6 @@ public sealed class MoveSystem(InputQueues inputs, MotorStep step, Func<ViewBase
     private readonly float[] _prevFz = new float[maxSessions];
 
     /// <summary>The body stands on the terrain surface, not on a collider: within 1 cm of the terrain height under its centre.</summary>
-    private static bool OnTerrain(MotorWorld world, in Mover m) =>
+    public static bool OnTerrain(MotorWorld world, in Mover m) =>
         world.GroundAt(m.X, m.Z, out var gy, out _, out _, out _) && Math.Abs(gy - m.Y) <= 0.01;
 }

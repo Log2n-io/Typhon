@@ -17,6 +17,7 @@ namespace Mmorpg.Shard.Tests;
 /// carries lastSeq and the exact mover state (byte-equal to a local replay), and each client sees the other.
 /// </summary>
 [NonParallelizable]
+[Category("Slow")]
 public class ShardLoopTests
 {
     // 7 moves + 1 stop = the queue cap: one burst is never dropped (rule 4), drains at 2 then 1 per tick (rule 3), and once empty the repeated
@@ -91,6 +92,7 @@ public class ShardLoopTests
 
         Assert.That(DroppedOf(shard), Is.Zero, "a burst within the cap is never dropped");
         await WaitFor(() => a.Store.Self.LastSeq == last ? (object)true : null);
+        await WaitFor(() => Owner(a, "AckSeq") == last ? (object)true : null);
         await WaitFor(() => F(a, "X") == expected.X && F(a, "Y") == expected.Y && F(a, "Z") == expected.Z ? (object)true : null);
 
         Assert.That(spawned.Received, Is.True);

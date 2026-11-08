@@ -48,5 +48,6 @@
   </Folder>
   <Folder Name="/BOTRS/">
     <Project Path="BOTRS/Mmorpg.Botrs/Mmorpg.Botrs.csproj" />
+    <Project Path="BOTRS/Mmorpg.Botrs.Tests/Mmorpg.Botrs.Tests.csproj" />
   </Folder>
 </Solution>

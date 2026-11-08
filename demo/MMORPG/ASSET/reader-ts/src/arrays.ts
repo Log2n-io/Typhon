@@ -19,7 +19,7 @@ import type { Material } from '@babylonjs/core/Materials/material';
 import { KhronosTextureContainer2 } from '@babylonjs/core/Misc/khronosTextureContainer2';
 import type { Scene } from '@babylonjs/core/scene';
 import type { AssetCatalogue } from './catalogue';
-import { catalogueDecodersUrl, configureDecoders } from './babylon';
+import { decodersReady } from './babylon';
 
 export type ArrayKey = 'char512' | 'char1024';
 
@@ -115,16 +115,14 @@ async function buildArray(
     throw new Error('texture arrays: WebGL2 only for now');
   }
   const gl = engine._gl;
-  configureDecoders(catalogueDecodersUrl(catalogue));
+  await decodersReady(catalogue);
   const ktx = new KhronosTextureContainer2(scene.getEngine()) as unknown as Ktx2Internals;
   if (typeof ktx._decodeAsync !== 'function') {
     throw new Error('texture arrays: Babylon KhronosTextureContainer2._decodeAsync is gone (Babylon upgrade)');
   }
   let done = 0;
   const decoded = await Promise.all(files.map(async (file) => {
-    const res = await fetch(catalogue.url(file));
-    if (!res.ok) throw new Error(`GET ${file}: HTTP ${res.status}`);
-    const d = await ktx._decodeAsync(new Uint8Array(await res.arrayBuffer()));
+    const d = await ktx._decodeAsync(new Uint8Array(await catalogue.fetchBytes(catalogue.url(file)))); // D26
     onLayer?.(++done, files.length);
     return d;
   }));
@@ -293,17 +291,27 @@ export function createTextureArray(
   }
   let decode = deps.decode;
   if (!decode) {
-    configureDecoders(catalogueDecodersUrl(catalogue));
-    const ktx = new KhronosTextureContainer2(scene.getEngine()) as unknown as Ktx2Internals;
-    if (typeof ktx._decodeAsync !== 'function') {
-      throw new Error('texture arrays: Babylon KhronosTextureContainer2._decodeAsync is gone (Babylon upgrade)');
-    }
-    decode = (bytes) => ktx._decodeAsync(bytes);
+    // D26: the decoders may come through the catalogue's FetchBytes (async), so the container is made at the first decode.
+    let ktx: Promise<Ktx2Internals> | null = null;
+    decode = async (bytes) => {
+      ktx ??= decodersReady(catalogue).then(() => {
+        const k = new KhronosTextureContainer2(scene.getEngine()) as unknown as Ktx2Internals;
+        if (typeof k._decodeAsync !== 'function') {
+          throw new Error('texture arrays: Babylon KhronosTextureContainer2._decodeAsync is gone (Babylon upgrade)');
+        }
+        return k;
+      });
+      return (await ktx)._decodeAsync(bytes);
+    };
   }
   // WebGL2 guarantees 256 layers only (desktop GPUs: 2048): a larger capacity must be split by the consumer
   const maxLayers = typeof gl.getParameter === 'function' ? (gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) as number) : Infinity;
   if (capacity > maxLayers) throw new Error(`${name}: capacity ${capacity} > MAX_ARRAY_TEXTURE_LAYERS ${maxLayers} on this GPU`);
-  const get = deps.fetch ?? ((url: string) => fetch(url));
+  // D26: the catalogue's byte source (the client's store); `deps.fetch` is the unit-test seam.
+  const get = deps.fetch ?? (async (url: string) => {
+    const bytes = await catalogue.fetchBytes(url);
+    return { ok: true, status: 200, arrayBuffer: async () => bytes };
+  });
   const tex = gl.createTexture()!;
   const internal = new InternalTexture(scene.getEngine(), InternalTextureSource.Unknown);
   const hw = { underlyingResource: tex, setUsage() {}, set() {}, reset() {}, release() { gl.deleteTexture(tex); } };

@@ -297,13 +297,25 @@ export class UnknownAssetError extends Error {
   }
 }
 
-type Fetch = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+/**
+ * Revision 62 (D26, CLINT): every byte the reader reads (catalogue, descriptors, GLBs, textures, KTX2 layers, decoders)
+ * goes through one function. Rejects on any failure (HTTP status included). The client passes its persistent store.
+ */
+export type FetchBytes = (url: string) => Promise<ArrayBuffer>;
+
+/** The default FetchBytes: the global fetch, rejecting on a non-2xx status. */
+export const networkFetchBytes: FetchBytes = async (url) => {
+  const res = await fetch(url);
+  if (!res.ok) throw new AssetFormatError(`GET ${url}: HTTP ${res.status}`);
+  return res.arrayBuffer();
+};
+
 
 export interface LoadOptions {
   /** Pin a catalogue version (what a server announces). Default: follow `catalogue.json`. */
   readonly version?: number;
-  /** Injected fetch (tests, Node). Default: the global one. */
-  readonly fetch?: Fetch;
+  /** Revision 62 (D26): the one byte source for everything this catalogue's helpers read. Default: the network. */
+  readonly fetchBytes?: FetchBytes;
   /** Called for each entry skipped by rule 3 (unknown kind). Default: console.warn. */
   readonly onSkip?: (id: string, reason: string) => void;
 }
@@ -353,12 +365,8 @@ function joinUrl(base: string, name: string): string {
   return base.endsWith('/') ? base + name : `${base}/${name}`;
 }
 
-async function getJson(fetchFn: Fetch, url: string): Promise<unknown> {
-  const res = await fetchFn(url);
-  if (!res.ok) {
-    throw new AssetFormatError(`GET ${url}: HTTP ${res.status}`);
-  }
-  return res.json();
+async function getJson(fetchBytes: FetchBytes, url: string): Promise<unknown> {
+  return JSON.parse(new TextDecoder().decode(await fetchBytes(url))) as unknown;
 }
 
 function checkSchema(obj: unknown, expected: number, what: string): void {
@@ -386,7 +394,10 @@ export class AssetCatalogue {
   readonly impostorArrays: ReadonlyMap<string, ImpostorArrayManifest>;
   /** Revision 57: the impostor atlas layout, null when the catalogue has no impostors (or predates revision 57). */
   readonly impostorLayout: ImpostorLayout | null;
-  private readonly fetchFn: Fetch;
+  /** Revision 62 (D26): what loadAssetContainer, the texture arrays and the decoders read through. */
+  readonly fetchBytes: FetchBytes;
+  /** True when the caller injected `fetchBytes` (the decoders are then read through it too, as blob: URLs). */
+  readonly injectedFetchBytes: boolean;
 
   // Explicit fields, no parameter properties: the reader stays `erasableSyntaxOnly` clean (DUNGN, consumers with the flag).
   private constructor(
@@ -396,18 +407,19 @@ export class AssetCatalogue {
     assets: ReadonlyMap<string, CatalogueAsset>,
     textures: ReadonlyMap<string, CatalogueTexture>,
     sha256: Readonly<Record<string, string>>,
-    fetchFn: Fetch,
     textureArrays: ReadonlyMap<string, TextureArrayManifest> = new Map(),
     impostorArrays: ReadonlyMap<string, ImpostorArrayManifest> = new Map(),
     impostorLayout: ImpostorLayout | null = null,
+    fetchBytes: FetchBytes | null = null,
   ) {
+    this.fetchBytes = fetchBytes ?? networkFetchBytes;
+    this.injectedFetchBytes = fetchBytes !== null;
     this.baseUrl = baseUrl;
     this.version = version;
     this.formatRevision = formatRevision;
     this.assets = assets;
     this.textures = textures;
     this.sha256 = sha256;
-    this.fetchFn = fetchFn;
     this.textureArrays = textureArrays;
     this.impostorArrays = impostorArrays;
     this.impostorLayout = impostorLayout;
@@ -415,7 +427,7 @@ export class AssetCatalogue {
 
   /** Loads the catalogue from `baseUrl` (e.g. `http://127.0.0.1:5300/`). */
   static async load(baseUrl: string, options: LoadOptions = {}): Promise<AssetCatalogue> {
-    const fetchFn: Fetch = options.fetch ?? ((url) => fetch(url));
+    const fetchFn = options.fetchBytes ?? networkFetchBytes;
     const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
     let file: string;
     if (options.version === undefined) {
@@ -425,11 +437,16 @@ export class AssetCatalogue {
     } else {
       file = `catalogue-${options.version}.json`; // the one name ASSET_FORMAT §3 defines for a pinned version
     }
-    return AssetCatalogue.fromJson(base, await getJson(fetchFn, joinUrl(base, file)), fetchFn, options.onSkip);
+    return AssetCatalogue.fromJson(base, await getJson(fetchFn, joinUrl(base, file)), options.fetchBytes, options.onSkip);
   }
 
   /** Builds a catalogue from an already-fetched `catalogue-<N>.json` body. */
-  static fromJson(baseUrl: string, raw: unknown, fetchFn: Fetch, onSkip?: (id: string, reason: string) => void): AssetCatalogue {
+  static fromJson(
+    baseUrl: string,
+    raw: unknown,
+    fetchBytes?: FetchBytes,
+    onSkip?: (id: string, reason: string) => void,
+  ): AssetCatalogue {
     checkSchema(raw, CATALOGUE_SCHEMA, 'catalogue');
     const cat = raw as RawCatalogue;
     const skip = onSkip ?? ((id, reason) => console.warn(`asset ${id} skipped: ${reason}`));
@@ -449,10 +466,10 @@ export class AssetCatalogue {
       assets,
       new Map(Object.entries(cat.textures ?? {})),
       cat.sha256 ?? {},
-      fetchFn,
       new Map(Object.entries(cat.texture_arrays ?? {})),
       new Map(Object.entries(cat.impostor_arrays ?? {})),
       cat.impostor_layout ?? null,
+      fetchBytes ?? null,
     );
   }
 
@@ -516,7 +533,7 @@ export class AssetCatalogue {
     let p = this.descriptors.get(id);
     if (!p) {
       const url = this.url(this.get(id).descriptor);
-      p = getJson(this.fetchFn, url).then((d) => {
+      p = getJson(this.fetchBytes, url).then((d) => {
         checkSchema(d, DESCRIPTOR_SCHEMA, url);
         return d as Descriptor;
       });

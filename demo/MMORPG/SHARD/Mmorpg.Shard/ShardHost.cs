@@ -43,7 +43,8 @@ public sealed class ShardHost : IDisposable, ISimClock
             .AddDeadlineWatchdog()
             .AddScopedManagedPagedMemoryMappedFile(o =>
             {
-                o.DatabaseName = "mmorpg-shard";
+                // One file per port: two shards on one machine (a dev run beside CLINT's private one) never share a database.
+                o.DatabaseName = $"mmorpg-shard-{options.Port}";
                 o.DatabaseDirectory = options.DatabaseDirectory;
                 o.DatabaseCacheSize = options.PageCacheBytes;
             })
@@ -106,10 +107,8 @@ public sealed class ShardHost : IDisposable, ISimClock
         Engine.RegisterComponentFromAccessor<PlayerLook>();
         Engine.RegisterComponentFromAccessor<PlayerSession>();
         var half = (float)(worldEdge / 2);
-        Engine.ConfigureSpatialGrid(SpatialGridConfig.Flat(
-            worldMin: new Vector2(-half, -half),
-            worldMax: new Vector2(half, half),
-            cellSize: _options.SpatialCellM));
+        // 3D (ground-clamped motion is 3D only, #1616): ±1 024 m of height covers TERRA's range with margin.
+        Engine.ConfigureSpatialGrid(new SpatialGridConfig(new Vector3D(-half, -1024, -half), new Vector3D(half, 1024, half), _options.SpatialCellM));
         Engine.InitializeArchetypes();
 
         ViewBase players;
@@ -119,8 +118,9 @@ public sealed class ShardHost : IDisposable, ISimClock
         }
 
         Inputs = new InputQueues(_options.MaxSessions);
-        Sessions = new SessionSystem(Inputs, new SpawnPolicy(_spawnX, _spawnZ, _spawnRadius), World);
-        Move = new MoveSystem(Inputs, step, () => players, _options.MaxSessions);
+        var seqs = new SeqRing(_options.MaxSessions);
+        Sessions = new SessionSystem(Inputs, seqs, new SpawnPolicy(_spawnX, _spawnZ, _spawnRadius), World, Tickets);
+        Move = new MoveSystem(Inputs, seqs, step, () => players, _options.MaxSessions);
 
         _runtime = TyphonRuntime.Create(Engine, schedule =>
         {
@@ -136,6 +136,7 @@ public sealed class ShardHost : IDisposable, ISimClock
             {
                 IngressBytesPerSecond = _options.IngressBytesPerSecond,
                 MaxSessions = _options.MaxSessions,
+                ResumeGraceMs = _options.ResumeGraceMs,
                 ReplicationCellM = _options.ReplicationCellM,
 
                 // A background browser tab throttles timers to ~1 Hz; SWG measured 141 silent closes an evening at the default 4.
@@ -197,7 +198,7 @@ public sealed class ShardHost : IDisposable, ISimClock
         subs.Sessions.Kinds(SessionKinds.Player, SessionKinds.Bot);
         var tickets = Tickets;
         subs.Sessions.Admit = (in AdmissionRequest r) =>
-            tickets.TryGet(r.Token, out var t) && t.IsBot == (r.Kind == SessionKinds.Bot)
+            tickets.TryAdmit(r.Token, r.Kind == SessionKinds.Bot, out var t)
                 ? Admission.Accept(SessionRole.Player, appData: t)
                 : Admission.Reject(4101, "unknown token");
 

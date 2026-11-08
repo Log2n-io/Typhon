@@ -90,9 +90,12 @@ One archetype for humans and bots: bots are players through the real protocol (b
   5. a session that has never sent an input is not stepped at all; rule 2 starts with its first input. Otherwise the
      steps before the first input arrives would make every login start with a correction (mmo-clint measured 333 mm).
 - `inputEarlyTicks` (owner i8): the ring depth at consume time, which drives CLINT's input lead.
-- `SELF` carries `lastSeq` (engine) + the owner `MoverState` after it. Client: state ← SELF, replay inputs with seq >
-  lastSeq through MOTOR TS, compare with its prediction history → correction (AC2 metric: |Δpos| p99, logged by the
-  client HUD and by the bots).
+- `SELF` carries the owner `MoverState` and **`AckSeq`**, the seq of the last input actually stepped, in the same group.
+  Client: state ← SELF, replay inputs with seq > `AckSeq` through MOTOR TS, and compare with its prediction history to get
+  the correction (AC2 metric: |Δpos| p99, logged by the client HUD and by the bots).
+- **Not the engine's `lastSeq`:** it counts inputs drained into a tick, including ones the input rule still queues. Reconciling
+  on it put the state one step behind at queue depth 1, a correction at every change of motion (mmo-clint, 2026-11-08). The
+  shard mirrors MOTOR's queue FIFO (`SeqRing`) to know the stepped seq.
 - Same bytes both sides (MOTOR golden vectors), so on a clean LAN the expected correction is **0**; non-zero = a twin bug
   or a dropped/repeated input, both counted.
 - **Rule the client must mirror:** "no input ⇒ repeat last" happens only server-side when the budget allows; the
@@ -210,6 +213,17 @@ Swap when `Mmorpg.Motor.Ecs` lands: delete `IMover`/`StraightLineMover`/`InputQu
 - Engine follow-ups filed by mmo-typhon: #1615 per-band tolerance, #1616 ground-clamped motion mode.
 - Default 0.5 m + bands until Loïc picks after the CLINT visual check. Near precision comes later from per-band tolerance (engine request to
   mmo-typhon, separate PR from #1614).
+
+### 9.3 Reconnect (2026-11-08)
+
+- A link that dies (RST, network drop) is resumable. A client presenting its resume token within `ResumeGraceMs` (60 s) gets the same body,
+  pose intact. Without one, the body retires at the end of the grace and its login name is released.
+- NETWK `NetClient` `reconnect: 'resume'` does this (first try ≥ 0.5 s); `onSession('resumed' | 'new')`; `onClosed(4101)` = log in again.
+- T3 `ResumeTests` (resume = same body, bit-exact; no resume = retired + name freed) and the TS live test `live.resume.test.ts`.
+- **Engine #1620** (P1): a resume HELLO that arrives before the shard has seen the link die opens a fresh session (the token is armed only at
+  the resumable `Closed`), which leaves a ghost body for the grace. The tests wait for `Closed{Resumable}`; the fix is Loïc's call.
+- **Engine PR #1618** (pending): a session-event test seam (`SessionEvent.Create`, `ISessionRequests`, `RecordingSessionRequests`). Once it
+  merges, the session system's lifecycle gets T1 tests, and NETWK drops its `@ts-nocheck` post-processing.
 
 ## 10. Open points
 

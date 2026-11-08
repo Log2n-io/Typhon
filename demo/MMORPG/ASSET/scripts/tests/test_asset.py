@@ -11,6 +11,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import asset  # noqa: E402
 import gltfio  # noqa: E402
+
+# R7: tests over 0.3 s (real sockets, load) run only with ASSET_SLOW=1 (before publishing), not on every edit.
+SLOW = unittest.skipUnless(os.environ.get("ASSET_SLOW"), "slow category: set ASSET_SLOW=1")
 import tiles  # noqa: E402
 
 
@@ -1354,6 +1357,7 @@ class ServeTests(unittest.TestCase):
         r = conn.getresponse()
         return r.status, r.read()
 
+    @SLOW
     def test_concurrent_gets_one_connection_each(self):
         import http.client
         def fetch(name):
@@ -1364,6 +1368,7 @@ class ServeTests(unittest.TestCase):
                 c.close()
         self._burst(fetch)
 
+    @SLOW
     def test_keep_alive_reuses_connections_under_parallel_load(self):
         import http.client
 
@@ -1376,6 +1381,7 @@ class ServeTests(unittest.TestCase):
             return out
         self._burst(fetch)
 
+    @SLOW
     def test_idle_keep_alive_connections_are_closed_and_their_threads_released(self):
         import http.client
         import threading

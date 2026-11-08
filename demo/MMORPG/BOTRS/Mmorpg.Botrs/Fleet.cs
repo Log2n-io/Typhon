@@ -56,6 +56,7 @@ public sealed class Fleet(BotOptions options, string[] tokens)
     private long _sent;
     private long _connectFailures;
     private long _tickOverruns;
+    private long _rateLimited;
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -127,24 +128,50 @@ public sealed class Fleet(BotOptions options, string[] tokens)
     {
         var period = TimeSpan.FromSeconds(1d / options.TickRateHz);
         using var timer = new PeriodicTimer(period);
-        var sends = new List<Task<ushort>>(_bots.Length);
+        var flushes = new List<Task>(_bots.Length);
         var tick = 0L;
         try
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
                 var start = Stopwatch.GetTimestamp();
-                sends.Clear();
+                flushes.Clear();
+                var sent = 0;
                 foreach (var bot in _bots)
                 {
-                    if (bot?.Client is { IsConnected: true } c)
+                    if (bot?.Client is not { IsConnected: true } c)
                     {
-                        sends.Add(c.SendCommandAsync(nameof(MoveCmd), bot.Next(tick, options.TickRateHz), ct));
+                        continue;
+                    }
+
+                    // Typed and allocation-free (#1614): the struct goes through its generated accessors into a reused buffer.
+                    var cmd = bot.Next(tick, options.TickRateHz);
+                    var seq = c.Enqueue(in cmd);
+                    if (seq == CommandRefused.RateLimited)
+                    {
+                        Interlocked.Increment(ref _rateLimited);
+                        continue;
+                    }
+
+                    if (seq == CommandRefused.NotConnected)
+                    {
+                        continue;
+                    }
+
+                    sent++;
+                    var flush = c.FlushCommandsAsync(ct);
+                    if (!flush.IsCompletedSuccessfully)
+                    {
+                        flushes.Add(flush.AsTask());
                     }
                 }
 
-                await Task.WhenAll(sends);
-                Interlocked.Add(ref _sent, sends.Count);
+                if (flushes.Count > 0)
+                {
+                    await Task.WhenAll(flushes);
+                }
+
+                Interlocked.Add(ref _sent, sent);
                 if (Stopwatch.GetElapsedTime(start) > period)
                 {
                     Interlocked.Increment(ref _tickOverruns);
@@ -196,23 +223,12 @@ public sealed class Fleet(BotOptions options, string[] tokens)
         (_lastBytes, _lastSegments, _lastStates, _lastEnters, _lastFrames, _lastHeld, _lastAt) = (bytes, segs, states, enters, frames, held, now);
 
         var codes = string.Join(",", _closeCodes.Select(kv => $"{kv.Key}x{kv.Value}"));
-        return $"connected {connected}/{_bots.Length}, failures {_connectFailures}, sent {_sent}, overruns {_tickOverruns}, closes [{codes}] | {perClient}";
+        return $"connected {connected}/{_bots.Length}, failures {_connectFailures}, sent {_sent}, rate-limited {_rateLimited}, overruns {_tickOverruns}, closes [{codes}] | {perClient}";
     }
 
     private sealed class Bot(int index, uint seed)
     {
-        private uint _rng = Mix(seed, (uint)index);
-        private long _turnAt;
-        private double _fx;
-        private double _fz = -1;
-        private readonly RecordValues _values = new()
-        {
-            ["Forward"] = FieldValue.Of(1),
-            ["Strafe"] = FieldValue.Of(0),
-            ["Buttons"] = FieldValue.Of(0),
-            ["Fx"] = FieldValue.Of(0),
-            ["Fz"] = FieldValue.Of(-1),
-        };
+        private readonly Wanderer _persona = new(seed, index);
 
         public TyphonClient Client { get; set; }
 
@@ -222,37 +238,6 @@ public sealed class Fleet(BotOptions options, string[] tokens)
         public long Enters;
         public long HeldSum;
 
-        public RecordValues Next(long tick, int hz)
-        {
-            if (tick >= _turnAt)
-            {
-                // Heading from two uniform draws, normalised (no trig: bots share MOTOR's no-angle convention).
-                var x = (Uniform() * 2) - 1;
-                var z = (Uniform() * 2) - 1;
-                var len = Math.Sqrt((x * x) + (z * z));
-                (_fx, _fz) = len > 1e-3 ? (x / len, z / len) : (0, -1);
-                _turnAt = tick + (long)((2 + (Uniform() * 6)) * hz);
-                _values["Fx"] = FieldValue.Of(_fx);
-                _values["Fz"] = FieldValue.Of(_fz);
-            }
-
-            return _values;
-        }
-
-        private double Uniform()
-        {
-            // xorshift32
-            _rng ^= _rng << 13;
-            _rng ^= _rng >> 17;
-            _rng ^= _rng << 5;
-            return _rng / 4294967296d;
-        }
-
-        private static uint Mix(uint seed, uint index)
-        {
-            var h = (seed * 0x9E3779B1u) ^ (index * 0x85EBCA77u);
-            h ^= h >> 15;
-            return h == 0 ? 1u : h;
-        }
+        public MoveCmd Next(long tick, int hz) => _persona.Next(tick, hz);
     }
 }

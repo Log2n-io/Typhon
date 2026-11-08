@@ -26,7 +26,7 @@ import { Scene } from '@babylonjs/core/scene';
 import type { AssetContainer } from '@babylonjs/core/assetContainer';
 import type { AnimationGroup } from '@babylonjs/core/Animations/animationGroup';
 import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
-import { AssetCatalogue, KINDS, type Aabb, type AssetQuery, type CatalogueAsset, type Kind } from '@mmorpg/asset';
+import { AssetCatalogue, KINDS, networkFetchBytes, type Aabb, type AssetQuery, type CatalogueAsset, type Kind } from '@mmorpg/asset';
 import { applyLods, bindClipsByName, loadAssetContainer, pixelsPerMetreAtOneMetre } from '@mmorpg/asset/babylon';
 
 const params = new URLSearchParams(location.search);
@@ -452,7 +452,16 @@ setInterval(() => {
 
 (async () => {
   const v = params.get('v');
-  catalogue = await AssetCatalogue.load(ASSETS, v ? { version: Number(v) } : {});
+  // `?fetchbytes`: every read through an injected FetchBytes that records it (D26 check: window.__reads).
+  const reads: string[] = [];
+  (window as unknown as { __reads: string[] }).__reads = reads;
+  const fetchBytes = params.has('fetchbytes')
+    ? (url: string) => {
+        reads.push(url);
+        return networkFetchBytes(url);
+      }
+    : undefined;
+  catalogue = await AssetCatalogue.load(ASSETS, { ...(v ? { version: Number(v) } : {}), ...(fetchBytes ? { fetchBytes } : {}) });
   fillSelect(kindSel, 'all kinds', KINDS);
   fillSelect(packSel, 'all packs', catalogue.tagValues('pack'));
   fillSelect(variantSel, 'all variants', catalogue.tagValues('variant'));

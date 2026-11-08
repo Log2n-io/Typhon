@@ -68,6 +68,12 @@ public sealed class TicketTable
         }
     }
 
+    /// <summary>
+    /// The admission decision (the shard's HELLO hook): the token must be live and its kind must match the one the session declares, so a player
+    /// token cannot open a bot session and the reverse.
+    /// </summary>
+    public bool TryAdmit(string token, bool botKind, out Ticket ticket) => TryGet(token, out ticket) && ticket.IsBot == botKind;
+
     /// <summary>Frees a token and its name (the session ended for good).</summary>
     public bool Release(string token)
     {

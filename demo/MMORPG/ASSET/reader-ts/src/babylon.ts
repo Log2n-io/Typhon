@@ -21,7 +21,7 @@ import type { Geometry } from '@babylonjs/core/Meshes/geometry';
 import type { VertexBuffer } from '@babylonjs/core/Buffers/buffer';
 import type { GLTFLoader } from '@babylonjs/loaders/glTF/2.0/glTFLoader';
 import { registerGLTFExtension } from '@babylonjs/loaders/glTF/2.0/glTFLoaderExtensionRegistry';
-import type { AssetCatalogue, Descriptor } from './catalogue';
+import type { AssetCatalogue, Descriptor, FetchBytes } from './catalogue';
 
 /** glTF animations do not start on load: the caller decides what plays. */
 const LOAD_OPTIONS = { pluginOptions: { gltf: { animationStartMode: 0 /* NONE */ } } } as const;
@@ -86,23 +86,86 @@ export function registerFlagsExtension(): void {
  */
 export function configureDecoders(baseUrl: string): void {
   const root = new URL(baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`, globalThis.location?.href).href;
-  const ktx = `${root}ktx2Transcoders/1/`;
-  MeshoptCompression.Configuration = { decoder: { url: `${root}meshopt_decoder.js` } };
+  applyDecoderUrls((f) => root + f);
+  decodersRoot = root;
+}
+
+function applyDecoderUrls(url: (file: DecoderFile) => string): void {
+  MeshoptCompression.Configuration = { decoder: { url: url('meshopt_decoder.js') } };
   KhronosTextureContainer2.URLConfig = {
-    jsDecoderModule: `${root}babylon.ktx2Decoder.js`,
-    wasmUASTCToASTC: `${ktx}uastc_astc.wasm`,
-    wasmUASTCToBC7: `${ktx}uastc_bc7.wasm`,
-    wasmUASTCToRGBA_UNORM: `${ktx}uastc_rgba8_unorm_v2.wasm`,
-    wasmUASTCToRGBA_SRGB: `${ktx}uastc_rgba8_srgb_v2.wasm`,
-    wasmUASTCToR8_UNORM: `${ktx}uastc_r8_unorm.wasm`,
-    wasmUASTCToRG8_UNORM: `${ktx}uastc_rg8_unorm.wasm`,
-    jsMSCTranscoder: `${ktx}msc_basis_transcoder.js`,
-    wasmMSCTranscoder: `${ktx}msc_basis_transcoder.wasm`,
-    wasmZSTDDecoder: `${root}zstddec.wasm`,
+    jsDecoderModule: url('babylon.ktx2Decoder.js'),
+    wasmUASTCToASTC: url('ktx2Transcoders/1/uastc_astc.wasm'),
+    wasmUASTCToBC7: url('ktx2Transcoders/1/uastc_bc7.wasm'),
+    wasmUASTCToRGBA_UNORM: url('ktx2Transcoders/1/uastc_rgba8_unorm_v2.wasm'),
+    wasmUASTCToRGBA_SRGB: url('ktx2Transcoders/1/uastc_rgba8_srgb_v2.wasm'),
+    wasmUASTCToR8_UNORM: url('ktx2Transcoders/1/uastc_r8_unorm.wasm'),
+    wasmUASTCToRG8_UNORM: url('ktx2Transcoders/1/uastc_rg8_unorm.wasm'),
+    jsMSCTranscoder: url('ktx2Transcoders/1/msc_basis_transcoder.js'),
+    wasmMSCTranscoder: url('ktx2Transcoders/1/msc_basis_transcoder.wasm'),
+    wasmZSTDDecoder: url('zstddec.wasm'),
   };
   // Without BC7/ASTC, RGBA32 (PNG's cost and quality) rather than ETC/BC1 through a 456 KB transcoder (01-texture-format).
   KhronosTextureContainer2.DefaultDecoderOptions.useRGBAIfASTCBC7NotAvailableWhenUASTC = true;
-  decodersRoot = root;
+}
+
+/** URL -> blob: URL of its bytes read through the catalogue's FetchBytes (D26), per byte source; never revoked (bounded
+ *  by the catalogue's files, and Babylon may read a URL again). */
+const blobUrls = new WeakMap<FetchBytes, Map<string, Promise<string>>>();
+
+const MIME: Record<string, string> = { js: 'text/javascript', wasm: 'application/wasm', ktx2: 'image/ktx2', png: 'image/png' };
+
+/** A blob: URL holding `url`'s bytes, read once through `catalogue.fetchBytes` (D26; exported for readers loading files
+ *  themselves). The MIME type comes from the extension (wasm streaming compilation requires application/wasm). */
+export function blobUrl(catalogue: AssetCatalogue, url: string): Promise<string> {
+  let byUrl = blobUrls.get(catalogue.fetchBytes);
+  if (!byUrl) {
+    byUrl = new Map();
+    blobUrls.set(catalogue.fetchBytes, byUrl);
+  }
+  const cache = byUrl;
+  let p = cache.get(url);
+  if (!p) {
+    const ext = (url.split(/[?#]/)[0] ?? '').split('.').pop()?.toLowerCase() ?? '';
+    p = catalogue.fetchBytes(url).then((b) => URL.createObjectURL(new Blob([b], { type: MIME[ext] ?? 'application/octet-stream' })));
+    p.catch(() => cache.delete(url)); // a failed read may be retried
+    cache.set(url, p);
+  }
+  return p;
+}
+
+/** The decoder files `asset serve` publishes under `_decoders/babylon-<version>/`. */
+export const DECODER_FILES = [
+  'meshopt_decoder.js', 'babylon.ktx2Decoder.js', 'zstddec.wasm', 'ktx2Transcoders/1/uastc_astc.wasm',
+  'ktx2Transcoders/1/uastc_bc7.wasm', 'ktx2Transcoders/1/uastc_rgba8_unorm_v2.wasm', 'ktx2Transcoders/1/uastc_rgba8_srgb_v2.wasm',
+  'ktx2Transcoders/1/uastc_r8_unorm.wasm', 'ktx2Transcoders/1/uastc_rg8_unorm.wasm', 'ktx2Transcoders/1/msc_basis_transcoder.js',
+  'ktx2Transcoders/1/msc_basis_transcoder.wasm',
+] as const;
+type DecoderFile = (typeof DECODER_FILES)[number];
+let decodersPending: Promise<void> | null = null;
+
+/**
+ * Configures the decoders once (revision 62). With an injected FetchBytes (D26) every decoder file is read through it
+ * and configured as a blob: URL (absolute, so the KTX2 workers resolve it); otherwise the served copy's URLs, as
+ * before. A `configureDecoders` call made by the application first wins.
+ */
+export function decodersReady(catalogue: AssetCatalogue): Promise<void> {
+  if (decodersPending) return decodersPending;
+  if (decodersRoot !== null) return Promise.resolve();
+  const root = catalogueDecodersUrl(catalogue);
+  if (!catalogue.injectedFetchBytes) {
+    configureDecoders(root);
+    return Promise.resolve();
+  }
+  const pending = Promise.all(DECODER_FILES.map((f) => blobUrl(catalogue, root + f))).then((urls) => {
+    const byFile = new Map<string, string>(DECODER_FILES.map((f, i) => [f, urls[i]!]));
+    applyDecoderUrls((f) => byFile.get(f)!);
+    decodersRoot = root;
+  });
+  pending.catch(() => {
+    decodersPending = null;
+  });
+  decodersPending = pending;
+  return pending;
 }
 
 export class DuplicateBabylonError extends Error {
@@ -142,11 +205,20 @@ export async function loadAssetContainer(scene: Scene, catalogue: AssetCatalogue
   if (!scene.useRightHandedSystem) {
     throw new LeftHandedSceneError('set scene.useRightHandedSystem = true before loading assets (D12)');
   }
-  if (decodersRoot === null) {
-    configureDecoders(catalogueDecodersUrl(catalogue));
-  }
   registerFlagsExtension();
-  const container = await LoadAssetContainerAsync(catalogue.glbUrl(id), scene, LOAD_OPTIONS);
+  await decodersReady(catalogue);
+  // D26: the GLB and every texture it references are read through catalogue.fetchBytes. The GLB as bytes (rootUrl =
+  // the catalogue folder, so texture URIs resolve as before); each referenced URL becomes one memoised blob: URL, so a
+  // shared pack texture stays one URL and one GPU texture.
+  const bytes = new Uint8Array(await catalogue.fetchBytes(catalogue.glbUrl(id)));
+  const container = await LoadAssetContainerAsync(bytes, scene, {
+    rootUrl: catalogue.baseUrl,
+    pluginExtension: '.glb',
+    name: catalogue.glbUrl(id),
+    pluginOptions: {
+      gltf: { ...LOAD_OPTIONS.pluginOptions.gltf, preprocessUrlAsync: (url: string) => blobUrl(catalogue, url) },
+    },
+  });
   hideSkinnedStandIns(container);
   return container;
 }

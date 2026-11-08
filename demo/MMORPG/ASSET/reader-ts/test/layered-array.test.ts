@@ -7,7 +7,6 @@ import { createImpostorAtlases, createTextureArray, linearFormat } from '../src/
 // Revision 57 (TERRA): fixed-capacity arrays filled lazily, every impostor in one draw.
 const LAYOUT = { grid: [8, 3], view_px: 64, yaws: 8, elevations_deg: [0, 40], top: true, width: 512, height: 192 };
 const RAW = { schema: 1, version: 72, format_revision: 57, assets: {}, textures: {}, sha256: {}, impostor_layout: LAYOUT };
-const noFetch = (async () => ({ ok: false, status: 404, json: async () => null })) as never;
 
 function fakeGl() {
   const calls: { fn: string; args: unknown[] }[] = [];
@@ -45,7 +44,7 @@ function deps(gl: WebGL2RenderingContext, levels = 3) {
 
 function setup() {
   const scene = new Scene(new NullEngine());
-  const cat = AssetCatalogue.fromJson('http://assets.test/', RAW, noFetch, () => {});
+  const cat = AssetCatalogue.fromJson('http://assets.test/', RAW, undefined, () => {});
   return { scene, cat };
 }
 
@@ -113,7 +112,7 @@ describe('layered texture arrays (revision 57)', () => {
     const atl = createImpostorAtlases(scene, cat, { albedoLayers: 134, normalLayers: 60 }, deps(gl).deps);
     expect([atl.albedo.width, atl.albedo.height, atl.albedo.capacity]).toEqual([512, 192, 134]);
     expect(atl.normal.capacity).toBe(60);
-    const bare = AssetCatalogue.fromJson('http://assets.test/', { ...RAW, impostor_layout: undefined }, noFetch, () => {});
+    const bare = AssetCatalogue.fromJson('http://assets.test/', { ...RAW, impostor_layout: undefined }, undefined, () => {});
     expect(() => createImpostorAtlases(scene, bare, { albedoLayers: 1, normalLayers: 1 }, deps(gl).deps)).toThrow(/impostor_layout/);
   });
 });

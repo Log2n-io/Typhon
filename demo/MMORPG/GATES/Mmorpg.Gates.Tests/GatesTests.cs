@@ -34,6 +34,22 @@ public class GatesTests
         Assert.That(new TicketTable().TryIssue(name, false, out _), Is.EqualTo(LoginError.InvalidName));
 
     [Test]
+    public void Admission_NeedsALiveTokenOfTheDeclaredKind()
+    {
+        var t = new TicketTable();
+        t.TryIssue("Aria", isBot: false, out var player);
+        t.TryIssue("bot00001", isBot: true, out var bot);
+        Assert.That(t.TryAdmit(player.Token, botKind: false, out var p), Is.True);
+        Assert.That(p.Name, Is.EqualTo("Aria"));
+        Assert.That(t.TryAdmit(bot.Token, botKind: true, out _), Is.True);
+        Assert.That(t.TryAdmit(player.Token, botKind: true, out _), Is.False, "a player token cannot open a bot session");
+        Assert.That(t.TryAdmit(bot.Token, botKind: false, out _), Is.False, "nor the reverse");
+        Assert.That(t.TryAdmit("FF", botKind: false, out _), Is.False);
+        t.Release(player.Token);
+        Assert.That(t.TryAdmit(player.Token, botKind: false, out _), Is.False, "released");
+    }
+
+    [Test]
     public void UnknownOrEmptyToken_IsNotFound()
     {
         var t = new TicketTable();

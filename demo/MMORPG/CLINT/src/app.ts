@@ -8,9 +8,12 @@ import { createFreeCamera } from './camera/free-camera';
 import { OrbitRig, type Vec3 } from './camera/orbit';
 import { f, Hud, SampleRing } from './hud/hud';
 import { Intent } from './input/intent';
-import { OfflineShard } from './net/offline';
+import { RemoteDriver } from './actors/remotes';
+import { FakeNetClient } from './net/fake-net';
+import { loginShard, RealNetClient } from './net/real-net';
+import type { NetClient } from './net/net-client';
 import { HeroLoop, spawnAt } from './sim/hero-loop';
-import { type AssetStore, type FetchBytes, networkFetch } from './store/asset-store';
+import { type AssetStore, networkFetch } from './store/asset-store';
 import { openAssetStore } from './store/open';
 import { buildColliderTable, MotorRing } from './world/motor-ring';
 
@@ -21,6 +24,10 @@ export interface ClientConfig {
   assetBase: string;
   /** `?free=1`: the M1 free camera, no hero. */
   free: boolean;
+  /** `?net=fake` (or `?offline=1`): the local loopback; default: the shard behind /auth and /ws. */
+  fake: boolean;
+  /** Login name (login stub). */
+  name: string;
   /** Free-camera start. Default: town 1 of dev-8k-seed1, looking north. */
   cam: { x: number; y: number; z: number; yaw: number; pitch: number };
   /** Hero spawn (offline mode; the server sends it from M3). Default: town 1 plaza. */
@@ -28,6 +35,9 @@ export interface ClientConfig {
   /** Offline loopback fault injection: one-way latency (ms) and % of inputs one tick late. */
   lagMs: number;
   lossPct: number;
+  /** Fake loopback (until mmo-shard's client): bot count and motion tolerance (m). */
+  bots: number;
+  toleranceM: number;
   /** Hero appearance seed (until CHARS exists). */
   look: number;
   viewDistanceM: number;
@@ -43,11 +53,15 @@ export function readConfig(loc: Location): ClientConfig {
     worldBase: `${loc.origin}/world/${q.get('world') ?? 'dev-8k-seed1'}`,
     assetBase: q.get('assets') ?? `${loc.origin}/asset-serve/`,
     free: q.get('free') === '1',
+    fake: q.get('net') === 'fake' || q.get('offline') === '1',
+    name: q.get('name') ?? `clint${Math.floor(Math.random() * 1000)}`,
     cam: { x: num('x', -512), y: num('y', 90), z: num('z', -2380), yaw: num('yaw', 0), pitch: num('pitch', -0.2) },
     spawn: { x: num('sx', -512), z: num('sz', -2496) },
     lagMs: num('lag', 0),
     lossPct: num('loss', 0),
     look: num('look', 3),
+    bots: num('bots', 50),
+    toleranceM: num('tol', 0.2),
     viewDistanceM: num('view', 1500),
   };
 }
@@ -58,21 +72,6 @@ function isImmutable(key: string): boolean {
   return !(path.endsWith('/world.json') || path.endsWith('/catalogue.json'));
 }
 
-const decoder = new TextDecoder();
-
-/** The ASSET reader's injected fetch, served from the store. */
-function catalogueFetch(get: FetchBytes) {
-  return async (url: string) => {
-    try {
-      const bytes = await get(url);
-      return { ok: true, status: 200, json: async () => JSON.parse(decoder.decode(bytes)) as unknown };
-    } catch (e) {
-      console.warn(`[CLINT] ${url}: ${String(e)}`);
-      return { ok: false, status: 0, json: async () => null as unknown };
-    }
-  };
-}
-
 /** The hero side of the app (M2): prediction ring, input, offline shard, AVATR hero, third-person rig. */
 interface Game {
   ring: MotorRing;
@@ -81,7 +80,8 @@ interface Game {
   layer: CharacterLayer;
   hero: Hero;
   loop: HeroLoop | null; // null until the spawn ring is resident
-  shard: OfflineShard | null;
+  net: NetClient | null;
+  remotes: RemoteDriver | null;
 }
 
 export class ClientApp {
@@ -99,6 +99,8 @@ export class ClientApp {
     readonly world: TerraWorldView,
     readonly camera: Camera,
     readonly game: Game | null,
+    private readonly manifest: WorldManifest,
+    private readonly catalogueVersion: number,
     private readonly hud: Hud,
     private readonly instr: SceneInstrumentation,
   ) {}
@@ -115,7 +117,11 @@ export class ClientApp {
     const store = await openAssetStore({ net: networkFetch(), origin: location.origin, isImmutable, now: () => Date.now() });
     const get = store.fetchBytes;
     const manifest = await loadManifest(cfg.worldBase, get);
-    const catalogue = await AssetCatalogue.load(cfg.assetBase, { fetch: catalogueFetch(get) }).catch((e: unknown) => {
+    // D26: every catalogue read (descriptors, GLB, textures, KTX2 arrays, decoders) goes through the store (ASSET revision 62).
+    // Shard mode: log in first, the catalogue must be the version the shard's colliders came from (bit-identity, §5.4).
+    const shardLogin = cfg.free || cfg.fake ? null : await loginShard(location.origin, cfg.name);
+    const version = shardLogin ? { version: shardLogin.catalogueVersion } : {};
+    const catalogue = await AssetCatalogue.load(cfg.assetBase, { fetchBytes: get, ...version }).catch((e: unknown) => {
       console.warn(`[CLINT] no asset catalogue (${String(e)}): placeholders only`);
       return null;
     });
@@ -142,22 +148,47 @@ export class ClientApp {
       const rig = new OrbitRig();
       const layer = await CharacterLayer.create(scene, { catalogue, shadows: null });
       const look = layer.appearance(cfg.look);
-      await layer.preload([look.model]);
+      // Preload every model appearance() can pick (bots and players map seeds onto it): one multi-draw build at login
+      // instead of one rebuild per first-seen model mid-session (each a frame hitch that can starve the server queue).
+      const models = new Set<string>([look.model]);
+      for (let seed = 0; seed < 512; seed++) models.add(layer.appearance(seed).model);
+      await layer.preload([...models]);
       const hero = await layer.createHero(look.model, look.colours);
       const table = await buildColliderTable(manifest, catalogue); // descriptors through the store (D26)
       const ring = new MotorRing(manifest, cfg.worldBase, get, table);
-      game = { ring, rig, intent: new Intent(canvas, rig), layer, hero, loop: null, shard: null };
+      game = { ring, rig, intent: new Intent(canvas, rig), layer, hero, loop: null, net: null, remotes: null };
+      if (shardLogin) {
+        const g0 = game;
+        const ground = (x: number, z: number) => {
+          const h = g0.ring.groundAt(x, z);
+          return Number.isNaN(h) ? world.groundAt(x, z) : h;
+        };
+        // Refused on any bundle / catalogue / MotorParams mismatch: prediction would diverge silently otherwise.
+        g0.net = await RealNetClient.connect(shardLogin, { bundleId: manifest.bundle_id, build: manifest.build, catalogue: catalogue.version }, ground);
+      }
     }
     scene.activeCamera = camera;
 
     const instr = new SceneInstrumentation(scene);
     instr.captureFrameTime = false;
     const hud = new Hud(hudEl);
-    const app = new ClientApp(cfg, engine, scene, store, world, camera, game, hud, instr);
+    const app = new ClientApp(cfg, engine, scene, store, world, camera, game, manifest, catalogue?.version ?? 0, hud, instr);
     app.wireHud(manifest);
     window.addEventListener('keydown', (e) => e.code === 'F3' && (e.preventDefault(), hud.toggle()));
     window.addEventListener('resize', () => engine.resize());
-    engine.runRenderLoop(() => app.frame(performance.now()));
+    // A throwing frame must not kill the loop (Babylon does not reschedule after an exception): log once per message, go on.
+    const seen = new Set<string>();
+    engine.runRenderLoop(() => {
+      try {
+        app.frame(performance.now());
+      } catch (e) {
+        const msg = String(e);
+        if (!seen.has(msg)) {
+          seen.add(msg);
+          console.error('[CLINT] frame error (loop continues):', e);
+        }
+      }
+    });
     return app;
   }
 
@@ -176,17 +207,28 @@ export class ClientApp {
   }
 
   private gameFrame(g: Game, nowMs: number, dtS: number): void {
-    if (!g.loop) {
-      const { x, z } = this.cfg.spawn;
-      g.ring.update(x, z);
-      if (!g.ring.ready(x, z)) return;
-      const spawn = spawnAt(x, z, g.ring.groundAt(x, z));
-      const lagTicks = Math.round(this.cfg.lagMs / (1000 / 30));
-      g.shard = new OfflineShard(g.ring.world, spawn, 0, lagTicks, this.cfg.lossPct);
-      g.loop = new HeroLoop(g.ring, g.shard, spawn, 0, () => g.intent.sample());
+    if (!g.loop && !this.startHero(g)) return;
+    if (g.net instanceof RealNetClient && g.net.session) {
+      // The SDK resumed (same body) or opened a new one: restart prediction from its first SELF, rebuild remotes.
+      const s = g.net.session;
+      g.ring.update(s.spawn.x, s.spawn.z);
+      if (!g.ring.ready(s.spawn.x, s.spawn.z)) return;
+      g.loop!.rebind(g.net, s.spawn);
+      g.remotes!.rebind(g.net);
+      g.net.session = null;
+      if (s.kind === 'resumed') this.resumes++;
+      else this.reconnects++;
     }
-    const loop = g.loop;
+    if (g.net instanceof RealNetClient && (g.net.closed || this.reconnect)) {
+      this.reconnectFrame(g);
+      return; // hero and remotes frozen until the new session's spawn arrives
+    }
+    const loop = g.loop!;
     loop.frame(nowMs);
+    g.remotes!.sync();
+    g.remotes!.heroX = loop.render.x;
+    g.remotes!.heroZ = loop.render.z;
+    g.remotes!.frame(nowMs);
     const r = loop.render;
     g.hero.set(r.x, r.y, r.z, r.fx, r.fz, r.vx, r.vz, r.mode, r.flags);
     const eye = g.rig.update(r.x, r.y, r.z, dtS, (x, z) => g.ring.groundAt(x, z), this.eye);
@@ -194,6 +236,82 @@ export class ClientApp {
     cam.position.set(eye.x, eye.y, eye.z);
     this.pivot.set(r.x, r.y + g.rig.p.pivotY, r.z);
     cam.setTarget(this.pivot);
+  }
+
+  /**
+   * Creates the hero loop once its spawn is known and the collision ring around it is resident. Shard: the spawn is the
+   * first SELF state. Fake: the configured spawn, dropped 1 m above the ground. False while waiting.
+   */
+  /** Reconnect state: the pending new client (null while logging in), next attempt time, attempts so far. */
+  private reconnect: { next: RealNetClient | null; busy: boolean; at: number; tries: number } | null = null;
+  reconnects = 0;
+  resumes = 0;
+
+  /**
+   * Session lost (design §5, mmo-shard resume/retire): log in again with a new client, wait for its spawn SELF and the
+   * collision ring there, then rebind the hero loop (history reset: the seq restarts) and drop every remote. Backoff
+   * 0.5 s doubling to 10 s between failed attempts.
+   */
+  private reconnectFrame(g: Game): void {
+    const r = (this.reconnect ??= { next: null, busy: false, at: 0, tries: 0 });
+    if (!r.next && !r.busy && performance.now() >= r.at) {
+      r.busy = true;
+      r.tries++;
+      void (async () => {
+        try {
+          const l = await loginShard(location.origin, this.cfg.name);
+          r.next = await RealNetClient.connect(l, { bundleId: this.manifest.bundle_id, build: this.manifest.build, catalogue: this.catalogueVersion }, this.heightAt(g));
+        } catch (e) {
+          console.warn(`[CLINT] reconnect ${r.tries} failed: ${String(e)}`);
+          r.at = performance.now() + Math.min(10_000, 250 * 2 ** r.tries);
+        } finally {
+          r.busy = false;
+        }
+      })();
+    }
+    const n = r.next;
+    if (!n || !n.spawn) return;
+    g.ring.update(n.spawn.x, n.spawn.z);
+    if (!g.ring.ready(n.spawn.x, n.spawn.z)) return;
+    g.net = n;
+    g.loop!.rebind(n, n.spawn);
+    g.remotes!.rebind(n);
+    this.reconnect = null;
+    this.reconnects++;
+  }
+
+  private startHero(g: Game): boolean {
+    const ground = this.heightAt(g);
+    if (g.net instanceof RealNetClient) {
+      const sp = g.net.spawn;
+      if (!sp) return false;
+      g.ring.update(sp.x, sp.z);
+      if (!g.ring.ready(sp.x, sp.z)) return false;
+      g.loop = new HeroLoop(g.ring, g.net, sp, 0, () => g.intent.sample(), g.net.login.motorParams);
+    } else {
+      const { x, z } = this.cfg.spawn;
+      g.ring.update(x, z);
+      if (!g.ring.ready(x, z)) return false;
+      const spawn = spawnAt(x, z, g.ring.groundAt(x, z));
+      const net = new FakeNetClient(g.ring.world, spawn, ground, {
+        bots: this.cfg.bots,
+        lagTicks: Math.round(this.cfg.lagMs / (1000 / 30)),
+        lossPct: this.cfg.lossPct,
+        toleranceM: this.cfg.toleranceM,
+      });
+      g.net = net;
+      g.loop = new HeroLoop(g.ring, net, spawn, 0, () => g.intent.sample(), net.login.motorParams);
+    }
+    g.remotes = new RemoteDriver(g.net!, g.layer, ground, 2);
+    return true;
+  }
+
+  /** Terrain height for grounded remotes (#1616): MOTOR's collision world inside the ring, TERRA's beyond. */
+  private heightAt(g: Game) {
+    return (x: number, z: number): number => {
+      const h = g.ring.groundAt(x, z);
+      return Number.isNaN(h) ? this.world.groundAt(x, z) : h;
+    };
   }
 
   private wireHud(m: WorldManifest): void {
@@ -224,11 +342,23 @@ export class ClientApp {
       this.hud.add('net', () => {
         const l = g.loop;
         if (!l) return '–';
-        return `offline lag ${this.cfg.lagMs} ms loss ${this.cfg.lossPct} %  server tick ${l.stats.serverTick}`
-          + `  queue ${l.stats.queueDepth}  repeats ${l.stats.repeats}`;
+        const n = g.net!.stats;
+        const mode = g.net instanceof RealNetClient
+          ? `shard${g.net.closed || this.reconnect ? ' RECONNECTING' : ''} resumes ${this.resumes} new sessions ${this.reconnects} seqΔ ${g.net.seqMismatch} refused ${g.net.refused}`
+          : `fake lag ${this.cfg.lagMs} ms loss ${this.cfg.lossPct} %`;
+        return `${mode}  tick ${l.stats.serverTick}  queue ${l.stats.queueDepth}`
+          + `  repeats ${l.stats.repeats}  in ${f(n.bytesIn / 1024, 0)} KiB out ${f(n.bytesOut / 1024, 0)} KiB  segs ${n.segmentsIn}`;
       });
       this.hud.add('ring', () => `${g.ring.stats.resident} chunks +${g.ring.stats.inFlight}  collider groups ${g.ring.stats.colliderGroups}`
         + `  fail ${g.ring.stats.failures}`);
+      this.hud.add('remotes', () => {
+        const r = g.remotes;
+        if (!r) return '–';
+        const q = r.stats;
+        return `${q.alive} alive  missing ${q.missing}  delay ${q.delayTicks} ticks  tol ${this.cfg.toleranceM} m`
+          + `  corr <15 m p50 ${f(q.nearCm.percentile(0.5))} p99 ${f(q.nearCm.percentile(0.99))} cm`
+          + `  far p50 ${f(q.farCm.percentile(0.5))} p99 ${f(q.farCm.percentile(0.99))} cm`;
+      });
       this.hud.add('chars', () => {
         const st = g.layer.stats();
         return `${st.total} (loading ${st.loading})  drawn ${st.drawn}  draws ${st.draws}`;

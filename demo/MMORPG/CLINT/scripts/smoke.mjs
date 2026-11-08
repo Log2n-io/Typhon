@@ -19,6 +19,12 @@ try {
   const errors = [];
   page.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text() + ' ' + (m.location()?.url ?? '')));
   page.on('pageerror', (e) => errors.push(String(e)));
+  // D26 audit: every network request the page makes for world or asset bytes (a warm store should make none but pointers).
+  const net = new Map();
+  page.on('request', (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.startsWith('/world/') || u.pathname.startsWith('/asset-serve/')) net.set(u.pathname, (net.get(u.pathname) ?? 0) + 1);
+  });
   await page.goto(url);
   const t0 = Date.now();
   let hud = '';
@@ -44,6 +50,7 @@ try {
   await page.screenshot({ path: out });
   console.log(hud);
   if (process.env.EVAL) console.log('eval:', JSON.stringify(await page.evaluate(process.env.EVAL)));
+  console.log(`network reads of world/asset files: ${net.size}${net.size ? ' e.g. ' + [...net.keys()].slice(0, 5).join(' ') : ''}`);
   console.log(`settled in ${((Date.now() - t0) / 1000).toFixed(1)} s; console errors: ${errors.length}`);
   for (const e of errors.slice(0, 10)) console.log('  ' + e);
 } finally {

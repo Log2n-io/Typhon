@@ -15,8 +15,8 @@ public static class ShardReplication
     {
         subs.Archetype<Player>(a =>
         {
-            a.Motion(Player.Placement, m => m.Tolerance(o.MotionToleranceM).Teleport(TeleportMps).MaxAge(o.MotionMaxAgeS))
-                .Field(Player.Placement, p => p.AirY, Codec.Quant(-1024, 1024, 16), "y", "air")
+            a.Motion(Player.Placement, m => m.Tolerance(o.MotionToleranceM).Teleport(TeleportMps).MaxAge(o.MotionMaxAgeS)
+                    .Grounded(Player.Placement, p => p.OnGround, up: 1))
                 .Heading(Player.Placement, p => p.Yaw, 8, o.HeadingToleranceDeg, "yaw", "state")
                 .Field(Player.Look, l => l.Mode, Codec.U8, "mode", "state")
                 .Field(Player.Look, l => l.Mounted, Codec.Bool.Saturate(), "mounted", "state")
@@ -35,7 +35,10 @@ public static class ShardReplication
                     .Field(Player.Move, m => m.Mode, Codec.U8, "Mode", "mover")
                     .Field(Player.Move, m => m.Flags, Codec.U8, "Flags", "mover")
                     .Field(Player.Input, i => i.QueueDepth, Codec.U8.Saturate(), "QueueDepth", "input")
-                    .Field(Player.Input, i => i.Repeats, Codec.VarUInt, "Repeats", "input"));
+                    .Field(Player.Input, i => i.Repeats, Codec.VarUInt, "Repeats", "input")
+
+                    // In the mover group: it must arrive in the same block as the state it describes, never alone.
+                    .Field(Player.Input, i => i.AckSeq, Codec.U16, "AckSeq", "mover"));
         });
 
         subs.Profile(Profiles.Player, p => Sphere(p.Sphere(o.PlayerRadiusM, leave: o.PlayerLeaveM), o));
@@ -45,10 +48,14 @@ public static class ShardReplication
     private static void Sphere(ObserverBuilder s, ShardOptions o)
     {
         s.AroundControlled().Of<Player>();
-        if (o.DistanceBands)
+        if (o.DistanceBands && o.BandTolerance)
         {
-            // Rate only (the engine's bands): beyond half the radius every 2 ticks, beyond three quarters every 4. Per-band tolerance is asked of
-            // the engine (mmo-typhon, 2026-11-07).
+            // Rate and tolerance by distance (#1615): the base tolerance within ~30 m of a 160 m sphere, then ×2, ×4, ×8 outward (Loïc: grow with distance).
+            s.Bands(b => b.Every(1, beyond: 0.1875, tolerance: 2).Every(2, beyond: 0.375, tolerance: 4).Every(4, beyond: 0.75, tolerance: 8));
+        }
+        else if (o.DistanceBands)
+        {
+            // Rate only: beyond half the radius every 2 ticks, beyond three quarters every 4.
             s.Bands(b => b.Every(2, beyond: 0.5).Every(4, beyond: 0.75));
         }
     }

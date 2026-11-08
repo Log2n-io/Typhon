@@ -1,6 +1,6 @@
 {
   "name": "@mmorpg/rendr",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "RENDR render core: static WEBGL_multi_draw core (merged mesh per class material, instance data in textures), shader chunks, static-instance plugin (README.md).",
   "type": "module",

@@ -4,7 +4,9 @@
  * (forward walk/run, strafe, backpedal, idle). Fixed dt (1/60 s), so the frame-F image is reproducible.
  *
  * `?at=x,z` world offset (default 15000,-12000) · `?n=200` remotes · `?frames=F` stop the clock after F frames ·
- * `?vat=mid|far|off` · `?shadows=0` characters cast none · `?seed=` hero appearance seed · `?box=1` a plain Babylon box caster beside the hero (shadow reference).
+ * `?vat=mid|far|off` · `?shadows=0` characters cast none · `?seed=` hero appearance seed · `?box=1` a plain Babylon box caster beside the hero (shadow reference) ·
+ * `?late=K` K characters with models NOT preloaded spawn mid-session, one every `?lateEvery=` frames (default 5) from frame 30
+ * (models arriving through `add` while the crowd renders: async load + multi-draw rebuild).
  */
 import { MeshBuilder, Vector3 } from '@babylonjs/core';
 import { AssetCatalogue } from '@mmorpg/asset';
@@ -18,6 +20,8 @@ const q = new URLSearchParams(location.search);
 const [AX, AZ] = (q.get('at') ?? '15000,-12000').split(',').map(Number) as [number, number];
 const N = Math.max(0, Number(q.get('n') ?? 200) || 0);
 const FRAMES = Number(q.get('frames') ?? 0) || Infinity;
+const LATE = Math.max(0, Number(q.get('late') ?? 0) || 0);
+const LATE_EVERY = Math.max(1, Number(q.get('lateEvery') ?? 5) || 5);
 const VAT = (q.get('vat') ?? 'mid') as 'mid' | 'far' | 'off';
 const DT = 1 / 60;
 
@@ -80,6 +84,9 @@ async function main(): Promise<void> {
     models.add(layer.appearance(w.id).model);
   }
   await layer.preload([...models]);
+  // late arrivals: models nobody has loaded yet, spawned one by one while rendering
+  const lateModels = layer.appearanceModels.filter((m) => !models.has(m)).slice(0, LATE);
+  let lateNext = 0;
   const hero = await layer.createHero(heroLook.model, heroLook.colours);
   for (const w of crowd) {
     const look = layer.appearance(w.id);
@@ -117,6 +124,13 @@ async function main(): Promise<void> {
       const fx = c.speed > 0 ? Math.sin(fa) : Math.sin(c.phase);
       const fz = c.speed > 0 ? Math.cos(fa) : Math.cos(c.phase);
       layer.set(c.id, c.cx + Math.cos(a) * c.r, 0, c.cz + Math.sin(a) * c.r, fx, fz, cvx, cvz, MODE_GROUND);
+    }
+    if (lateNext < lateModels.length && status.frame >= 30 + lateNext * LATE_EVERY) {
+      const id = 900 + lateNext;
+      const a = (lateNext / Math.max(1, lateModels.length)) * Math.PI * 2;
+      layer.add(id, lateModels[lateNext] as string, null);
+      crowd.push({ id, cx: AX + Math.cos(a) * 5, cz: AZ + 3 + Math.sin(a) * 5, r: 1.5, speed: 1.5, turn: 0, phase: a });
+      lateNext++;
     }
     layer.update(lab.camera, dt);
     if (status.frame % 15 === 0) {

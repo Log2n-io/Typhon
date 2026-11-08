@@ -13,6 +13,9 @@ public sealed class ShardOptions
 
     public int MaxSessions { get; init; } = 4096;
 
+    /// <summary>How long a link-dead session's body waits for its client to resume (engine resume token) before it retires.</summary>
+    public int ResumeGraceMs { get; init; } = 60_000;
+
     /// <summary>Per-session inbound budget; 30 MoveCmd/s are ~600 B/s, so this is a wide margin, not a target.</summary>
     public int IngressBytesPerSecond { get; init; } = 16 * 1024;
 
@@ -64,7 +67,7 @@ public sealed class ShardOptions
     public float SpawnRadiusM { get; init; } = 60;
 
     /// <summary>Motion-segment tolerance: the remote extrapolation error that forces a new segment. Swept 0.2 / 0.5 / 1.0 m (Loïc: 2 cm far too tight).</summary>
-    public double MotionToleranceM { get; init; } = 0.5;
+    public double MotionToleranceM { get; init; } = 0.2;
 
     /// <summary>Heartbeat bounding velocity-rounding drift (engine default 5 s; never sent for a stationary entity).</summary>
     public double MotionMaxAgeS { get; init; } = 5;
@@ -74,4 +77,7 @@ public sealed class ShardOptions
 
     /// <summary>The engine's distance bands on every Sphere (rate only, see <see cref="ShardReplication"/>).</summary>
     public bool DistanceBands { get; init; } = true;
+
+    /// <summary>Bands also multiply the tolerance (#1615): ×2 / ×4 / ×8 outward. Off = rate-only bands.</summary>
+    public bool BandTolerance { get; init; } = true;
 }

@@ -17,7 +17,8 @@ function fakeFetch(files: Record<string, unknown>) {
     calls.push(url);
     const name = url.slice(BASE.length);
     const body = files[name];
-    return { ok: body !== undefined, status: body === undefined ? 404 : 200, json: async () => body };
+    if (body === undefined) throw new AssetFormatError(`GET ${url}: HTTP 404`);
+    return new TextEncoder().encode(JSON.stringify(body)).buffer as ArrayBuffer;
   };
   return { fn, calls };
 }
@@ -26,7 +27,7 @@ describe('AssetCatalogue', () => {
   it('follows the pointer and skips unknown kinds (rule 3)', async () => {
     const skipped: string[] = [];
     const { fn } = fakeFetch({ 'catalogue.json': { schema: 1, version: 7, catalogue: 'catalogue-7.json' }, 'catalogue-7.json': CATALOGUE });
-    const cat = await AssetCatalogue.load('http://assets.test', { fetch: fn, onSkip: (id) => skipped.push(id) });
+    const cat = await AssetCatalogue.load('http://assets.test', { fetchBytes: fn, onSkip: (id) => skipped.push(id) });
     expect(cat.version).toBe(7);
     expect(cat.size).toBe(6);
     expect(skipped).toEqual(['kk.future.thing']);
@@ -35,21 +36,21 @@ describe('AssetCatalogue', () => {
 
   it('loads a pinned version without reading the pointer', async () => {
     const { fn, calls } = fakeFetch({ 'catalogue-7.json': CATALOGUE });
-    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    const cat = await AssetCatalogue.load(BASE, { fetchBytes: fn, version: 7, onSkip: () => {} });
     expect(cat.version).toBe(7);
     expect(calls).toEqual([`${BASE}catalogue-7.json`]);
   });
 
   it('refuses an unknown schema (rule 1)', async () => {
     const { fn } = fakeFetch({ 'catalogue.json': { schema: 2, version: 1, catalogue: 'catalogue-1.json' } });
-    await expect(AssetCatalogue.load(BASE, { fetch: fn })).rejects.toBeInstanceOf(AssetFormatError);
+    await expect(AssetCatalogue.load(BASE, { fetchBytes: fn })).rejects.toBeInstanceOf(AssetFormatError);
     const { fn: fn2 } = fakeFetch({ 'catalogue-1.json': { ...CATALOGUE, schema: 3 } });
-    await expect(AssetCatalogue.load(BASE, { fetch: fn2, version: 1 })).rejects.toBeInstanceOf(AssetFormatError);
+    await expect(AssetCatalogue.load(BASE, { fetchBytes: fn2, version: 1 })).rejects.toBeInstanceOf(AssetFormatError);
   });
 
   it('queries by kind, all tags, any tag and id prefix, sorted by id', async () => {
     const { fn } = fakeFetch({ 'catalogue-7.json': CATALOGUE });
-    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    const cat = await AssetCatalogue.load(BASE, { fetchBytes: fn, version: 7, onSkip: () => {} });
     expect(cat.query({ kind: 'prop' }).map(([id]) => id)).toEqual(['kk.city.building_a', 'kk.dungeon.wall_corner', 'kk.forest.rock_1_a.color2', 'kk.forest.tree_1_a.color1', 'kk.platformer.bomb_a.red']);
     expect(cat.query({ tags: ['pack:forest', 'variant:color1'] }).map(([id]) => id)).toEqual(['kk.forest.tree_1_a.color1']);
     expect(cat.query({ anyTags: ['rig:medium', 'variant:color2'] }).map(([id]) => id)).toEqual(['kk.adv.knight', 'kk.forest.rock_1_a.color2']);
@@ -59,7 +60,7 @@ describe('AssetCatalogue', () => {
 
   it('resolves URLs from catalogue names only and throws on an unknown id', async () => {
     const { fn } = fakeFetch({ 'catalogue-7.json': CATALOGUE });
-    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    const cat = await AssetCatalogue.load(BASE, { fetchBytes: fn, version: 7, onSkip: () => {} });
     expect(cat.glbUrl('kk.forest.tree_1_a.color1')).toBe(`${BASE}kk.forest.tree_1_a.color1-1.glb`);
     expect(() => cat.get('kk.nope')).toThrow(UnknownAssetError);
   });
@@ -67,7 +68,7 @@ describe('AssetCatalogue', () => {
   it('fetches a descriptor once, checks its schema, and retries after a failure', async () => {
     const files: Record<string, unknown> = { 'catalogue-7.json': CATALOGUE };
     const { fn, calls } = fakeFetch(files);
-    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    const cat = await AssetCatalogue.load(BASE, { fetchBytes: fn, version: 7, onSkip: () => {} });
     await expect(cat.descriptor('kk.adv.knight')).rejects.toBeInstanceOf(AssetFormatError); // 404
     files['kk.adv.knight-1.json'] = fixture('kk.adv.knight-1.json');
     const d1 = await cat.descriptor('kk.adv.knight');
@@ -76,7 +77,7 @@ describe('AssetCatalogue', () => {
     expect(d1.rig?.name).toBe('medium');
     expect(calls.filter((c) => c.endsWith('kk.adv.knight-1.json'))).toHaveLength(2);
     files['kk.adv.knight-1.json'] = { schema: 9 };
-    const fresh = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    const fresh = await AssetCatalogue.load(BASE, { fetchBytes: fn, version: 7, onSkip: () => {} });
     await expect(fresh.descriptor('kk.adv.knight')).rejects.toBeInstanceOf(AssetFormatError);
   });
 
@@ -86,7 +87,7 @@ describe('AssetCatalogue', () => {
 
   it('reads the tile summary from the catalogue', async () => {
     const { fn } = fakeFetch({ 'catalogue-7.json': CATALOGUE, 'kk.platformer.bomb_a.red-3.json': fixture('kk.platformer.bomb_a.red-3.json') });
-    const cat = await AssetCatalogue.load(BASE, { fetch: fn, version: 7, onSkip: () => {} });
+    const cat = await AssetCatalogue.load(BASE, { fetchBytes: fn, version: 7, onSkip: () => {} });
     expect(cat.get('kk.dungeon.wall_corner').tile).toEqual({ slot: 'vertex', covers: ['-x', '+z'] });
     expect(cat.get('kk.platformer.bomb_a.red').weapon).toEqual({ hand: 'main', family: 'thrown' });
     expect(cat.get('kk.forest.rock_1_a.color2').variant_of).toBe('kk.forest.rock_1_a.color1');

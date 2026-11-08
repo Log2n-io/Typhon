@@ -11,7 +11,8 @@
     "dev": "vite",
     "build": "npm run typecheck && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:slow": "node scripts/smoke.mjs"
   },
   "dependencies": {
     "@babylonjs/core": "9.26.2",
@@ -19,6 +20,7 @@
     "@mmorpg/asset": "file:../ASSET/reader-ts",
     "@mmorpg/avatr": "file:../AVATR/web",
     "@mmorpg/motor": "file:../MOTOR/ts",
+    "@mmorpg/netwk": "file:../NETWK/ts",
     "@mmorpg/rendr": "file:../RENDR",
     "@mmorpg/terra": "file:../TERRA/web"
   },

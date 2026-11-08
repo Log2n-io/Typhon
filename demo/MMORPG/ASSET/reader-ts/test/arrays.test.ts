@@ -21,7 +21,7 @@ describe('character texture arrays', () => {
   });
 
   it('reads the manifest and each character layer from the catalogue', () => {
-    const cat = AssetCatalogue.fromJson('http://assets.test/', CATALOGUE, (async () => ({ ok: false, status: 404, json: async () => null })) as never, () => {});
+    const cat = AssetCatalogue.fromJson('http://assets.test/', CATALOGUE, undefined, () => {});
     expect(cat.textureArrays.get('char512')).toEqual({ size: 512, layers: ['kk.adv.knight_texture.uastc512-1.ktx2'], max_mip: 4 });
     expect(characterLayer(cat, 'kk.adv.knight')).toEqual({ array: 'char512', layer: 0 });
     expect(characterLayer(cat, 'kk.forest.tree_1_a.color1')).toBeNull();

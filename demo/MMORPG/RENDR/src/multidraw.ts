@@ -646,7 +646,68 @@ export class MultiDraw<T extends DrawTemplate> {
     this.writing = null;
   }
 
+  /**
+   * Leaves the scene at once; GPU objects are freed once none of the class meshes' effects is still compiling. Babylon's
+   * parallel-compile poll (`Effect._checkIsReady`) tests readiness BEFORE `_isDisposed`, so releasing a compiling effect makes
+   * it query a deleted program: one `GL_INVALID_VALUE: glGetProgramiv` per effect (CLINT, models arriving mid-session; AVATR
+   * `layer.html?late=8`, cold shader cache: 84 warnings, 0 with this).
+   */
   dispose(): void {
+    if (this.disposing) {
+      return;
+    }
+    this.disposing = true;
+    const meshes: Mesh[] = [];
+    for (const top of this.batches) {
+      for (const b of [top, top.twin]) {
+        if (b) {
+          b.mesh.setEnabled(false);
+          meshes.push(b.mesh);
+        }
+      }
+    }
+    this.frameObserver?.remove();
+    this.frameObserver = null;
+    // out of every shadow map now: a caster's box counts in the light's auto-extend even while disabled (README pitfall)
+    for (const light of this.scene.lights) {
+      const list = light.getShadowGenerator()?.getShadowMap()?.renderList;
+      if (list) {
+        for (const m of meshes) {
+          const k = list.indexOf(m);
+          if (k >= 0) {
+            list.splice(k, 1);
+          }
+        }
+      }
+    }
+    // Any effect still compiling, engine-wide: ours hide in the class meshes' submeshes, the owned group materials and the
+    // shadow depth wrappers' private maps; the engine registry sees them all (it also sees other modules' effects, which only
+    // delays the free by their compile time).
+    const engine = this.scene.getEngine() as unknown as { _compiledEffects?: Readonly<Record<string, { isReady(): boolean }>> };
+    const compiling = (): boolean => {
+      const all = engine._compiledEffects ?? {};
+      for (const k in all) {
+        if (!all[k]?.isReady()) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const t0 = performance.now();
+    const attempt = (): void => {
+      // 30 s cap: an effect that never compiles (shader error) must not hold the textures forever
+      if (compiling() && performance.now() - t0 < 30000) {
+        setTimeout(attempt, 16);
+        return;
+      }
+      this.disposeNow();
+    };
+    attempt();
+  }
+
+  private disposing = false;
+
+  private disposeNow(): void {
     for (const top of this.batches) {
       for (const b of [top, top.twin]) {
         if (b) {

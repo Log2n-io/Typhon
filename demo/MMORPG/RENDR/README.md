@@ -83,6 +83,9 @@ md.update({ frame: (t) => view.get(t) ?? null, write: (t, i, dst, o) => writeSta
 - A merged mesh keeps ONE bounding box: pass `bounds` (the light fits its shadow frustum to it).
 - Shared materials keep the textures they were built with (AVATR's grow-path bug): reset them when you rebuild what they bind.
 - Overflow is never silent (`lastDropped`); observers and owned materials are released in `dispose`.
+- **Never release a compiling effect:** Babylon's `Effect._checkIsReady` tests readiness before `_isDisposed`, so a rebuild that
+  disposes the previous MultiDraw while its shaders compile (parallel compile, cold cache) logs `GL_INVALID_VALUE: glGetProgramiv`
+  per effect. `dispose()` waits for the engine's compiled-effect registry to be ready (cap 30 s) before freeing.
 
 ## Layout
 
@@ -101,6 +104,10 @@ RENDR/
 
 ## Changelog
 
+- **0.1.4** (2026-11-08): `dispose()` leaves the scene at once (meshes disabled, out of every shadow map) and frees GPU objects only
+  when no effect is still compiling. Releasing a compiling effect made Babylon's parallel-compile poll query a deleted program:
+  12-84× `GL_INVALID_VALUE: glGetProgramiv` when models arrive mid-session (CLINT; AVATR `layer.html?late=8`, cold shader cache),
+  0 with this. Affects every consumer that rebuilds (TERRA's lazy groups too).
 - **0.1.3** (2026-11-07): `setOrigin` / `setBounds` (floating origin for large worlds, AVATR's character layer; geometry identical
   15 km out vs the origin, AVATR `layer-check.mjs`). No change to the merge, the packing or the shaders.
 - **0.1.2** (2026-11-07): tints above 1 (TERRA: props to 1.14, grass accents 1.10): `new StaticInstancePlugin(mat, layout, { tintMax })` +

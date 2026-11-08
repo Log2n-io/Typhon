@@ -14,6 +14,25 @@ const check = (c, msg) => {
 };
 const shots = {};
 let page = null;
+// Late arrivals FIRST, while the browser's shader cache is cold (a warm cache compiles before the rebuild disposes and hides
+// the bug): models that were never preloaded spawn every 3 frames while the crowd renders, each an async load + multi-draw
+// rebuild. Releasing a still-compiling effect made Babylon query a deleted program (12-84× GL_INVALID_VALUE glGetProgramiv,
+// CLINT 2026-11-08); RENDR 0.1.4 frees after compilation.
+{
+  const ctx = await b.newContext({ viewport: { width: 1280, height: 720 } });
+  const p = await ctx.newPage();
+  const errors = [];
+  p.on('pageerror', (e) => errors.push(e.message.slice(0, 300)));
+  p.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && !m.text().startsWith('Failed to load resource') && errors.push(`${m.type()}: ${m.text().slice(0, 200)}`));
+  await p.goto(`http://127.0.0.1:5331/layer.html?n=50&late=8&lateEvery=3&frames=300`);
+  const ready = await p.waitForFunction('window.__layer?.error || (window.__layer?.ready === true && window.__layer.frame >= 300)', null, { timeout: 240000 }).then(() => true, () => false);
+  await p.waitForTimeout(1000);
+  const s = ready ? await p.evaluate(() => window.__layerStats()) : null;
+  check(ready && s.total > 51 && s.loading === 0, `late: ${s ? s.total - 51 : '?'} late models loaded mid-session, none left loading`);
+  const uniq = [...new Set(errors)];
+  check(errors.length === 0, `late: no page error, console error or warning${uniq.length ? `: ${uniq.map((m) => `${m} ×${errors.filter((x) => x === m).length}`).join(' | ')}` : ''}`);
+  await ctx.close();
+}
 for (const [k, at] of [['far', '15000,-12000'], ['origin', '0,0']]) {
   const ctx = await b.newContext({ viewport: { width: 1280, height: 720 } });
   const p = await ctx.newPage();

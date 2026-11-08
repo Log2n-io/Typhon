@@ -3,7 +3,7 @@
 The contract between the ASSET pipeline (`scripts/asset.py`) and everything that reads its published set: the TS reader
 (`reader-ts/`), the C# reader (later), and through them TERRA, DUNGN, AVATR, RENDR, SHARD, MOTOR.
 
-**Format revision 61** (2026-11-07). Every change to what is published gets a revision and an entry in the
+**Format revision 62** (2026-11-08). Every change to what is published gets a revision and an entry in the
 [changelog](#changelog) **before** it is published. A consumer that knows revision N reads the entries after N and
 nothing else. Design and scope: [`doc/design/ASSET/README.md`](../doc/design/ASSET/README.md).
 
@@ -405,6 +405,16 @@ City Builder Bits · `dungeon` Dungeon Pack 1.1 · `weapons` Fantasy Weapons Bit
 
 Newest first. *Additive*: readers may ignore it. *Semantic*: a value's meaning or a rule changed, same fields.
 *Breaking*: `schema` changes. Each entry names the first catalogue carrying it and what a reader has to do.
+
+### Revision 62: 2026-11-08 (TS reader, D26, CLINT)
+- **One byte source** *(additive, reader API only; no published file changes)*: `AssetCatalogue.load(base, { fetchBytes })`
+  with `FetchBytes = (url) => Promise<ArrayBuffer>` (rejects on any failure). Exposed as `catalogue.fetchBytes`
+  (default `networkFetchBytes`) and read by every helper: catalogue and descriptors, `loadAssetContainer` (the GLB as
+  bytes; each texture URI it references through the glTF loader's `preprocessUrlAsync` as one memoised blob: URL, so a
+  shared pack texture stays one GPU texture), the texture arrays (`createTextureArray`, `createImpostorAtlases`,
+  `loadCharacterArrays`, `loadImpostorArray`), and the decoders (with an injected `fetchBytes`, every `_decoders/` file becomes a blob: URL:
+  `decodersReady(catalogue)`). `blobUrl(catalogue, url)` is exported for readers loading files themselves.
+  `options.fetch` (JSON only) is gone (CLINT switched, 2026-11-08); `AssetCatalogue.fromJson(base, raw, fetchBytes?, onSkip?)`.
 
 ### Revision 61: 2026-11-07 (custom pack, Loïc)
 - **Custom assets** *(additive)*: a second source next to the KayKit collection, our own Blender models in the KayKit
