@@ -624,4 +624,44 @@ partial class TyphonRuntimeTests
         Assert.That(runtime.ReleaseRemoteLease(thirdGeneration), Is.False, "a remote step out of an application's pause made the hold the remote's");
         runtime.Shutdown();
     }
+
+    /// <summary>
+    /// TC-06 support: a remote scale change returns the generation it was made under, atomically. Under the remote's own hold the change moves the
+    /// generation the hold was created under, so the lease re-records it: the stale one releases nothing, the new one releases the remote's hold. The
+    /// overload validates like the property.
+    /// </summary>
+    [Test]
+    public void ARemoteScaleChangeReturnsItsGeneration_AndTheLeaseFollowsIt()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000, MaxTimeScale = 16 });
+        runtime.Start();
+        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        Assert.That(runtime.Pause(TimeSpan.FromSeconds(5), ControlSource.Remote, out var holdGeneration), Is.EqualTo(PauseOutcome.Held));
+        runtime.SetTimeScale(0.5, ControlSource.Remote, out var scaleGeneration);
+        Assert.Multiple(() =>
+        {
+            Assert.That(scaleGeneration, Is.Not.EqualTo(holdGeneration), "a scale change moves the generation");
+            Assert.That(runtime.ControlGeneration, Is.EqualTo(scaleGeneration));
+            Assert.That(runtime.TimeScale, Is.EqualTo(0.5));
+            Assert.That(() => runtime.SetTimeScale(17, ControlSource.Remote, out _), Throws.InstanceOf<ArgumentOutOfRangeException>());
+            Assert.That(() => runtime.SetTimeScale(1.0 / 17, ControlSource.Remote, out _), Throws.InstanceOf<ArgumentOutOfRangeException>());
+            Assert.That(() => runtime.SetTimeScale(0, ControlSource.Remote, out _), Throws.InstanceOf<ArgumentOutOfRangeException>());
+        });
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.ReleaseRemoteLease(holdGeneration), Is.False, "the generation recorded before the scale change is stale");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+        });
+        Assert.That(runtime.ReleaseRemoteLease(scaleGeneration), Is.True, "the re-recorded generation releases the remote's own hold");
+        Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
+
+        // An application scale change under a remote hold: the remote's latest generation is stale, the hold is not released.
+        Assert.That(runtime.Pause(TimeSpan.FromSeconds(5), ControlSource.Remote, out var second), Is.EqualTo(PauseOutcome.Held));
+        runtime.TimeScale = 2;
+        Assert.That(runtime.ReleaseRemoteLease(second), Is.False, "an application's change must stop the lease");
+        runtime.Shutdown();
+    }
 }
