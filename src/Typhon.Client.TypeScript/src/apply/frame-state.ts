@@ -339,7 +339,12 @@ export class StatsState {
   }
 }
 
-/** This frame's command rejections (`ACKS`): `seq[i]`, `reason[i]` for i in `[0, count)`. */
+/**
+ * This frame's command rejections (`ACKS`): `seq[i]`, `reason[i]` for i in `[0, count)`. One record names one seq,
+ * except a run (17-tick-control): `(first, AckReason.Paused)` followed by `(last, AckReason.PausedThrough)` says every
+ * `WhileHeld.Reject` command sent with a seq in [first, last] (serial) was refused while the server was held; commands of
+ * other types inside the range are not covered by it.
+ */
 export class AckList {
   seq: Uint16Array = new Uint16Array(16);
   reason: Uint8Array = new Uint8Array(16);

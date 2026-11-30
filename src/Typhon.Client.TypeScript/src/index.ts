@@ -265,6 +265,7 @@ export { forEachMessage, replayStream, StreamRecorder, type FrameConsumer } from
 export {
   CommandQueue,
   CommandRefused,
+  MAX_UNSETTLED_COMMANDS,
   type CommandQueueOptions,
   type GeneratedCommand,
   type GeneratedCommands,

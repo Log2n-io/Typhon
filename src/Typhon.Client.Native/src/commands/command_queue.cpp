@@ -38,7 +38,8 @@ CommandQueue::CommandQueue(std::shared_ptr<const CatalogPlan> plan, std::functio
     : plan_(std::move(plan)),
       now_(std::move(now)),
       maxMessageBytes_(maxMessageBytes != 0 ? maxMessageBytes : static_cast<std::uint32_t>(plan_->GetCatalog().clientMessageBytes)),
-      seq_(firstSeq & 0xFFFF)
+      seq_(firstSeq & 0xFFFF),
+      settled_((firstSeq - 1) & 0xFFFF)
 {
     // Any frame at the command width: a command's size depends on its values' widths, never on the realm's bounds.
     const double min[3] = {-1, -1, -1};
@@ -77,6 +78,11 @@ std::int32_t CommandQueue::Enqueue(const MessagePlan& type, std::span<const Name
     if (plan_->CommandByName(type.name) != &type)
     {
         throw std::invalid_argument("command '" + type.name + "' does not belong to this catalog");
+    }
+
+    if (UnsettledCount() >= MaxUnsettledCommands)
+    {
+        return CommandUnsettled;
     }
 
     if (!Take(type))

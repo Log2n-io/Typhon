@@ -49,7 +49,8 @@ typedef enum typhon_status
     /* A command above the message cap on its own. */
     TYPHON_ERROR_TOO_LARGE = 4,
     TYPHON_ERROR_OUT_OF_MEMORY = 5,
-    /* The local token bucket of the command's type is empty (a pre-check: the server's bucket decides). */
+    /* The local token bucket of the command's type is empty (a pre-check: the server's bucket decides), or 2^14 commands already wait for
+     * the server's SELF.lastSeq to settle them (a held server's stays frozen; serial seq comparison breaks at 2^15). Nothing was queued. */
     TYPHON_RATE_LIMITED = 6,
     TYPHON_ERROR_INTERNAL = 7
 } typhon_status;

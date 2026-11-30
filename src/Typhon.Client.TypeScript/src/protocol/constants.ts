@@ -141,6 +141,17 @@ export const AckReason = {
   RealmChanged: 5,
   /** The session's role may not send this command type (the catalog's `roles`). */
   Forbidden: 4,
+  /**
+   * The server is held (paused) and the command type declares `WhileHeld.Reject`: the command was not queued for the
+   * resume. Followed by a {@link AckReason.PausedThrough} record, it opens a run.
+   */
+  Paused: 6,
+  /**
+   * Closes a run: `(first, Paused)` then `(last, PausedThrough)` says every `WhileHeld.Reject` command the session sent
+   * with a seq in [first, last] (serial) was refused while the server was held. Commands of other types inside the range
+   * are not covered by it.
+   */
+  PausedThrough: 7,
   FirstApplicationReason: 128,
 } as const;
 

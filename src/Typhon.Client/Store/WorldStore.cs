@@ -120,6 +120,11 @@ public sealed class WorldStore
     public double[][] SessionMetricValues { get; }
 
     /// <summary>This frame's command rejections.</summary>
+    /// <remarks>
+    /// One record names one seq, except a run (17-tick-control): <c>(first, <see cref="AckReasons.Paused"/>)</c> followed by
+    /// <c>(last, <see cref="AckReasons.PausedThrough"/>)</c> says every <c>WhileHeld.Reject</c> command sent with a seq in [first, last] (serial) was refused
+    /// while the server was held. Commands of other types inside the range are not covered by it.
+    /// </remarks>
     public List<(ushort Seq, byte Reason)> Acks { get; } = [];
 
     /// <summary>This frame's source lifecycle entries.</summary>

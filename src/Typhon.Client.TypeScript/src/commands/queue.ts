@@ -24,7 +24,17 @@ const MEASURING_FRAME = new RealmFrame(
 export const CommandRefused = {
   /** The local token bucket for this command type is empty: the server would have counted a drop (`ACKS`, reason 1). */
   RateLimited: -1,
+  /**
+   * {@link MAX_UNSETTLED_COMMANDS} commands are already unsettled — queued or sent, not yet covered by `SELF.lastSeq`
+   * ({@link CommandQueue.settle}). Seqs are `u16` compared with serial arithmetic, which breaks at 2¹⁵ outstanding; a
+   * held server's `lastSeq` is frozen while a client keeps sending (17-tick-control), so the queue stops well short of
+   * it. The command is not queued and spends no rate.
+   */
+  Unsettled: -2,
 } as const;
+
+/** The most commands a {@link CommandQueue} keeps unsettled: 2¹⁴, half of what serial arithmetic on a `u16` seq allows. */
+export const MAX_UNSETTLED_COMMANDS = 1 << 14;
 
 /**
  * One command type as `typhon-codegen` emits it (#1614): its catalog name and an encoder of its body from a typed record,
@@ -93,6 +103,8 @@ interface Bucket {
  *   `clientTick`; a single command above the cap is a caller error and throws.
  * - **The rate.** A token bucket per type, from the catalog's `rate` (`perSec`, `burst`); a type with no rate is
  *   unlimited. This is a pre-check, not the authority: the server's bucket decides.
+ * - **The window.** At most {@link MAX_UNSETTLED_COMMANDS} seqs past the newest `SELF.lastSeq` handed to {@link settle};
+ *   past it a command is refused with {@link CommandRefused.Unsettled}. Feed it every frame that carried `SELF`.
  */
 export class CommandQueue {
   readonly plan: CatalogPlan;
@@ -107,6 +119,8 @@ export class CommandQueue {
   private readonly slots: Pending[] = [];
   private count = 0;
   private seq: number;
+  /** The newest settled seq (`SELF.lastSeq`), or the seq before the first one: the window is `seq − 1 − settled`, serial. */
+  private settled: number;
   private dropped = 0;
   private coalesced = 0;
   private unframed = 0;
@@ -116,6 +130,7 @@ export class CommandQueue {
     this.now = options.now ?? monotonicNow;
     this.maxMessageBytes = options.maxMessageBytes ?? options.plan.catalog.limits.clientMessageBytes;
     this.seq = (options.firstSeq ?? 1) & 0xffff;
+    this.settled = (this.seq - 1) & 0xffff;
     const commands = this.plan.catalog.commands;
     for (let i = 0; i < commands.length; i++) {
       this.positionByIdx.set(commands[i]!.idx, i);
@@ -164,13 +179,33 @@ export class CommandQueue {
     return this.seq;
   }
 
+  /** Seqs taken and not yet settled by {@link settle}: queued, or sent and waiting for `SELF.lastSeq`. */
+  get unsettledCount(): number {
+    return (this.seq - 1 - this.settled) & 0xffff;
+  }
+
+  /**
+   * Records the server's `SELF.lastSeq` (`FrameApplier.selfState.lastSeq`, on a frame whose `selfState.received`): every
+   * seq up to it is settled. One outside (settled, newest taken] — stale, or another session's — is ignored.
+   */
+  settle(lastSeq: number): void {
+    const advance = (lastSeq - this.settled) & 0xffff;
+    if (advance !== 0 && advance <= this.unsettledCount) {
+      this.settled = lastSeq & 0xffff;
+    }
+  }
+
   /**
    * Queues one command for the next flush and returns its sequence number, or {@link CommandRefused.RateLimited} when
-   * the local bucket refuses it. `values` is read at flush time, so a caller must not mutate it meanwhile.
+   * the local bucket refuses it, or {@link CommandRefused.Unsettled} when the window is full. `values` is read at flush time, so a caller must not mutate it meanwhile.
    */
   enqueue(type: MessagePlan, values: FieldValues): number {
     if (this.plan.command(type.idx) !== type) {
       throw new Error(`command '${type.name}' does not belong to this catalog`);
+    }
+
+    if (this.unsettledCount >= MAX_UNSETTLED_COMMANDS) {
+      return CommandRefused.Unsettled;
     }
 
     // Measured and checked first, the token taken last: a command refused for its values or its size spends no rate.
@@ -191,12 +226,15 @@ export class CommandQueue {
 
   /**
    * Queues one command from its generated descriptor and typed record (#1614) and returns its sequence number, or
-   * {@link CommandRefused.RateLimited}. The body is encoded now, so `value` may be reused at once — one record per
+   * {@link CommandRefused.RateLimited} / {@link CommandRefused.Unsettled}. The body is encoded now, so `value` may be reused at once — one record per
    * frame, rewritten in place, is the allocation-free pattern. `frame` (the session's realm, `FrameApplier.realmFrame`)
    * is needed only by a command with a realm-framed field, and is then refused when `null`.
    */
   enqueueTyped<T>(command: GeneratedCommand<T>, value: T, frame: RealmFrame | null = null): number {
     const type = this.typedPlan(command);
+    if (this.unsettledCount >= MAX_UNSETTLED_COMMANDS) {
+      return CommandRefused.Unsettled;
+    }
 
     // Encoded behind what is already queued; a latest command's predecessor is removed only once this one has encoded.
     const typed = this.typed;
@@ -295,14 +333,23 @@ export class CommandQueue {
         from = to;
       }
     } finally {
-      this.clear();
+      this.dropPending();
     }
 
     return messages;
   }
 
-  /** Drops the pending commands without sending them (a disconnect: their seqs are never acknowledged). */
+  /**
+   * Drops the pending commands without sending them (a disconnect: their seqs are never acknowledged). The window starts
+   * empty: no next session settles what this one sent.
+   */
   clear(): void {
+    this.dropPending();
+    this.settled = (this.seq - 1) & 0xffff;
+  }
+
+  /** Empties the batch: after a flush, whose seqs are now outstanding, or a {@link clear}. */
+  private dropPending(): void {
     for (let i = 0; i < this.count; i++) {
       this.slots[i]!.values = null;
     }

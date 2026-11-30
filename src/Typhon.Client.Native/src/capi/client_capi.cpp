@@ -963,7 +963,8 @@ typhon_status typhon_command_enqueue(typhon_client* client, uint32_t command, co
                          *seq = s;
                      }
 
-                     return s == CommandRateLimited ? TYPHON_RATE_LIMITED : TYPHON_OK;
+                     // The unsettled window refuses as the rate does: locally, nothing queued, retry later.
+                     return s == CommandRateLimited || s == CommandUnsettled ? TYPHON_RATE_LIMITED : TYPHON_OK;
                  });
 }
 

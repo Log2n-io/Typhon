@@ -268,6 +268,11 @@ void Client::OnTick(std::span<const std::uint8_t> message, double recvMs)
         return;
     }
 
+    if (applier_->Self().received)
+    {
+        commands_->Settle(applier_->Self().lastSeq);
+    }
+
     if (subscriptions_ != nullptr)
     {
         subscriptions_->Observe(applier_->Acks(), applier_->Sources());

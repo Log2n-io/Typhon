@@ -141,6 +141,16 @@ public static class CommandRefused
 
     /// <summary>No session is open: a command queued now would belong to no session, so none is.</summary>
     public const int NotConnected = -2;
+
+    /// <summary>
+    /// <see cref="MaxUnsettled"/> commands are already unsettled — sent or queued, not yet covered by the server's <c>SELF.lastSeq</c>. Seqs are <c>u16</c>
+    /// compared with serial arithmetic (03 § 8), which breaks at 2¹⁵ outstanding; a held server's <c>lastSeq</c> is frozen while a client keeps sending
+    /// (17-tick-control), so the client stops well short of it. The command is not queued and spends no rate; retry once frames settle the window.
+    /// </summary>
+    public const int Unsettled = -3;
+
+    /// <summary>The most commands a client keeps unsettled: 2¹⁴, half of what serial arithmetic on a <c>u16</c> seq allows.</summary>
+    public const int MaxUnsettled = 1 << 14;
 }
 
 /// <summary>A dense per-process index for each command struct type, so a client finds its binding in an array instead of a dictionary.</summary>
