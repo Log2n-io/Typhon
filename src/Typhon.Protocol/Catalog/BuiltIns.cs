@@ -357,6 +357,9 @@ public static class AckReasons
     /// </summary>
     public const byte RealmChanged = 5;
 
+    /// <summary>The server is held (paused) and the command type declares <c>WhileHeld.Reject</c>: the command was not queued for the resume.</summary>
+    public const byte Paused = 6;
+
     /// <summary>The first application-defined reason code.</summary>
     public const byte FirstApplicationReason = 128;
 }

@@ -21,6 +21,12 @@ public enum TickFlags : byte
 
     /// <summary>A <c>u32 periodUs</c> follows the flags: the duration of the interval that just elapsed, [N − 1, N].</summary>
     Period = 8,
+
+    /// <summary>
+    /// The server will not advance on its own after this frame: it is held (paused, or stepping and about to hold again). Set on the last frame before a
+    /// hold, on every stepped frame, and on the header-only keepalives the server sends while held. A client freezes render time at the newest frame.
+    /// </summary>
+    Paused = 16,
 }
 
 /// <summary>The block types inside a <c>TICK</c> (03-wire-protocol § 3). An unknown type is skipped by its length.</summary>
