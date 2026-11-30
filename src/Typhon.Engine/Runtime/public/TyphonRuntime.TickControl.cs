@@ -134,17 +134,16 @@ public sealed partial class TyphonRuntime
     public double TimeScale
     {
         get => Scheduler.TimeScale;
-        set => SetTimeScale(value, ControlSource.Application, out _);
+        set => SetTimeScale(value, ControlSource.Application);
     }
 
     /// <summary>
-    /// Sets <see cref="TimeScale"/> on behalf of <paramref name="source"/>, returning the control generation the change was made under — captured under
-    /// the same lock as the change. A remote controller holding the engine re-records it for its lease: the change moved the generation its hold was
-    /// created under, and <see cref="ReleaseRemoteLease"/> compares against the newest one (rule TC-06). Validates exactly as the property does.
+    /// Sets <see cref="TimeScale"/> on behalf of <paramref name="source"/>, which the change's trace record and log carry. Validates exactly as the
+    /// property does. A scale change never moves the hold generation (rule TC-06): a lease keeps the generation its hold was created with.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">Outside [1/<see cref="RuntimeOptions.MaxTimeScale"/>, <see cref="RuntimeOptions.MaxTimeScale"/>]
     /// and not +∞, or zero, negative or NaN.</exception>
-    internal void SetTimeScale(double scale, ControlSource source, out int generation)
+    internal void SetTimeScale(double scale, ControlSource source)
     {
         var max = Options.MaxTimeScale;
         if (double.IsNaN(scale) || scale <= 0 || (!double.IsPositiveInfinity(scale) && (scale > max || scale < 1 / max)))
@@ -153,7 +152,7 @@ public sealed partial class TyphonRuntime
                 $"A time scale is in [1/{max}, {max}] (RuntimeOptions.MaxTimeScale), or double.PositiveInfinity for unpaced. To hold the runtime, " +
                 "call Pause.");
         }
-        Scheduler.SetTimeScale(scale, source, out generation);
+        Scheduler.SetTimeScale(scale, source);
     }
 
     /// <summary>
@@ -194,12 +193,21 @@ public sealed partial class TyphonRuntime
         }
     }
 
-    /// <summary>The control generation: a remote lease records it with the hold it creates (rule TC-06).</summary>
+    /// <summary>The control generation: every control call moves it (scale changes included). Wait abandonment only; a lease uses
+    /// <see cref="HoldGeneration"/>.</summary>
     internal int ControlGeneration => Scheduler.ControlGeneration;
 
     /// <summary>
-    /// A remote lease expired: resumes only the hold the remote created, and only if nothing changed it since <paramref name="generation"/> (rule TC-06).
-    /// An application's pause is never released by a lease.
+    /// The hold generation (rule TC-06): moved by every Pause, Resume, Step and lease release — never by a scale change, nor by a running step's hold
+    /// being reached. The <c>out generation</c> overloads return it, captured with the call; a lease may read this to ask whether the generation it
+    /// recorded is still current (never to choose what to release).
+    /// </summary>
+    internal int HoldGeneration => Scheduler.HoldGeneration;
+
+    /// <summary>
+    /// A remote lease expired: releases only the hold the remote owns, and only if nothing changed it since <paramref name="generation"/> (rule TC-06) —
+    /// the hold in place, or, while a remote step from running is still running, that step's pending hold (cancelled: the engine keeps running and the
+    /// step completes Preempted). An application's pause or step is never released by a lease: ownership is sticky for the application.
     /// </summary>
     internal bool ReleaseRemoteLease(int generation) => Scheduler.ReleaseIfHoldUnchanged(ControlSource.Remote, generation);
 
