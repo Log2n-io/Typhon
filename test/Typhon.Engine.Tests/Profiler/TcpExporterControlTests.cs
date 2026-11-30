@@ -248,6 +248,35 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
     // ── Gates (AC 3.1, 3.2, 3.3, 3.11) ───────────────────────────────────────────────────────────────────────────────────
 
     [Test]
+    public void ControlOff_IsFlaggedOff_ButAMisconfigurationIsNot()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var off = StartExporter(LiveControlSettings.Off, runtime);
+        var malformed = StartExporter(new LiveControlSettings(true, false, "deadbeef", LeaseMs), runtime);
+        try
+        {
+            using (var peer = new Peer(off.BoundPort))
+            {
+                var state = peer.ReadState();
+                Assert.That(state.IsAllowed || !state.IsOff, Is.False, "AllowControl unset: flagged Off, the opt-in default");
+            }
+            using (var peer = new Peer(malformed.BoundPort))
+            {
+                var state = peer.ReadState();
+                Assert.That(!state.IsAllowed && !state.IsOff, Is.True, "a malformed token is a misconfiguration, not Off");
+            }
+        }
+        finally
+        {
+            Stop(off);
+            Stop(malformed);
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
     public void ControlOff_AdvertisesWhy_AndIgnoresEveryFrame()
     {
         using var dbe = SetupEngine();
@@ -415,6 +444,7 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
                 Assert.That(runtime.RunState, Is.EqualTo(RunState.Running), "AC 3.3: missing or wrong token ⇒ read-only");
                 Assert.That(answer.IsAllowed && !answer.IsController, Is.True);
                 Assert.That(answer.Reason, Is.EqualTo(TcpExporter.HelloRefusal));
+                Assert.That(answer.IsBadToken, Is.True, "review 4: the refusal is the token's, flagged so");
                 Assert.That(answer.AckSeq, Is.Zero, "a non-controller never sees an ack");
             });
         }
@@ -481,6 +511,7 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
             Assert.Multiple(() =>
             {
                 Assert.That(answer.IsController, Is.False, "a valid proof under an unknown version is still refused");
+                Assert.That(answer.IsBadToken, Is.False, "review 4: not the token's fault — a Workbench must not say \"token refused\"");
                 Assert.That(answer.Reason, Does.Contain("version 1").And.Contain($"version {LiveControlProtocol.Version}"));
             });
         }

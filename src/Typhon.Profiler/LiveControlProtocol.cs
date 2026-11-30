@@ -60,6 +60,18 @@ public enum LiveControlFlags : byte
     /// controller goes silent. Clear for an application's pause, so a Workbench warns "disconnect resumes" only when it would.
     /// </summary>
     RemoteHold = 16,
+
+    /// <summary>
+    /// Control is off by configuration (<c>Typhon:Profiler:AllowControl</c> unset): the opt-in default, not a fault. A Workbench shows a plain live
+    /// attach for it, and keeps "control unavailable" for an engine that tried to allow control and could not (a malformed token, a second runtime…).
+    /// </summary>
+    Off = 32,
+
+    /// <summary>
+    /// With <see cref="Refused"/>, on the state answering a hello: the hello's proof matched no token — as opposed to a refusal for another reason (an
+    /// unknown protocol version), which <see cref="LiveControlState.Reason"/> states.
+    /// </summary>
+    BadToken = 64,
 }
 
 /// <summary>
@@ -106,6 +118,12 @@ public readonly record struct LiveControlState(
 
     /// <summary>The engine is held by this controller's own, still-unchanged hold.</summary>
     public bool IsRemoteHold => (Flags & LiveControlFlags.RemoteHold) != 0;
+
+    /// <summary>Control is off by configuration: the opt-in default.</summary>
+    public bool IsOff => (Flags & LiveControlFlags.Off) != 0;
+
+    /// <summary>This state answers a hello whose proof matched no token.</summary>
+    public bool IsBadToken => (Flags & LiveControlFlags.BadToken) != 0;
 }
 
 /// <summary>

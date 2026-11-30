@@ -51,6 +51,13 @@ public sealed partial class AttachSessionRuntime
     private volatile bool _controlHelloSent;
     /// <summary>The engine answered this connection's hello Refused: the token was wrong. Per connection; cleared once a hello succeeds.</summary>
     private volatile bool _controlTokenRefused;
+    /// <summary>
+    /// Why the engine refused this connection's hello when it was NOT the token (an unknown protocol version): kept for the connection, since the
+    /// engine states it once, in the answer. Null otherwise.
+    /// </summary>
+    private volatile string _controlHelloRefusal;
+    /// <summary>An undecodable ControlState was logged on this connection: an engine speaking another version sends one every second (review 4).</summary>
+    private volatile bool _malformedStateLogged;
     private volatile bool _endpointIsLoopback;
 
     /// <summary>A token supplied with the attach (a remote engine's, given out of band); null when the loopback token file is the source. Write-once.</summary>
@@ -179,6 +186,10 @@ public sealed partial class AttachSessionRuntime
         {
             return string.IsNullOrEmpty(state.Reason) ? "The engine does not allow runtime control." : state.Reason;
         }
+        if (!state.Controller && !string.IsNullOrEmpty(state.HelloRefusal))
+        {
+            return state.HelloRefusal;
+        }
         if (!state.Controller)
         {
             return _endpointIsLoopback || _suppliedControlToken.HasValue
@@ -220,6 +231,8 @@ public sealed partial class AttachSessionRuntime
     {
         _controlHelloSent = false;
         _controlTokenRefused = false;
+        _controlHelloRefusal = null;
+        _malformedStateLogged = false;
         Volatile.Write(ref _controlStream, stream);
     }
 
@@ -233,21 +246,35 @@ public sealed partial class AttachSessionRuntime
     {
         if (!LiveControlProtocol.TryReadControlState(payload.AsSpan(0, length), out var state))
         {
-            LogMalformedFrame(nameof(LiveFrameType.ControlState), "undecodable");
+            // Once per connection: an engine of another protocol version re-sends its state every second.
+            if (!_malformedStateLogged)
+            {
+                _malformedStateLogged = true;
+                LogMalformedFrame(nameof(LiveFrameType.ControlState), "undecodable (an engine speaking another control protocol version?)");
+            }
             return;
         }
 
-        // A hello is always answered: Controller when the token was accepted, Refused (ack 0, not a controller) when it was not — the "token refused"
-        // the UI shows, distinct from "no token" (no hello sent) and from the moment before the answer.
+        // A hello is always answered: Controller when the token was accepted, Refused (ack 0, not a controller) when it was not. The refusal is the
+        // token's only when the engine flags it BadToken — "token refused" in the UI; any other (an unknown version) keeps the engine's reason for the
+        // connection. Distinct from "no token" (no hello sent) and from the moment before the answer.
         if (state.IsController)
         {
             _controlTokenRefused = false;
+            _controlHelloRefusal = null;
         }
-        else if (_controlHelloSent && state.IsAllowed && state.IsRefused)
+        else if (_controlHelloSent && state.IsAllowed && state.IsRefused && state.AckSeq == 0)
         {
-            _controlTokenRefused = true;
+            if (state.IsBadToken)
+            {
+                _controlTokenRefused = true;
+            }
+            else
+            {
+                _controlHelloRefusal = string.IsNullOrEmpty(state.Reason) ? "The engine refused this Workbench's hello." : state.Reason;
+            }
         }
-        SetControlState(Project(state, _controlTokenRefused));
+        SetControlState(Project(state, _controlTokenRefused, _controlHelloRefusal));
         CompleteAckWaiters(state.AckSeq);
         AdjustLeasePingInterval(state.LeaseMs);
 
@@ -415,7 +442,7 @@ public sealed partial class AttachSessionRuntime
         _controlSubscribers.Clear();
     }
 
-    private static ControlStateDto Project(in LiveControlState s, bool tokenRefused)
+    private static ControlStateDto Project(in LiveControlState s, bool tokenRefused, string helloRefusal)
     {
         var unpaced = double.IsPositiveInfinity(s.Scale);
         return new ControlStateDto(
@@ -434,7 +461,9 @@ public sealed partial class AttachSessionRuntime
             s.IsRefused,
             s.IsRemoteHold,
             tokenRefused && s.IsAllowed && !s.IsController,
-            double.IsFinite(s.MaxTimeScale) && s.MaxTimeScale >= 1 ? s.MaxTimeScale : LiveControlProtocol.DefaultMaxTimeScale);
+            double.IsFinite(s.MaxTimeScale) && s.MaxTimeScale >= 1 ? s.MaxTimeScale : LiveControlProtocol.DefaultMaxTimeScale,
+            s.IsOff,
+            s.IsController ? string.Empty : helloRefusal ?? string.Empty);
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Attach: runtime control {Command} sent (seq {Seq})")]

@@ -33,6 +33,10 @@ export interface ControlState {
   tokenRefused: boolean;
   /** The engine's `RuntimeOptions.MaxTimeScale`: it accepts a time scale in [1/max, max], or unpaced. */
   maxTimeScale: number;
+  /** Control is off by configuration — the opt-in default: shown as a plain live attach, never as "control unavailable". */
+  controlOff: boolean;
+  /** Why the engine refused this Workbench's hello when it was not the token (an unknown version); empty otherwise. */
+  helloRefusal: string;
 }
 
 /**
@@ -43,6 +47,8 @@ export interface ControlState {
 export interface CommandOutcome {
   kind: 'timeout' | 'failed';
   message: string;
+  /** For a timeout, the command's sequence number: the outcome clears once an echo's `ackSeq` reaches it — the engine did answer, late. */
+  seq?: number;
 }
 
 /** The engine's default `RuntimeOptions.MaxTimeScale`, for a state that does not carry one. */
@@ -68,6 +74,8 @@ export function toControlState(dto: ControlStateDto | null | undefined): Control
     remoteHold: dto.remoteHold ?? false,
     tokenRefused: dto.tokenRefused ?? false,
     maxTimeScale: Number(dto.maxTimeScale ?? 0) > 0 ? Number(dto.maxTimeScale) : DEFAULT_MAX_TIME_SCALE,
+    controlOff: dto.controlOff ?? false,
+    helloRefusal: dto.helloRefusal ?? '',
   };
 }
 
@@ -91,7 +99,16 @@ interface RuntimeControlStoreState {
 export const useRuntimeControlStore = create<RuntimeControlStoreState>((set) => ({
   state: null,
   outcome: null,
-  apply: (next) => set({ state: next }),
+  // A late echo answers a timed-out command: once its ackSeq reaches the command's seq, "no answer" is no longer true. Gone engine: nothing to wait for.
+  apply: (next) =>
+    set((s) => ({
+      state: next,
+      outcome:
+        s.outcome?.kind === 'timeout' &&
+        (next === null || (s.outcome.seq !== undefined && next.ackSeq >= s.outcome.seq))
+          ? null
+          : s.outcome,
+    })),
   setOutcome: (outcome) => set({ outcome }),
   reset: () => set({ state: null, outcome: null }),
 }));

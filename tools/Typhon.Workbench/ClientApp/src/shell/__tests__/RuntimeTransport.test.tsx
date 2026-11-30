@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const api = vi.hoisted(() => ({
   pause: vi.fn(async () => ({})),
@@ -38,6 +38,8 @@ const RUNNING: ControlState = {
   remoteHold: false,
   tokenRefused: false,
   maxTimeScale: 64,
+  controlOff: false,
+  helloRefusal: '',
 };
 
 beforeEach(() => {
@@ -145,6 +147,47 @@ describe('why there is no transport, and outcomes that are not success (review 3
     expect(chip.textContent).toContain('control unavailable: Runtime control is off');
     expect(chip.getAttribute('title')).toBe('Runtime control is off (Typhon:Profiler:AllowControl).');
     expect(screen.queryByTestId('runtime-transport')).toBeNull();
+  });
+
+  it('shows nothing for control off by configuration — a plain live attach (review 4)', () => {
+    useSessionStore.setState({ capabilities: ['profiler'] });
+    useRuntimeControlStore
+      .getState()
+      .apply({
+        ...RUNNING,
+        allowed: false,
+        controller: false,
+        controlOff: true,
+        reason: 'Runtime control is off (Typhon:Profiler:AllowControl).',
+      });
+    render(<RuntimeTransport />);
+    expect(screen.queryByTestId('runtime-control-unavailable')).toBeNull();
+    expect(screen.queryByTestId('runtime-transport')).toBeNull();
+  });
+
+  it('a hello refused for another reason than the token says why, never "token refused" (review 4)', () => {
+    useSessionStore.setState({ capabilities: ['profiler'] });
+    useRuntimeControlStore
+      .getState()
+      .apply({
+        ...RUNNING,
+        controller: false,
+        helloRefusal: 'Unsupported control protocol version 2: this engine speaks version 3.',
+      });
+    render(<RuntimeTransport />);
+    expect(screen.getByTestId('runtime-control-unavailable').textContent).toContain('version 3');
+    expect(screen.queryByTestId('runtime-token-refused')).toBeNull();
+  });
+
+  it('"no answer" clears once an echo acknowledges that command (review 4)', async () => {
+    api.pause.mockResolvedValueOnce({ data: { seq: 7, acknowledged: false, state: null } } as never);
+    render(<RuntimeTransport />);
+    fireEvent.click(screen.getByTestId('runtime-pause'));
+    await waitFor(() => expect(screen.getByTestId('runtime-outcome-timeout')).toBeTruthy());
+    act(() => useRuntimeControlStore.getState().apply({ ...RUNNING, ackSeq: 6 }));
+    expect(screen.getByTestId('runtime-outcome-timeout')).toBeTruthy();
+    act(() => useRuntimeControlStore.getState().apply({ ...RUNNING, runState: 'Paused', ackSeq: 7 }));
+    expect(screen.queryByTestId('runtime-outcome-timeout')).toBeNull();
   });
 
   it('shows a refused command from the engine’s echo', () => {

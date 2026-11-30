@@ -92,6 +92,45 @@ public sealed class AttachSessionRuntimeControlTests
         });
     }
 
+    /// <summary>Review 4: a hello refused for another reason than the token (an engine of another version) keeps the engine's reason, not "token refused".</summary>
+    [Test]
+    public async Task A_hello_refused_for_another_reason_keeps_the_engines_reason()
+    {
+        await using var server = StartServer(configure: s => s.HelloRefusalReason = "Unsupported control protocol version 2: this engine speaks version 3.");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var runtime = await AttachAsync(server, cts.Token);
+
+        await WaitUntilAsync(() => runtime.ControlState is { HelloRefusal.Length: > 0 }, "the hello refusal");
+        await WaitUntilAsync(() => server.ControlStatesSent >= 3, "a later state without the refusal");
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.ControlState.TokenRefused, Is.False, "not the token's fault");
+            Assert.That(runtime.ControlState.HelloRefusal, Does.Contain("version 3"), "sticky for the connection");
+            Assert.That(runtime.ControlUnavailableReason(), Does.Contain("version 3"));
+        });
+    }
+
+    /// <summary>Review 4: control off by configuration is the opt-in default, flagged so the UI shows a plain live attach.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Control_off_by_configuration_is_told_apart_from_a_misconfiguration(bool off)
+    {
+        await using var server = StartServer(configure: s =>
+        {
+            s.ControlAllowed = false;
+            s.ControlOff = off;
+        });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var runtime = await AttachAsync(server, cts.Token);
+
+        await WaitUntilAsync(() => runtime.ControlState != null, "a control state");
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.ControlState.Allowed, Is.False);
+            Assert.That(runtime.ControlState.ControlOff, Is.EqualTo(off));
+        });
+    }
+
     [Test]
     public async Task No_token_file_is_not_reported_as_refused()
     {

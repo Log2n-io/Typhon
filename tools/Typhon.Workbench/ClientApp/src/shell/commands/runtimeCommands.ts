@@ -36,7 +36,7 @@ async function run(
       // The server waited and heard nothing: the command may or may not run. Say so — never log it as done.
       const message = `${label}: no answer from the engine yet — its state is unknown until it reports one`;
       logWarn(message, { sessionId });
-      setOutcome({ kind: 'timeout', message });
+      setOutcome({ kind: 'timeout', message, seq: Number(response.data.seq) });
       return;
     }
     logInfo(label, { sessionId });

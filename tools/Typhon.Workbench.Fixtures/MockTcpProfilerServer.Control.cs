@@ -62,6 +62,12 @@ public sealed partial class MockTcpProfilerServer
     /// <summary>Whether the fake engine accepts control (the engine's <c>AllowControl</c>). Default true.</summary>
     public bool ControlAllowed { get; set; } = true;
 
+    /// <summary>
+    /// While <see cref="ControlAllowed"/> is false: whether that is the engine's opt-in default (flagged <see cref="LiveControlFlags.Off"/>, default) or a
+    /// misconfiguration the Workbench reports as "control unavailable" (false).
+    /// </summary>
+    public bool ControlOff { get; set; } = true;
+
     /// <summary>The <c>reason</c> a ControlState carries while <see cref="ControlAllowed"/> is false.</summary>
     public string ControlDisallowedReason { get; set; } = "control disabled (Typhon:Profiler:AllowControl)";
 
@@ -70,6 +76,9 @@ public sealed partial class MockTcpProfilerServer
     /// <c>null</c> accepts any proof.
     /// </summary>
     public byte[] ControlToken { get; set; }
+
+    /// <summary>When set, every hello is refused with this reason and NOT flagged a bad token — what an engine of another protocol version answers.</summary>
+    public string HelloRefusalReason { get; set; }
 
     /// <summary>The engine's <c>RuntimeOptions.MaxTimeScale</c> the mock advertises and enforces. Default 64, the engine's default.</summary>
     public double MaxTimeScale { get; set; } = LiveControlProtocol.DefaultMaxTimeScale;
@@ -291,7 +300,11 @@ public sealed partial class MockTcpProfilerServer
                     }
                     return false;
                 }
-                if (command.Version != LiveControlProtocol.Version)
+                if (HelloRefusalReason != null)
+                {
+                    helloRefusal = HelloRefusalReason;
+                }
+                else if (command.Version != LiveControlProtocol.Version)
                 {
                     helloRefusal = $"Unsupported control protocol version {command.Version}: this engine speaks version {LiveControlProtocol.Version}.";
                 }
@@ -437,6 +450,14 @@ public sealed partial class MockTcpProfilerServer
             if (ControlAllowed && refusal != null)
             {
                 flags |= LiveControlFlags.Refused;
+            }
+            if (!ControlAllowed && ControlOff)
+            {
+                flags |= LiveControlFlags.Off;
+            }
+            if (ReferenceEquals(refusalOverride, HelloRefusal))
+            {
+                flags |= LiveControlFlags.BadToken;
             }
             if (_remoteHold && _runState == LiveRunState.Paused)
             {
