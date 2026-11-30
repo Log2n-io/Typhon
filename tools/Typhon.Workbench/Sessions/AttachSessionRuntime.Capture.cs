@@ -148,8 +148,17 @@ public sealed partial class AttachSessionRuntime
         exempt[(int)TraceEventKind.SchedulerOverloadDetector] = true;
         exempt[(int)TraceEventKind.PerTickSnapshot] = true;
         exempt[(int)TraceEventKind.ThreadInfo] = true;
+        // One record per run-state transition, emitted off-tick between TickEnd and the next TickStart (design Runtime/17 §8): a held span must stay
+        // visible on the timeline whether or not a capture window is armed — Profiler/12 §4.1's once-per-event structural rule.
+        exempt[RuntimeControlKind] = true;
         return exempt;
     }
+
+    /// <summary>
+    /// <c>TraceEventKind.RuntimeControl</c>, which the engine stream adds to <c>src/Typhon.Profiler/TraceEventKind.cs</c>.
+    /// </summary>
+    // TODO(#1695 integration): replace with (int)TraceEventKind.RuntimeControl once the engine stream's TraceEventKind.cs change is merged.
+    private const int RuntimeControlKind = 11;
 
     /// <summary>Whether a kind survives the filter regardless of arm state.</summary>
     internal static bool IsExemptKind(TraceEventKind kind) => ExemptKinds[(int)kind];

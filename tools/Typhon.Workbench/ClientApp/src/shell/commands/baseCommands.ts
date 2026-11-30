@@ -25,6 +25,7 @@ import {
   resetLayout,
 } from './openSchemaBrowser';
 import { buildProfilerPaletteCommands } from './profilerCommands';
+import { buildRuntimePaletteCommands } from './runtimeCommands';
 import { openQueryConsole, toggleViewQueryConsole } from './openQueryConsole';
 import { toggleViewRealms } from './openRealms';
 import { openIntegrity } from './openIntegrity';
@@ -105,6 +106,8 @@ export function buildBaseCommands(): CommandItem[] {
       ? [{ id: 'debug-color-palettes', label: 'Debug: Color Palettes', keywords: 'debug color colour palette palettes swatches dev', action: toggleViewPaletteDebug }]
       : []),
     ...buildProfilerPaletteCommands(),
+    // Runtime control (ADR-078) — only while the session can actually drive its engine, so the palette never offers a dead command.
+    ...(capabilities.includes('control') ? buildRuntimePaletteCommands() : []),
     { id: 'reload',        label: 'Reload',                   keywords: 'refresh',           action: () => location.reload() },
   ];
 

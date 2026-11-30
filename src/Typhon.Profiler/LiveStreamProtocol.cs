@@ -76,4 +76,31 @@ public enum LiveFrameType : byte
     /// the table is fixed at compile time (per design §4.4).
     /// </summary>
     SourceLocationManifest = 5,
+
+    /// <summary>
+    /// Engine→Workbench control state (ADR-078): run state, flags, tick, scale, steps pending, lease, the sequence it answers and a reason. Sent right
+    /// after the handshake frames, on every change and about once a second. An older Workbench skips it as an unknown frame; an older engine never sends
+    /// it, which is how a Workbench recognises an engine that cannot be controlled. Payload: <see cref="LiveControlProtocol.WriteControlState"/>.
+    /// </summary>
+    ControlState = 6,
+
+    // ── Workbench → engine (ADR-078). The high-bit range keeps them disjoint from every engine→Workbench frame. Payloads in LiveControlProtocol. ──
+
+    /// <summary>Workbench→engine: <c>u16 version, bytes32 token</c>. Authenticates the connection; re-sent on every reconnect (the lease reclaim).</summary>
+    ControlHello = 0x81,
+
+    /// <summary>Workbench→engine: <c>u32 seq</c>. Hold the engine at the next fenced tick boundary.</summary>
+    Pause = 0x82,
+
+    /// <summary>Workbench→engine: <c>u32 seq</c>. Release a hold.</summary>
+    Resume = 0x83,
+
+    /// <summary>Workbench→engine: <c>u32 seq, u32 n</c>. Execute exactly <c>n</c> ticks, then hold.</summary>
+    Step = 0x84,
+
+    /// <summary>Workbench→engine: <c>u32 seq, f64 scale</c>. Set the time scale; <c>+∞</c> is unpaced.</summary>
+    SetScale = 0x85,
+
+    /// <summary>Workbench→engine: empty. Keeps a remote hold's lease alive; sent every 2 s while controlling.</summary>
+    LeasePing = 0x86,
 }

@@ -1,0 +1,505 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Typhon.Profiler;
+
+/// <summary>
+/// The engine's run state as it travels on the live-attach control channel (ADR-078). The byte values are pinned: the engine's own
+/// <c>RunState</c> enum uses the same numbers, and this library does not depend on the engine type, so neither side can renumber alone.
+/// </summary>
+public enum LiveRunState : byte
+{
+    /// <summary>The runtime was created but not started.</summary>
+    NotStarted = 0,
+
+    /// <summary>Ticking at its paced rate.</summary>
+    Running = 1,
+
+    /// <summary>Held at a fenced tick boundary.</summary>
+    Paused = 2,
+
+    /// <summary>Executing a step budget; returns to <see cref="Paused"/> when it reaches zero.</summary>
+    Stepping = 3,
+
+    /// <summary>Shut down. Terminal.</summary>
+    Stopped = 4,
+
+    /// <summary>A tick aborted or a fence failed. Terminal.</summary>
+    Faulted = 5,
+}
+
+/// <summary>Flag bits of a <see cref="LiveFrameType.ControlState"/> frame.</summary>
+[Flags]
+public enum LiveControlFlags : byte
+{
+    /// <summary>No flag set.</summary>
+    None = 0,
+
+    /// <summary>The engine accepts control on this connection (opt-in key set, bind allowed). Without it the channel is read-only.</summary>
+    Allowed = 1,
+
+    /// <summary>This connection presented a valid <see cref="LiveFrameType.ControlHello"/> token, so its commands are executed.</summary>
+    Controller = 2,
+
+    /// <summary>The run state is terminal (<see cref="LiveRunState.Stopped"/> or <see cref="LiveRunState.Faulted"/>); no command can change it.</summary>
+    Terminal = 4,
+}
+
+/// <summary>
+/// The engine's control state, as carried by a <see cref="LiveFrameType.ControlState"/> frame. Sent right after the handshake, on every change
+/// and about once a second.
+/// </summary>
+/// <param name="RunState">The engine's run state.</param>
+/// <param name="Flags">Allowed / controller / terminal.</param>
+/// <param name="TickNumber">The engine's current tick number.</param>
+/// <param name="Scale">The requested time scale; <see cref="double.PositiveInfinity"/> means unpaced.</param>
+/// <param name="AchievedScale">The time scale measured over the engine's telemetry window.</param>
+/// <param name="StepsPending">Steps still to execute.</param>
+/// <param name="LeaseMs">The remote-hold lease, in milliseconds.</param>
+/// <param name="AckSeq">The sequence number of the last command this state answers; 0 when none.</param>
+/// <param name="Reason">Why control is not allowed, or empty.</param>
+public readonly record struct LiveControlState(
+    LiveRunState RunState,
+    LiveControlFlags Flags,
+    long TickNumber,
+    double Scale,
+    double AchievedScale,
+    uint StepsPending,
+    uint LeaseMs,
+    uint AckSeq,
+    string Reason)
+{
+    /// <summary>The engine accepts control on this connection.</summary>
+    public bool IsAllowed => (Flags & LiveControlFlags.Allowed) != 0;
+
+    /// <summary>This connection is the authenticated controller.</summary>
+    public bool IsController => (Flags & LiveControlFlags.Controller) != 0;
+
+    /// <summary>The run state is terminal.</summary>
+    public bool IsTerminal => (Flags & LiveControlFlags.Terminal) != 0;
+}
+
+/// <summary>The 256-bit control token carried by <see cref="LiveFrameType.ControlHello"/>, as a value with no heap allocation.</summary>
+[InlineArray(LiveControlProtocol.TokenBytes)]
+public struct LiveControlToken
+{
+    private byte _element0;
+
+    /// <summary>Builds a token from exactly <see cref="LiveControlProtocol.TokenBytes"/> bytes.</summary>
+    public static LiveControlToken From(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != LiveControlProtocol.TokenBytes)
+        {
+            throw new ArgumentException($"A control token is exactly {LiveControlProtocol.TokenBytes} bytes.", nameof(bytes));
+        }
+        var token = new LiveControlToken();
+        bytes.CopyTo(token);
+        return token;
+    }
+
+    /// <summary>Constant-time comparison, so a wrong token leaks nothing about the right one through timing.</summary>
+    public readonly bool FixedTimeEquals(in LiveControlToken other)
+        => CryptographicOperations.FixedTimeEquals(
+            (ReadOnlySpan<byte>)this,
+            (ReadOnlySpan<byte>)other);
+}
+
+/// <summary>One decoded Workbench→engine control frame.</summary>
+/// <param name="Type">One of <see cref="LiveFrameType.ControlHello"/> … <see cref="LiveFrameType.LeasePing"/>.</param>
+/// <param name="Seq">The command's sequence number (Pause, Resume, Step, SetScale); 0 otherwise.</param>
+/// <param name="Steps">The step count (Step only).</param>
+/// <param name="Scale">The requested scale (SetScale only); <see cref="double.PositiveInfinity"/> is unpaced.</param>
+/// <param name="Version">The protocol version (ControlHello only).</param>
+/// <param name="Token">The control token (ControlHello only).</param>
+public readonly record struct LiveControlCommand(LiveFrameType Type, uint Seq, uint Steps, double Scale, ushort Version, LiveControlToken Token);
+
+/// <summary>
+/// Encode / decode helpers for the live-attach control channel (ADR-078, design Runtime/17 §7.3). Frames use the
+/// <see cref="LiveStreamProtocol"/> envelope (<c>[u8 type][u32 length][payload]</c>), little-endian, strings as <c>u16 length + UTF-8</c>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Workbench→engine frames use the high-bit range of <see cref="LiveFrameType"/> so they can never be mistaken for an engine→Workbench frame. They
+/// are a separate protocol from the replication wire's <c>Typhon.Protocol.MessageTypes</c>: same byte values, different socket.
+/// </para>
+/// <para>
+/// Decoders are strict: a payload whose length is not exactly the frame type's is malformed, as is a step count of 0 or above
+/// <see cref="int.MaxValue"/>, or a scale that is NaN or not positive. A receiver closes the connection on any inbound frame larger than
+/// <see cref="MaxInboundFrameBytes"/> before reading its payload, so the peer never chooses an allocation.
+/// </para>
+/// </remarks>
+public static class LiveControlProtocol
+{
+    /// <summary>The control protocol version a <see cref="LiveFrameType.ControlHello"/> carries.</summary>
+    public const ushort Version = 1;
+
+    /// <summary>Size of the control token: 256 bits.</summary>
+    public const int TokenBytes = 32;
+
+    /// <summary>
+    /// The largest Workbench→engine frame a receiver accepts, header included. The largest legal one, <see cref="LiveFrameType.ControlHello"/>, is
+    /// <see cref="ControlHelloFrameBytes"/>; anything above this is a malformed or hostile stream and closes the connection.
+    /// </summary>
+    public const int MaxInboundFrameBytes = 64;
+
+    /// <summary>Payload size of <see cref="LiveFrameType.ControlHello"/>: <c>u16 version, bytes32 token</c>.</summary>
+    public const int ControlHelloPayloadBytes = 2 + TokenBytes;
+
+    /// <summary>Payload size of <see cref="LiveFrameType.Pause"/> and <see cref="LiveFrameType.Resume"/>: <c>u32 seq</c>.</summary>
+    public const int SeqPayloadBytes = 4;
+
+    /// <summary>Payload size of <see cref="LiveFrameType.Step"/>: <c>u32 seq, u32 n</c>.</summary>
+    public const int StepPayloadBytes = 8;
+
+    /// <summary>Payload size of <see cref="LiveFrameType.SetScale"/>: <c>u32 seq, f64 scale</c>.</summary>
+    public const int SetScalePayloadBytes = 12;
+
+    /// <summary>Payload size of <see cref="LiveFrameType.LeasePing"/>: empty.</summary>
+    public const int LeasePingPayloadBytes = 0;
+
+    /// <summary>Whole-frame size of <see cref="LiveFrameType.ControlHello"/>.</summary>
+    public const int ControlHelloFrameBytes = LiveStreamProtocol.FrameHeaderSize + ControlHelloPayloadBytes;
+
+    /// <summary>Whole-frame size of <see cref="LiveFrameType.Pause"/> / <see cref="LiveFrameType.Resume"/>.</summary>
+    public const int SeqFrameBytes = LiveStreamProtocol.FrameHeaderSize + SeqPayloadBytes;
+
+    /// <summary>Whole-frame size of <see cref="LiveFrameType.Step"/>.</summary>
+    public const int StepFrameBytes = LiveStreamProtocol.FrameHeaderSize + StepPayloadBytes;
+
+    /// <summary>Whole-frame size of <see cref="LiveFrameType.SetScale"/>.</summary>
+    public const int SetScaleFrameBytes = LiveStreamProtocol.FrameHeaderSize + SetScalePayloadBytes;
+
+    /// <summary>Whole-frame size of <see cref="LiveFrameType.LeasePing"/>.</summary>
+    public const int LeasePingFrameBytes = LiveStreamProtocol.FrameHeaderSize;
+
+    /// <summary>Fixed part of a <see cref="LiveFrameType.ControlState"/> payload, before the reason's UTF-8 bytes.</summary>
+    /// <remarks><c>u8 runState, u8 flags, u64 tick, f64 scale, f64 achievedScale, u32 stepsPending, u32 leaseMs, u32 ackSeq, u16 reasonLength</c>.</remarks>
+    public const int ControlStateFixedBytes = 1 + 1 + 8 + 8 + 8 + 4 + 4 + 4 + 2;
+
+    /// <summary>Whether <paramref name="type"/> is a Workbench→engine control frame.</summary>
+    public static bool IsControlCommand(LiveFrameType type) => type >= LiveFrameType.ControlHello && type <= LiveFrameType.LeasePing;
+
+    /// <summary>The exact payload size of a control command, or -1 when <paramref name="type"/> is not one.</summary>
+    public static int CommandPayloadBytes(LiveFrameType type) => type switch
+    {
+        LiveFrameType.ControlHello => ControlHelloPayloadBytes,
+        LiveFrameType.Pause or LiveFrameType.Resume => SeqPayloadBytes,
+        LiveFrameType.Step => StepPayloadBytes,
+        LiveFrameType.SetScale => SetScalePayloadBytes,
+        LiveFrameType.LeasePing => LeasePingPayloadBytes,
+        _ => -1,
+    };
+
+    // ── Workbench → engine ──────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>Writes a <see cref="LiveFrameType.ControlHello"/> frame. Returns the bytes written (<see cref="ControlHelloFrameBytes"/>).</summary>
+    public static int WriteControlHello(Span<byte> destination, in LiveControlToken token, ushort version = Version)
+    {
+        var payload = Header(destination, LiveFrameType.ControlHello, ControlHelloPayloadBytes);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload, version);
+        ((ReadOnlySpan<byte>)token).CopyTo(payload[2..]);
+        return ControlHelloFrameBytes;
+    }
+
+    /// <summary>Writes a <see cref="LiveFrameType.Pause"/> frame. Returns the bytes written.</summary>
+    public static int WritePause(Span<byte> destination, uint seq) => WriteSeq(destination, LiveFrameType.Pause, seq);
+
+    /// <summary>Writes a <see cref="LiveFrameType.Resume"/> frame. Returns the bytes written.</summary>
+    public static int WriteResume(Span<byte> destination, uint seq) => WriteSeq(destination, LiveFrameType.Resume, seq);
+
+    /// <summary>Writes a <see cref="LiveFrameType.Step"/> frame. Returns the bytes written.</summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="steps"/> is 0 or above <see cref="int.MaxValue"/>.</exception>
+    public static int WriteStep(Span<byte> destination, uint seq, uint steps)
+    {
+        if (steps == 0 || steps > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(nameof(steps), steps, "A step count is between 1 and int.MaxValue.");
+        }
+        var payload = Header(destination, LiveFrameType.Step, StepPayloadBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload, seq);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload[4..], steps);
+        return StepFrameBytes;
+    }
+
+    /// <summary>Writes a <see cref="LiveFrameType.SetScale"/> frame (<see cref="double.PositiveInfinity"/> = unpaced). Returns the bytes written.</summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="scale"/> is NaN or not positive.</exception>
+    public static int WriteSetScale(Span<byte> destination, uint seq, double scale)
+    {
+        if (!IsValidScale(scale))
+        {
+            throw new ArgumentOutOfRangeException(nameof(scale), scale, "A time scale is positive, or +∞ for unpaced.");
+        }
+        var payload = Header(destination, LiveFrameType.SetScale, SetScalePayloadBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload, seq);
+        BinaryPrimitives.WriteDoubleLittleEndian(payload[4..], scale);
+        return SetScaleFrameBytes;
+    }
+
+    /// <summary>Writes a <see cref="LiveFrameType.LeasePing"/> frame. Returns the bytes written.</summary>
+    public static int WriteLeasePing(Span<byte> destination)
+    {
+        Header(destination, LiveFrameType.LeasePing, LeasePingPayloadBytes);
+        return LeasePingFrameBytes;
+    }
+
+    /// <summary>
+    /// Decodes a control command payload (the bytes after the frame header). Returns false when the type is not a control command, the
+    /// payload length is not the type's exact length, or a field is out of range.
+    /// </summary>
+    public static bool TryReadCommand(LiveFrameType type, ReadOnlySpan<byte> payload, out LiveControlCommand command)
+    {
+        command = default;
+        var expected = CommandPayloadBytes(type);
+        if (expected < 0 || payload.Length != expected)
+        {
+            return false;
+        }
+
+        switch (type)
+        {
+            case LiveFrameType.ControlHello:
+            {
+                var version = BinaryPrimitives.ReadUInt16LittleEndian(payload);
+                command = new LiveControlCommand(type, 0, 0, 0, version, LiveControlToken.From(payload.Slice(2, TokenBytes)));
+                return true;
+            }
+            case LiveFrameType.Pause:
+            case LiveFrameType.Resume:
+                command = new LiveControlCommand(type, BinaryPrimitives.ReadUInt32LittleEndian(payload), 0, 0, 0, default);
+                return true;
+            case LiveFrameType.Step:
+            {
+                var steps = BinaryPrimitives.ReadUInt32LittleEndian(payload[4..]);
+                if (steps == 0 || steps > int.MaxValue)
+                {
+                    return false;
+                }
+                command = new LiveControlCommand(type, BinaryPrimitives.ReadUInt32LittleEndian(payload), steps, 0, 0, default);
+                return true;
+            }
+            case LiveFrameType.SetScale:
+            {
+                var scale = BinaryPrimitives.ReadDoubleLittleEndian(payload[4..]);
+                if (!IsValidScale(scale))
+                {
+                    return false;
+                }
+                command = new LiveControlCommand(type, BinaryPrimitives.ReadUInt32LittleEndian(payload), 0, scale, 0, default);
+                return true;
+            }
+            case LiveFrameType.LeasePing:
+                command = new LiveControlCommand(type, 0, 0, 0, 0, default);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // ── Engine → Workbench ──────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>Whole-frame size of a <see cref="LiveFrameType.ControlState"/> carrying <paramref name="reason"/>.</summary>
+    public static int ControlStateFrameBytes(string reason)
+        => LiveStreamProtocol.FrameHeaderSize + ControlStateFixedBytes + ReasonBytes(reason);
+
+    /// <summary>Writes a <see cref="LiveFrameType.ControlState"/> frame. Returns the bytes written (<see cref="ControlStateFrameBytes"/>).</summary>
+    public static int WriteControlState(Span<byte> destination, in LiveControlState state)
+    {
+        var reasonBytes = ReasonBytes(state.Reason);
+        var payloadLength = ControlStateFixedBytes + reasonBytes;
+        var payload = Header(destination, LiveFrameType.ControlState, payloadLength);
+        payload[0] = (byte)state.RunState;
+        payload[1] = (byte)state.Flags;
+        BinaryPrimitives.WriteInt64LittleEndian(payload[2..], state.TickNumber);
+        BinaryPrimitives.WriteDoubleLittleEndian(payload[10..], state.Scale);
+        BinaryPrimitives.WriteDoubleLittleEndian(payload[18..], state.AchievedScale);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload[26..], state.StepsPending);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload[30..], state.LeaseMs);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload[34..], state.AckSeq);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload[38..], (ushort)reasonBytes);
+        if (reasonBytes > 0)
+        {
+            Encoding.UTF8.GetBytes(state.Reason, payload[ControlStateFixedBytes..]);
+        }
+        return LiveStreamProtocol.FrameHeaderSize + payloadLength;
+    }
+
+    /// <summary>
+    /// Decodes a <see cref="LiveFrameType.ControlState"/> payload. Returns false when it is shorter than its fixed part, its reason length disagrees
+    /// with the payload length, or its run state is not a known value.
+    /// </summary>
+    public static bool TryReadControlState(ReadOnlySpan<byte> payload, out LiveControlState state)
+    {
+        state = default;
+        if (payload.Length < ControlStateFixedBytes)
+        {
+            return false;
+        }
+        var runState = payload[0];
+        if (runState > (byte)LiveRunState.Faulted)
+        {
+            return false;
+        }
+        var reasonLength = BinaryPrimitives.ReadUInt16LittleEndian(payload[38..]);
+        if (payload.Length != ControlStateFixedBytes + reasonLength)
+        {
+            return false;
+        }
+        var reason = reasonLength == 0 ? string.Empty : Encoding.UTF8.GetString(payload.Slice(ControlStateFixedBytes, reasonLength));
+        state = new LiveControlState(
+            (LiveRunState)runState,
+            (LiveControlFlags)payload[1],
+            BinaryPrimitives.ReadInt64LittleEndian(payload[2..]),
+            BinaryPrimitives.ReadDoubleLittleEndian(payload[10..]),
+            BinaryPrimitives.ReadDoubleLittleEndian(payload[18..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(payload[26..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(payload[30..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(payload[34..]),
+            reason);
+        return true;
+    }
+
+    /// <summary>A scale the engine can apply: positive and finite, or <see cref="double.PositiveInfinity"/> (unpaced).</summary>
+    public static bool IsValidScale(double scale) => scale > 0 && !double.IsNaN(scale);
+
+    private static int ReasonBytes(string reason)
+    {
+        if (string.IsNullOrEmpty(reason))
+        {
+            return 0;
+        }
+        var count = Encoding.UTF8.GetByteCount(reason);
+        if (count > ushort.MaxValue)
+        {
+            throw new ArgumentException($"A control-state reason is at most {ushort.MaxValue} UTF-8 bytes.", nameof(reason));
+        }
+        return count;
+    }
+
+    private static int WriteSeq(Span<byte> destination, LiveFrameType type, uint seq)
+    {
+        var payload = Header(destination, type, SeqPayloadBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload, seq);
+        return SeqFrameBytes;
+    }
+
+    private static Span<byte> Header(Span<byte> destination, LiveFrameType type, int payloadLength)
+    {
+        var total = LiveStreamProtocol.FrameHeaderSize + payloadLength;
+        if (destination.Length < total)
+        {
+            throw new ArgumentException($"A {type} frame needs {total} bytes.", nameof(destination));
+        }
+        LiveStreamProtocol.WriteFrameHeader(destination, type, payloadLength);
+        return destination.Slice(LiveStreamProtocol.FrameHeaderSize, payloadLength);
+    }
+}
+
+/// <summary>
+/// The per-start control token file (ADR-078): <c>&lt;root&gt;/Typhon/runtime/control-&lt;boundPort&gt;.token</c>, holding the token as 64 hex characters.
+/// The engine writes it when it binds its live port and deletes it at shutdown; a local Workbench reads it to authenticate.
+/// </summary>
+/// <remarks>
+/// The root follows <c>DatabaseRegistry.DefaultDirectory</c>'s resolution (LocalAppData on Windows; <c>$XDG_DATA_HOME</c>, falling back to
+/// <c>~/.local/share</c>, elsewhere). It is resolved here rather than through that class because this library sits below <c>Typhon.Engine</c>
+/// and both the engine and the Workbench need the same path. Whoever can read the user's local data directory can control the engine: the same
+/// trust boundary as the Workbench's bootstrap token (ADR-048).
+/// </remarks>
+public static class LiveControlTokenFile
+{
+    /// <summary>Redirects the token directory away from <see cref="DefaultDirectory"/>. For tests.</summary>
+    public static string DirectoryOverride { get; set; }
+
+    /// <summary><c>&lt;LocalAppData or XDG data home&gt;/Typhon/runtime</c>.</summary>
+    public static string DefaultDirectory
+    {
+        get
+        {
+            string root;
+            if (OperatingSystem.IsWindows())
+            {
+                root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            }
+            else
+            {
+                var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+                root = !string.IsNullOrWhiteSpace(xdg)
+                    ? xdg
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+            }
+            return Path.Combine(root, "Typhon", "runtime");
+        }
+    }
+
+    /// <summary><see cref="DirectoryOverride"/> when set, otherwise <see cref="DefaultDirectory"/>.</summary>
+    public static string EffectiveDirectory => string.IsNullOrWhiteSpace(DirectoryOverride) ? DefaultDirectory : DirectoryOverride;
+
+    /// <summary>The token file of the live listener bound to <paramref name="boundPort"/>.</summary>
+    public static string PathFor(int boundPort) => Path.Combine(EffectiveDirectory, $"control-{boundPort}.token");
+
+    /// <summary>
+    /// Generates a fresh random token and writes it atomically (temporary file, then a move) for <paramref name="boundPort"/>, replacing any previous one.
+    /// </summary>
+    public static LiveControlToken WriteNew(int boundPort)
+    {
+        Span<byte> raw = stackalloc byte[LiveControlProtocol.TokenBytes];
+        RandomNumberGenerator.Fill(raw);
+        var token = LiveControlToken.From(raw);
+        var path = PathFor(boundPort);
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, Convert.ToHexString(raw));
+        File.Move(tmp, path, overwrite: true);
+        return token;
+    }
+
+    /// <summary>Reads the token for <paramref name="boundPort"/>. False when the file is missing, unreadable or not 64 hex characters.</summary>
+    public static bool TryRead(int boundPort, out LiveControlToken token)
+    {
+        token = default;
+        string text;
+        try
+        {
+            text = File.ReadAllText(PathFor(boundPort)).Trim();
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        if (text.Length != LiveControlProtocol.TokenBytes * 2)
+        {
+            return false;
+        }
+
+        Span<byte> raw = stackalloc byte[LiveControlProtocol.TokenBytes];
+        if (Convert.FromHexString(text, raw, out _, out var written) != System.Buffers.OperationStatus.Done || written != raw.Length)
+        {
+            return false;
+        }
+        token = LiveControlToken.From(raw);
+        return true;
+    }
+
+    /// <summary>Deletes the token file for <paramref name="boundPort"/>, if any. Never throws.</summary>
+    public static void Delete(int boundPort)
+    {
+        try
+        {
+            File.Delete(PathFor(boundPort));
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+}

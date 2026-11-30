@@ -5,12 +5,13 @@ import type { IDockviewPanelProps } from 'dockview-react';
 import { Activity, AlertCircle, Loader2, Radio, RefreshCw, Unplug } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import CaptureControl from '@/panels/profiler/components/CaptureControl';
+import RuntimeTransport, { DISCONNECT_RESUMES_WARNING } from '@/shell/components/RuntimeTransport';
 import { usePanelHotkeys } from '@/hooks/usePanelHotkeys';
 import { getApiSessionsId } from '@/api/generated/sessions/sessions';
 import { captureFileName } from '@/libs/profiles/captureLocation';
 import { useDeleteApiSessionsSessionIdProfileProfileId, usePostApiSessionsSessionIdProfile } from '@/api/generated/profiles/profiles';
 import { logError, logInfo } from '@/stores/useLogStore';
-import { useLiveStreamSession, useSessionStore, useTraceBackedSession } from '@/stores/useSessionStore';
+import { useLiveStreamSession, useSessionCapability, useSessionStore, useTraceBackedSession } from '@/stores/useSessionStore';
 import { useNavHistoryStore } from '@/stores/useNavHistoryStore';
 import { useSelectionStore } from '@/stores/useSelectionStore';
 import { useProfilerSessionStore, type ConnectionStatus } from '@/stores/useProfilerSessionStore';
@@ -96,6 +97,7 @@ function ProfilerPanelInner(props: IDockviewPanelProps) {
   }, [sessionId, token, disconnecting]);
 
   const isAttach = kind === 'attach';
+  const hasControl = useSessionCapability('control');
   const isTrace = useTraceBackedSession();
   // P5 — a released Open session watching its holder's engine is live too, so the subscription follows the live runtime
   // rather than the session kind. See `isLiveStreamSession` for why that distinction is the whole bug.
@@ -294,7 +296,10 @@ function ProfilerPanelInner(props: IDockviewPanelProps) {
                 disabled={disconnecting}
                 className="h-6 px-2 text-fs-sm"
                 aria-label="Disconnect from the engine"
-                title="Drop the TCP link to the engine. Captured ticks remain visible for inspection; close the tab to discard them."
+                title={
+                  'Drop the TCP link to the engine. Captured ticks remain visible for inspection; close the tab to discard them.'
+                  + (hasControl ? ` ${DISCONNECT_RESUMES_WARNING}` : '')
+                }
               >
                 <Unplug className="mr-1 h-3 w-3" aria-hidden="true" />
                 Disconnect
@@ -304,6 +309,8 @@ function ProfilerPanelInner(props: IDockviewPanelProps) {
             <span className="font-mono tabular-nums text-foreground">
               Tick {latestTickNumber.toLocaleString()}
             </span>
+            {/* Runtime control mirror (ADR-078) — the Context Bar's transport, compact. Renders itself away without `control`. */}
+            <RuntimeTransport compact />
             {/* #805 — on-demand tick capture. Renders itself away unless the session was attached in cherry-pick mode. */}
             <CaptureControl sessionId={sessionId} />
             {/* Auto-scroll toggle removed in #345 — live mode pins viewRange to the first tick on

@@ -120,8 +120,8 @@ public sealed class OpenSession : ISession, ILiveProfilerHost, IDisposable
     public bool DetachProfile(Guid profileId) => _profileHost.Detach(profileId);
 
     /// <summary>
-    /// The capability sets an Open session can have, indexed by the bit pattern <c>database | profiler&lt;&lt;1 | realms&lt;&lt;2</c>. Cached because
-    /// <see cref="Capabilities"/> is read on every session projection.
+    /// The capability sets an Open session can have, indexed by the bit pattern <c>database | profiler&lt;&lt;1 | realms&lt;&lt;2 | control&lt;&lt;3</c>.
+    /// Cached because <see cref="Capabilities"/> is read on every session projection.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -139,7 +139,7 @@ public sealed class OpenSession : ISession, ILiveProfilerHost, IDisposable
 
     private static ImmutableHashSet<string>[] BuildCapabilitySets()
     {
-        var sets = new ImmutableHashSet<string>[8];
+        var sets = new ImmutableHashSet<string>[16];
         for (var bits = 0; bits < sets.Length; bits++)
         {
             var builder = ImmutableHashSet.CreateBuilder<string>();
@@ -157,6 +157,11 @@ public sealed class OpenSession : ISession, ILiveProfilerHost, IDisposable
             if ((bits & 4) != 0)
             {
                 builder.Add(SessionCapability.Realms);
+            }
+
+            if ((bits & 8) != 0)
+            {
+                builder.Add(SessionCapability.Control);
             }
 
             sets[bits] = builder.ToImmutable();
@@ -186,7 +191,10 @@ public sealed class OpenSession : ISession, ILiveProfilerHost, IDisposable
             // Realms ride with the database here, and on CAPACITY rather than on the live count — see SessionCapability.Realms. A released session has released
             // the engine, so it cannot answer what the database's realm capacity is and loses the capability with the rest of the database half.
             var hasRealms = hasDatabase && HasRealms(Volatile.Read(ref _engine));
-            return CapabilitySets[(hasDatabase ? 1 : 0) | (hasProfiler ? 2 : 0) | (hasRealms ? 4 : 0)];
+
+            // Control rides with watching (ADR-078): the application that holds this database is the engine a released session can hold and step.
+            var hasControl = Volatile.Read(ref _liveRuntime) is { IsControlAvailable: true };
+            return CapabilitySets[(hasDatabase ? 1 : 0) | (hasProfiler ? 2 : 0) | (hasRealms ? 4 : 0) | (hasControl ? 8 : 0)];
         }
     }
 

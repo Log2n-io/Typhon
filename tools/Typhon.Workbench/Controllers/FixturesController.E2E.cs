@@ -107,6 +107,9 @@ public sealed partial class FixturesController
         {
             BlockInterval = TimeSpan.FromMilliseconds((req?.BlockIntervalMs).GetValueOrDefault(50)),
             MaxBlocks = (req?.MaxBlocks).GetValueOrDefault(200),
+            // Tick-control canary (ADR-078): an engine stand-in that answers control frames and writes its token where an engine would.
+            ControlResponder = req?.Control == true,
+            WriteControlTokenFile = req?.Control == true,
         };
         server.Start();
         MockServers[server.Port] = server;
@@ -136,7 +139,7 @@ public sealed record CreateTraceFixtureRequestDto(int? TickCount, int? InstantsP
 public sealed record CreateTraceFixtureResponseDto(string TraceFilePath, int TickCount);
 
 /// <summary>Request body for <see cref="FixturesController.StartMockProfiler"/>.</summary>
-public sealed record StartMockProfilerRequestDto(int? BlockIntervalMs, int? MaxBlocks);
+public sealed record StartMockProfilerRequestDto(int? BlockIntervalMs, int? MaxBlocks, bool? Control = null);
 
 /// <summary>Response body for <see cref="FixturesController.StartMockProfiler"/>.</summary>
 public sealed record StartMockProfilerResponseDto(int Port);

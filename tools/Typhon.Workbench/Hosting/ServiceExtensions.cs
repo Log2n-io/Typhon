@@ -57,6 +57,8 @@ public static class ServiceExtensions
            .WithTags("Profiler");
         app.MapGet("/api/sessions/{sessionId:guid}/profiler/stream", ProfilerLiveStream.HandleAsync)
            .WithTags("Profiler");
+        app.MapGet("/api/sessions/{sessionId:guid}/runtime/stream", RuntimeControlStream.HandleAsync)
+           .WithTags("Runtime");
         app.MapGet("/api/sessions/{sessionId:guid}/stream", UnifiedDataStream.HandleAsync)
            .WithTags("Data");
         app.MapGet("/api/options/stream", OptionsChangedStream.HandleAsync)
