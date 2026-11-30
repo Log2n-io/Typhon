@@ -143,6 +143,15 @@ internal sealed class AckHistory
                 }
                 else
                 {
+                    // Never split a PAUSED run at the cut (review 3): a (first, PAUSED) kept without its (last, PAUSED_THROUGH) would tell the client the run
+                    // ended at first. The pair is adjacent (recorded together, sorted stably), so the cut moves before first and both overflow.
+                    if (overflowed == 0 && records[i].Reason == Typhon.Protocol.AckReasons.PausedThrough && count > 0
+                        && into[count - 1].Reason == Typhon.Protocol.AckReasons.Paused)
+                    {
+                        count--;
+                        overflowed++;
+                    }
+
                     overflowed++;
                 }
             }
