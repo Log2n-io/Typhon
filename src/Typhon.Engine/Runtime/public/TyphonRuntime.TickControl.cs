@@ -103,6 +103,13 @@ public sealed partial class TyphonRuntime
     internal Task<StepResult> Step(int ticks, ControlSource source) => Scheduler.StepTicks(ticks, source);
 
     /// <summary>
+    /// <see cref="Step(int)"/> on behalf of <paramref name="source"/>, returning the control generation the step was set up under — captured under the
+    /// same lock, so a remote controller's lease can hand it to <see cref="ReleaseRemoteLease"/> once the step's hold is reached (rule TC-06). Reading
+    /// <see cref="ControlGeneration"/> after the call instead races every other control call.
+    /// </summary>
+    internal Task<StepResult> Step(int ticks, ControlSource source, out int generation) => Scheduler.StepTicks(ticks, source, out generation);
+
+    /// <summary>
     /// How fast simulation time runs against wall time (#1695): <c>1</c> at the configured pace, below 1 slow motion, above 1 fast forward,
     /// <see cref="double.PositiveInfinity"/> unpaced (ticks back-to-back). It stretches the WALL interval between ticks — <c>base × overload multiplier /
     /// scale</c> — and never the simulation step: <see cref="TickContext.DeltaTime"/> stays <c>1 / BaseTickRate</c>, so tick-count logic and
@@ -121,17 +128,26 @@ public sealed partial class TyphonRuntime
     public double TimeScale
     {
         get => Scheduler.TimeScale;
-        set
+        set => SetTimeScale(value, ControlSource.Application, out _);
+    }
+
+    /// <summary>
+    /// Sets <see cref="TimeScale"/> on behalf of <paramref name="source"/>, returning the control generation the change was made under — captured under
+    /// the same lock as the change. A remote controller holding the engine re-records it for its lease: the change moved the generation its hold was
+    /// created under, and <see cref="ReleaseRemoteLease"/> compares against the newest one (rule TC-06). Validates exactly as the property does.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Outside [1/<see cref="RuntimeOptions.MaxTimeScale"/>, <see cref="RuntimeOptions.MaxTimeScale"/>]
+    /// and not +∞, or zero, negative or NaN.</exception>
+    internal void SetTimeScale(double scale, ControlSource source, out int generation)
+    {
+        var max = Options.MaxTimeScale;
+        if (double.IsNaN(scale) || scale <= 0 || (!double.IsPositiveInfinity(scale) && (scale > max || scale < 1 / max)))
         {
-            var max = Options.MaxTimeScale;
-            if (double.IsNaN(value) || value <= 0 || (!double.IsPositiveInfinity(value) && (value > max || value < 1 / max)))
-            {
-                throw new ArgumentOutOfRangeException(nameof(value), value,
-                    $"A time scale is in [1/{max}, {max}] (RuntimeOptions.MaxTimeScale), or double.PositiveInfinity for unpaced. To hold the runtime, " +
-                    "call Pause.");
-            }
-            Scheduler.SetTimeScale(value);
+            throw new ArgumentOutOfRangeException(nameof(scale), scale,
+                $"A time scale is in [1/{max}, {max}] (RuntimeOptions.MaxTimeScale), or double.PositiveInfinity for unpaced. To hold the runtime, " +
+                "call Pause.");
         }
+        Scheduler.SetTimeScale(scale, source, out generation);
     }
 
     /// <summary>
@@ -252,11 +268,11 @@ public sealed partial class TyphonRuntime
     }
 
     /// <summary>A time-scale change: logged and traced.</summary>
-    private void OnSchedulerTimeScaleChanged(double scale)
+    private void OnSchedulerTimeScaleChanged(double scale, ControlSource source)
     {
         var state = Scheduler.RunState;
         LogTimeScaleChanged(scale, state);
-        TyphonEvent.EmitRuntimeControl((byte)RuntimeControlAction.SetScale, (byte)state, (byte)ControlSource.Application, 0, scale);
+        TyphonEvent.EmitRuntimeControl((byte)RuntimeControlAction.SetScale, (byte)state, (byte)source, 0, scale);
     }
 
     /// <summary>What a transition was, for its trace record.</summary>
