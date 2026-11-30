@@ -47,6 +47,18 @@ public enum LiveControlFlags : byte
 
     /// <summary>The run state is terminal (<see cref="LiveRunState.Stopped"/> or <see cref="LiveRunState.Faulted"/>); no command can change it.</summary>
     Terminal = 4,
+
+    /// <summary>
+    /// The command this state acknowledges (<see cref="LiveControlState.AckSeq"/>) was refused — a scale outside the engine's range, a runtime already
+    /// stopped; <see cref="LiveControlState.Reason"/> says why. Clear when it executed.
+    /// </summary>
+    Refused = 8,
+
+    /// <summary>
+    /// The engine is held by a hold this connection's controller created and nothing has changed since: the hold its lease will release if the
+    /// controller goes silent. Clear for an application's pause, so a Workbench warns "disconnect resumes" only when it would.
+    /// </summary>
+    RemoteHold = 16,
 }
 
 /// <summary>
@@ -81,6 +93,12 @@ public readonly record struct LiveControlState(
 
     /// <summary>The run state is terminal.</summary>
     public bool IsTerminal => (Flags & LiveControlFlags.Terminal) != 0;
+
+    /// <summary>The acknowledged command was refused; <see cref="Reason"/> says why.</summary>
+    public bool IsRefused => (Flags & LiveControlFlags.Refused) != 0;
+
+    /// <summary>The engine is held by this controller's own, still-unchanged hold.</summary>
+    public bool IsRemoteHold => (Flags & LiveControlFlags.RemoteHold) != 0;
 }
 
 /// <summary>The 256-bit control token carried by <see cref="LiveFrameType.ControlHello"/>, as a value with no heap allocation.</summary>
@@ -362,8 +380,15 @@ public static class LiveControlProtocol
         return true;
     }
 
-    /// <summary>A scale the engine can apply: positive and finite, or <see cref="double.PositiveInfinity"/> (unpaced).</summary>
+    /// <summary>A scale that can travel: positive and not NaN, or <see cref="double.PositiveInfinity"/> (unpaced). The engine narrows it further.</summary>
     public static bool IsValidScale(double scale) => scale > 0 && !double.IsNaN(scale);
+
+    /// <summary>The engine's default <c>RuntimeOptions.MaxTimeScale</c>: the time scale an engine accepts is [1/max, max], or +∞.</summary>
+    public const double DefaultMaxTimeScale = 64;
+
+    /// <summary>Whether <paramref name="scale"/> is inside an engine's accepted range for <paramref name="maxTimeScale"/>: [1/max, max], or +∞.</summary>
+    public static bool IsInEngineRange(double scale, double maxTimeScale = DefaultMaxTimeScale)
+        => double.IsPositiveInfinity(scale) || (scale >= 1 / maxTimeScale && scale <= maxTimeScale);
 
     private static int ReasonBytes(string reason)
     {
@@ -399,7 +424,8 @@ public static class LiveControlProtocol
 }
 
 /// <summary>
-/// The per-start control token file (ADR-078): <c>&lt;root&gt;/Typhon/runtime/control-&lt;boundPort&gt;.token</c>, holding the token as 64 hex characters.
+/// The per-start control token file (ADR-078): <c>&lt;root&gt;/Typhon/runtime/control-&lt;boundPort&gt;.token</c> (on POSIX
+/// <c>$XDG_RUNTIME_DIR/typhon/</c> when set), holding the token as 64 hex characters, readable by the user alone.
 /// The engine writes it when it binds its live port and deletes it at shutdown; a local Workbench reads it to authenticate.
 /// </summary>
 /// <remarks>
@@ -425,6 +451,12 @@ public static class LiveControlTokenFile
             }
             else
             {
+                // $XDG_RUNTIME_DIR first: per-user, mode 0700, tmpfs, cleared at logout — exactly where a per-start secret belongs.
+                var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+                if (!string.IsNullOrWhiteSpace(runtimeDir))
+                {
+                    return Path.Combine(runtimeDir, "typhon");
+                }
                 var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
                 root = !string.IsNullOrWhiteSpace(xdg)
                     ? xdg
@@ -449,11 +481,46 @@ public static class LiveControlTokenFile
         RandomNumberGenerator.Fill(raw);
         var token = LiveControlToken.From(raw);
         var path = PathFor(boundPort);
-        Directory.CreateDirectory(Path.GetDirectoryName(path));
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, Convert.ToHexString(raw));
-        File.Move(tmp, path, overwrite: true);
+        WriteOwnerOnly(path, Convert.ToHexString(raw));
         return token;
+    }
+
+    /// <summary>
+    /// Writes <paramref name="content"/> atomically (temporary file, then a move) so that only the current user can read it: on POSIX the directory is
+    /// 0700 and the file 0600 from its creation — never world-readable, not even for the instant before a chmod. On Windows the per-user profile directory
+    /// already carries an owner-only ACL. Shared by every per-user secret file (this token, the Workbench's bootstrap token).
+    /// </summary>
+    public static void WriteOwnerOnly(string path, string content)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(directory);
+        }
+        else
+        {
+            Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            // CreateDirectory leaves an existing directory's mode alone: tighten one an older build created world-listable.
+            File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var tmp = path + ".tmp";
+        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+        using (var stream = new FileStream(tmp, options))
+        using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+        {
+            writer.Write(content);
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            // UnixCreateMode applies only when the file is created: a leftover .tmp from a crashed run keeps its old mode, so set it explicitly too.
+            File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        File.Move(tmp, path, overwrite: true);
     }
 
     /// <summary>Reads the token for <paramref name="boundPort"/>. False when the file is missing, unreadable or not 64 hex characters.</summary>

@@ -1369,11 +1369,16 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
             recorded generation; otherwise it does nothing. An application's Pause, StartPaused, a step the application made, or any control action
             since the remote's own (other than its own scale change, which re-records) leaves the hold alone. The transition it makes is raised with
             ControlSource.Lease and logged at Warning
+  invariant every generation the lease records is the one the remote's command captured with itself under `_holdLock` (RequestPause, Step and
+            SetTimeScale with `out generation`), never a ControlGeneration read after the call. A release that fails while the recorded generation is
+            still the current one is retried at the next lease check — a remote Step made while Running reaches its hold only at its last tick — and
+            the lease lets go once the generation has moved on
   scope: TyphonRuntime.ReleaseRemoteLease, TyphonRuntime.ControlGeneration, DagScheduler.ReleaseIfHoldUnchanged, DagScheduler.Release,
          TcpExporter.ExecuteLocked, TcpExporter.OnLeaseTimer, TcpExporter.OnControlConnectionEnded, ProfilerLaunchConfig.ControlLeaseMs
   on_violation: a Workbench that dies or reconnects resumes a world the application deliberately held (a game paused for its players, a test driving
                 StartPaused + Step), or a lease that never expires leaves the engine held forever by a closed tab
   verified: TcpExporterControlTests.ARemoteHold_IsReleasedByTheLease_WhenTheWorkbenchDies [VerifiesRule] (resumed within lease ± 1 s of the kill);
+            TcpExporterControlTests.ALeaseThatExpiresDuringARunningRemoteStep_NeverLeavesTheEngineHeld [VerifiesRule] (red with the retry removed);
             TcpExporterControlTests.AnApplicationPause_IsNeverReleasedByALease [VerifiesRule] (an application hold, and one taken over from a remote,
             survive three leases)
 

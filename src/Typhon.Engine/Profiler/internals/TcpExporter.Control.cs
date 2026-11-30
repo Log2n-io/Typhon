@@ -4,6 +4,8 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Typhon.Profiler;
 
 namespace Typhon.Engine.Internals;
@@ -22,12 +24,26 @@ internal sealed record LiveControlSettings(bool AllowControl, bool AllowNonLoopb
     /// <summary>Control off: what an exporter built without settings has.</summary>
     public static readonly LiveControlSettings Off = new(false, false, null, 0);
 
-    /// <summary>The settings a launch config asks for.</summary>
+    /// <summary>
+    /// The settings a launch config asks for. A configured lease below <see cref="ProfilerLaunchConfig.MinControlLeaseMs"/> is raised to it: the Workbench
+    /// pings every min(2 s, lease / 3), so a shorter lease would expire between pings (review 2).
+    /// </summary>
     public static LiveControlSettings From(ProfilerLaunchConfig config) =>
-        config == null ? Off : new LiveControlSettings(config.AllowControl, config.AllowNonLoopbackControl, config.ControlToken, config.ControlLeaseMs);
+        config == null
+            ? Off
+            : new LiveControlSettings(config.AllowControl, config.AllowNonLoopbackControl, config.ControlToken,
+                config.ControlLeaseMs > 0 ? Math.Max(config.ControlLeaseMs, ProfilerLaunchConfig.MinControlLeaseMs) : 0);
 
     /// <summary>The lease in milliseconds, the default applied.</summary>
     public int EffectiveLeaseMs => LeaseMs > 0 ? LeaseMs : ProfilerLaunchConfig.DefaultControlLeaseMs;
+
+    /// <summary>The generated ToString without the token: a settings object that reaches a log must not carry the secret (review 2).</summary>
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append($"AllowControl = {AllowControl}, AllowNonLoopbackControl = {AllowNonLoopbackControl}, ");
+        builder.Append($"ControlToken = {(ControlToken == null ? "null" : "<redacted>")}, LeaseMs = {LeaseMs}");
+        return true;
+    }
 }
 
 /// <summary>
@@ -84,7 +100,13 @@ internal sealed partial class TcpExporter
     private int _remoteHoldGeneration;
     private long _leaseActivityTicks;
     private uint _lastAckSeq;
+
+    /// <summary>Why the command <see cref="_lastAckSeq"/> acknowledges was refused; null when it executed (review 2: a refused command is not acked).</summary>
+    private string _lastRefusal;
     private int _controlStateDirty;
+
+    /// <summary>The engine's logger, once a runtime is bound; a no-op until then.</summary>
+    private ILogger _controlLogger = NullLogger.Instance;
     private long _ignoredControlFrames;
     private Timer _leaseTimer;
 
@@ -111,6 +133,7 @@ internal sealed partial class TcpExporter
             if (_controlRuntime == null)
             {
                 _controlRuntime = runtime;
+                _controlLogger = runtime.Engine?.Logger ?? (ILogger)NullLogger.Instance;
                 runtime.OnRunStateChanged += OnControlRunStateChanged;
             }
             else if (!ReferenceEquals(_controlRuntime, runtime))
@@ -304,6 +327,13 @@ internal sealed partial class TcpExporter
         {
             DisposeClient(socket);
         }
+        catch (Exception ex)
+        {
+            // Never let one bad frame or an engine exception escape a background thread and take the process down: drop this connection, keep the
+            // engine and the listener (review 2).
+            TcpExporterLog.ControlLoopFailed(_controlLogger, ex);
+            DisposeClient(socket);
+        }
         finally
         {
             OnControlConnectionEnded(socket);
@@ -339,7 +369,15 @@ internal sealed partial class TcpExporter
         return true;
     }
 
-    /// <summary>Executes one inbound frame. Every refusal is counted; the state is echoed after anything that executed.</summary>
+    /// <summary>
+    /// Executes one inbound frame. Frames from a connection that may not control are ignored and counted; a command is echoed with its sequence, flagged
+    /// <see cref="LiveControlFlags.Refused"/> with a reason when the engine refused it.
+    /// </summary>
+    /// <remarks>
+    /// The runtime is called OUTSIDE <c>_controlLock</c> (review 2): the lock only decides whether this connection may act and records the lease
+    /// afterwards, so a runtime callback raised synchronously can never meet the exporter's lock. The calls never block: <c>RequestPause</c>, never the
+    /// draining <c>Pause</c> (TC-05).
+    /// </remarks>
     private void ExecuteFrame(Socket socket, LiveFrameType type, ReadOnlySpan<byte> payload)
     {
         if (!LiveControlProtocol.TryReadCommand(type, payload, out var command) || !IsControlAllowed(out _))
@@ -348,89 +386,136 @@ internal sealed partial class TcpExporter
             return;
         }
 
-        bool echo;
+        TyphonRuntime runtime;
         lock (_controlLock)
         {
-            echo = ExecuteLocked(socket, command);
-        }
-        if (echo)
-        {
-            SendControlState(socket);
-        }
-    }
-
-    private bool ExecuteLocked(Socket socket, in LiveControlCommand command)
-    {
-        if (command.Type == LiveFrameType.ControlHello)
-        {
-            if (!command.Token.FixedTimeEquals(_controlToken))
+            if (command.Type == LiveFrameType.ControlHello)
+            {
+                if (!command.Token.FixedTimeEquals(_controlToken))
+                {
+                    Interlocked.Increment(ref _ignoredControlFrames);
+                    return;
+                }
+                // A valid hello makes this connection the controller and reclaims the lease of a hold made before a reconnect. The ack is reset: a
+                // new session's sequence starts again, and a stale ack must never complete one of its commands (review 2).
+                _controller = socket;
+                _leaseActivityTicks = Stopwatch.GetTimestamp();
+                _lastAckSeq = 0;
+                _lastRefusal = null;
+                runtime = null;
+            }
+            else if (!ReferenceEquals(_controller, socket))
             {
                 Interlocked.Increment(ref _ignoredControlFrames);
-                return false;
+                return;
             }
-            // A valid hello makes this connection the controller and reclaims the lease of a hold made before a reconnect.
-            _controller = socket;
-            _leaseActivityTicks = Stopwatch.GetTimestamp();
-            return true;
+            else
+            {
+                _leaseActivityTicks = Stopwatch.GetTimestamp();
+                runtime = _controlRuntime;
+            }
         }
 
-        if (!ReferenceEquals(_controller, socket))
+        if (command.Type == LiveFrameType.ControlHello)
         {
-            Interlocked.Increment(ref _ignoredControlFrames);
-            return false;
+            SendControlState(socket);
+            return;
+        }
+        if (command.Type == LiveFrameType.LeasePing)
+        {
+            return;
         }
 
-        _leaseActivityTicks = Stopwatch.GetTimestamp();
-        var runtime = _controlRuntime;
+        var outcome = Execute(runtime, command);
+        lock (_controlLock)
+        {
+            if (outcome.Refusal == null)
+            {
+                switch (command.Type)
+                {
+                    case LiveFrameType.Pause:
+                    case LiveFrameType.Step:
+                        _remoteHold = true;
+                        _remoteHoldGeneration = outcome.Generation;
+                        break;
+                    case LiveFrameType.Resume:
+                        _remoteHold = false;
+                        break;
+                    case LiveFrameType.SetScale when _remoteHold:
+                        // The remote's own change bumped the generation: the hold is still the one it created, under the generation the change
+                        // captured with itself (TC-06).
+                        _remoteHoldGeneration = outcome.Generation;
+                        break;
+                }
+            }
+            _lastAckSeq = command.Seq;
+            _lastRefusal = outcome.Refusal;
+        }
+        SendControlState(socket);
+    }
+
+    /// <summary>What a command did: the control generation it captured with itself, or why it was refused.</summary>
+    private readonly record struct CommandOutcome(int Generation, string Refusal);
+
+    /// <summary>Calls the runtime for one command. Outside every exporter lock; never blocks.</summary>
+    private static CommandOutcome Execute(TyphonRuntime runtime, in LiveControlCommand command)
+    {
         try
         {
             switch (command.Type)
             {
-                case LiveFrameType.LeasePing:
-                    return false;
-
                 case LiveFrameType.Pause:
-                    // Never Pause(): it drains, and this thread must not block on the tick in flight (TC-05). The generation is the one captured with
-                    // the hold, under the scheduler's lock: reading ControlGeneration afterwards would race every other control call (TC-06).
-                    runtime.RequestPause(ControlSource.Remote, out var pauseGeneration);
-                    _remoteHold = true;
-                    _remoteHoldGeneration = pauseGeneration;
-                    break;
-
+                {
+                    // The generation is the one captured with the hold, under the scheduler's lock: reading ControlGeneration afterwards would race
+                    // every other control call (TC-06).
+                    var outcome = runtime.RequestPause(ControlSource.Remote, out var generation);
+                    return outcome == PauseOutcome.Terminal ? new CommandOutcome(0, TerminalRefusal) : new CommandOutcome(generation, null);
+                }
                 case LiveFrameType.Resume:
-                    runtime.Resume(ControlSource.Remote);
-                    _remoteHold = false;
-                    break;
-
+                    return runtime.Resume(ControlSource.Remote) ? new CommandOutcome(0, null) : new CommandOutcome(0, TerminalRefusal);
                 case LiveFrameType.Step:
-                    // The generation the step was set up under, captured with it (TC-06); the hold the step reaches carries it.
-                    var step = runtime.Step((int)command.Steps, ControlSource.Remote, out var stepGeneration);
-                    // Nobody awaits it: observe a fault (a stop or a fault while stepping) so it never surfaces as an unobserved task exception.
-                    _ = step.ContinueWith(static t => _ = t.Exception, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
-                    _remoteHold = true;
-                    _remoteHoldGeneration = stepGeneration;
-                    break;
-
-                case LiveFrameType.SetScale:
-                    // Validates like the TimeScale property (throws below 1/MaxTimeScale, above MaxTimeScale, 0, NaN); the record and log carry Remote.
-                    runtime.SetTimeScale(command.Scale, ControlSource.Remote, out var scaleGeneration);
-                    if (_remoteHold)
+                {
+                    // The generation the step was set up under, captured with it; the hold the step reaches carries it (TC-06).
+                    var step = runtime.Step((int)command.Steps, ControlSource.Remote, out var generation);
+                    if (step.IsFaulted)
                     {
-                        // The remote's own change bumped the generation: the hold is still the one it created, under the generation the change
-                        // captured with itself (TC-06) — no read after the fact.
-                        _remoteHoldGeneration = scaleGeneration;
+                        _ = step.Exception;
+                        return new CommandOutcome(0, TerminalRefusal);
                     }
-                    break;
+                    // Nobody awaits it: observe a later fault (a stop while stepping) so it never surfaces as an unobserved task exception.
+                    _ = step.ContinueWith(static t => _ = t.Exception, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+                    return new CommandOutcome(generation, null);
+                }
+                case LiveFrameType.SetScale:
+                {
+                    // Validates like the TimeScale property: [1/MaxTimeScale, MaxTimeScale] or +∞. The record and the log carry Remote.
+                    runtime.SetTimeScale(command.Scale, ControlSource.Remote, out var generation);
+                    return new CommandOutcome(generation, null);
+                }
+                default:
+                    return new CommandOutcome(0, $"{command.Type} is not a runtime command.");
             }
         }
-        catch (Exception ex) when (ex is ArgumentOutOfRangeException or ObjectDisposedException or InvalidOperationException)
+        catch (ArgumentOutOfRangeException ex)
         {
-            // A scale above MaxTimeScale, a runtime already disposed: the command is refused, the connection lives.
-            Interlocked.Increment(ref _ignoredControlFrames);
+            return new CommandOutcome(0, $"Time scale {command.Scale} refused: {FirstLine(ex.Message)}");
         }
+        catch (ObjectDisposedException)
+        {
+            return new CommandOutcome(0, "The runtime is disposed.");
+        }
+        catch (InvalidOperationException ex)
+        {
+            return new CommandOutcome(0, FirstLine(ex.Message));
+        }
+    }
 
-        _lastAckSeq = command.Seq;
-        return true;
+    private const string TerminalRefusal = "The runtime is stopped or faulted: no command can change it.";
+
+    private static string FirstLine(string message)
+    {
+        var cut = message.IndexOfAny(['\r', '\n']);
+        return cut < 0 ? message : message[..cut];
     }
 
     /// <summary>A connection ended: it is no longer the controller, and its close starts the lease window a new connection's hello can reclaim.</summary>
@@ -446,36 +531,65 @@ internal sealed partial class TcpExporter
         }
     }
 
+    /// <summary>
+    /// The lease check, every <see cref="LeaseCheckMs"/>. When the controller has been silent for the lease, it asks the runtime to release the remote's
+    /// hold (TC-06). A refused release is retried while the recorded generation is still the runtime's current one — the hold of a remote Step that was
+    /// still running when the controller died is only reached at its last tick, and must not then outlive the lease for ever (review 2). Once the
+    /// generation moves on, something else owns the state and the lease lets go.
+    /// </summary>
     private void OnLeaseTimer(object _)
     {
-        TyphonRuntime runtime;
-        int generation;
-        lock (_controlLock)
-        {
-            if (!_remoteHold || _controlRuntime == null)
-            {
-                return;
-            }
-            var silentMs = (Stopwatch.GetTimestamp() - _leaseActivityTicks) * 1000 / Stopwatch.Frequency;
-            if (silentMs <= _controlSettings.EffectiveLeaseMs)
-            {
-                return;
-            }
-            _remoteHold = false;
-            runtime = _controlRuntime;
-            generation = _remoteHoldGeneration;
-        }
-
         try
         {
-            // TC-06: resumes only the hold the remote created, and only if nothing changed it since; an application's pause is left alone.
-            runtime.ReleaseRemoteLease(generation);
+            TyphonRuntime runtime;
+            int generation;
+            lock (_controlLock)
+            {
+                if (!_remoteHold || _controlRuntime == null)
+                {
+                    return;
+                }
+                var silentMs = (Stopwatch.GetTimestamp() - _leaseActivityTicks) * 1000 / Stopwatch.Frequency;
+                if (silentMs <= _controlSettings.EffectiveLeaseMs)
+                {
+                    return;
+                }
+                runtime = _controlRuntime;
+                generation = _remoteHoldGeneration;
+            }
+
+            bool released;
+            bool current;
+            try
+            {
+                // Resumes only the hold the remote created, and only if nothing changed it since; an application's pause is left alone.
+                released = runtime.ReleaseRemoteLease(generation);
+                // Only asks whether the recorded generation is still the live one; it never chooses what to release, so it cannot race the release.
+                current = runtime.ControlGeneration == generation;
+            }
+            catch (ObjectDisposedException)
+            {
+                released = false;
+                current = false;
+            }
+
+            lock (_controlLock)
+            {
+                if (_remoteHold && _remoteHoldGeneration == generation && (released || !current))
+                {
+                    _remoteHold = false;
+                }
+            }
+            if (released)
+            {
+                Volatile.Write(ref _controlStateDirty, 1);
+            }
         }
-        catch (ObjectDisposedException)
+        catch (Exception ex)
         {
-            // The runtime went away first.
+            // A timer callback that throws takes the process down: log and try again next period.
+            TcpExporterLog.LeaseCheckFailed(_controlLogger, ex);
         }
-        Volatile.Write(ref _controlStateDirty, 1);
     }
 
     /// <summary>
@@ -494,11 +608,17 @@ internal sealed partial class TcpExporter
         TyphonRuntime runtime;
         bool controller;
         uint ack;
+        string refusal;
+        bool remoteHold;
+        int remoteHoldGeneration;
         lock (_controlLock)
         {
             runtime = _secondRuntimeSeen ? null : _controlRuntime;
             controller = socket != null && ReferenceEquals(_controller, socket);
             ack = _lastAckSeq;
+            refusal = _lastRefusal;
+            remoteHold = _remoteHold;
+            remoteHoldGeneration = _remoteHoldGeneration;
         }
 
         var flags = LiveControlFlags.None;
@@ -510,6 +630,11 @@ internal sealed partial class TcpExporter
         {
             flags |= LiveControlFlags.Controller;
         }
+        if (allowed && refusal != null)
+        {
+            flags |= LiveControlFlags.Refused;
+            reason = refusal;
+        }
 
         if (runtime == null)
         {
@@ -520,6 +645,12 @@ internal sealed partial class TcpExporter
         if (runState is RunState.Stopped or RunState.Faulted)
         {
             flags |= LiveControlFlags.Terminal;
+        }
+        // The hold in place is the remote's own and unchanged (its lease would release it): the Workbench warns "disconnect resumes" only then. The live
+        // run state is read here, never taken from an event, so a reordered event cannot publish a stale one.
+        if (remoteHold && runState is RunState.Paused or RunState.Stepping && runtime.ControlGeneration == remoteHoldGeneration)
+        {
+            flags |= LiveControlFlags.RemoteHold;
         }
         // The engine's RunState and LiveRunState share their byte values (design §4.1, pinned on both sides).
         return new LiveControlState(
@@ -549,4 +680,15 @@ internal sealed partial class TcpExporter
         var frame = BuildControlStateFrame(socket);
         TrySendAll(socket, frame, 0, frame.Length);
     }
+}
+
+/// <summary>Source-generated log messages of the live-attach control channel.</summary>
+internal static partial class TcpExporterLog
+{
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Profiler control: the receive thread failed; the connection is dropped, the engine and the listener keep running")]
+    public static partial void ControlLoopFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Profiler control: the lease check failed; it retries next period")]
+    public static partial void LeaseCheckFailed(ILogger logger, Exception exception);
 }
