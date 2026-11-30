@@ -330,6 +330,55 @@ public class LiveControlProtocolTests
         }
     }
 
+    /// <summary>
+    /// On POSIX a reader looks in the runtime directory first, then the data directory: an engine started without $XDG_RUNTIME_DIR (a service manager
+    /// that sets none) writes to the data directory, and a Workbench started with it must still find the token.
+    /// </summary>
+    [Test]
+    [NonParallelizable] // environment variables and DirectoryOverride are process-wide
+    public void Token_reader_checks_the_runtime_directory_then_the_data_directory_on_POSIX()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Ignore("POSIX only: Windows has a single token directory.");
+        }
+        var root = Path.Combine(Path.GetTempPath(), "typhon-control-token-order-" + Guid.NewGuid().ToString("N"));
+        var previousOverride = LiveControlTokenFile.DirectoryOverride;
+        var previousRuntime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        var previousData = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        try
+        {
+            LiveControlTokenFile.DirectoryOverride = null;
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", Path.Combine(root, "run"));
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", Path.Combine(root, "data"));
+            var runtimeDir = Path.Combine(root, "run", "typhon");
+            var dataDir = Path.Combine(root, "data", "Typhon", "runtime");
+            Assert.That(LiveControlTokenFile.ReadDirectories(), Is.EqualTo(new[] { runtimeDir, dataDir }));
+
+            const int port = 54323;
+            var dataHex = new string('a', 64);
+            var runtimeHex = new string('b', 64);
+            Assert.That(LiveControlTokenFile.TryRead(port, out _), Is.False, "neither file yet");
+
+            LiveControlTokenFile.WriteOwnerOnly(Path.Combine(dataDir, $"control-{port}.token"), dataHex);
+            Assert.That(LiveControlTokenFile.TryRead(port, out var fromData), Is.True, "found in the data directory alone");
+            Assert.That(fromData.FixedTimeEquals(LiveControlToken.From(Convert.FromHexString(dataHex))), Is.True);
+
+            LiveControlTokenFile.WriteOwnerOnly(Path.Combine(runtimeDir, $"control-{port}.token"), runtimeHex);
+            Assert.That(LiveControlTokenFile.TryRead(port, out var fromRuntime), Is.True);
+            Assert.That(fromRuntime.FixedTimeEquals(LiveControlToken.From(Convert.FromHexString(runtimeHex))), Is.True, "the runtime directory wins");
+
+            Assert.That(LiveControlTokenFile.PathFor(port), Is.EqualTo(Path.Combine(runtimeDir, $"control-{port}.token")), "and is where a writer writes");
+        }
+        finally
+        {
+            LiveControlTokenFile.DirectoryOverride = previousOverride;
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", previousRuntime);
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", previousData);
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
     [Test]
     public void Token_file_round_trips_and_is_deleted()
     {

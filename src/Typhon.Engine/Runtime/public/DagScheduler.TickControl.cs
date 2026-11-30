@@ -201,6 +201,18 @@ public sealed partial class DagScheduler
     private ControlSource? HoldOwnerLocked() =>
         Volatile.Read(ref _held) != 0 ? _holdSource : RunStepPendingLocked() ? _holdAtSource : null;
 
+    /// <summary>
+    /// Whether the hold in place, or the pending running step's hold, is owned by <paramref name="source"/> under <paramref name="generation"/> — exactly
+    /// the condition <see cref="ReleaseIfHoldUnchanged"/> releases on (TC-06), read without acting on it. Takes <c>_holdLock</c>.
+    /// </summary>
+    internal bool IsHoldOwnedBy(ControlSource source, int generation)
+    {
+        lock (_holdLock)
+        {
+            return HoldOwnerLocked() == source && _holdGen == generation;
+        }
+    }
+
     /// <summary>The kind of the tick in flight. Timer thread only, inside a tick.</summary>
     internal TickKind CurrentTickKind => _tickKind;
 

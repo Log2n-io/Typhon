@@ -439,8 +439,31 @@ public static class LiveControlTokenFile
     /// <summary>Redirects the token directory away from <see cref="DefaultDirectory"/>. For tests.</summary>
     public static string DirectoryOverride { get; set; }
 
-    /// <summary><c>&lt;LocalAppData or XDG data home&gt;/Typhon/runtime</c>.</summary>
-    public static string DefaultDirectory
+    /// <summary>
+    /// Where a new token is written: the POSIX runtime directory (<see cref="RuntimeDirectory"/>) when there is one, otherwise the data directory
+    /// (<see cref="DataDirectory"/>). A reader looks in both, in that order (<see cref="ReadDirectories"/>).
+    /// </summary>
+    public static string DefaultDirectory => RuntimeDirectory ?? DataDirectory;
+
+    /// <summary>
+    /// <c>$XDG_RUNTIME_DIR/typhon</c> on POSIX when the variable is set: per-user, mode 0700, tmpfs, cleared at logout — where a per-start secret belongs.
+    /// <c>null</c> on Windows or without the variable.
+    /// </summary>
+    public static string RuntimeDirectory
+    {
+        get
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return null;
+            }
+            var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+            return string.IsNullOrWhiteSpace(runtimeDir) ? null : Path.Combine(runtimeDir, "typhon");
+        }
+    }
+
+    /// <summary><c>&lt;LocalAppData on Windows; $XDG_DATA_HOME, else ~/.local/share, on POSIX&gt;/Typhon/runtime</c>.</summary>
+    public static string DataDirectory
     {
         get
         {
@@ -451,12 +474,6 @@ public static class LiveControlTokenFile
             }
             else
             {
-                // $XDG_RUNTIME_DIR first: per-user, mode 0700, tmpfs, cleared at logout — exactly where a per-start secret belongs.
-                var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-                if (!string.IsNullOrWhiteSpace(runtimeDir))
-                {
-                    return Path.Combine(runtimeDir, "typhon");
-                }
                 var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
                 root = !string.IsNullOrWhiteSpace(xdg)
                     ? xdg
@@ -464,6 +481,20 @@ public static class LiveControlTokenFile
             }
             return Path.Combine(root, "Typhon", "runtime");
         }
+    }
+
+    /// <summary>
+    /// Where a reader looks, in order: <see cref="DirectoryOverride"/> alone when set; otherwise the runtime directory (when there is one), then the data
+    /// directory — an engine started without <c>$XDG_RUNTIME_DIR</c> (a service manager that sets none) and a Workbench started with it still meet.
+    /// </summary>
+    public static string[] ReadDirectories()
+    {
+        if (!string.IsNullOrWhiteSpace(DirectoryOverride))
+        {
+            return [DirectoryOverride];
+        }
+        var runtime = RuntimeDirectory;
+        return runtime == null ? [DataDirectory] : [runtime, DataDirectory];
     }
 
     /// <summary><see cref="DirectoryOverride"/> when set, otherwise <see cref="DefaultDirectory"/>.</summary>
@@ -526,11 +557,24 @@ public static class LiveControlTokenFile
     /// <summary>Reads the token for <paramref name="boundPort"/>. False when the file is missing, unreadable or not 64 hex characters.</summary>
     public static bool TryRead(int boundPort, out LiveControlToken token)
     {
+        foreach (var directory in ReadDirectories())
+        {
+            if (TryReadFile(Path.Combine(directory, $"control-{boundPort}.token"), out token))
+            {
+                return true;
+            }
+        }
+        token = default;
+        return false;
+    }
+
+    private static bool TryReadFile(string path, out LiveControlToken token)
+    {
         token = default;
         string text;
         try
         {
-            text = File.ReadAllText(PathFor(boundPort)).Trim();
+            text = File.ReadAllText(path).Trim();
         }
         catch (IOException)
         {

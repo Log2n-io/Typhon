@@ -90,8 +90,12 @@ internal sealed partial class TcpExporter
 
     private TyphonRuntime _controlRuntime;
     private bool _secondRuntimeSeen;
-    private LiveControlToken _controlToken;
-    private bool _hasControlToken;
+    /// <summary>The per-start token written to this machine's token file (loopback binds only).</summary>
+    private LiveControlToken _fileToken;
+    private bool _hasFileToken;
+    /// <summary>Typhon:Profiler:ControlToken: the only token on a non-loopback bind, a second accepted one on loopback (an SSH tunnel's client).</summary>
+    private LiveControlToken _configuredToken;
+    private bool _hasConfiguredToken;
     private bool _tokenFileWritten;
     private string _tokenProblem;
     private int _boundPort;
@@ -157,7 +161,7 @@ internal sealed partial class TcpExporter
             reason = "The live port is not bound to loopback: runtime control needs Typhon:Profiler:AllowNonLoopbackControl and Typhon:Profiler:ControlToken.";
             return false;
         }
-        if (!_hasControlToken)
+        if (_tokenProblem != null || !(_hasFileToken || _hasConfiguredToken))
         {
             reason = _tokenProblem ?? "No control token.";
             return false;
@@ -180,7 +184,9 @@ internal sealed partial class TcpExporter
     }
 
     /// <summary>
-    /// Resolves the token once the listener is bound: a fresh one in the per-user runtime directory on loopback, the configured one otherwise.
+    /// Resolves the tokens once the listener is bound. A configured token is parsed first, on any bind: a malformed one disables control with a reason,
+    /// never silently. On loopback a fresh token is also written to the per-user token file, and either one is accepted — the file serves a Workbench on
+    /// this machine, the configured one a Workbench reaching the port through a tunnel. A non-loopback bind accepts the configured token alone.
     /// </summary>
     private void InitializeControl()
     {
@@ -190,30 +196,40 @@ internal sealed partial class TcpExporter
             return;
         }
 
-        if (IPAddress.IsLoopback(_bindAddress))
+        var loopback = IPAddress.IsLoopback(_bindAddress);
+        if (!string.IsNullOrEmpty(_controlSettings.ControlToken))
+        {
+            if (TryParseToken(_controlSettings.ControlToken, out var configured))
+            {
+                _configuredToken = configured;
+                _hasConfiguredToken = true;
+            }
+            else
+            {
+                _tokenProblem = "Typhon:Profiler:ControlToken is malformed: it must be 64 hexadecimal characters (256 bits). Runtime control is off.";
+            }
+        }
+
+        if (_tokenProblem == null && loopback)
         {
             try
             {
-                _controlToken = LiveControlTokenFile.WriteNew(_boundPort);
-                _hasControlToken = true;
+                _fileToken = LiveControlTokenFile.WriteNew(_boundPort);
+                _hasFileToken = true;
                 _tokenFileWritten = true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _tokenProblem = $"The control token could not be written to {LiveControlTokenFile.PathFor(_boundPort)}: {ex.Message}";
+                // Without the file, a configured token still serves; with neither, the write failure is the reason.
+                if (!_hasConfiguredToken)
+                {
+                    _tokenProblem = $"The control token could not be written to {LiveControlTokenFile.PathFor(_boundPort)}: {ex.Message}";
+                }
             }
         }
-        else if (_controlSettings.AllowNonLoopbackControl)
+        else if (_tokenProblem == null && _controlSettings.AllowNonLoopbackControl && !_hasConfiguredToken)
         {
-            if (TryParseToken(_controlSettings.ControlToken, out var token))
-            {
-                _controlToken = token;
-                _hasControlToken = true;
-            }
-            else
-            {
-                _tokenProblem = "A non-loopback bind needs Typhon:Profiler:ControlToken: 64 hexadecimal characters (256 bits).";
-            }
+            _tokenProblem = "A non-loopback bind needs Typhon:Profiler:ControlToken: 64 hexadecimal characters (256 bits).";
         }
 
         _leaseTimer = new Timer(OnLeaseTimer, null, LeaseCheckMs, LeaseCheckMs);
@@ -387,21 +403,29 @@ internal sealed partial class TcpExporter
         }
 
         TyphonRuntime runtime;
+        var tokenRefused = false;
         lock (_controlLock)
         {
             if (command.Type == LiveFrameType.ControlHello)
             {
-                if (!command.Token.FixedTimeEquals(_controlToken))
+                // Both comparisons always run, and their results combine without short-circuit: which token matched — or that one is configured
+                // at all — must not show in the time a hello takes.
+                var fileMatch = command.Token.FixedTimeEquals(_fileToken) & _hasFileToken;
+                var configuredMatch = command.Token.FixedTimeEquals(_configuredToken) & _hasConfiguredToken;
+                if (!(fileMatch | configuredMatch))
                 {
                     Interlocked.Increment(ref _ignoredControlFrames);
-                    return;
+                    tokenRefused = true;
                 }
+                else
+                {
                 // A valid hello makes this connection the controller and reclaims the lease of a hold made before a reconnect. The ack is reset: a
                 // new session's sequence starts again, and a stale ack must never complete one of its commands (review 2).
-                _controller = socket;
-                _leaseActivityTicks = Stopwatch.GetTimestamp();
-                _lastAckSeq = 0;
-                _lastRefusal = null;
+                    _controller = socket;
+                    _leaseActivityTicks = Stopwatch.GetTimestamp();
+                    _lastAckSeq = 0;
+                    _lastRefusal = null;
+                }
                 runtime = null;
             }
             else if (!ReferenceEquals(_controller, socket))
@@ -418,7 +442,9 @@ internal sealed partial class TcpExporter
 
         if (command.Type == LiveFrameType.ControlHello)
         {
-            SendControlState(socket);
+            // Every hello is answered, a refused one with Refused and a reason, so the Workbench can say "token refused" instead of waiting for a
+            // controller flag that never comes. It tells the peer nothing it did not have: the state is advertised on connect, the hello changed nothing.
+            SendControlState(socket, tokenRefused ? HelloRefusal : null);
             return;
         }
         if (command.Type == LiveFrameType.LeasePing)
@@ -595,8 +621,14 @@ internal sealed partial class TcpExporter
         return (state.RunState, state.Flags, state.Scale, (int)state.StepsPending);
     }
 
-    /// <summary>The state as this connection sees it: the controller flag is per connection.</summary>
-    private LiveControlState BuildControlState(Socket socket, bool includeAchieved = true)
+    /// <summary>The reason a refused hello is answered with (flagged Refused, ack 0).</summary>
+    internal const string HelloRefusal = "The control token was refused: this connection stays read-only.";
+
+    /// <summary>
+    /// The state as this connection sees it: the controller flag is per connection, and so is a refusal — the controller's last refused command, or
+    /// <paramref name="refusalOverride"/> (a refused hello) for this one frame.
+    /// </summary>
+    private LiveControlState BuildControlState(Socket socket, bool includeAchieved = true, string refusalOverride = null)
     {
         var allowed = IsControlAllowed(out var reason);
         TyphonRuntime runtime;
@@ -609,8 +641,8 @@ internal sealed partial class TcpExporter
         {
             runtime = _secondRuntimeSeen ? null : _controlRuntime;
             controller = socket != null && ReferenceEquals(_controller, socket);
-            ack = _lastAckSeq;
-            refusal = _lastRefusal;
+            ack = controller ? _lastAckSeq : 0;
+            refusal = refusalOverride ?? (controller ? _lastRefusal : null);
             remoteHold = _remoteHold;
             remoteHoldGeneration = _remoteHoldGeneration;
         }
@@ -640,9 +672,10 @@ internal sealed partial class TcpExporter
         {
             flags |= LiveControlFlags.Terminal;
         }
-        // The hold in place is the remote's own and unchanged (its lease would release it): the Workbench warns "disconnect resumes" only then. The live
-        // run state is read here, never taken from an event, so a reordered event cannot publish a stale one.
-        if (remoteHold && runState is RunState.Paused or RunState.Stepping && runtime.HoldGeneration == remoteHoldGeneration)
+        // The hold in place is the remote's own and unchanged — its lease would release it, so the owner is checked, not just the generation: a remote
+        // Pause on an application hold leaves it the application's (TC-06). The Workbench warns "disconnect resumes" only then. The live run state is
+        // read here, never taken from an event, so a reordered event cannot publish a stale one.
+        if (remoteHold && runState is RunState.Paused or RunState.Stepping && runtime.IsRemoteLeaseHold(remoteHoldGeneration))
         {
             flags |= LiveControlFlags.RemoteHold;
         }
@@ -660,18 +693,18 @@ internal sealed partial class TcpExporter
     }
 
     /// <summary>The ControlState frame for <paramref name="socket"/>.</summary>
-    private byte[] BuildControlStateFrame(Socket socket)
+    private byte[] BuildControlStateFrame(Socket socket, string refusalOverride = null)
     {
-        var state = BuildControlState(socket);
+        var state = BuildControlState(socket, refusalOverride: refusalOverride);
         var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(state.Reason)];
         LiveControlProtocol.WriteControlState(frame, state);
         return frame;
     }
 
     /// <summary>Sends the state on the (non-blocking) client socket, through the shared send path.</summary>
-    private void SendControlState(Socket socket)
+    private void SendControlState(Socket socket, string refusalOverride = null)
     {
-        var frame = BuildControlStateFrame(socket);
+        var frame = BuildControlStateFrame(socket, refusalOverride);
         TrySendAll(socket, frame, 0, frame.Length);
     }
 }

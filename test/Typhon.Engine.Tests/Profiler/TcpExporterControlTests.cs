@@ -306,6 +306,71 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
         }
     }
 
+    /// <summary>
+    /// The tunnel workflow: on loopback a configured token is accepted besides the file token — a Workbench reaching the port through an SSH tunnel cannot
+    /// read this machine's token file. A wrong token is still ignored.
+    /// </summary>
+    [Test]
+    public void ALoopbackBind_WithAConfiguredToken_AcceptsBothTokens_AndIgnoresAWrongOne()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var configured = Convert.ToHexString(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray());
+        var exporter = StartExporter(new LiveControlSettings(true, false, configured, LeaseMs), runtime);
+        try
+        {
+            Assert.That(exporter.IsControlAllowed(out var reason), Is.True, reason);
+            using (var viaFile = new Peer(exporter.BoundPort))
+            {
+                viaFile.Hello(TokenFor(exporter));
+                Assert.That(viaFile.ReadState(s => s.IsController).IsController, Is.True, "the file token");
+            }
+
+            using (var viaTunnel = new Peer(exporter.BoundPort))
+            {
+                viaTunnel.Hello(LiveControlToken.From(Convert.FromHexString(configured)));
+                Assert.That(viaTunnel.ReadState(s => s.IsController).IsController, Is.True, "the configured token");
+            }
+
+            using var wrong = new Peer(exporter.BoundPort);
+            var ignoredBefore = exporter.IgnoredControlFrames;
+            wrong.Hello(LiveControlToken.From(Enumerable.Repeat((byte)0xAB, 32).ToArray()));
+            WaitFor(() => exporter.IgnoredControlFrames > ignoredBefore, "the wrong hello is ignored");
+            wrong.Pause(1);
+            WaitFor(() => exporter.IgnoredControlFrames > ignoredBefore + 1, "and so is its pause");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>A malformed configured token disables control with a reason — on loopback too, where the file token alone would have worked.</summary>
+    [Test]
+    public void AMalformedConfiguredToken_DisablesControl_WithAReason()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(new LiveControlSettings(true, false, "deadbeef", LeaseMs), runtime);
+        try
+        {
+            using var peer = new Peer(exporter.BoundPort);
+            var state = peer.ReadState();
+            Assert.That(state.IsAllowed, Is.False);
+            Assert.That(state.Reason, Does.Contain("ControlToken").And.Contain("malformed"));
+            Assert.That(File.Exists(LiveControlTokenFile.PathFor(exporter.BoundPort)), Is.False, "no token file for a disabled channel");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
     [Test]
     public void WithoutAValidToken_TheConnectionStaysReadOnly()
     {
@@ -324,10 +389,14 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
             peer.Hello(LiveControlToken.From(wrong));
             peer.Pause(2);
             WaitFor(() => exporter.IgnoredControlFrames >= 3, "three ignored frames");
+            // The wrong hello is answered — Refused, with a reason, not a controller — so the Workbench can say "token refused" at once.
+            var answer = peer.ReadState(s => s.IsRefused);
             Assert.Multiple(() =>
             {
                 Assert.That(runtime.RunState, Is.EqualTo(RunState.Running), "AC 3.3: missing or wrong token ⇒ read-only");
-                Assert.That(peer.ReadState().IsController, Is.False);
+                Assert.That(answer.IsAllowed && !answer.IsController, Is.True);
+                Assert.That(answer.Reason, Is.EqualTo(TcpExporter.HelloRefusal));
+                Assert.That(answer.AckSeq, Is.Zero, "a non-controller never sees an ack");
             });
         }
         finally
@@ -567,8 +636,71 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
     }
 
     /// <summary>
-    /// The remote's own later commands keep the hold its: a Step out of the remote hold (generation captured with the step) and a scale change while held
-    /// both re-record, so the lease still releases the hold when the Workbench dies — a closed tab must never hold the engine for ever.
+    /// A time-scale change never bumps the hold generation (TC-06): the application rescaling while a remote holds leaves that hold the remote's, so the
+    /// lease still releases it when the Workbench dies.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-06")]
+    public void ARemotePause_ThenAnApplicationScaleChange_IsStillReleasedByTheLease()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            peer.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);
+            runtime.TimeScale = 0.5;
+            peer.ReadState(s => s.Scale == 0.5);
+
+            var killed = Stopwatch.GetTimestamp();
+            peer.Dispose();
+            WaitFor(() => runtime.RunState == RunState.Running, "the lease releases the remote hold an application scale change left alone", LeaseMs + 3000);
+            Assert.That(MsSince(killed), Is.InRange(LeaseMs - 50, LeaseMs + 1000));
+            Assert.That(runtime.TimeScale, Is.EqualTo(0.5), "the release resumes; it leaves the application's scale alone");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>
+    /// Application ownership is sticky (TC-06): a remote Pause on top of an application hold does not make it the remote's, so a Workbench that dies after
+    /// pausing an already-paused engine never resumes it.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-06")]
+    public void AnApplicationPause_ThenARemotePause_IsNeverReleasedByTheLease()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
+            var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            var state = peer.ReadState(s => s.AckSeq == 1);
+            Assert.That(state.RunState, Is.EqualTo(LiveRunState.Paused));
+            Assert.That(state.IsRemoteHold, Is.False, "the hold stays the application's");
+            peer.Dispose();
+            Assert.That(HoldsFor(() => runtime.RunState == RunState.Paused, LeaseMs * 3), Is.True, LeaseMarker + " (an application hold a remote paused again)");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>
+    /// The remote's own later commands keep the hold its: a Step out of the remote hold (its generation captured with the step) and a scale change while
+    /// held (which leaves the hold generation alone) — so the lease still releases the hold when the Workbench dies: a closed tab never holds for ever.
     /// </summary>
     [Test]
     public void ARemoteHold_SteppedAndRescaledByTheRemote_IsStillReleasedByTheLease()
