@@ -286,6 +286,23 @@ public class GoldenTickTests
             Expectation("A header-only keepalive flagged PAUSED (bit 4): the server will not advance on its own after the tick it carries.", log));
     }
 
+    /// <summary>
+    /// A hold's PAUSED run (17-tick-control § 6.4): one ACKS block answering every <c>WhileHeld.Reject</c> command one hold refused with two records —
+    /// (first, 6 PAUSED) and (last, 7 PAUSED_THROUGH). A reader that does not know reason 7 reads a refusal of `last`, which is true.
+    /// </summary>
+    [Test]
+    public void AcksPausedRun()
+    {
+        var buffer = new byte[32];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.None);
+        TickWriter.WriteAcks(ref w, [(65_530, AckReasons.Paused), (3, AckReasons.PausedThrough)]);
+        var log = Record(w.Written);
+        Golden.Assert("acks-paused-run", w.Written.ToArray(),
+            Expectation("A PAUSED run across the seq wrap: (65530, 6 PAUSED) then (3, 7 PAUSED_THROUGH) — "
+                + "every Reject command from 65530 to 3 was not applied.", log));
+    }
+
     [Test]
     public void AStateRecordWithAnUnknownGroupBitIsMalformed()
     {

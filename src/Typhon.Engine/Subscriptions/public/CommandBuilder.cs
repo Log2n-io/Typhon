@@ -33,8 +33,9 @@ public enum CommandWhileHeld
     Queue = 0,
 
     /// <summary>
-    /// It is refused on arrival with an <c>ACK</c> of reason <see cref="AckReasons.Paused"/>, which the client receives with the first frame after the hold.
-    /// For an intent that would be stale by the time the engine resumes.
+    /// It is refused on arrival, and the client receives the refusal with the first frame after the hold: one hold's refusals are acknowledged as one run,
+    /// <see cref="AckReasons.Paused"/> on the first seq and <see cref="AckReasons.PausedThrough"/> on the last. For an intent that would be stale by the
+    /// time the engine resumes.
     /// </summary>
     Reject = 1,
 }

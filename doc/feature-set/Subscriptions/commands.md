@@ -32,7 +32,7 @@ refused, not just that time passed.
   as last sent, or its controlled entity (SUB-26). `TryResolveAny` checks liveness only, for trusted tools.
 - **Acknowledgements.** Every refused command is answered in the session's next frame's `ACKS` block — `RATE_LIMITED` (rate or budget),
   `FORBIDDEN` (role), `REJECTED` (pre-check, or your `Reject(cmd, reason)`), `REGION_INVALID`, `PAUSED` (a `WhileHeld(Reject)` command sent while
-  the engine is held), or an application reason (128–255) — and `SELF.lastSeq` settles everything the tick drained (SUB-27). A command the full
+  the engine is held — one hold's refusals arrive as one run: `PAUSED` on the first seq, `PAUSED_THROUGH` (7) on the last), or an application reason (128–255) — and `SELF.lastSeq` settles everything the tick drained (SUB-27). A command the full
   ring had no room for is answered `RATE_LIMITED` too.
 
 ## 💻 Usage
