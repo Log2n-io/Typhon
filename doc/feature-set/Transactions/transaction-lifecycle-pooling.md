@@ -22,8 +22,9 @@ and the bookkeeping that drives MVCC GC.
 
 ## ⚙️ How it works (in brief)
 
-Every `Transaction` instance is created on one thread and asserts (`[Conditional("DEBUG")]`) that every subsequent
-call comes from that same thread — `AssertThreadAffinity()` guards every public mutating method. A small state
+Every `Transaction` instance is created on one thread and always checks (not `[Conditional("DEBUG")]` — always
+enforced, per #422) that every subsequent call comes from that same thread — `CheckOwnerThread()` is called from
+`EnsureMutable()`, which guards every public mutating method. A small state
 machine (`Created → InProgress → Committed`/`Rollbacked`) backs every transaction; `EnsureMutable()` throws
 `InvalidOperationException` if CRUD is attempted on an already-finished transaction, and `TransitionTo()` asserts
 (Debug-only) that only legal transitions occur. Underneath, `TransactionChain` hands out and reclaims `Transaction`
@@ -70,9 +71,7 @@ catch (InvalidOperationException)
 
 ## ⚠️ Guarantees & limits
 
-- **Thread affinity is Debug-only** — `AssertThreadAffinity()` is `[Conditional("DEBUG")]`; it is compiled out
-  entirely in Release builds, so cross-thread use of one `Transaction` is caught during development but is undefined
-  behavior (not a runtime exception) in Release. One `Transaction` per thread per tick is the supported pattern.
+- **Thread affinity is always enforced** — `CheckOwnerThread()` is called from `EnsureMutable()` unconditionally (not `[Conditional("DEBUG")]` — promoted out of #if DEBUG per #422); cross-thread use of one `Transaction` throws `InvalidOperationException` in both Debug and Release. One `Transaction` per thread per tick is the supported pattern.
 - **Fail-fast state machine, no silent sentinels** — `Created → InProgress → Committed`/`Rollbacked` are the only
   legal transitions; CRUD on an already-finished transaction throws `InvalidOperationException` rather than returning
   `-1`/`false` (ADR-038). `Commit()`/`Rollback()` themselves are exceptions to this: calling either on an

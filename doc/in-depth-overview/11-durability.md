@@ -75,7 +75,7 @@ Default is **64 MB total** (`ResourceOptions.WalRingBufferSizeBytes = 64 * 1024 
 
 The default is sized for **tail latency, not throughput**. Measured on a 20 001-entity cluster archetype at 120 Hz, the median tick is flat across 8/16/32/64 MB, but the worst tick falls from ~29 ms to ~18 ms at 64 MB: a ring that fills makes producers block on the buffer swap, which surfaces as an occasional tick blowing several times its budget. Lower it for memory-constrained or low-write deployments — the engine is correct at any size, it just swaps buffers more often.
 
-### GroupCommit (default mode)
+### GroupCommit
 
 [`WalWriterOptions.GroupCommitIntervalMs = 5`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Durability/public/WalWriterOptions.cs) — the WAL writer auto-flushes the staging buffer every 5 ms when running under [`DurabilityMode.GroupCommit`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Transactions/public/DurabilityMode.cs). Commit latency is ~1-2 µs (the producer doesn't block), and data-at-risk is bounded by the GroupCommit interval.
 
