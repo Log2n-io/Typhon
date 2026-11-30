@@ -765,6 +765,14 @@ internal sealed partial class TcpExporter
         {
             flags |= LiveControlFlags.Allowed;
         }
+        if (!_controlSettings.AllowControl)
+        {
+            flags |= LiveControlFlags.Off;
+        }
+        if (ReferenceEquals(refusalOverride, HelloRefusal))
+        {
+            flags |= LiveControlFlags.BadToken;
+        }
         if (controller && allowed)
         {
             flags |= LiveControlFlags.Controller;

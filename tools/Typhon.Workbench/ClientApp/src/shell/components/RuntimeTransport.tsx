@@ -71,15 +71,19 @@ export default function RuntimeTransport({ compact = false }: Props) {
       </span>
     );
   }
-  if (!hasControl && state !== null && !state.allowed && state.reason) {
+  // "control unavailable": an engine that tried to allow control and could not (a malformed token, a second runtime…), or refused this hello for a
+  // reason other than the token (an unknown version). Never for the opt-in default (controlOff): that is a plain live attach (review 4).
+  const unavailableReason =
+    state === null ? '' : state.helloRefusal || (!state.allowed && !state.controlOff ? state.reason : '');
+  if (!hasControl && state !== null && unavailableReason) {
     return (
       <span
         className="flex max-w-[28rem] items-center gap-1 text-muted-foreground"
-        title={state.reason}
+        title={unavailableReason}
         data-testid={`${prefix}-control-unavailable`}
       >
         <Ban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        {!compact && <span className="truncate text-fs-xs">control unavailable: {state.reason}</span>}
+        {!compact && <span className="truncate text-fs-xs">control unavailable: {unavailableReason}</span>}
       </span>
     );
   }
