@@ -91,6 +91,44 @@ internal sealed class CommandAckLog
         return true;
     }
 
+    /// <summary>
+    /// Records a PAUSED run whole or not at all: (first, PAUSED), then (last, PAUSED_THROUGH) when it spans more than one seq. The slots are reserved
+    /// together with a compare-exchange, so a log with one free slot never takes half a pair — a torn pair would tell the client the run ended at `first`.
+    /// </summary>
+    /// <param name="session">Whose run it is.</param>
+    /// <param name="first">The run's first refused seq.</param>
+    /// <param name="last">Its last.</param>
+    /// <returns><see langword="false"/> when the log has no room for the whole run; nothing was recorded or counted as dropped.</returns>
+    public bool TryAddRun(SessionId session, ushort first, ushort last)
+    {
+        var records = first == last ? 1 : 2;
+        int slot;
+        while (true)
+        {
+            slot = Volatile.Read(ref _count);
+            if (slot + records > _acks.Length)
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref _count, slot + records, slot) == slot)
+            {
+                break;
+            }
+        }
+
+        _acks[slot] = new CommandAck { Session = session.Value, Seq = first, Reason = Typhon.Protocol.AckReasons.Paused };
+        if (records == 2)
+        {
+            _acks[slot + 1] = new CommandAck { Session = session.Value, Seq = last, Reason = Typhon.Protocol.AckReasons.PausedThrough };
+        }
+
+        return true;
+    }
+
+    /// <summary>Free slots this tick. Approximate under concurrent appends.</summary>
+    public int Free => Math.Max(0, _acks.Length - Volatile.Read(ref _count));
+
     /// <summary>Starts a fresh tick.</summary>
     public void BeginTick() => Volatile.Write(ref _count, 0);
 }

@@ -1142,11 +1142,19 @@
     RATE_LIMITED for a command (counted DroppedCommands), its own reason for a refusal (counted OverflowedRefusals, never as a drop), through the
     session's ACK side store (SessionIngress.StoreAck, AckStoreCapacity entries) and under the same share; past the store its seq settles through
     lastSeq alone and is counted (UnstoredAcks); nothing is dropped unanswered
-  invariant PAUSED refusals of one hold are acknowledged as one run: (first, PAUSED) [+ (last, PAUSED_THROUGH) when first ≠ last], outside the share
-    (at most two records per session per drain — CommandTypeBuffers.AckCapacity holds RefusalAcksPerTick + 2 per session up to 2 048), in the frame
-    whose lastSeq settles last; a PAUSED refusal takes neither the ring nor the side store, so a hold of any length cannot crowd the session's queued
-    commands out of its ring. A WhileHeld(Reject) command framed (applied) closes the run, as does a span of MaxPausedRunSpan seqs; a refusal meeting a
-    closed run not yet taken — a run interrupted before a drain — falls back to a per-command PAUSED ACK under the share
+  invariant PAUSED refusals of one hold are acknowledged as runs: (first, PAUSED) [+ (last, PAUSED_THROUGH) when first ≠ last], outside the share
+    (CommandTypeBuffers.AckCapacity holds RefusalAcksPerTick + 2 per session up to 2 048), in the frame whose lastSeq settles last; a PAUSED refusal
+    takes neither the ring nor the side store, so a hold of any length cannot crowd the session's queued commands out of its ring. A WhileHeld(Reject)
+    command framed (applied) closes the run, as does a span of MaxPausedRunSpan seqs; a run closed before a drain took it moves to the session's
+    ready-run queue (ReadyRunCapacity entries, claimed from the register with a CAS so the drain cannot take it as well, published before the run that
+    follows it) and the next refusal starts a new run; only when that queue is full does a refusal fall back to a per-command PAUSED ACK under the share.
+    The drain delivers oldest first — a deferred run, the ready queue, the open run — and the first that does not fit stops the rest
+  invariant a run's ACK pair is placed whole or not at all (CommandAckLog.TryAddRun reserves its slots with one compare-exchange): a run that does not
+    fit the shared log is not placed and its last is not settled; a run already taken from the transport is kept tick-side (DeferPausedRun) and
+    delivered first by the next drain — never a torn pair, which would tell the client the run ended at first
+  invariant the client contract keeps a session's unsettled window below 2¹⁴ (nextSeq − lastSeq; every SDK refuses a command locally there, since a
+    hold freezes lastSeq), but the server depends on it for nothing: a misbehaving client sending past it closes runs at MaxPausedRunSpan and is
+    answered as above
   invariant whatever the transport hands the tick OUTSIDE the ring — a side-store refusal, a seq settled with no record, a latest-wins command's slot
     (SUB-08) — is stamped with the ring position the transport had reached (IngressRing.ProducerPosition) and taken only once the drain has consumed
     the ring that far: lastSeq never covers a seq still waiting in the ring or a slot, and an ACK never arrives in a frame after the one whose lastSeq
@@ -1174,7 +1182,8 @@
     SessionIngress.AckStoreCapacity, IngressRing.ProducerPosition, IngressRing.ConsumerPosition, CommandOffTick, CommandBuilder.OffTick,
     CommandDeclaration.CompleteDeclaration, IngressCommandSink.RunOffTick, IngressCommandSink.RefusePaused, OffTickHandlerScope,
     SessionIngress.OverflowedRefusals, SessionIngress.ExtendPausedRun, SessionIngress.ClosePausedRun, SessionIngress.TryTakePausedRun,
-    SessionIngress.MaxPausedRunSpan, AckReasons.PausedThrough, SubscriptionsIngress.OffTickFaults,
+    SessionIngress.MaxPausedRunSpan, SessionIngress.ReadyRunCapacity, SessionIngress.TryPeekReadyRun, SessionIngress.DeferPausedRun,
+    CommandAckLog.TryAddRun, SubscriptionsIngress.DeliverPausedRuns, AckReasons.PausedThrough, SubscriptionsIngress.OffTickFaults,
     SubscriptionsRuntime.ValidateIngressRails, SubscriptionsOptions.IngressBytesPerSecond
   on_violation: silent. A command dropped with no answer leaves a predicting client waiting on it forever, or replaying it into a divergence; one
     session's refusals filling the shared log silently drop everyone else's; a client refused forever keeps a transport thread decoding for nothing,
@@ -1206,7 +1215,9 @@
     .QueuedCommandsInsideARunAreAppliedAndNotAcknowledged, IngressDrainTests.RejectCommandsFramedBeforeTheHoldAreAppliedAndTheRunStartsAfterThem,
     IngressDrainTests.ARunNeverSpansARejectCommandAppliedBetweenTwoHolds (red without the close), IngressDrainTests
     .ARunAndAFullShareFitOneDrainWithoutTakingANeighboursShare, IngressDrainTests.ARunWaitsUntilTheRingIsDrainedPastItsLastRefusal, IngressDrainTests
-    .ARunIsClosedAtItsMaximumSpan, IngressDrainTests.ACommandDeclaredRejectWhileHeldIsRefusedOnlyWhileHeld (one refusal: reason 6 alone), and at the
+    .ARunClosedAtItsMaximumSpanIsQueuedAndTheNextRunStarts, IngressDrainTests.AHoldLongEnoughToCloseARunIsAcknowledgedAsTwoRuns (red without the
+    ready queue), IngressDrainTests.ARunThatDoesNotFitTheLogIsDeliveredWholeByTheNextDrain (red when the pair is placed record by record),
+    IngressDrainTests.ACommandDeclaredRejectWhileHeldIsRefusedOnlyWhileHeld (one refusal: reason 6 alone), and at the
     wire SelfBlockTests.ManyRefusalsThroughOneHoldLeaveTheQueuedCommandsDeliverable; golden acks-paused-run (test/Typhon.Protocol.Tests).
 
 
