@@ -62,10 +62,12 @@ sealed unsafe class FrameHarness : IDisposable
     /// <param name="options">Replication options; the defaults are used for anything not set.</param>
     /// <param name="replicationCellM">The cell side the defaults declare, as <see cref="ReplicationHarness.Create"/>.</param>
     /// <returns>The harness.</returns>
+    /// <param name="maxSessions">The session table's width, as <see cref="ReplicationHarness.Create"/>.</param>
+    /// <param name="netIdQuarantine">The identity quarantine, as <see cref="ReplicationHarness.Create"/>.</param>
     public static FrameHarness Create(DatabaseEngine engine, Action<SubscriptionsRegistry> declare, string name, SubscriptionsOptions options = null,
-        double replicationCellM = 0, int maxSessions = 256)
+        double replicationCellM = 0, int maxSessions = 256, int netIdQuarantine = 1)
     {
-        var replication = ReplicationHarness.Create(engine, declare, name, options, replicationCellM, maxSessions);
+        var replication = ReplicationHarness.Create(engine, declare, name, options, replicationCellM, maxSessions, netIdQuarantine);
         try
         {
             return new FrameHarness(replication);
@@ -1044,6 +1046,9 @@ sealed class FrameLog : ITickSink
     /// <summary>The frame's flags.</summary>
     public TickFlags Flags { get; private set; }
 
+    /// <summary>The frame's <c>PERIOD</c>, or 0 when it carried none.</summary>
+    public uint PeriodUs { get; private set; }
+
     /// <summary>Decodes one <c>TICK</c> message into this log.</summary>
     /// <param name="frame">The message.</param>
     /// <param name="plan">The compiled catalog.</param>
@@ -1062,6 +1067,7 @@ sealed class FrameLog : ITickSink
     {
         TickNumber = tick;
         Flags = flags;
+        PeriodUs = periodUs;
         Calls.Add($"beginTick {tick}");
     }
 

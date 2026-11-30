@@ -572,6 +572,16 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
         => (uint)Math.Round(1_000_000.0 / Math.Max(1, baseTickRate), MidpointRounding.AwayFromZero);
 
     /// <summary>
+    /// The netId quarantine a runtime sizes its allocator with (SUB-06): the close bound plus the release's own period, counted in the policy clock's credited
+    /// periods — the unit a skip run advances in — so no identity is reissued while a session skipped since its release can still be served.
+    /// </summary>
+    /// <param name="options">The replication options, whose <see cref="SubscriptionsOptions.CloseStalledAfter"/> sizes it.</param>
+    /// <param name="baseTickRate">The runtime's base tick rate, in hertz.</param>
+    /// <returns>The quarantine, in credited periods.</returns>
+    internal static int NetIdQuarantineFor(SubscriptionsOptions options, int baseTickRate)
+        => Math.Max(1, SkipPolicy.CloseBoundTicks(options, NominalTickPeriodUsFor(baseTickRate))) + 1;
+
+    /// <summary>
     /// The inbound path: a session's ring, the transport-side decode, and the Engine-Pre drain that turns it into the tick's typed buffers.
     /// <see langword="null"/> on an inactive runtime.
     /// </summary>
@@ -1205,8 +1215,18 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
         var tickMultiplier = Math.Max(1, state.Multiplier);
         Volatile.Write(ref _tickOriginTimestamp, state.OriginTimestamp);
         Volatile.Write(ref _tickPeriodUs, (uint)state.WallPeriodUs);
-        AdvancePolicyClock(state.OriginTimestamp, state.WallPeriodUs);
+
+        // The tick state before the clock: the clock's advance decides whether this tick's skips count, against the period the tick runs at.
         _frames?.SetTickState((uint)state.WallPeriodUs, tickMultiplier);
+        AdvancePolicyClock(state.OriginTimestamp, state.WallPeriodUs);
+
+        // D11: the identity quarantine ages on exactly the ticks that advance a skip run, so it outlasts every run that could still be served (SUB-06). The
+        // drain that reads this runs at this tick's end, on this thread.
+        if (_frames != null)
+        {
+            NetIds.AgesOnDrain = _frames.SkipsCountThisTick;
+        }
+
         Volatile.Write(ref _currentTick, (uint)state.TickNumber);
         var tickNumber = state.TickNumber;
 

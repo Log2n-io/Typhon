@@ -276,8 +276,13 @@
 
 ### SUB-06: A reused network identity is observed as leave-then-enter `[fatal][silent]`
   invariant ∀ netId n reused by a different entity: generation(n) changes between the two holders
-  invariant [Release(n) in tick T] → [generation(n) incremented] → [n quarantined] → [n reachable by Allocate no earlier than T + quarantineTicks]
-  invariant quarantineTicks = SubscriptionsOptions.CloseAfterSkips + 1 — the whole window a session may be skipped for, plus the release's own tick
+  invariant [Release(n) in tick T] → [generation(n) incremented] → [n quarantined] → [n reachable by Allocate only after quarantineTicks AGEING drains,
+    and never in tick T]
+  invariant quarantineTicks = closeBoundTicks + 1 (SubscriptionsRuntime.NetIdQuarantineFor — CloseStalledAfter at the nominal period, the same conversion
+    the frame assembler closes sessions with) — the whole window a session may be skipped for, plus the release's own period
+  invariant a drain ages the quarantine exactly on the ticks whose skips count toward a skip run (NetIdAllocator.AgesOnDrain = FrameAssembler
+    .SkipsCountThisTick, set at every tick's start): the quarantine and the skip run advance in ONE unit, a credited period of the policy clock (SUB-15),
+    so a session skipped since a release has reached its close bound before the identity can be reissued, whatever the metronome did (D11)
   invariant the identity space is GLOBAL: a netId names at most one live entity across the whole database, never one per archetype
   never one netId held by two live entities at the same time
   never reissue an identity before its quarantine window has passed
@@ -289,7 +294,8 @@
     dropped — by ArchetypeReplicationState.ReleaseOrphaned at the second blocks step after it, the same delay. A tick with no block to project still runs
     both releases (FlushIdleTick), so a quiet world does not keep released identities live. At a quiet point the allocator's live count is the leases'
     unspent identities plus one per described entity, and no orphan is refused (OrphanReleaseFaults, an identity already free or orphaned twice)
-  scope: NetIdAllocator.Allocate, NetIdAllocator.Release, NetIdAllocator.DrainQuarantine, NetIdAllocator.GenerationOf,
+  scope: NetIdAllocator.Allocate, NetIdAllocator.Release, NetIdAllocator.DrainQuarantine, NetIdAllocator.GenerationOf, NetIdAllocator.AgesOnDrain,
+    SubscriptionsRuntime.NetIdQuarantineFor,
     ArchetypeReplicationState.NetIds, ArchetypeReplicationState.Orphaned, ArchetypeReplicationState.ReleaseOrphaned,
     ArchetypeReplicationState.FlushIdleTick, NetIdLeaseSet.FlushReleases, ReplicationHotEntry.NetId,
     ReplicationHotEntry.Generation
@@ -307,14 +313,23 @@
     in an order it cannot recover. The alternatives considered and rejected were putting the generation on the wire beside every netId (a byte per record,
     for a case that never happens), splitting a skipped session's frame at reuse boundaries (the assembler would need a per-identity history it does not
     keep), and tick-stamping events (the same cost, on the block that can least afford it).
-  note the quarantine is a RING of per-tick buckets rather than one list, so the hold costs one rotation per tick regardless of its width: a release joins
+  note the quarantine is a RING of buckets rather than one list, so the hold costs one rotation per ageing drain regardless of its width: a release joins
     the current bucket, and the drain splices the bucket filled a full ring ago onto the free list.
+  note D11 (#1702, design/Runtime/17-tick-control.md § 6.3): the quarantine used to age one bucket per TICK while the skip run advanced once per period of
+    the policy clock. Through a stall's catch-up — ticks a millisecond apart — the 31-tick quarantine of a 10 Hz runtime drained in 31 ms while a session
+    skipped since the release had advanced its run by one, and its identity became reissuable to a session nowhere near its close. End to end the push
+    log's catch-up still reset such a session instead of sending the leave and the enter (CollectLog refuses a reuse inside the window, a gap beyond it
+    resets), so no wrong frame was observed; the quarantine was nonetheless not the guarantee this rule states. The repair ages it on the run's own
+    decision rather than on a second clock, so the two cannot disagree. A hard hold runs no tick and ages nothing.
   note defined in the design series at design/Subscriptions/02-execution.md; it was cited by code before it was
     written down here, which neither rule gate can detect — check-rule-scopes.py validates scope symbols only, and
     audit-rule-coverage.py's UNKNOWN_RULE_ID inspects [VerifiesRule]/[RuleMutant] attributes only.
   verified: NetIdAllocatorTests.ReusingAnIdentityBumpsItsGeneration,
     NetIdAllocatorTests.ReleasingTheSameIdentityTwiceIsRejected,
-    NetIdAllocatorTests.AReleasedIdentityIsHeldForTheSkipWindow; the release-once clause at every oracle quiet point (OracleHarness's identity count),
+    NetIdAllocatorTests.AReleasedIdentityIsHeldForTheSkipWindow;
+    PolicyClockLivenessTests.AnIdentityIsNotReissuedDuringACatchUpWhileASessionSkippedSinceItsReleaseIsServed (D11 — red before the fix: reissuable at the
+    31st catch-up tick with the stalled session's run at 5 of 30) and PolicyClockLivenessTests
+    .IdentitiesReusedDuringAStallsCatchUpNeverReachASkippedSessionAsLeaveAndEnter (AC 2.9, end to end); the release-once clause at every oracle quiet point (OracleHarness's identity count),
     e.g. PushOracleTests.AClientsWorldIsTheServersUnderPush — red in every detection mode and skip rate when the orphans' release is dropped, the leak
     it fixed (4 to 12 identities per point); ClientRegionObserverTests.AnIdentityReusedWhileASessionMissedFramesResetsIt, the
     push log's side with a quarantine shorter than the log (the harness's one tick): a region session that missed the release and the reissue resets

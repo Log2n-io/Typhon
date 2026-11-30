@@ -59,9 +59,13 @@ sealed unsafe class ReplicationHarness : IDisposable
     /// The session table's width; 256 unless a fixture needs more. Ignored when <paramref name="options"/> is given, which declares its own. Raised only by the
     /// D-7 bench, which opens one session per realm and so is the one fixture whose session count is its subject rather than a detail.
     /// </param>
+    /// <param name="netIdQuarantine">
+    /// How many credited periods a released identity is held (<see cref="NetIdAllocator.QuarantineTicks"/>): one by default, where a skipped session meets
+    /// its reuse inside the push log; <see cref="SubscriptionsRuntime.NetIdQuarantineFor"/> for the runtime's own sizing.
+    /// </param>
     /// <returns>The harness.</returns>
     public static ReplicationHarness Create(DatabaseEngine engine, Action<SubscriptionsRegistry> declare, string name, SubscriptionsOptions options = null,
-        double replicationCellM = 0, int maxSessions = 256)
+        double replicationCellM = 0, int maxSessions = 256, int netIdQuarantine = 1)
     {
         if (options != null && replicationCellM > 0)
         {
@@ -78,7 +82,7 @@ sealed unsafe class ReplicationHarness : IDisposable
         var resources = new ResourceRegistry(new ResourceRegistryOptions { Name = name });
         try
         {
-            var netIds = new NetIdAllocator("NetIds", resources.Runtime);
+            var netIds = new NetIdAllocator("NetIds", resources.Runtime, quarantineTicks: netIdQuarantine);
             var declarations = new SubscriptionsRegistry(options ?? new SubscriptionsOptions
             {
                 IngressBytesPerSecond = TestIngress.Budget,

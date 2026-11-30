@@ -832,6 +832,10 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     internal void SetPolicyClock(long clockUs, long intervalUs = 0)
     {
         Volatile.Write(ref _policyClockUs, clockUs);
+
+        // Here, at every tick's start, rather than in the frame prologue — which runs only while sessions are open: the netId quarantine ages on the same
+        // decision (D11), and it ages whether or not anyone is connected.
+        AccrueSkipCredit();
         _closeWindowLongestIntervalUs = Math.Max(_closeWindowLongestIntervalUs, intervalUs);
         ReportClosures();
     }
@@ -930,7 +934,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
 
     /// <summary>
     /// Decides whether this tick's skips count toward the run: at most one tick's worth per period of policy-clock time, so a run advances no faster than
-    /// time does. A tick on schedule always counts; so does every tick when no policy clock is published.
+    /// time does. A tick on schedule always counts; so does every tick when no policy clock is published. The netId quarantine ages on the same decision (D11).
     /// </summary>
     private void AccrueSkipCredit()
     {
@@ -1265,7 +1269,6 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
 
         var prologueFrom = PhaseTimingEnabled ? Stopwatch.GetTimestamp() : 0L;
         _tick = tickNumber;
-        AccrueSkipCredit();
         if (Events is { HasReliable: true, ReliableDepth: > 0 } events)
         {
             _tickClockUs ??= new long[events.ReliableDepth];
