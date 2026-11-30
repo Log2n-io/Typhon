@@ -390,10 +390,11 @@ internal sealed partial class TcpExporter
                     return false;
 
                 case LiveFrameType.Pause:
-                    // Never Pause(): it drains, and this thread must not block on the tick in flight (TC-05).
-                    runtime.RequestPause(ControlSource.Remote);
+                    // Never Pause(): it drains, and this thread must not block on the tick in flight (TC-05). The generation is the one captured with
+                    // the hold, under the scheduler's lock: reading ControlGeneration afterwards would race every other control call (TC-06).
+                    runtime.RequestPause(ControlSource.Remote, out var pauseGeneration);
                     _remoteHold = true;
-                    _remoteHoldGeneration = runtime.ControlGeneration;
+                    _remoteHoldGeneration = pauseGeneration;
                     break;
 
                 case LiveFrameType.Resume:
@@ -402,18 +403,22 @@ internal sealed partial class TcpExporter
                     break;
 
                 case LiveFrameType.Step:
-                    var step = runtime.Step((int)command.Steps, ControlSource.Remote);
+                    // The generation the step was set up under, captured with it (TC-06); the hold the step reaches carries it.
+                    var step = runtime.Step((int)command.Steps, ControlSource.Remote, out var stepGeneration);
                     // Nobody awaits it: observe a fault (a stop or a fault while stepping) so it never surfaces as an unobserved task exception.
                     _ = step.ContinueWith(static t => _ = t.Exception, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
                     _remoteHold = true;
-                    _remoteHoldGeneration = runtime.ControlGeneration;
+                    _remoteHoldGeneration = stepGeneration;
                     break;
 
                 case LiveFrameType.SetScale:
                     runtime.TimeScale = command.Scale;
                     if (_remoteHold)
                     {
-                        // The remote's own change bumped the generation: the hold is still the one it created.
+                        // The remote's own change bumped the generation: the hold is still the one it created. The ONE remaining non-atomic read —
+                        // there is no scale setter returning its generation yet. Its window is the two lines here: an application control call
+                        // landing in it is recorded as the remote's, and the release then still refuses an application Pause (the hold's source
+                        // is no longer Remote). Pause and Step capture theirs atomically.
                         _remoteHoldGeneration = runtime.ControlGeneration;
                     }
                     break;

@@ -566,6 +566,43 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
         }
     }
 
+    /// <summary>
+    /// The remote's own later commands keep the hold its: a Step out of the remote hold (generation captured with the step) and a scale change while held
+    /// both re-record, so the lease still releases the hold when the Workbench dies — a closed tab must never hold the engine for ever.
+    /// </summary>
+    [Test]
+    public void ARemoteHold_SteppedAndRescaledByTheRemote_IsStillReleasedByTheLease()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            peer.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);
+            var before = runtime.CurrentTickNumber;
+            peer.Step(2, 1);
+            peer.ReadState(s => s.AckSeq == 2 && s.RunState == LiveRunState.Paused && s.TickNumber == before + 1);
+
+            var scale = new byte[LiveControlProtocol.SetScaleFrameBytes];
+            LiveControlProtocol.WriteSetScale(scale, 3, 0.5);
+            peer.Send(scale);
+            peer.ReadState(s => s.AckSeq == 3 && s.Scale == 0.5);
+
+            var killed = Stopwatch.GetTimestamp();
+            peer.Dispose();
+            WaitFor(() => runtime.RunState == RunState.Running, "the lease releases the remote's stepped and rescaled hold", LeaseMs + 3000);
+            Assert.That(MsSince(killed), Is.InRange(LeaseMs - 50, LeaseMs + 1000));
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
     /// <summary>The verifier can fail: a lease that resumes whatever hold is in place — the violation TC-06 forbids — is rejected by its assertion.</summary>
     [Test]
     [RuleMutant("TC-06")]
