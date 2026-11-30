@@ -43,7 +43,7 @@ while (clusters.MoveNext())
     {
         int idx = BitOperations.TrailingZeroCount(bits);
         bits &= bits - 1;
-        positions[idx].X += movements[idx].VX * ctx.DeltaTime;
+        positions[idx].X += movements[idx].VX * ctx.DeltaTime;   // the fixed simulation step
         positions[idx].Y += movements[idx].VY * ctx.DeltaTime;
     }
     clusters.MarkCurrentDirty(); // required: the tick fence serialises the change (a FenceWal archetype's WAL record) and change detection sees it — the page reaches the next checkpoint without it
