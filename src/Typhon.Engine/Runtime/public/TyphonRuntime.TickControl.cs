@@ -90,6 +90,74 @@ public sealed partial class TyphonRuntime
     /// <summary><see cref="Step(int)"/> on behalf of <paramref name="source"/>.</summary>
     internal Task<StepResult> Step(int ticks, ControlSource source) => Scheduler.StepTicks(ticks, source);
 
+    /// <summary>
+    /// How fast simulation time runs against wall time (#1695): <c>1</c> at the configured pace, below 1 slow motion, above 1 fast forward,
+    /// <see cref="double.PositiveInfinity"/> unpaced (ticks back-to-back). It stretches the WALL interval between ticks — <c>base × overload multiplier /
+    /// scale</c> — and never the simulation step: <see cref="TickContext.DeltaTime"/> stays <c>1 / BaseTickRate</c>, so tick-count logic and
+    /// <c>dt</c>-based logic slow down or speed up together (rule TC-04).
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Zero, negative, NaN, or a finite value above <see cref="RuntimeOptions.MaxTimeScale"/>. Zero is
+    /// refused rather than read as a pause: there is one way to hold, <see cref="Pause(TimeSpan)"/>.</exception>
+    /// <remarks>
+    /// <para>Effective at the next tick: the wait for the old interval is abandoned and the schedule is rebased keeping its phase, so a change carries no
+    /// debt. Set while paused, it is stored and applies on <see cref="Resume()"/>. Accepted and inert once the runtime is stopped or faulted.</para>
+    /// <para>Fast forward never escalates the overload response: each tick is still measured against the base budget, <c>1 / BaseTickRate ×
+    /// multiplier</c>, and only a tick longer than that is overload. When the CPU cannot sustain the requested scale the ticks run back-to-back with the
+    /// catch-up capped (<see cref="RuntimeOptions.MaxCatchUpTicks"/>), and <see cref="AchievedTimeScale"/> reports what was achieved.</para>
+    /// </remarks>
+    public double TimeScale
+    {
+        get => Scheduler.TimeScale;
+        set
+        {
+            if (double.IsNaN(value) || value <= 0 || (!double.IsPositiveInfinity(value) && value > Options.MaxTimeScale))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value,
+                    $"A time scale is in (0, {Options.MaxTimeScale}] (RuntimeOptions.MaxTimeScale), or double.PositiveInfinity for unpaced. To hold the " +
+                    "runtime, call Pause.");
+            }
+            Scheduler.SetTimeScale(value);
+        }
+    }
+
+    /// <summary>
+    /// The time scale actually achieved over the most recent second's worth of ticks: simulation time advanced ÷ wall time elapsed, the time held excluded.
+    /// Below <see cref="TimeScale"/> when fast forward is CPU-bound, and below 1 at scale 1 while the overload response dilates time. <c>0</c> while held
+    /// or before the first ticks.
+    /// </summary>
+    /// <remarks>Reads the telemetry ring off the tick driver: like <see cref="ReadStats"/>, a sample read while the driver writes it may be torn, which
+    /// perturbs one interval of the window. Not for the tick path.</remarks>
+    public double AchievedTimeScale
+    {
+        get
+        {
+            if (RunState is not (RunState.Running or RunState.Stepping))
+            {
+                return 0;
+            }
+
+            var ring = Telemetry;
+            var window = Math.Max(2, Options.BaseTickRate);
+            if (!ring.TryGetRange(ring.NewestTick - window + 1, out var first, out var last))
+            {
+                return 0;
+            }
+
+            double wallMs = 0;
+            var samples = 0;
+            for (var t = first; t <= last; t++)
+            {
+                if (ring.TryGetTick(t, out var tick) && !tick.HeldBefore && tick.WallDeltaMs > 0)
+                {
+                    wallMs += tick.WallDeltaMs;
+                    samples++;
+                }
+            }
+
+            return samples == 0 || wallMs <= 0 ? 0 : samples * (1000.0 / Options.BaseTickRate) / wallMs;
+        }
+    }
+
     /// <summary>The control generation: a remote lease records it with the hold it creates (rule TC-06).</summary>
     internal int ControlGeneration => Scheduler.ControlGeneration;
 

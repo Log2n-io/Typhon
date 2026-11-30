@@ -2538,6 +2538,8 @@
   known limit time is not conserved across a divisor CHANGE (1 -> N: the next visit may integrate up to N - 1 ticks too many; N -> 1: up to N - 1
     too few) — observer churn is where it shows; a per-cluster last-visit stamp would fix it at a per-cluster cost, not paid today
   invariant ctx.Realms.DeltaTime(realm) = AmortizedDeltaTime × the realm's divisor for a Divided system, AmortizedDeltaTime for a Full one
+    — a fixed step since #1695 (TC-04 in runtime-scheduling.md: DeltaTime is 1 / BaseTickRate on every executed tick, so AmortizedDeltaTime and
+    this are exact simulation time, whatever the time scale or the overload multiplier)
   invariant a change-filtered system and a RealmRate.Full system are not strided; an observed realm is at divisor 1; no divided realm ⇒ one branch
   scope: TyphonRuntime.SelectDispatchClusters, RealmTable.PhaseOf, RealmTable.DividedCount, RealmsAccessor.DeltaTime, SystemBuilder.RealmRate
   verified: RealmDivisorTests (exactly twice in 8 runs, parallel and not; no starvation under TickDivisor 2 — keying the stride on the tick fails it;

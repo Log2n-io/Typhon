@@ -976,8 +976,9 @@ dormancy and amortization; the non-parallel path, the Versioned paths and the ch
             a run, so a cluster of a (divisor 2, amortize 3) system is revisited every 6 ticks and steps by 6 periods. DSEL-02
             is what makes the product exact rather than an upper bound — the bucket is keyed on run count, so the divisor
             cannot alias the rotation into an uneven revisit interval
-  invariant DeltaTime is NOT scaled: it stays the true inter-tick interval, because "how long since the last tick" has one
-            answer for every system whatever its rate (a timeout, a rate limit, telemetry)
+  invariant DeltaTime is NOT scaled by any stride: it is the fixed simulation step, the same for every system whatever its rate (TC-04,
+            #1695 — it was the measured inter-tick interval until then; "how long since the last tick" in wall time is WallDeltaTime). The
+            product is therefore exact: AmortizedDeltaTime is the simulation time one pass of the system covers
   never a divided system together with a change filter (refused at build, DSEL-01): a filter's dirty set is delivered once, so
         the skipped ticks' changes are gone rather than deferred
   note: ShouldRun and a reactive change-filter skip are NOT accounted for. They are the application's decision about one tick
@@ -988,7 +989,7 @@ dormancy and amortization; the non-parallel path, the Versioned paths and the ch
   on_violation: a system at divisor N integrates at 1/N of real time — movement, decay and timers all run slow, with nothing
                 raised and every test green, because the error is proportional and a fixture that asserts "it moved" still passes
   verified: DispatchSelectionTests.TheStepEqualsTheMeasuredRevisitInterval (the interval MEASURED, not the formula restated),
-            DispatchSelectionTests.TickDivisor_ScalesAmortizedDeltaTime, DispatchSelectionTests.TickDivisor_DoesNotScaleDeltaTime,
+            DispatchSelectionTests.TickDivisor_ScalesAmortizedDeltaTime, DispatchSelectionTests.TickDivisor_DeltaTimeIsTheFixedStep,
             DispatchSelectionTests.TickDivisorWithChangeFilter_IsRefusedAtBuild,
             DispatchSelectionTests.ThrottledTickDivisor_ScalesAmortizedDeltaTimeUnderOverload,
             DispatchSelectionTests.CellAmortizeWithoutATierIndex_DoesNotClaimAStrideItDidNotTake,
@@ -1303,6 +1304,27 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
                 mutations compounding every tick
   verified: StrictTickAbortRuntimeTests.AfterAnAbort_ResumeIsRefused_StepFaults_AndNoTickRunsAgain [VerifiesRule];
             TyphonRuntimeTests.FatalStop_WhilePaused_IsTerminal_AndCancelsAPendingStep [VerifiesRule]
+
+### TC-04: DeltaTime is the fixed simulation step on every executed tick, never a measurement `[silent]`
+  invariant TickContext.DeltaTime = 1 / BaseTickRate on every tick that runs — tick 0, a stepped tick, a tick after a hold included — whatever the time
+            scale and the overload multiplier; 0 outside a tick (OnShutdown, the scheduler's no-runtime fallback context). The wall elapsed time is
+            TickContext.WallDeltaTime (start-to-start, the held span included, 0 on tick 0), and TickContext.HeldBefore marks the first tick after a hold
+  invariant the time scale and the overload response stretch the WALL interval only: wall interval = base × multiplier / scale (unpaced: 0, back-to-back).
+            One rule for both (03 R7 TiDi, DEC-3): the simulation runs behind the wall clock under sustained overload, by design
+  invariant the overload detector measures each tick's duration against the base budget × multiplier, never the scaled interval: fast forward and unpaced
+            never escalate the overload response by themselves
+  invariant AmortizedDeltaTime keeps DSEL-03's form (DeltaTime × EffectiveRateDivisor × amortize) and is now exact; ctx.Realms.DeltaTime(realm) follows it
+            (RLM-05 in spatial.md)
+  scope: TyphonRuntime.OnTickStartInternal, TyphonRuntime.AmortizedDeltaTimeFor, TyphonRuntime.ExecuteChunkedCallback, TyphonRuntime.ExecuteChunkWithAccessor,
+         TyphonRuntime.ExecuteChunkWithTransaction, TyphonRuntime.OnSystemStartInternal, TyphonRuntime.TimeScale, TyphonRuntime.WallPeriodUs,
+         TickContext.DeltaTime, TickContext.WallDeltaTime, TickContext.HeldBefore, DagScheduler.SetTimeScale, DagScheduler.GetNextTick,
+         DagScheduler.ComputeAndRecordTelemetry, RuntimeOptions.MaxTimeScale
+  on_violation: a measured dt across a 30 s hold integrates 30 s in one step; slow motion does nothing to dt-based logic while tick-count logic slows;
+                fast forward multiplies per-tick displacement, saturating the replication velocity codec (sized per tick) and tripping the teleport test
+  verified: DeltaTimeTests.DeltaTime_IsTheFixedStep_OnEveryTick_IncludingTheFirst [VerifiesRule], DeltaTimeTests.SlowMotion_StretchesTheWallInterval_NotTheStep
+            [VerifiesRule] (20.000 ms mean at scale 0.5, 100 Hz), DeltaTimeTests.FastForward_CompressesTheWallInterval_AndUnpacedRunsBackToBack [VerifiesRule]
+            (25.000 ms at scale 4, 10 Hz; unpaced 0.15-0.19 ms; level Normal), DispatchSelectionTests.TickDivisor_DeltaTimeIsTheFixedStep [VerifiesRule];
+            OverloadThrottleTests.FastForwardBeyondWhatTheCpuSustains_NeverEscalates_AndReportsTheAchievedScale (achieved 4.8 of 8 requested, Normal)
 
 ### TC-05: A control call made in-tick never blocks `[fatal]`
   invariant Pause called on the timer thread or inside the DAG (`IsOnTimerThread || DagThread.InDag` — a system body, OnFirstTick, OnTickAborted, an in-tick

@@ -224,4 +224,67 @@ public partial class DagSchedulerTests
         });
         scheduler.Shutdown();
     }
+
+    /// <summary>
+    /// AC 1.10: a scale change takes effect at once — the timer thread, waiting in its Sleep phase for a target ten seconds away (scale 0.01 at 10 Hz),
+    /// abandons the wait, and with the phase rebased (max(last start + new interval, now)) the next tick starts as soon as the setter returns.
+    /// </summary>
+    [Test]
+    [Category("Sensitive")]
+    [VerifiesRule("TC-02")]
+    public void AScaleChange_TakesEffectAtOnce()
+    {
+        long ranAt = 0;
+        using var ran = new ManualResetEventSlim(false);
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 10 })
+            .CallbackSystem("S", _ =>
+            {
+                Interlocked.Exchange(ref ranAt, Stopwatch.GetTimestamp());
+                ran.Set();
+            })
+            .Build(_registry.Runtime);
+        scheduler.SetTimeScale(0.01);   // 10 s between ticks
+        scheduler.Start();
+        Assert.That(ran.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: tick 0 ran (the first tick is anchored at once)");
+
+        ran.Reset();
+        Assert.That(ran.Wait(150), Is.False, "precondition: no tick for a while — the timer thread waits for a target 10 s away");
+        var t0 = Stopwatch.GetTimestamp();
+        scheduler.SetTimeScale(1);   // 100 ms; the last tick started > 150 ms ago, so the rebased target is now
+        Assert.That(ran.Wait(TimeSpan.FromSeconds(2)), Is.True, "the wait for the old target was not abandoned");
+        var latencyMs = (Interlocked.Read(ref ranAt) - t0) * 1000.0 / Stopwatch.Frequency;
+        scheduler.Shutdown();
+
+        TestContext.Out.WriteLine($"scale 0.01 -> 1 at 10 Hz: next tick {latencyMs:F3} ms after the setter");
+        // AC 1.10 asks < 2 ms; the bound has slack for a loaded box and stays two orders of magnitude below a missed abandon (seconds).
+        Assert.That(latencyMs, Is.LessThan(10.0));
+    }
+
+    /// <summary>TC-02: a scale change while running keeps the phase — at 1 → 0.5 right after a tick, the next one starts one NEW interval after it.</summary>
+    [Test]
+    [Category("Sensitive")]
+    public void AScaleChange_KeepsThePhase_AndCarriesNoDebt()
+    {
+        var starts = new ConcurrentQueue<long>();
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 20 })   // 50 ms
+            .CallbackSystem("S", _ => starts.Enqueue(Stopwatch.GetTimestamp()))
+            .Build(_registry.Runtime);
+        scheduler.Start();
+        Assert.That(SpinWait.SpinUntil(() => starts.Count >= 2, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+        var count = starts.Count;
+        Assert.That(SpinWait.SpinUntil(() => starts.Count > count, TimeSpan.FromSeconds(5)), Is.True);
+        scheduler.SetTimeScale(0.5);   // 100 ms
+        Assert.That(SpinWait.SpinUntil(() => starts.Count >= count + 3, TimeSpan.FromSeconds(5)), Is.True);
+        scheduler.Shutdown();
+
+        var ts = starts.ToArray();
+        var gapMs = (ts[count + 1] - ts[count]) * 1000.0 / Stopwatch.Frequency;
+        var nextMs = (ts[count + 2] - ts[count + 1]) * 1000.0 / Stopwatch.Frequency;
+        TestContext.Out.WriteLine($"after 1 -> 0.5 at 20 Hz: {gapMs:F2} ms, then {nextMs:F2} ms");
+        Assert.Multiple(() =>
+        {
+            Assert.That(gapMs, Is.EqualTo(100).Within(10).Percent, "the first tick after the change is one new interval after the last");
+            Assert.That(nextMs, Is.EqualTo(100).Within(10).Percent);
+        });
+    }
 }

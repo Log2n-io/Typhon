@@ -43,8 +43,28 @@ public struct TickContext
     /// </summary>
     public long WorldTick { get; init; }
 
-    /// <summary>Elapsed time in seconds since the previous tick. Zero on the first tick.</summary>
+    /// <summary>
+    /// The simulation step, in seconds: <c>1 / BaseTickRate</c>, on every tick that runs — the first one included — whatever the time scale, the overload
+    /// multiplier or the wall time since the previous tick (#1695, rule TC-04). Zero outside a tick (<c>OnShutdown</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>A fixed step, not a measurement.</b> The engine is tick-count native — divisors, dormancy, quarantine, replication's per-tick velocity all
+    /// count ticks — so the time scale and the overload response (time dilation) stretch the WALL interval between ticks and never the step: slow motion and
+    /// fast forward slow or speed up tick-count logic and <c>dt</c>-based logic together, and a 30 s pause does not integrate 30 s in one step. Move entities
+    /// by this (or <see cref="AmortizedDeltaTime"/>), never by <see cref="WallDeltaTime"/>, which would teleport them under overload.</para>
+    /// <para>"How long since the last tick" in wall time is <see cref="WallDeltaTime"/>.</para>
+    /// </remarks>
     public float DeltaTime { get; init; }
+
+    /// <summary>
+    /// Wall time in seconds since the previous tick started — a measurement, the held span included when the runtime was paused between the two (see
+    /// <see cref="HeldBefore"/>). Zero on the first tick and outside a tick (#1695).
+    /// </summary>
+    /// <remarks>For wall-clock logic — a real-time cooldown, a rate limit, telemetry. Not for integration: see <see cref="DeltaTime"/>.</remarks>
+    public float WallDeltaTime { get; init; }
+
+    /// <summary>True on the first tick after the runtime was held (paused) — <see cref="WallDeltaTime"/> then includes the time held (#1695).</summary>
+    public bool HeldBefore { get; init; }
 
     /// <summary>
     /// Transaction for this system's entity operations (Spawn, Open, OpenMut, Query, etc.).
@@ -124,7 +144,8 @@ public struct TickContext
     /// <summary>
     /// Elapsed time in seconds since the last tick this system processed the work it is about to process (issue #231, #1293) — the effective integration step
     /// for movement, decay, or a state machine that advances once per cycle. Equal to <see cref="DeltaTime"/> for a system that runs every tick over its whole
-    /// selection; otherwise <c>DeltaTime × TickDivisor × CellAmortize</c>.
+    /// selection; otherwise <c>DeltaTime × TickDivisor × CellAmortize</c>. Exact: <see cref="DeltaTime"/> is the fixed simulation step (#1695), so this is
+    /// the simulation time one pass of this system covers, whatever the wall clock did.
     /// </summary>
     /// <remarks>
     /// <b>Use this, not <see cref="DeltaTime"/>, for anything that integrates.</b> The two coincide only for an undivided, unamortized system, and the

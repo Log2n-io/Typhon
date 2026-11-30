@@ -70,6 +70,13 @@ public sealed partial class DagScheduler
 
     private readonly List<StepWaiter> _stepWaiters = [];
 
+    // The wall interval between ticks at the current time scale, in Stopwatch ticks, before the overload multiplier: base / scale, or 0 for unpaced.
+    // Written under _holdLock (volatile, before the generation bump); read volatile by GetNextTick.
+    private long _scaledIntervalTicks;
+
+    // The requested time scale, as the bits of a double (volatile-readable from any thread). 1.0 until set.
+    private long _timeScaleBits = BitConverter.DoubleToInt64Bits(1.0);
+
     private int _stoppedNotified;
 
     // Timer thread only.
@@ -124,6 +131,12 @@ public sealed partial class DagScheduler
 
     /// <summary>Whether the calling thread is inside a tick — the timer thread, a system, a serial point — where waiting for the tick would wait on itself.</summary>
     internal bool IsInTick => IsOnTimerThread || DagThread.InDag;
+
+    /// <summary>The requested time scale: (0, MaxTimeScale], or <see cref="double.PositiveInfinity"/> for unpaced.</summary>
+    internal double TimeScale => BitConverter.Int64BitsToDouble(Volatile.Read(ref _timeScaleBits));
+
+    /// <summary>Whether ticks run back-to-back (time scale +∞).</summary>
+    internal bool IsUnpaced => Volatile.Read(ref _scaledIntervalTicks) == 0;
 
     /// <summary>The control generation; a lease compares it to the one its hold was created under (TC-06).</summary>
     internal int ControlGeneration => Volatile.Read(ref _controlGen);
@@ -355,6 +368,25 @@ public sealed partial class DagScheduler
         WakeIdle();
         Raise(change);
         return waiter.Completion.Task;
+    }
+
+    /// <summary>
+    /// Sets the time scale (#1695, design Runtime/17 §5): the wall interval becomes <c>base × multiplier / scale</c>, effective at the next tick — the wait
+    /// for the old target is abandoned and the metronome is rebased keeping its phase, so no debt crosses the change (TC-02). While held it is stored and
+    /// applies on resume. Accepted and inert once terminal. The caller validates the value.
+    /// </summary>
+    internal void SetTimeScale(double scale)
+    {
+        var interval = double.IsPositiveInfinity(scale) ? 0L : Math.Max(1L, (long)Math.Round(_tickIntervalTicks / scale));
+        lock (_holdLock)
+        {
+            Volatile.Write(ref _scaledIntervalTicks, interval);
+            Volatile.Write(ref _timeScaleBits, BitConverter.DoubleToInt64Bits(scale));
+            RaiseRebase(RebaseKeepPhase);
+            Interlocked.Increment(ref _controlGen);
+        }
+
+        WakeIdle();
     }
 
     /// <summary>

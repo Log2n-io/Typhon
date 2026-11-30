@@ -156,6 +156,9 @@ public sealed partial class DagScheduler
             // Written by TyphonRuntime's flush phase, which runs inside TickEndCallback — before this method. Consumed
             // and cleared here, so a tick that did not flush reports 0 rather than the previous tick's wait (#CLI-04).
             UowFlushMs = ConsumeUowFlushMs(),
+            HeldBefore = _tickHeldBefore,
+            TimeScale = (float)TimeScale,
+            WallDeltaMs = (float)(_tickWallDeltaTicks * 1000.0 / Stopwatch.Frequency),
         };
 
         // Enrich with subscription metrics (Output phase duration, deltas pushed, overflows)

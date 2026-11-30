@@ -593,12 +593,13 @@ class DispatchSelectionTests : TestBase<DispatchSelectionTests>
     }
 
     /// <summary>
-    /// <c>DeltaTime</c> answers "how long since the last tick", which has one answer for every system whatever its rate — a timeout or a rate limit in a
-    /// divided system must not see a stretched clock. Compared on a tick BOTH systems ran, so the two figures are from the same tick.
+    /// <c>DeltaTime</c> is the fixed simulation step on every tick and for every system whatever its rate (#1695, TC-04 — it was the measured interval,
+    /// DSEL-03's old clause): a divisor scales <c>AmortizedDeltaTime</c>, never <c>DeltaTime</c>. Compared on a tick BOTH systems ran.
     /// </summary>
     [Test]
     [VerifiesRule("DSEL-03")]
-    public void TickDivisor_DoesNotScaleDeltaTime()
+    [VerifiesRule("TC-04")]
+    public void TickDivisor_DeltaTimeIsTheFixedStep()
     {
         using var dbe = SetupEngineWithGrid();
         SpawnRow(dbe, 3, SimTier.Tier0);
@@ -624,8 +625,8 @@ class DispatchSelectionTests : TestBase<DispatchSelectionTests>
         Assert.That(shared, Is.Not.Empty, "the two systems never ran in the same tick — nothing to compare");
         foreach (var (tick, dt, _) in shared)
         {
-            Assert.That(dt, Is.EqualTo(undividedByTick[tick]).Within(1e-6f),
-                $"tick {tick}: DeltaTime is the tick's own interval and a divisor must not stretch it");
+            Assert.That(dt, Is.EqualTo(undividedByTick[tick]).Within(1e-6f), $"tick {tick}: a divisor must not stretch DeltaTime");
+            Assert.That(dt, Is.EqualTo(1f / 1000), $"tick {tick}: DeltaTime is the fixed step 1 / BaseTickRate, not a measurement");
         }
     }
 

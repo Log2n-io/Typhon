@@ -630,17 +630,26 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
 
         // A rebase never advances: D1's first tick, a resume (now), a running step or a rate change (the phase kept, no debt carried). The exchange is the
         // consume; nothing else writes _nextTickTimestamp.
+        // The wall interval at the current time scale (TC-04: the scale stretches the wall interval, never the simulation step); 0 = unpaced.
+        var interval = Volatile.Read(ref _scaledIntervalTicks);
         var rebase = Interlocked.Exchange(ref _rebasePending, RebaseNone);
         if (rebase != RebaseNone)
         {
             var now = Stopwatch.GetTimestamp();
-            _nextTickTimestamp = rebase == RebaseToNow || _lastTickStartTimestamp == 0
+            _nextTickTimestamp = rebase == RebaseToNow || _lastTickStartTimestamp == 0 || interval == 0
                 ? now
-                : Math.Max(_lastTickStartTimestamp + _tickIntervalTicks * _tickMultiplier, now);
+                : Math.Max(_lastTickStartTimestamp + interval * _tickMultiplier, now);
             return _nextTickTimestamp;
         }
 
-        var step = _tickIntervalTicks * _tickMultiplier;
+        // Unpaced: back-to-back, so there is no debt to cap. The overload detector still measures each tick against the base budget.
+        if (interval == 0)
+        {
+            _nextTickTimestamp = Stopwatch.GetTimestamp();
+            return _nextTickTimestamp;
+        }
+
+        var step = interval * _tickMultiplier;
         _nextTickTimestamp += step;
 
         // D2 / TC-02: a stall is repaid by back-to-back ticks, but at most _maxCatchUpTicks of them. Beyond that the metronome keeps that much debt and
@@ -914,6 +923,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         // Tick interval
         _tickIntervalTicks = Stopwatch.Frequency / options.BaseTickRate;
         _maxCatchUpTicks = options.ResolveMaxCatchUpTicks();
+        _scaledIntervalTicks = _tickIntervalTicks;   // time scale 1
 
         // Build per-track dispatch state. Track order is the execution sequence: each track is dispatched as its own
         // wake/barrier cycle (DispatchTrack), tracks [deferredTrackStartIndex, count) on demand from the runtime.
