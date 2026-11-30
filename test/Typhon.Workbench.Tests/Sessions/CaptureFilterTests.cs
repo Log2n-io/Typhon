@@ -69,8 +69,7 @@ public sealed class CaptureFilterTests
             TraceEventKind.ThreadInfo,
             TraceEventKind.SchedulerMetronomeWait,
             TraceEventKind.SchedulerOverloadDetector,
-            // TODO(#1695 integration): TraceEventKind.RuntimeControl once the engine stream's TraceEventKind.cs change is merged.
-            (TraceEventKind)11,
+            TraceEventKind.RuntimeControl,
         };
 
         foreach (var kind in expected)

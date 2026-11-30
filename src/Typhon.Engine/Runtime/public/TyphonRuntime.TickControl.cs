@@ -181,7 +181,53 @@ public sealed partial class TyphonRuntime
         }
 
         TyphonEvent.EmitRuntimeControl((byte)ActionOf(change), (byte)change.Current, (byte)change.Source, Scheduler.StepsPending, Scheduler.TimeScale);
+        TellReplication(change);
         OnRunStateChanged?.Invoke(this, change);
+    }
+
+    /// <summary>
+    /// Tells replication of a hold or a resume (#1695, design Runtime/17 §6.2, §6.4). Raised after the held tick's frames are published, so a link's
+    /// <c>PAUSED</c> keepalive never overtakes the tick it names. The ingress flag makes a <see cref="CommandWhileHeld.Reject"/> command refused on
+    /// arrival while the engine is held, between steps included; the pumps tell every link once per transition.
+    /// </summary>
+    private void TellReplication(RunStateChange change)
+    {
+        var subscriptions = _subscriptionsRuntime;
+        if (subscriptions == null)
+        {
+            return;
+        }
+
+        // Null when the subscription server built no ingress: nothing arrives to refuse.
+        var ingress = subscriptions.Ingress;
+
+        switch (change.Current)
+        {
+            case RunState.Paused:
+                // RunStateChange.TickNumber is the next tick to run: the held tick, the last one published, is one less.
+                if (ingress != null)
+                {
+                    ingress.Held = true;
+                }
+
+                subscriptions.NotifyHoldChanged(true, change.TickNumber - 1);
+                break;
+            case RunState.Stepping:
+                if (ingress != null)
+                {
+                    ingress.Held = true;
+                }
+
+                break;
+            case RunState.Running:
+                if (ingress != null)
+                {
+                    ingress.Held = false;
+                }
+
+                subscriptions.NotifyHoldChanged(false, change.TickNumber);
+                break;
+        }
     }
 
     /// <summary>A time-scale change: logged and traced.</summary>

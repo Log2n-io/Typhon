@@ -3468,6 +3468,7 @@ public sealed partial class TyphonRuntime : IDisposable
             HeldBefore = scheduler.CurrentTickHeldBefore,
             HoldsAfter = scheduler.CurrentTickHoldsAfter,
             Kind = scheduler.CurrentTickKind,
+            Unpaced = scheduler.IsUnpaced,
         };
         TickPublishStateObserver?.Invoke(publish);
         _subscriptionsRuntime?.PublishTickState(in publish);
