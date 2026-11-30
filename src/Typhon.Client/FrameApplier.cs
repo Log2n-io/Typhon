@@ -88,9 +88,15 @@ public sealed class FrameApplier
 
     /// <summary>
     /// A new session begins on this applier's store (a reconnect to the same catalog): until its first frame, which resets, a header-only <c>TICK</c> is a
-    /// keepalive whatever its tick, as it is before an applier's first frame.
+    /// keepalive whatever its tick, as it is before an applier's first frame. The applier's clock, if any, is reset: the old session's tick map, offset and
+    /// pause are not the new one's, whose first frame carries its <c>PERIOD</c>. An application that drives its own <see cref="Clock"/> calls
+    /// <see cref="Clock.Reset"/> on <see cref="TyphonClient.Connected"/> for the same reason.
     /// </summary>
-    public void BeginSession() => _sessionFramed = false;
+    public void BeginSession()
+    {
+        _sessionFramed = false;
+        _clock?.Reset();
+    }
 
     /// <summary>Decodes and applies one <c>TICK</c> message.</summary>
     /// <param name="message">The whole message, type byte included.</param>

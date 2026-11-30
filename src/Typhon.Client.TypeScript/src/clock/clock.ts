@@ -1,5 +1,8 @@
 export interface ClockOptions {
-  /** Server tick period in milliseconds, from `WELCOME`. */
+  /**
+   * The server's nominal tick period in milliseconds: the catalog's `tick.periodUs` / 1000 — not `WELCOME.tickPeriodUs`,
+   * which is the wall period at the time of the handshake. {@link Clock.timeScale} is measured against it.
+   */
   readonly tickPeriodMs: number;
   /** Render delay before enough frames arrived to measure jitter. Default 200 ms. */
   readonly initialDelayMs?: number;

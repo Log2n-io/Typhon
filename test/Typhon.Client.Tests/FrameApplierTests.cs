@@ -713,6 +713,97 @@ public class FrameApplierTests
         });
     }
 
+    /// <summary>
+    /// Review 3 (a): under ×0.25, a <c>PAUSED</c> keepalive, then the resume as a <c>RESET</c> carrying the held span as <c>PERIOD</c>, then a plain frame
+    /// re-announcing the running period: the clock ends at the running period, the held span never entering the map.
+    /// </summary>
+    [Test]
+    public void AResumingResetWithTheHeldSpanThenAReannouncedPeriodEndsAtTheRunningPeriod()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        applier.Apply(Frame(1, TickFlags.Reset, periodUs: 200_000), 1000);
+        for (uint t = 2; t <= 10; t++)
+        {
+            applier.Apply(Frame(t, TickFlags.None), 1000 + ((t - 1) * 200));
+        }
+
+        applier.Apply(Header(10, TickFlags.Paused), 2810);
+        applier.Apply(Frame(11, TickFlags.Reset, periodUs: 5_200_000), 8000);
+        var resumed = (clock.IsPaused, clock.TickPeriodMs);
+        applier.Apply(Frame(12, TickFlags.None, periodUs: 200_000), 8200);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resumed, Is.EqualTo((false, 200d)), "the held span is no rate");
+            Assert.That(clock.TickPeriodMs, Is.EqualTo(200));
+            Assert.That(clock.TimeScale, Is.EqualTo(0.25));
+            Assert.That(clock.OffsetMs, Is.EqualTo(8000 - (10 * 200)), "the resumed RESET re-anchored the offset; tick 1 maps to 0");
+        });
+    }
+
+    /// <summary>
+    /// Review 3 (b): a reconnect on a kept clock. The old session ran ×0.25; the new session's first frame is a <c>RESET</c> carrying <c>PERIOD</c> =
+    /// nominal. Whether its tick is lower (a restarted server) or higher (the same server), <see cref="FrameApplier.BeginSession"/> resets the clock and it
+    /// maps the new session at nominal from a fresh anchor.
+    /// </summary>
+    [TestCase(5u)]
+    [TestCase(1_200u)]
+    public void AReconnectOnAKeptClockMapsTheNewSessionAtItsFirstPeriod(uint firstTick)
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        applier.Apply(Frame(1_000, TickFlags.Reset, periodUs: 200_000), 1000);
+        for (uint t = 1_001; t <= 1_010; t++)
+        {
+            applier.Apply(Frame(t, TickFlags.None), 1000 + ((t - 1_000) * 200));
+        }
+
+        applier.BeginSession();
+        applier.Apply(Frame(firstTick, TickFlags.Reset, periodUs: 50_000), 9000);
+        applier.Apply(Frame(firstTick + 1, TickFlags.None), 9050);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(clock.TickPeriodMs, Is.EqualTo(50));
+            Assert.That(clock.TimeScale, Is.EqualTo(1));
+            Assert.That(clock.LatestTick, Is.EqualTo(firstTick + 1));
+            Assert.That(clock.OffsetMs, Is.EqualTo(9000), "a fresh anchor: nothing of the old session's map or offset");
+        });
+    }
+
+    /// <summary>
+    /// Review 3 (c): a stepped frame carrying <c>PAUSED|PERIOD</c> (its wall length), the resume (the held span as <c>PERIOD</c>), then the running period
+    /// re-announced: neither wall length enters the map, the clock ends at the running period.
+    /// </summary>
+    [Test]
+    public void APausedPeriodThenTheResumeThenAReannouncedPeriodEndsAtTheRunningPeriod()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        applier.Apply(Frame(1, TickFlags.Reset, periodUs: 100_000), 1000);
+        for (uint t = 2; t <= 10; t++)
+        {
+            applier.Apply(Frame(t, TickFlags.None), 1000 + ((t - 1) * 100));
+        }
+
+        applier.Apply(Frame(11, TickFlags.Paused, periodUs: 2_000_000), 3900);
+        var stepped = (clock.IsPaused, clock.TickPeriodMs);
+        applier.Apply(Frame(12, TickFlags.None, periodUs: 4_000_000), 7900);
+        applier.Apply(Frame(13, TickFlags.None, periodUs: 100_000), 8000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stepped, Is.EqualTo((true, 100d)));
+            Assert.That(clock.IsPaused, Is.False);
+            Assert.That(clock.TickPeriodMs, Is.EqualTo(100));
+            Assert.That(clock.TimeScale, Is.EqualTo(0.5));
+        });
+    }
+
     private static byte[] Header(uint tick, TickFlags flags, uint periodUs = 0)
     {
         var buffer = new byte[16];

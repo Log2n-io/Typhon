@@ -7,7 +7,10 @@ namespace Typhon.Client;
 /// <remarks>Settable rather than <c>init</c>, so a Unity script (C# 9, no init-only setters) can set it (#1034). Read when the clock is constructed.</remarks>
 public sealed class ClockOptions
 {
-    /// <summary>The server's tick period in milliseconds, from <c>WELCOME</c>'s catalog. Required, and must be positive.</summary>
+    /// <summary>
+    /// The server's nominal tick period in milliseconds: the catalog's <c>tick.periodUs</c> / 1000 — not <c>WELCOME.tickPeriodUs</c>, which is the wall
+    /// period at the time of the handshake. Required, and must be positive; <see cref="Clock.TimeScale"/> is measured against it.
+    /// </summary>
     public double TickPeriodMs { get; set; }
 
     /// <summary>The render delay applied before enough frames have arrived to measure jitter, clamped into the bounds below.</summary>

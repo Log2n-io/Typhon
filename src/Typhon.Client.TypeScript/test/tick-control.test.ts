@@ -583,3 +583,56 @@ describe('review 2', () => {
     expect([clock.tickPeriodMs, clock.timeScale, clock.latestTick]).toEqual([100, 0.5, 3]);
   });
 });
+
+describe('review 3', () => {
+  it('(a) a PAUSED keepalive, a resuming RESET with the held span, a re-announced PERIOD: ends at the running period', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+    applier.apply(beaconFrame(1, TickFlags.Reset, [], 200_000), 1000);
+    for (let t = 2; t <= 10; t++) {
+      applier.apply(beaconFrame(t, 0, []), 1000 + (t - 1) * 200);
+    }
+
+    applier.apply(header(10, TickFlags.Paused), 2810);
+    applier.apply(beaconFrame(11, TickFlags.Reset, [], 5_200_000), 8000);
+    expect([clock.isPaused, clock.tickPeriodMs]).toEqual([false, 200]);
+    applier.apply(beaconFrame(12, 0, [], 200_000), 8200);
+    expect([clock.tickPeriodMs, clock.timeScale, clock.offsetMs]).toEqual([200, 0.25, 8000 - 10 * 200]);
+  });
+
+  for (const firstTick of [5, 1_200]) {
+    it(`(b) a reconnect on a kept clock maps the new session at its first PERIOD (first tick ${firstTick})`, () => {
+      const clock = new Clock({ tickPeriodMs: 50 });
+      const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+      applier.apply(beaconFrame(1_000, TickFlags.Reset, [], 200_000), 1000);
+      for (let t = 1_001; t <= 1_010; t++) {
+        applier.apply(beaconFrame(t, 0, []), 1000 + (t - 1_000) * 200);
+      }
+
+      applier.beginSession();
+      applier.apply(beaconFrame(firstTick, TickFlags.Reset, [], 50_000), 9000);
+      applier.apply(beaconFrame(firstTick + 1, 0, []), 9050);
+      expect([clock.tickPeriodMs, clock.timeScale, clock.latestTick, clock.offsetMs]).toEqual([
+        50,
+        1,
+        firstTick + 1,
+        9000,
+      ]);
+    });
+  }
+
+  it('(c) PAUSED|PERIOD, the resume, a re-announced PERIOD: ends at the running period', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+    applier.apply(beaconFrame(1, TickFlags.Reset, [], 100_000), 1000);
+    for (let t = 2; t <= 10; t++) {
+      applier.apply(beaconFrame(t, 0, []), 1000 + (t - 1) * 100);
+    }
+
+    applier.apply(beaconFrame(11, TickFlags.Paused, [], 2_000_000), 3900);
+    expect([clock.isPaused, clock.tickPeriodMs]).toEqual([true, 100]);
+    applier.apply(beaconFrame(12, 0, [], 4_000_000), 7900);
+    applier.apply(beaconFrame(13, 0, [], 100_000), 8000);
+    expect([clock.isPaused, clock.tickPeriodMs, clock.timeScale]).toEqual([false, 100, 0.5]);
+  });
+});

@@ -643,3 +643,76 @@ TEST(TickControl_APeriodOnTheFirstFrameAfterResetSetsTheClocksPeriod)
     CHECK_EQ(clock.TimeScale(), 0.5);
     CHECK_EQ(clock.LatestTick(), 3);
 }
+
+// Review 3 (a): under x0.25, a PAUSED keepalive, then the resume as a RESET carrying the held span as PERIOD, then a plain frame re-announcing the running
+// period: the clock ends at the running period, the held span never entering the map.
+TEST(TickControl_AResumingResetWithTheHeldSpanThenAReannouncedPeriodEndsAtTheRunningPeriod)
+{
+    Clock clock(FiftyMs());
+    FrameApplierOptions options;
+    options.clock = &clock;
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+    applier.Apply(Frame(1, TickFlags::Reset, 200000), 1000.0);
+    for (std::uint32_t t = 2; t <= 10; t++)
+    {
+        applier.Apply(Frame(t, 0), 1000.0 + (t - 1) * 200.0);
+    }
+
+    applier.Apply(Header(10, TickFlags::Paused), 2810.0);
+    applier.Apply(Frame(11, TickFlags::Reset, 5200000), 8000.0);
+    CHECK(!clock.IsPaused());
+    CHECK_EQ(clock.TickPeriodMs(), 200.0);
+    applier.Apply(Frame(12, 0, 200000), 8200.0);
+    CHECK_EQ(clock.TickPeriodMs(), 200.0);
+    CHECK_EQ(clock.TimeScale(), 0.25);
+    CHECK_EQ(clock.OffsetMs(), 8000.0 - 10 * 200.0);
+}
+
+// Review 3 (b): a reconnect on a kept clock - the old session ran x0.25, the new session's first RESET carries PERIOD = nominal. Whether its tick is lower
+// (a restarted server) or higher, BeginSession (the Client calls it on every WELCOME) resets the clock and it maps the new session at nominal.
+TEST(TickControl_AReconnectOnAKeptClockMapsTheNewSessionAtItsFirstPeriod)
+{
+    for (const std::uint32_t firstTick : {5u, 1200u})
+    {
+        Clock clock(FiftyMs());
+        FrameApplierOptions options;
+        options.clock = &clock;
+        FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+        applier.Apply(Frame(1000, TickFlags::Reset, 200000), 1000.0);
+        for (std::uint32_t t = 1001; t <= 1010; t++)
+        {
+            applier.Apply(Frame(t, 0), 1000.0 + (t - 1000) * 200.0);
+        }
+
+        applier.BeginSession();
+        applier.Apply(Frame(firstTick, TickFlags::Reset, 50000), 9000.0);
+        applier.Apply(Frame(firstTick + 1, 0), 9050.0);
+        CHECK_MSG(clock.TickPeriodMs() == 50.0, firstTick);
+        CHECK_MSG(clock.TimeScale() == 1.0, firstTick);
+        CHECK_MSG(clock.LatestTick() == static_cast<std::int64_t>(firstTick) + 1, firstTick);
+        CHECK_MSG(clock.OffsetMs() == 9000.0, firstTick << ": a fresh anchor");
+    }
+}
+
+// Review 3 (c): a stepped frame carrying PAUSED|PERIOD (its wall length), the resume (the held span as PERIOD), then the running period re-announced.
+TEST(TickControl_APausedPeriodThenTheResumeThenAReannouncedPeriodEndsAtTheRunningPeriod)
+{
+    Clock clock(FiftyMs());
+    FrameApplierOptions options;
+    options.clock = &clock;
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+    applier.Apply(Frame(1, TickFlags::Reset, 100000), 1000.0);
+    for (std::uint32_t t = 2; t <= 10; t++)
+    {
+        applier.Apply(Frame(t, 0), 1000.0 + (t - 1) * 100.0);
+    }
+
+    applier.Apply(Frame(11, TickFlags::Paused, 2000000), 3900.0);
+    CHECK(clock.IsPaused());
+    CHECK_EQ(clock.TickPeriodMs(), 100.0);
+    applier.Apply(Frame(12, 0, 4000000), 7900.0);
+    applier.Apply(Frame(13, 0, 100000), 8000.0);
+    CHECK(!clock.IsPaused());
+    CHECK_EQ(clock.TickPeriodMs(), 100.0);
+    CHECK_EQ(clock.TimeScale(), 0.5);
+}

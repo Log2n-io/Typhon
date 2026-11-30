@@ -228,6 +228,15 @@ void FrameApplier::ApplyKeepalive(std::uint8_t flags)
     }
 }
 
+void FrameApplier::BeginSession()
+{
+    sessionFramed_ = false;
+    if (options_.clock != nullptr)
+    {
+        options_.clock->Reset();
+    }
+}
+
 bool FrameApplier::Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs)
 {
     if (IsKeepalive(message))
