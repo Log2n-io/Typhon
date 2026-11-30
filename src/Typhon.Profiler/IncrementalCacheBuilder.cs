@@ -331,6 +331,10 @@ public sealed class IncrementalCacheBuilder : IDisposable
 
     /// <summary>The held span that preceded the current tick, in µs (saturating); 0 when the tick did not follow a hold.</summary>
     private uint _currentHeldBeforeUs;
+
+    /// <summary>The current and the previous tick's <c>TickStart</c> timestamps: a held span is placed by timestamp, not by stream order (review 3).</summary>
+    private long _currentTickStartTs = long.MinValue;
+    private long _previousTickStartTs = long.MinValue;
     /// <summary>
     /// Set when <c>TickEnd</c> or <c>SchedulerMetronomeWait</c> fires. Blocks any subsequent events from updating
     /// <c>_currentTickLastTs</c>. Prevents next-tick worker spans (e.g. <c>ConcurrencyEpochScopeEnter</c>) from
@@ -522,13 +526,27 @@ public sealed class IncrementalCacheBuilder : IDisposable
                 _threads[records[pos + 3]] = new ThreadTableEntry(records[pos + 3], threadKind, name);
             }
 
-            // Tick control (#1695): a RuntimeControl record reporting Paused opens a held span, closed by the next TickStart. Observed for every record,
-            // in or out of a tick: StartPaused reports its hold before the first TickStart. Payload: action u8, newState u8 (2 = Paused), source u8, ...
-            if (kind == TraceEventKind.RuntimeControl && size >= CommonHeaderSize + 2 && records[pos + CommonHeaderSize + 1] == (byte)LiveRunState.Paused
-                && !_holdPending)
+            // Tick control (#1695): a RuntimeControl record reporting Paused opens a held span, closed by the first TickStart AFTER it in time. Observed
+            // for every record, in or out of a tick: StartPaused reports its hold before the first TickStart. Placed by timestamp, never by stream order
+            // (review 3): the record is emitted on the delivering thread, so it can reach the stream after the TickStart that ended its hold — then it
+            // belongs to the current tick, if it started after the previous one — or before a TickStart that began before the hold did.
+            // Payload: action u8, newState u8 (2 = Paused), source u8, ...
+            if (kind == TraceEventKind.RuntimeControl && size >= CommonHeaderSize + 2 && records[pos + CommonHeaderSize + 1] == (byte)LiveRunState.Paused)
             {
-                _pendingHoldStartTs = startTs;
-                _holdPending = true;
+                if (_tickActive && startTs < _currentTickStartTs)
+                {
+                    // Late: the hold ended at the current tick's start. Older than the previous tick's start, it belongs to a finalized row: dropped.
+                    if (startTs >= _previousTickStartTs)
+                    {
+                        _currentHeldBeforeUs = Math.Max(_currentHeldBeforeUs, SaturatingUs(_currentTickStartTs - startTs));
+                    }
+                }
+                else if (!_holdPending || startTs < _pendingHoldStartTs)
+                {
+                    // The earliest Paused record of a hold opens its span (a step out of a hold and its HoldReached report Paused again).
+                    _pendingHoldStartTs = startTs;
+                    _holdPending = true;
+                }
             }
 
             if (kind == TraceEventKind.TickStart)
@@ -609,12 +627,14 @@ public sealed class IncrementalCacheBuilder : IDisposable
                 _currentConsecutiveUnderrun = 0;
                 _tickEndSeen = false;
 
-                // Tick control (#1695): the span the engine was held before this tick belongs to this tick, like the metronome wait that preceded it.
+                // Tick control (#1695): the span the engine was held before this tick belongs to this tick, like the metronome wait that preceded it —
+                // only a span that opened before this tick started; one that opened after (a record that overtook this TickStart) waits for the next.
+                _previousTickStartTs = _currentTickStartTs;
+                _currentTickStartTs = startTs;
                 _currentHeldBeforeUs = 0;
-                if (_holdPending)
+                if (_holdPending && _pendingHoldStartTs <= startTs)
                 {
-                    var heldUs = (startTs - _pendingHoldStartTs) / _ticksPerUs;
-                    _currentHeldBeforeUs = heldUs <= 0 ? 0u : heldUs >= uint.MaxValue ? uint.MaxValue : (uint)heldUs;
+                    _currentHeldBeforeUs = SaturatingUs(startTs - _pendingHoldStartTs);
                     _holdPending = false;
                 }
 
@@ -1043,6 +1063,13 @@ public sealed class IncrementalCacheBuilder : IDisposable
             _globalMaxTickDurationUs = durationUs;
         }
         TickFinalized?.Invoke(summary);
+    }
+
+    /// <summary>A Stopwatch-tick span in µs, saturating to the <c>uint</c> range; 0 for a negative span.</summary>
+    private uint SaturatingUs(long ticks)
+    {
+        var us = ticks / _ticksPerUs;
+        return us <= 0 ? 0u : us >= uint.MaxValue ? uint.MaxValue : (uint)us;
     }
 
     private void FinalizeCurrentTick()

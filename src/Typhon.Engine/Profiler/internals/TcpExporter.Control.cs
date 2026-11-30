@@ -54,8 +54,15 @@ internal sealed record LiveControlSettings(bool AllowControl, bool AllowNonLoopb
 /// <para>
 /// <b>Opt-in, three gates.</b> <see cref="LiveControlSettings.AllowControl"/>; a loopback bind unless <see cref="LiveControlSettings.AllowNonLoopbackControl"/>
 /// with a configured token; and a token — on loopback a fresh 256-bit one per start, written to <see cref="LiveControlTokenFile"/> for the bound port and
-/// deleted at shutdown. A connection becomes the controller only by presenting it in a <see cref="LiveFrameType.ControlHello"/>; every other control frame is
-/// ignored and counted (<see cref="IgnoredControlFrames"/>). With no runtime bound, or a second one, control is refused with a reason.
+/// deleted at shutdown, plus the configured one when set. A connection becomes the controller only by proving it holds a token: its
+/// <see cref="LiveFrameType.ControlHello"/> carries HMAC-SHA256(token, nonce) over the 32-byte nonce this connection's state carries, so the token never
+/// travels and a captured hello is worthless on another connection. The channel itself is not encrypted. Every other control frame is ignored and counted
+/// (<see cref="IgnoredControlFrames"/>). With no runtime bound, or a second one, control is refused with a reason.
+/// </para>
+/// <para>
+/// <b>One hello per connection.</b> The first is answered — Controller, or Refused with a reason (wrong proof, unknown version); a second after a refusal
+/// closes the connection, so a peer cannot make the engine work, or allocate, at its own rate. A connection's state frames are written into one buffer it
+/// owns, from its own receive thread.
 /// </para>
 /// <para>
 /// <b>The receive thread never blocks on the engine.</b> It calls <see cref="TyphonRuntime.RequestPause(ControlSource)"/>, never the draining
@@ -63,7 +70,7 @@ internal sealed record LiveControlSettings(bool AllowControl, bool AllowNonLoopb
 /// read — is noticed within that (AC 3.6), and pushes the state after the handshake, on every run-state change and every second.
 /// </para>
 /// <para>
-/// <b>The lease (rule TC-06).</b> A hold a remote creates records the runtime's control generation. When the controller has been silent for the lease — no
+/// <b>The lease (rule TC-06).</b> A hold a remote creates records the runtime's hold generation. When the controller has been silent for the lease — no
 /// <see cref="LiveFrameType.LeasePing"/>, hello or command — the exporter calls <see cref="TyphonRuntime.ReleaseRemoteLease"/> with that generation, which
 /// resumes only a hold the remote created and nothing has changed since. A connection close starts the same window, which a valid hello on a new connection
 /// reclaims. An application's pause is never resumed by it.
@@ -112,12 +119,71 @@ internal sealed partial class TcpExporter
     /// <summary>The engine's logger, once a runtime is bound; a no-op until then.</summary>
     private ILogger _controlLogger = NullLogger.Instance;
     private long _ignoredControlFrames;
+    private long _refusedHellos;
     private Timer _leaseTimer;
 
     /// <summary>
-    /// Control frames ignored: control not allowed, no valid hello on this connection, or undecodable. A stat, like <see cref="DroppedFrames"/>.
+    /// Control frames ignored: control not allowed, no valid hello on this connection, a refused hello, or undecodable. Exported as the resource metric
+    /// <c>IgnoredControlFrames</c> (<see cref="ReadMetrics"/>).
     /// </summary>
     public long IgnoredControlFrames => Interlocked.Read(ref _ignoredControlFrames);
+
+    /// <summary>Hellos refused (a wrong proof or an unknown version). Exported as the resource metric <c>RefusedHellos</c>.</summary>
+    public long RefusedHellos => Interlocked.Read(ref _refusedHellos);
+
+    /// <summary>The size of a connection's reusable state-frame buffer; a longer reason (none of ours is) falls back to a one-off array.</summary>
+    private const int StateFrameBufferBytes = 512;
+
+    /// <summary>
+    /// One accepted connection's control-channel state. Its <see cref="StateFrame"/> buffer is written by the accept thread for the handshake's state, then
+    /// only by the connection's own receive thread, so it needs no lock.
+    /// </summary>
+    private sealed class ControlConnection(Socket socket, LiveControlToken nonce, string peer)
+    {
+        public Socket Socket { get; } = socket;
+
+        /// <summary>The challenge every state of this connection carries; all zero when control is off.</summary>
+        public LiveControlToken Nonce { get; } = nonce;
+
+        /// <summary>The peer's endpoint, captured once for the hello logs.</summary>
+        public string Peer { get; } = peer;
+
+        /// <summary>Hellos seen. Receive thread only.</summary>
+        public int Hellos;
+
+        /// <summary>The first hello was refused. Receive thread only.</summary>
+        public bool HelloRefused;
+
+        public readonly byte[] StateFrame = new byte[StateFrameBufferBytes];
+    }
+
+    /// <summary>A connection's control state: a fresh nonce when control is configured, captured before the handshake sends the first state.</summary>
+    private ControlConnection NewControlConnection(Socket socket)
+    {
+        string peer;
+        try
+        {
+            peer = socket.RemoteEndPoint?.ToString() ?? "unknown";
+        }
+        catch (SocketException)
+        {
+            peer = "unknown";
+        }
+        return new ControlConnection(socket, _controlSettings.AllowControl ? LiveControlProtocol.NewNonce() : default, peer);
+    }
+
+    /// <summary>Snapshot metrics: send drops and the control channel's ignored frames and refused hellos. Plain reads, no lock, no allocation.</summary>
+    public void ReadMetrics(IMetricWriter writer)
+    {
+        writer.WriteThroughput("DroppedFrames", Interlocked.Read(ref _droppedFrames));
+        writer.WriteThroughput("IgnoredControlFrames", Interlocked.Read(ref _ignoredControlFrames));
+        writer.WriteThroughput("RefusedHellos", Interlocked.Read(ref _refusedHellos));
+    }
+
+    /// <summary>No high-water marks.</summary>
+    public void ResetPeaks()
+    {
+    }
 
     /// <summary>Whether a client connection is currently held (test observation for close detection).</summary>
     internal bool HasClient => Volatile.Read(ref _client) != null;
@@ -279,9 +345,9 @@ internal sealed partial class TcpExporter
     private void OnControlRunStateChanged(TyphonRuntime runtime, RunStateChange change) => Volatile.Write(ref _controlStateDirty, 1);
 
     /// <summary>Starts the receive thread of a connection that just completed its handshake.</summary>
-    private void StartControlThread(Socket socket)
+    private void StartControlThread(ControlConnection connection)
     {
-        var thread = new Thread(() => ControlLoop(socket))
+        var thread = new Thread(() => ControlLoop(connection))
         {
             Name = "Typhon.ProfilerControl",
             IsBackground = true,
@@ -293,12 +359,13 @@ internal sealed partial class TcpExporter
     /// One connection's receive loop: poll, read whatever arrived, decode whole frames, act, push the state when it changed or a second passed. Ends with
     /// the connection — a 0-byte read, an error, an oversized frame, or the exporter replacing or closing the client.
     /// </summary>
-    private void ControlLoop(Socket socket)
+    private void ControlLoop(ControlConnection connection)
     {
+        var socket = connection.Socket;
         var buffer = new byte[LiveControlProtocol.MaxInboundFrameBytes];
         var filled = 0;
         var lastSent = Stopwatch.GetTimestamp();
-        var lastKey = StateKeyOf(socket);
+        var lastKey = StateKeyOf(connection);
         try
         {
             while (!_shutdown && ReferenceEquals(Volatile.Read(ref _client), socket))
@@ -318,7 +385,7 @@ internal sealed partial class TcpExporter
                     }
 
                     filled += read;
-                    if (!DrainFrames(socket, buffer, ref filled))
+                    if (!DrainFrames(connection, buffer, ref filled))
                     {
                         DisposeClient(socket);
                         break;
@@ -326,10 +393,10 @@ internal sealed partial class TcpExporter
                 }
 
                 var now = Stopwatch.GetTimestamp();
-                var key = StateKeyOf(socket);
+                var key = StateKeyOf(connection);
                 if (Interlocked.Exchange(ref _controlStateDirty, 0) == 1 || key != lastKey || now - lastSent >= StateResendTicks)
                 {
-                    SendControlState(socket);
+                    SendControlState(connection);
                     lastSent = now;
                     lastKey = key;
                 }
@@ -357,9 +424,10 @@ internal sealed partial class TcpExporter
     }
 
     /// <summary>
-    /// Decodes and executes every whole frame in the buffer. False when a frame claims more than <see cref="LiveControlProtocol.MaxInboundFrameBytes"/>.
+    /// Decodes and executes every whole frame in the buffer. False — close the connection — when a frame claims more than
+    /// <see cref="LiveControlProtocol.MaxInboundFrameBytes"/>, or on a second hello after a refused one.
     /// </summary>
-    private bool DrainFrames(Socket socket, byte[] buffer, ref int filled)
+    private bool DrainFrames(ControlConnection connection, byte[] buffer, ref int filled)
     {
         while (filled >= LiveStreamProtocol.FrameHeaderSize)
         {
@@ -375,7 +443,10 @@ internal sealed partial class TcpExporter
                 return true;
             }
 
-            ExecuteFrame(socket, type, buffer.AsSpan(LiveStreamProtocol.FrameHeaderSize, length));
+            if (!ExecuteFrame(connection, type, buffer.AsSpan(LiveStreamProtocol.FrameHeaderSize, length)))
+            {
+                return false;
+            }
             filled -= total;
             if (filled > 0)
             {
@@ -394,62 +465,35 @@ internal sealed partial class TcpExporter
     /// afterwards, so a runtime callback raised synchronously can never meet the exporter's lock. The calls never block: <c>RequestPause</c>, never the
     /// draining <c>Pause</c> (TC-05).
     /// </remarks>
-    private void ExecuteFrame(Socket socket, LiveFrameType type, ReadOnlySpan<byte> payload)
+    private bool ExecuteFrame(ControlConnection connection, LiveFrameType type, ReadOnlySpan<byte> payload)
     {
+        var socket = connection.Socket;
         if (!LiveControlProtocol.TryReadCommand(type, payload, out var command) || !IsControlAllowed(out _))
         {
             Interlocked.Increment(ref _ignoredControlFrames);
-            return;
-        }
-
-        TyphonRuntime runtime;
-        var tokenRefused = false;
-        lock (_controlLock)
-        {
-            if (command.Type == LiveFrameType.ControlHello)
-            {
-                // Both comparisons always run, and their results combine without short-circuit: which token matched — or that one is configured
-                // at all — must not show in the time a hello takes.
-                var fileMatch = command.Token.FixedTimeEquals(_fileToken) & _hasFileToken;
-                var configuredMatch = command.Token.FixedTimeEquals(_configuredToken) & _hasConfiguredToken;
-                if (!(fileMatch | configuredMatch))
-                {
-                    Interlocked.Increment(ref _ignoredControlFrames);
-                    tokenRefused = true;
-                }
-                else
-                {
-                // A valid hello makes this connection the controller and reclaims the lease of a hold made before a reconnect. The ack is reset: a
-                // new session's sequence starts again, and a stale ack must never complete one of its commands (review 2).
-                    _controller = socket;
-                    _leaseActivityTicks = Stopwatch.GetTimestamp();
-                    _lastAckSeq = 0;
-                    _lastRefusal = null;
-                }
-                runtime = null;
-            }
-            else if (!ReferenceEquals(_controller, socket))
-            {
-                Interlocked.Increment(ref _ignoredControlFrames);
-                return;
-            }
-            else
-            {
-                _leaseActivityTicks = Stopwatch.GetTimestamp();
-                runtime = _controlRuntime;
-            }
+            return true;
         }
 
         if (command.Type == LiveFrameType.ControlHello)
         {
-            // Every hello is answered, a refused one with Refused and a reason, so the Workbench can say "token refused" instead of waiting for a
-            // controller flag that never comes. It tells the peer nothing it did not have: the state is advertised on connect, the hello changed nothing.
-            SendControlState(socket, tokenRefused ? HelloRefusal : null);
-            return;
+            return ExecuteHello(connection, in command);
         }
+
+        TyphonRuntime runtime;
+        lock (_controlLock)
+        {
+            if (!ReferenceEquals(_controller, socket))
+            {
+                Interlocked.Increment(ref _ignoredControlFrames);
+                return true;
+            }
+            _leaseActivityTicks = Stopwatch.GetTimestamp();
+            runtime = _controlRuntime;
+        }
+
         if (command.Type == LiveFrameType.LeasePing)
         {
-            return;
+            return true;
         }
 
         var outcome = Execute(runtime, command);
@@ -472,7 +516,73 @@ internal sealed partial class TcpExporter
             _lastAckSeq = command.Seq;
             _lastRefusal = outcome.Refusal;
         }
-        SendControlState(socket);
+        SendControlState(connection);
+        return true;
+    }
+
+    /// <summary>
+    /// A hello: the first on a connection is checked and answered — Controller, or Refused with a reason — and logged with the peer at Warning; a repeat
+    /// after an accepted one is ignored, after a refused one it closes the connection (returns false), so hello spam costs the engine nothing per frame.
+    /// </summary>
+    private bool ExecuteHello(ControlConnection connection, in LiveControlCommand command)
+    {
+        if (++connection.Hellos > 1)
+        {
+            Interlocked.Increment(ref _ignoredControlFrames);
+            if (!connection.HelloRefused)
+            {
+                return true;
+            }
+            Interlocked.Increment(ref _refusedHellos);
+            TcpExporterLog.HelloRefused(_controlLogger, connection.Peer, "a second hello after a refused one; the connection is closed");
+            return false;
+        }
+
+        string refusal = null;
+        if (command.Version != LiveControlProtocol.Version)
+        {
+            refusal = $"Unsupported control protocol version {command.Version}: this engine speaks version {LiveControlProtocol.Version}.";
+        }
+        else
+        {
+            // Both proofs are computed and compared on every hello, and the results combine without short-circuit: which token matched — or whether one
+            // is configured at all — must not show in the time a hello takes.
+            var nonce = connection.Nonce;
+            var fileMac = LiveControlProtocol.ComputeHelloMac(in _fileToken, in nonce);
+            var configuredMac = LiveControlProtocol.ComputeHelloMac(in _configuredToken, in nonce);
+            var fileMatch = command.Mac.FixedTimeEquals(fileMac) & _hasFileToken;
+            var configuredMatch = command.Mac.FixedTimeEquals(configuredMac) & _hasConfiguredToken;
+            if (!(fileMatch | configuredMatch))
+            {
+                refusal = HelloRefusal;
+            }
+        }
+
+        if (refusal == null)
+        {
+            lock (_controlLock)
+            {
+                // A valid hello makes this connection the controller and reclaims the lease of a hold made before a reconnect. The ack is reset: a new
+                // session's sequence starts again, and a stale ack must never complete one of its commands (review 2).
+                _controller = connection.Socket;
+                _leaseActivityTicks = Stopwatch.GetTimestamp();
+                _lastAckSeq = 0;
+                _lastRefusal = null;
+            }
+            TcpExporterLog.HelloAccepted(_controlLogger, connection.Peer);
+        }
+        else
+        {
+            connection.HelloRefused = true;
+            Interlocked.Increment(ref _ignoredControlFrames);
+            Interlocked.Increment(ref _refusedHellos);
+            TcpExporterLog.HelloRefused(_controlLogger, connection.Peer, refusal);
+        }
+
+        // Answered either way, so the Workbench can say "token refused" instead of waiting for a controller flag that never comes. The answer tells the
+        // peer nothing it did not have: the state is advertised on connect.
+        SendControlState(connection, refusal);
+        return true;
     }
 
     /// <summary>What a command did: the control generation it captured with itself, or why it was refused.</summary>
@@ -518,7 +628,9 @@ internal sealed partial class TcpExporter
         }
         catch (ArgumentOutOfRangeException ex)
         {
-            return new CommandOutcome(0, $"Time scale {command.Scale} refused: {FirstLine(ex.Message)}");
+            return new CommandOutcome(0, command.Type == LiveFrameType.SetScale
+                ? $"Time scale {command.Scale} refused: {FirstLine(ex.Message)}"
+                : $"{command.Type} refused: {FirstLine(ex.Message)}");
         }
         catch (ObjectDisposedException)
         {
@@ -615,21 +727,22 @@ internal sealed partial class TcpExporter
     /// <summary>
     /// What a pushed state is compared on: a change in any of these is sent at once. The tick number is not part of it — it changes every tick.
     /// </summary>
-    private (LiveRunState RunState, LiveControlFlags Flags, double Scale, int StepsPending) StateKeyOf(Socket socket)
+    private (LiveRunState RunState, LiveControlFlags Flags, double Scale, int StepsPending) StateKeyOf(ControlConnection connection)
     {
-        var state = BuildControlState(socket, includeAchieved: false);
+        var state = BuildControlState(connection, includeAchieved: false);
         return (state.RunState, state.Flags, state.Scale, (int)state.StepsPending);
     }
 
-    /// <summary>The reason a refused hello is answered with (flagged Refused, ack 0).</summary>
+    /// <summary>The reason a hello with a wrong proof is answered with (flagged Refused, ack 0).</summary>
     internal const string HelloRefusal = "The control token was refused: this connection stays read-only.";
 
     /// <summary>
     /// The state as this connection sees it: the controller flag is per connection, and so is a refusal — the controller's last refused command, or
     /// <paramref name="refusalOverride"/> (a refused hello) for this one frame.
     /// </summary>
-    private LiveControlState BuildControlState(Socket socket, bool includeAchieved = true, string refusalOverride = null)
+    private LiveControlState BuildControlState(ControlConnection connection, bool includeAchieved = true, string refusalOverride = null)
     {
+        var socket = connection.Socket;
         var allowed = IsControlAllowed(out var reason);
         TyphonRuntime runtime;
         bool controller;
@@ -664,7 +777,8 @@ internal sealed partial class TcpExporter
 
         if (runtime == null)
         {
-            return new LiveControlState(LiveRunState.NotStarted, flags, 0, 1.0, 0, 0, (uint)_controlSettings.EffectiveLeaseMs, ack, reason);
+            return new LiveControlState(LiveRunState.NotStarted, flags, 0, 1.0, 0, 0, (uint)_controlSettings.EffectiveLeaseMs, ack, reason,
+                LiveControlProtocol.DefaultMaxTimeScale, connection.Nonce);
         }
 
         var runState = runtime.RunState;
@@ -689,23 +803,29 @@ internal sealed partial class TcpExporter
             (uint)Math.Max(0, runtime.Scheduler.StepsPending),
             (uint)_controlSettings.EffectiveLeaseMs,
             ack,
-            reason);
+            reason,
+            runtime.Options.MaxTimeScale,
+            connection.Nonce);
     }
 
-    /// <summary>The ControlState frame for <paramref name="socket"/>.</summary>
-    private byte[] BuildControlStateFrame(Socket socket, string refusalOverride = null)
+    /// <summary>
+    /// Writes the ControlState frame for <paramref name="connection"/> into its reusable buffer — or, for a reason too long for it, a one-off array — and
+    /// returns the buffer and the frame's length. Accept thread (handshake) or the connection's receive thread only.
+    /// </summary>
+    private (byte[] Frame, int Length) WriteControlStateFrame(ControlConnection connection, string refusalOverride = null)
     {
-        var state = BuildControlState(socket, refusalOverride: refusalOverride);
-        var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(state.Reason)];
+        var state = BuildControlState(connection, refusalOverride: refusalOverride);
+        var length = LiveControlProtocol.ControlStateFrameBytes(state.Reason);
+        var frame = length <= connection.StateFrame.Length ? connection.StateFrame : new byte[length];
         LiveControlProtocol.WriteControlState(frame, state);
-        return frame;
+        return (frame, length);
     }
 
     /// <summary>Sends the state on the (non-blocking) client socket, through the shared send path.</summary>
-    private void SendControlState(Socket socket, string refusalOverride = null)
+    private void SendControlState(ControlConnection connection, string refusalOverride = null)
     {
-        var frame = BuildControlStateFrame(socket, refusalOverride);
-        TrySendAll(socket, frame, 0, frame.Length);
+        var (frame, length) = WriteControlStateFrame(connection, refusalOverride);
+        TrySendAll(connection.Socket, frame, 0, length);
     }
 }
 
@@ -718,4 +838,10 @@ internal static partial class TcpExporterLog
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Profiler control: the lease check failed; it retries next period")]
     public static partial void LeaseCheckFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Profiler control: {Peer} authenticated; it now controls the runtime")]
+    public static partial void HelloAccepted(ILogger logger, string peer);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Profiler control: a hello from {Peer} was refused: {Reason}")]
+    public static partial void HelloRefused(ILogger logger, string peer, string reason);
 }

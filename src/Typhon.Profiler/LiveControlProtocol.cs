@@ -42,7 +42,7 @@ public enum LiveControlFlags : byte
     /// <summary>The engine accepts control on this connection (opt-in key set, bind allowed). Without it the channel is read-only.</summary>
     Allowed = 1,
 
-    /// <summary>This connection presented a valid <see cref="LiveFrameType.ControlHello"/> token, so its commands are executed.</summary>
+    /// <summary>This connection proved it holds a valid token in its <see cref="LiveFrameType.ControlHello"/>, so its commands are executed.</summary>
     Controller = 2,
 
     /// <summary>The run state is terminal (<see cref="LiveRunState.Stopped"/> or <see cref="LiveRunState.Faulted"/>); no command can change it.</summary>
@@ -50,7 +50,8 @@ public enum LiveControlFlags : byte
 
     /// <summary>
     /// The command this state acknowledges (<see cref="LiveControlState.AckSeq"/>) was refused — a scale outside the engine's range, a runtime already
-    /// stopped; <see cref="LiveControlState.Reason"/> says why. Clear when it executed.
+    /// stopped — or, with <see cref="LiveControlState.AckSeq"/> 0 on a connection that is not the controller, its hello was (a wrong token, an unknown
+    /// version); <see cref="LiveControlState.Reason"/> says why. Clear when it executed.
     /// </summary>
     Refused = 8,
 
@@ -73,7 +74,11 @@ public enum LiveControlFlags : byte
 /// <param name="StepsPending">Steps still to execute.</param>
 /// <param name="LeaseMs">The remote-hold lease, in milliseconds.</param>
 /// <param name="AckSeq">The sequence number of the last command this state answers; 0 when none.</param>
-/// <param name="Reason">Why control is not allowed, or empty.</param>
+/// <param name="Reason">Why control is not allowed, or why the acknowledged command (or the hello) was refused, or empty.</param>
+/// <param name="MaxTimeScale">The engine's <c>RuntimeOptions.MaxTimeScale</c>: it accepts a time scale in [1/max, max], or +∞.</param>
+/// <param name="Nonce">This connection's challenge: 32 random bytes, fresh per connection, the same in every state it sends. The hello answers it
+/// with <see cref="LiveControlProtocol.ComputeHelloMac"/>, so the token itself never travels and a captured hello cannot be replayed on another
+/// connection. All zero when control is off.</param>
 public readonly record struct LiveControlState(
     LiveRunState RunState,
     LiveControlFlags Flags,
@@ -83,7 +88,9 @@ public readonly record struct LiveControlState(
     uint StepsPending,
     uint LeaseMs,
     uint AckSeq,
-    string Reason)
+    string Reason,
+    double MaxTimeScale = LiveControlProtocol.DefaultMaxTimeScale,
+    LiveControlToken Nonce = default)
 {
     /// <summary>The engine accepts control on this connection.</summary>
     public bool IsAllowed => (Flags & LiveControlFlags.Allowed) != 0;
@@ -101,11 +108,30 @@ public readonly record struct LiveControlState(
     public bool IsRemoteHold => (Flags & LiveControlFlags.RemoteHold) != 0;
 }
 
-/// <summary>The 256-bit control token carried by <see cref="LiveFrameType.ControlHello"/>, as a value with no heap allocation.</summary>
+/// <summary>
+/// A 256-bit value with no heap allocation: the control token, a connection's challenge nonce, or the hello's HMAC-SHA256 over that nonce.
+/// </summary>
 [InlineArray(LiveControlProtocol.TokenBytes)]
-public struct LiveControlToken
+public struct LiveControlToken : IEquatable<LiveControlToken>
 {
     private byte _element0;
+
+    /// <summary>
+    /// Value equality, so the records that carry a token (<see cref="LiveControlState"/>, <see cref="LiveControlCommand"/>) compare by value — the runtime
+    /// refuses the built-in <c>ValueType.Equals</c> on an inline array. Not constant-time: compare secrets with <see cref="FixedTimeEquals"/>.
+    /// </summary>
+    public readonly bool Equals(LiveControlToken other) => ((ReadOnlySpan<byte>)this).SequenceEqual((ReadOnlySpan<byte>)other);
+
+    /// <inheritdoc />
+    public override readonly bool Equals(object obj) => obj is LiveControlToken other && Equals(other);
+
+    /// <inheritdoc />
+    public override readonly int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.AddBytes((ReadOnlySpan<byte>)this);
+        return hash.ToHashCode();
+    }
 
     /// <summary>Builds a token from exactly <see cref="LiveControlProtocol.TokenBytes"/> bytes.</summary>
     public static LiveControlToken From(ReadOnlySpan<byte> bytes)
@@ -132,8 +158,8 @@ public struct LiveControlToken
 /// <param name="Steps">The step count (Step only).</param>
 /// <param name="Scale">The requested scale (SetScale only); <see cref="double.PositiveInfinity"/> is unpaced.</param>
 /// <param name="Version">The protocol version (ControlHello only).</param>
-/// <param name="Token">The control token (ControlHello only).</param>
-public readonly record struct LiveControlCommand(LiveFrameType Type, uint Seq, uint Steps, double Scale, ushort Version, LiveControlToken Token);
+/// <param name="Mac">HMAC-SHA256(token, the connection's nonce) (ControlHello only): the proof the peer holds the token, never the token itself.</param>
+public readonly record struct LiveControlCommand(LiveFrameType Type, uint Seq, uint Steps, double Scale, ushort Version, LiveControlToken Mac);
 
 /// <summary>
 /// Encode / decode helpers for the live-attach control channel (ADR-078, design Runtime/17 §7.3). Frames use the
@@ -152,8 +178,11 @@ public readonly record struct LiveControlCommand(LiveFrameType Type, uint Seq, u
 /// </remarks>
 public static class LiveControlProtocol
 {
-    /// <summary>The control protocol version a <see cref="LiveFrameType.ControlHello"/> carries.</summary>
-    public const ushort Version = 1;
+    /// <summary>
+    /// The control protocol version a <see cref="LiveFrameType.ControlHello"/> carries. 2: the hello carries HMAC-SHA256(token, nonce) instead of the
+    /// token, and the state carries the nonce and the engine's max time scale. An engine refuses any other version with a reason.
+    /// </summary>
+    public const ushort Version = 2;
 
     /// <summary>Size of the control token: 256 bits.</summary>
     public const int TokenBytes = 32;
@@ -164,7 +193,7 @@ public static class LiveControlProtocol
     /// </summary>
     public const int MaxInboundFrameBytes = 64;
 
-    /// <summary>Payload size of <see cref="LiveFrameType.ControlHello"/>: <c>u16 version, bytes32 token</c>.</summary>
+    /// <summary>Payload size of <see cref="LiveFrameType.ControlHello"/>: <c>u16 version, bytes32 mac</c>.</summary>
     public const int ControlHelloPayloadBytes = 2 + TokenBytes;
 
     /// <summary>Payload size of <see cref="LiveFrameType.Pause"/> and <see cref="LiveFrameType.Resume"/>: <c>u32 seq</c>.</summary>
@@ -195,8 +224,15 @@ public static class LiveControlProtocol
     public const int LeasePingFrameBytes = LiveStreamProtocol.FrameHeaderSize;
 
     /// <summary>Fixed part of a <see cref="LiveFrameType.ControlState"/> payload, before the reason's UTF-8 bytes.</summary>
-    /// <remarks><c>u8 runState, u8 flags, u64 tick, f64 scale, f64 achievedScale, u32 stepsPending, u32 leaseMs, u32 ackSeq, u16 reasonLength</c>.</remarks>
-    public const int ControlStateFixedBytes = 1 + 1 + 8 + 8 + 8 + 4 + 4 + 4 + 2;
+    /// <remarks>
+    /// <c>u8 runState, u8 flags, u64 tick, f64 scale, f64 achievedScale, u32 stepsPending, u32 leaseMs, u32 ackSeq, f64 maxTimeScale, bytes32 nonce,
+    /// u16 reasonLength</c>.
+    /// </remarks>
+    public const int ControlStateFixedBytes = 1 + 1 + 8 + 8 + 8 + 4 + 4 + 4 + 8 + TokenBytes + 2;
+
+    private const int MaxTimeScaleOffset = 38;
+    private const int NonceOffset = 46;
+    private const int ReasonLengthOffset = NonceOffset + TokenBytes;
 
     /// <summary>Whether <paramref name="type"/> is a Workbench→engine control frame.</summary>
     public static bool IsControlCommand(LiveFrameType type) => type >= LiveFrameType.ControlHello && type <= LiveFrameType.LeasePing;
@@ -214,13 +250,35 @@ public static class LiveControlProtocol
 
     // ── Workbench → engine ──────────────────────────────────────────────────────────────────────────────────────────
 
-    /// <summary>Writes a <see cref="LiveFrameType.ControlHello"/> frame. Returns the bytes written (<see cref="ControlHelloFrameBytes"/>).</summary>
-    public static int WriteControlHello(Span<byte> destination, in LiveControlToken token, ushort version = Version)
+    /// <summary>
+    /// Writes a <see cref="LiveFrameType.ControlHello"/> frame carrying <paramref name="mac"/> — <see cref="ComputeHelloMac"/> of the token over the
+    /// nonce the engine sent in this connection's state. Returns the bytes written (<see cref="ControlHelloFrameBytes"/>).
+    /// </summary>
+    public static int WriteControlHello(Span<byte> destination, in LiveControlToken mac, ushort version = Version)
     {
         var payload = Header(destination, LiveFrameType.ControlHello, ControlHelloPayloadBytes);
         BinaryPrimitives.WriteUInt16LittleEndian(payload, version);
-        ((ReadOnlySpan<byte>)token).CopyTo(payload[2..]);
+        ((ReadOnlySpan<byte>)mac).CopyTo(payload[2..]);
         return ControlHelloFrameBytes;
+    }
+
+    /// <summary>
+    /// The hello's proof: HMAC-SHA256 keyed by the control token over the connection's nonce. Both sides compute it — the Workbench to send, the engine to
+    /// compare in constant time — so the token never crosses the wire and a hello is worthless on any other connection. Allocation-free.
+    /// </summary>
+    public static LiveControlToken ComputeHelloMac(in LiveControlToken token, in LiveControlToken nonce)
+    {
+        var mac = new LiveControlToken();
+        HMACSHA256.HashData((ReadOnlySpan<byte>)token, (ReadOnlySpan<byte>)nonce, mac);
+        return mac;
+    }
+
+    /// <summary>A fresh random nonce from the OS's cryptographic generator.</summary>
+    public static LiveControlToken NewNonce()
+    {
+        var nonce = new LiveControlToken();
+        RandomNumberGenerator.Fill(nonce);
+        return nonce;
     }
 
     /// <summary>Writes a <see cref="LiveFrameType.Pause"/> frame. Returns the bytes written.</summary>
@@ -337,7 +395,10 @@ public static class LiveControlProtocol
         BinaryPrimitives.WriteUInt32LittleEndian(payload[26..], state.StepsPending);
         BinaryPrimitives.WriteUInt32LittleEndian(payload[30..], state.LeaseMs);
         BinaryPrimitives.WriteUInt32LittleEndian(payload[34..], state.AckSeq);
-        BinaryPrimitives.WriteUInt16LittleEndian(payload[38..], (ushort)reasonBytes);
+        BinaryPrimitives.WriteDoubleLittleEndian(payload[MaxTimeScaleOffset..], state.MaxTimeScale);
+        var nonce = state.Nonce;
+        ((ReadOnlySpan<byte>)nonce).CopyTo(payload[NonceOffset..]);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload[ReasonLengthOffset..], (ushort)reasonBytes);
         if (reasonBytes > 0)
         {
             Encoding.UTF8.GetBytes(state.Reason, payload[ControlStateFixedBytes..]);
@@ -361,7 +422,7 @@ public static class LiveControlProtocol
         {
             return false;
         }
-        var reasonLength = BinaryPrimitives.ReadUInt16LittleEndian(payload[38..]);
+        var reasonLength = BinaryPrimitives.ReadUInt16LittleEndian(payload[ReasonLengthOffset..]);
         if (payload.Length != ControlStateFixedBytes + reasonLength)
         {
             return false;
@@ -376,7 +437,9 @@ public static class LiveControlProtocol
             BinaryPrimitives.ReadUInt32LittleEndian(payload[26..]),
             BinaryPrimitives.ReadUInt32LittleEndian(payload[30..]),
             BinaryPrimitives.ReadUInt32LittleEndian(payload[34..]),
-            reason);
+            reason,
+            BinaryPrimitives.ReadDoubleLittleEndian(payload[MaxTimeScaleOffset..]),
+            LiveControlToken.From(payload.Slice(NonceOffset, TokenBytes)));
         return true;
     }
 
@@ -501,10 +564,12 @@ public static class LiveControlTokenFile
     public static string EffectiveDirectory => string.IsNullOrWhiteSpace(DirectoryOverride) ? DefaultDirectory : DirectoryOverride;
 
     /// <summary>The token file of the live listener bound to <paramref name="boundPort"/>.</summary>
-    public static string PathFor(int boundPort) => Path.Combine(EffectiveDirectory, $"control-{boundPort}.token");
+    public static string PathFor(int boundPort) => Path.Combine(EffectiveDirectory, FileName(boundPort));
 
     /// <summary>
     /// Generates a fresh random token and writes it atomically (temporary file, then a move) for <paramref name="boundPort"/>, replacing any previous one.
+    /// A file for the same port left in the other read directory is deleted: readers look in the runtime directory first, so a stale token there — an
+    /// engine that crashed under a session with <c>$XDG_RUNTIME_DIR</c>, restarted by a service manager without it — would shadow this one.
     /// </summary>
     public static LiveControlToken WriteNew(int boundPort)
     {
@@ -513,8 +578,18 @@ public static class LiveControlTokenFile
         var token = LiveControlToken.From(raw);
         var path = PathFor(boundPort);
         WriteOwnerOnly(path, Convert.ToHexString(raw));
+        foreach (var directory in ReadDirectories())
+        {
+            var other = Path.Combine(directory, FileName(boundPort));
+            if (!string.Equals(Path.GetFullPath(other), Path.GetFullPath(path), StringComparison.Ordinal))
+            {
+                TryDelete(other);
+            }
+        }
         return token;
     }
+
+    private static string FileName(int boundPort) => $"control-{boundPort}.token";
 
     /// <summary>
     /// Writes <paramref name="content"/> atomically (temporary file, then a move) so that only the current user can read it: on POSIX the directory is
@@ -554,18 +629,40 @@ public static class LiveControlTokenFile
         File.Move(tmp, path, overwrite: true);
     }
 
-    /// <summary>Reads the token for <paramref name="boundPort"/>. False when the file is missing, unreadable or not 64 hex characters.</summary>
+    /// <summary>
+    /// Reads the token for <paramref name="boundPort"/>: of the valid files in <see cref="ReadDirectories"/>, the most recently written — a stale one left
+    /// by an earlier engine never shadows the fresh one, even when the writer could not see the other directory to delete it (an engine started without
+    /// <c>$XDG_RUNTIME_DIR</c>). Directory order breaks a tie. False when no file is present, readable and 64 hex characters.
+    /// </summary>
     public static bool TryRead(int boundPort, out LiveControlToken token)
     {
+        token = default;
+        var found = false;
+        var newest = DateTime.MinValue;
         foreach (var directory in ReadDirectories())
         {
-            if (TryReadFile(Path.Combine(directory, $"control-{boundPort}.token"), out token))
+            var path = Path.Combine(directory, FileName(boundPort));
+            if (!TryReadFile(path, out var candidate))
             {
-                return true;
+                continue;
+            }
+            DateTime written;
+            try
+            {
+                written = File.GetLastWriteTimeUtc(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+            if (!found || written > newest)
+            {
+                token = candidate;
+                newest = written;
+                found = true;
             }
         }
-        token = default;
-        return false;
+        return found;
     }
 
     private static bool TryReadFile(string path, out LiveControlToken token)
@@ -600,11 +697,13 @@ public static class LiveControlTokenFile
     }
 
     /// <summary>Deletes the token file for <paramref name="boundPort"/>, if any. Never throws.</summary>
-    public static void Delete(int boundPort)
+    public static void Delete(int boundPort) => TryDelete(PathFor(boundPort));
+
+    private static void TryDelete(string path)
     {
         try
         {
-            File.Delete(PathFor(boundPort));
+            File.Delete(path);
         }
         catch (IOException)
         {

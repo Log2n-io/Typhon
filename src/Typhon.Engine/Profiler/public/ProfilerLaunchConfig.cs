@@ -101,8 +101,10 @@ public sealed record ProfilerLaunchConfig
     public bool AllowNonLoopbackControl { get; init; }
 
     /// <summary>
-    /// <c>Typhon:Profiler:ControlToken</c>: the control token for a non-loopback bind, 64 hexadecimal characters (256 bits). The Workbench is given the same
-    /// value out of band. Ignored on loopback, where a fresh token is drawn at every start.
+    /// <c>Typhon:Profiler:ControlToken</c>: a configured control token, 64 hexadecimal characters (256 bits); the Workbench is given the same value out of
+    /// band. Required on a non-loopback bind, where it is the only token. On loopback it is accepted besides the per-start token file — the token a
+    /// Workbench reaching the port through a tunnel, or running as another OS user, presents. A malformed value disables control, with the reason in the
+    /// state the Workbench shows. The token never crosses the wire: the hello carries an HMAC of it over a per-connection nonce.
     /// </summary>
     public string ControlToken { get; init; }
 
