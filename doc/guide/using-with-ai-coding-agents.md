@@ -53,7 +53,7 @@ API; the rest are strong recommendations.
 
 ### Inside a `TyphonRuntime` tick
 
-Systems add four idioms whose failure **nothing reports** — get them right up front:
+Systems add five idioms whose failure **nothing reports** — get them right up front:
 
 | # | Do | Don't |
 |---|----|-------|
@@ -61,6 +61,7 @@ Systems add four idioms whose failure **nothing reports** — get them right up 
 | 13 | Write `SingleVersion`, `Transient` and spatial-archetype components **inside a system**, or hand them to the tick with `runtime.WriteInTick` / `InTick` | Write them from another thread (a request handler, a timer) while the runtime ticks — off-tick, only Versioned components of a non-spatial, non-realm archetype may be written, and only such an archetype's entities spawned or destroyed; the rest throws `InvalidOperationException` (EW-02) |
 | 14 | Call `ctx.Subscriptions.Replicate(in cluster, slot)` (or `Replicate(in entityRefMut)`) after changing a replicated entity | Expect clients to see a plain write — under the default `PushDetection.Explicit` an unmarked change is never sent |
 | 15 | Write an `[Index]`ed `SingleVersion`/`Transient` component, a `Versioned` one, one with a `String1024` field or the realm key's with `cluster.Set(…)` / `entity.Set(…)` (a text with `entity.SetText(…)`) | Write those through `GetSpan`/`Get` — that throws in every build; and don't store `0` in a `[Index(Sparse = true)]` field expecting to find it — `0` means "no data" and is never indexed |
+| 16 | Integrate (move, decay, regenerate) by `ctx.DeltaTime` — the fixed simulation step `1 / BaseTickRate` — or by `ctx.AmortizedDeltaTime` in a divided or amortized system; to pause or step a world, call `runtime.Pause()` / `Resume()` / `Step(n)` (`StartPaused` for tests); to slow it, set `runtime.TimeScale` | Integrate by `ctx.WallDeltaTime` — it is the measured wall interval, which includes the time a pause held and grows under overload, so entities teleport; or fake a pause with a flag in every system, or `dt × scale` — tick-counted logic keeps its pace and the world is never quiescent |
 
 Every idiom in this section is compiled in the guide's example project (`doc/guide/example/AgentIdioms.cs`), so it tracks the API.
 

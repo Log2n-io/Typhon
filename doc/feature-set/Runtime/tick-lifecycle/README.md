@@ -79,6 +79,7 @@ runtime.Shutdown();
 
 ## 🔗 Related
 
+- Related feature: [Tick Control: Pause, Step, Time Scale](../tick-control.md) — hold the loop between two ticks, step exactly N, change its speed
 - Related features: [Side-Transactions for Immediate Durability](../side-transactions.md), [Parallel Tick Fence](../tick-execution-engine/parallel-tick-fence.md), [Tick-Based Execution Engine](../tick-execution-engine/README.md)
 
 <!-- Deep dive: claude/design/Runtime/01-tick-lifecycle.md, claude/overview/13-runtime.md -->
