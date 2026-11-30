@@ -664,4 +664,94 @@ partial class TyphonRuntimeTests
         Assert.That(runtime.ReleaseRemoteLease(second), Is.False, "an application's change must stop the lease");
         runtime.Shutdown();
     }
+
+    /// <summary>
+    /// Review 2, finding 1: an OnRunStateChanged handler that waits on a Step does not hang. The handler runs on a non-timer drainer (the Start caller,
+    /// delivering the initial transition); when step completions rode the ordered queue, the timer thread queued the completion behind the busy drainer
+    /// and the handler waited on itself.
+    /// </summary>
+    [Test]
+    public void AHandlerWaitingOnAStep_DoesNotHang()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 1, BaseTickRate = 1000, StartPaused = true });
+        var completed = (bool?)null;
+        runtime.OnRunStateChanged += (rt, c) =>
+        {
+            if (c.Previous == RunState.NotStarted)
+            {
+                completed = rt.Step().Wait(TimeSpan.FromSeconds(5));
+            }
+        };
+
+        var start = Task.Run(runtime.Start);
+        Assert.That(start.Wait(TimeSpan.FromSeconds(10)), Is.True, "Start never returned");
+        Assert.Multiple(() =>
+        {
+            Assert.That(completed, Is.True, "the handler's Step never completed: it waited on a completion queued behind its own delivery");
+            Assert.That(runtime.CurrentTickNumber, Is.EqualTo(1));
+        });
+        runtime.Shutdown();
+    }
+
+    /// <summary>
+    /// Review 2, finding 2: a Resume while a stepped tick is still in flight counts that tick — the preempted step's LastTick is the tick in flight and
+    /// the Running transition names the tick after it — instead of reporting the counter, which advances only at the tick's end.
+    /// </summary>
+    [Test]
+    public void AResumeDuringASteppedTick_CountsTheTickInFlight()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var inTick = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var block = 0;
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 1, BaseTickRate = 1000, StartPaused = true }, _ =>
+        {
+            if (Interlocked.Exchange(ref block, 0) == 1)
+            {
+                inTick.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        });
+        var events = new ConcurrentQueue<RunStateChange>();
+        runtime.OnRunStateChanged += (_, c) => events.Enqueue(c);
+        runtime.Start();
+
+        Volatile.Write(ref block, 1);
+        var step = runtime.Step(5);
+        Assert.That(inTick.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: stepped tick 0 is in flight");
+        Assert.That(runtime.Resume(), Is.True);
+        release.Set();
+
+        Assert.That(step.Wait(StepTimeoutMs), Is.True);
+        Assert.That(SpinWait.SpinUntil(() => System.Linq.Enumerable.Any(events, c => c.Current == RunState.Running), TimeSpan.FromSeconds(5)), Is.True);
+        var running = System.Linq.Enumerable.First(events, c => c.Current == RunState.Running);
+        Assert.Multiple(() =>
+        {
+            Assert.That(step.Result, Is.EqualTo(new StepResult(0, 0, 1, true)), "the tick in flight is the last the preempted step ran");
+            Assert.That(running.TickNumber, Is.EqualTo(1), "the Running transition names the tick after the one in flight");
+        });
+        runtime.Shutdown();
+    }
+
+    /// <summary>Review 2, finding 4: RuntimeOptions.MaxTimeScale must be finite and at least 1, or the scale range is empty or inverted.</summary>
+    [Test]
+    public void AMaxTimeScaleBelowOneOrNotFinite_IsRefusedAtCreate()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        Assert.Multiple(() =>
+        {
+            foreach (var max in new[] { 0.5, 0, -4, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            {
+                Assert.That(() => CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 1, MaxTimeScale = max }),
+                    Throws.InstanceOf<ArgumentOutOfRangeException>().With.Message.Contains("MaxTimeScale"), $"MaxTimeScale = {max}");
+            }
+        });
+        using var accepted = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 1, MaxTimeScale = 1 });
+        accepted.TimeScale = 1;
+        Assert.That(accepted.TimeScale, Is.EqualTo(1));
+    }
 }

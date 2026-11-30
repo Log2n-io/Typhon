@@ -128,10 +128,10 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
     private long _idleWaitCount;
 
     /// <summary>Tests only: how many 1 ms waits the Sleep phase has made, and how many of them a wake cut short.</summary>
-    internal long SleepWaitCount => Interlocked.Read(ref _sleepWaits);
+    internal long SleepWaitCount => Volatile.Read(ref _sleepWaits);
 
     /// <summary>Tests only: how many Sleep-phase waits a wake cut short (each followed by a Reset).</summary>
-    internal long SleepWakeResetCount => Interlocked.Read(ref _sleepWakeResets);
+    internal long SleepWakeResetCount => Volatile.Read(ref _sleepWakeResets);
 
     private long _sleepWaits;
     private long _sleepWakeResets;
@@ -403,9 +403,9 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
                     // phase. Reset -> full fence -> recheck, as before the phase, so a genuine wake landing now is still seen.
                     _idleWake.Reset();
                     Interlocked.MemoryBarrier();
-                    Interlocked.Increment(ref _sleepWakeResets);
+                    _sleepWakeResets++;
                 }
-                Interlocked.Increment(ref _sleepWaits);
+                _sleepWaits++;   // timer thread only: a plain increment, read by tests with an acquire load
             }
 
             // ── Phase 2: Yield (low CPU, medium precision) ───────────
