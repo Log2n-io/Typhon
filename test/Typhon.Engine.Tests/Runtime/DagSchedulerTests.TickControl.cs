@@ -296,9 +296,12 @@ public partial class DagSchedulerTests
     /// </summary>
     [Test]
     [VerifiesRule("TC-02")]
-    public void AReAskedGetNextTick_NeverAdvancesTwice()
+    public void AReAskedGetNextTick_NeverAdvancesTwice() => AssertAReAskNeverAdvancesTwice(mutant: false);
+
+    private void AssertAReAskNeverAdvancesTwice(bool mutant)
     {
         using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 100 }).CallbackSystem("S", _ => { }).Build(_registry.Runtime);
+        scheduler.MutantReAskAdvancesForTest = mutant;
 
         var first = scheduler.GetNextTickForTest();          // consumes the pending rebase: the target is "now"
         var reAsked = scheduler.GetNextTickForTest();        // the wait for it was abandoned before the tick ran
@@ -357,7 +360,8 @@ public partial class DagSchedulerTests
         scheduler.Shutdown();
     }
 
-    /// <summary>TC-06 (review 2): a scale change moves the control generation — waits are abandoned (TC-02) — and never the hold generation a lease holds.</summary>
+    /// <summary>TC-06 (review 2): a scale change moves the control generation — waits are abandoned (TC-02) — and never the hold generation a lease
+    /// holds.</summary>
     [Test]
     public void ASetTimeScale_MovesTheControlGeneration_NotTheHoldGeneration()
     {
@@ -371,6 +375,183 @@ public partial class DagSchedulerTests
         {
             Assert.That(scheduler.ControlGeneration, Is.EqualTo(control + 1));
             Assert.That(scheduler.HoldGeneration, Is.EqualTo(hold));
+        });
+    }
+
+    /// <summary>
+    /// TC-01 (review 3, HIGH): a Pause never returns Held while the last stepped tick is still running. Staged: the Pause is waiting, a Step queued after
+    /// it runs, and the Pause's poll is made exactly between the timer thread consuming the last step and that tick ending. The loop used to complete the
+    /// transition itself from a stale "no tick in flight" read, reporting Paused with the tick in flight.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-01")]
+    public void APause_NeverReturnsHeldWhileTheLastSteppedTickRuns() => AssertPauseWaitsForTheLastSteppedTick(mutant: false);
+
+    /// <summary>TC-01's mutant: the pre-review-3 Hold loop must turn the staged verifier red.</summary>
+    [Test]
+    [RuleMutant("TC-01")]
+    public void AHoldLoopThatCompletesTheTransitionItself_IsDetected() =>
+        RuleMutants.AssertDetects("TC-01", LastStepMarker, () => AssertPauseWaitsForTheLastSteppedTick(mutant: true));
+
+    private const string LastStepMarker = "Pause returned Held with the last stepped tick still running";
+
+    private void AssertPauseWaitsForTheLastSteppedTick(bool mutant)
+    {
+        using var firstInFlight = new ManualResetEventSlim(false);
+        using var releaseFirst = new ManualResetEventSlim(false);
+        using var lastConsumed = new ManualResetEventSlim(false);
+        using var evaluatedAfterConsume = new ManualResetEventSlim(false);
+        DagScheduler sched = null;
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 1000, StartPaused = true })
+            .CallbackSystem("S", ctx =>
+            {
+                if (ctx.TickNumber == 0)
+                {
+                    firstInFlight.Set();
+                    releaseFirst.Wait(TimeSpan.FromSeconds(10));
+                }
+            })
+            .Build(_registry.Runtime);
+        sched = scheduler;
+        scheduler.MutantHoldCompletesTransitionForTest = mutant;
+        scheduler.SteppedTickProbe = () =>
+        {
+            if (sched.CurrentTickNumber == 1)   // the last stepped tick, its step just consumed
+            {
+                lastConsumed.Set();
+                evaluatedAfterConsume.Wait(TimeSpan.FromSeconds(2));   // hold the tick in flight while the Pause polls
+            }
+        };
+        scheduler.HoldPollProbe = () =>
+        {
+            if (sched.CurrentTickNumber >= 1 && !evaluatedAfterConsume.IsSet)
+            {
+                lastConsumed.Wait(TimeSpan.FromSeconds(2));   // poll strictly after the consume
+            }
+        };
+        scheduler.HoldEvaluatedProbe = () =>
+        {
+            if (lastConsumed.IsSet)
+            {
+                evaluatedAfterConsume.Set();
+            }
+        };
+        scheduler.Start();
+
+        _ = scheduler.StepTicks(1, ControlSource.Application);
+        Assert.That(firstInFlight.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: stepped tick 0 is in flight");
+        long tickAtReturn = -1;
+        var gen = scheduler.ControlGeneration;
+        var pause = Task.Run(() =>
+        {
+            var outcome = scheduler.Hold(TimeSpan.FromSeconds(10), ControlSource.Application);
+            Interlocked.Exchange(ref tickAtReturn, scheduler.CurrentTickNumber);
+            return outcome;
+        });
+        Assert.That(SpinWait.SpinUntil(() => scheduler.ControlGeneration != gen, TimeSpan.FromSeconds(5)), Is.True, "precondition: the Pause requested");
+        var step = scheduler.StepTicks(1, ControlSource.Application);   // queued after the Pause: it runs held, then the Pause completes
+        releaseFirst.Set();
+
+        Assert.That(pause.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        Assert.That(step.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(pause.Result, Is.EqualTo(PauseOutcome.Held));
+            Assert.That(Interlocked.Read(ref tickAtReturn), Is.EqualTo(2), LastStepMarker);
+        });
+        scheduler.Shutdown();
+    }
+
+    /// <summary>TC-02's mutant: a re-ask that advances again must turn the verifier red.</summary>
+    [Test]
+    [RuleMutant("TC-02")]
+    public void AReAskThatAdvancesAgain_IsDetected() =>
+        RuleMutants.AssertDetects("TC-02", "a re-ask advanced the metronome", () => AssertAReAskNeverAdvancesTwice(mutant: true));
+
+    /// <summary>
+    /// Review 3, finding 3: a Resume of a pause still pending (held, Running, the tick in flight) keeps the phase — the engine never stopped — instead of
+    /// rebasing to now, which let repeated RequestPause/Resume mid-tick compress the periods. 20 Hz: the next tick starts one interval after the one in
+    /// flight, not as soon as it ends.
+    /// </summary>
+    [Test]
+    [Category("Sensitive")]
+    [VerifiesRule("TC-02")]
+    public void AResumeOfAPendingPause_KeepsThePhase()
+    {
+        var starts = new ConcurrentQueue<long>();
+        using var inTick = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var armed = 0;
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 20 })   // 50 ms
+            .CallbackSystem("S", _ =>
+            {
+                starts.Enqueue(Stopwatch.GetTimestamp());
+                if (Interlocked.Exchange(ref armed, 0) == 1)
+                {
+                    inTick.Set();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                }
+            })
+            .Build(_registry.Runtime);
+        scheduler.Start();
+        Assert.That(SpinWait.SpinUntil(() => starts.Count >= 2, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        Volatile.Write(ref armed, 1);
+        Assert.That(inTick.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: a tick is in flight");
+        var blocked = starts.Count - 1;
+        Assert.That(scheduler.RequestHold(ControlSource.Application), Is.EqualTo(PauseOutcome.Requested));
+        Assert.That(scheduler.Release(ControlSource.Application), Is.True);
+        release.Set();
+        Assert.That(SpinWait.SpinUntil(() => starts.Count >= blocked + 2, TimeSpan.FromSeconds(5)), Is.True);
+        scheduler.Shutdown();
+
+        var ts = starts.ToArray();
+        var gapMs = (ts[blocked + 1] - ts[blocked]) * 1000.0 / Stopwatch.Frequency;
+        TestContext.Out.WriteLine($"after a Resume of a pending pause at 20 Hz: {gapMs:F2} ms");
+        Assert.That(gapMs, Is.GreaterThan(40), "the next tick started as soon as the one in flight ended: the Resume rebased to now");
+    }
+
+    /// <summary>
+    /// Review 3, finding 5: the hold is published at decision time, under the lock — the ingress then refuses WhileHeld(Reject) commands from that instant,
+    /// not from the asynchronous event delivery. A pause requested with a tick in flight publishes "held" before the request returns.
+    /// </summary>
+    [Test]
+    public void TheHoldIsPublishedWhenItIsDecided()
+    {
+        using var inTick = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var armed = 0;
+        var published = new ConcurrentQueue<bool>();
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 200 })
+            .CallbackSystem("S", _ =>
+            {
+                if (Interlocked.Exchange(ref armed, 0) == 1)
+                {
+                    inTick.Set();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                }
+            })
+            .Build(_registry.Runtime);
+        scheduler.HoldDecidedCallback = held => published.Enqueue(held);
+        scheduler.Start();
+        Assert.That(SpinWait.SpinUntil(() => scheduler.CurrentTickNumber >= 2, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        Volatile.Write(ref armed, 1);
+        Assert.That(inTick.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: a tick is in flight");
+        while (published.TryDequeue(out _))
+        {
+        }
+        Assert.That(scheduler.RequestHold(ControlSource.Application), Is.EqualTo(PauseOutcome.Requested));
+        var afterRequest = published.ToArray();
+        Assert.That(scheduler.Release(ControlSource.Application), Is.True);
+        var afterRelease = published.ToArray();
+        release.Set();
+        scheduler.Shutdown();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterRequest, Is.EqualTo(new[] { true }), "the hold was published only after the request returned");
+            Assert.That(afterRelease, Is.EqualTo(new[] { true, false }), "the release was published only after it returned");
         });
     }
 }

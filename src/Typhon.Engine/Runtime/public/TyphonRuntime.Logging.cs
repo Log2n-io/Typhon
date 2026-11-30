@@ -1,3 +1,4 @@
+using System;
 using Microsoft.Extensions.Logging;
 
 namespace Typhon.Engine;
@@ -34,4 +35,14 @@ public sealed partial class TyphonRuntime
     [LoggerMessage(Level = LogLevel.Information,
         Message = "Time scale set to {Scale} ({State})")]
     private partial void LogTimeScaleChanged(double scale, RunState state);
+
+    // The application's OnRunStateChanged handler threw. Its transition stands; the handler runs on whichever thread delivers it, so it is logged here.
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "An OnRunStateChanged handler threw; the transition stands")]
+    private partial void LogRunStateHandlerFailed(Exception exception);
+
+    // Telling replication of a hold or resume failed: an engine fault, not the application's — the PAUSED keepalives may be missing for this transition.
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Telling replication of the run state {State} failed")]
+    private partial void LogReplicationNotifyFailed(RunState state, Exception exception);
 }

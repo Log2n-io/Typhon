@@ -121,7 +121,8 @@ internal sealed class RuntimeControlTelemetryTests : TestBase<RuntimeControlTele
         }
         else
         {
-            TestContext.Out.WriteLine("SchedulerMetronomeWait is off in this configuration: the intent is covered by MetronomeWaitIntent_StepsAndUnpacedAreUnpaced");
+            TestContext.Out.WriteLine(
+                "SchedulerMetronomeWait is off in this configuration: the intent is covered by MetronomeWaitIntent_StepsAndUnpacedAreUnpaced");
         }
     }
 
@@ -151,7 +152,8 @@ internal sealed class RuntimeControlTelemetryTests : TestBase<RuntimeControlTele
         using var runtime = TyphonRuntime.Create(dbe, schedule => schedule.PublicTrack.DeclareDag("Test").CallbackSystem("Noop", _ => { }),
             new RuntimeOptions { WorkerCount = 1, BaseTickRate = 1000 });
         runtime.Start();
-        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 520, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks (more than the window below)");
+        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 520, TimeSpan.FromSeconds(5)), Is.True,
+            "precondition: it ticks (more than the window below)");
         Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
         var held = runtime.ReadStats();
         var first = runtime.CurrentTickNumber;
