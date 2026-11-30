@@ -46,7 +46,9 @@ public:
     // Whether the server said it will not advance on its own (PAUSED): render time stops at the newest frame.
     bool IsPaused() const { return paused_; }
     // The server's time scale as the tick period shows it: the period the clock was created with (the catalog's nominal one) over the current one. 0.25 is
-    // slow motion, 4 fast forward, 0.5 an overload dilation x2. Not 0 while paused: IsPaused says that, and this is the rate the server resumes at.
+    // slow motion, 4 fast forward, 0.5 an overload dilation x2. Not 0 while paused: IsPaused says that, and this is the rate the server ran at before the
+    // hold. A scale changed during the hold shows on the second frame after resume: the resumed frame's PERIOD is the held span (no rate), the next one
+    // carries the new period.
     double TimeScale() const { return initialPeriodMs_ / TickPeriodMs(); }
 
     // Records a frame for `tick`, received at local time `recvMs`, in arrival order. Throws std::invalid_argument for a time that is not

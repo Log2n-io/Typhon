@@ -107,8 +107,14 @@ public:
     // The session's realm, or null before the first REALM and after a REALM(NONE).
     const RealmFrame* Realm() const { return reader_.realm.get(); }
 
-    // Decodes and applies one TICK message, type byte included. `recvMs`, its local receive time, goes to the clock when one is set.
-    void Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs = std::nullopt);
+    // Decodes and applies one TICK message, type byte included. `recvMs`, its local receive time, goes to the clock when one is set. Returns whether a frame
+    // was applied: false for a keepalive (17-tick-control § 6.2), which changes nothing but Paused() and clears the per-frame state (the world's change
+    // lists, Acks, Sources, Groups, Stats' received, Self's received), so a caller re-reading them sees nothing new.
+    bool Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs = std::nullopt);
+
+    // A new session begins on this applier (a reconnect to the same catalog): until its first frame, which resets, a header-only TICK is a keepalive
+    // whatever its tick, as it is before an applier's first frame.
+    void BeginSession() { sessionFramed_ = false; }
 
     // TickSink: the first pass.
     void BeginTick(std::uint32_t tick, std::uint8_t flags, std::uint32_t periodUs) override;
@@ -190,6 +196,8 @@ private:
     std::uint32_t periodUs_ = 0;
     bool paused_ = false;
     std::uint64_t keepalives_ = 0;
+    // Whether this session has applied a frame (BeginSession).
+    bool sessionFramed_ = false;
     Target target_ = Target::None;
     std::uint32_t archetype_ = 0;
     ArchetypeStore* store_ = nullptr;

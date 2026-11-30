@@ -199,12 +199,24 @@ bool FrameApplier::IsKeepalive(std::span<const std::uint8_t> message) const
 
     const std::uint32_t tick = static_cast<std::uint32_t>(message[1]) | (static_cast<std::uint32_t>(message[2]) << 8)
                                | (static_cast<std::uint32_t>(message[3]) << 16) | (static_cast<std::uint32_t>(message[4]) << 24);
-    return tick_ < 0 || tick <= tick_;
+    return !sessionFramed_ || tick_ < 0 || tick <= tick_;
 }
 
 // A keepalive changes nothing but the paused state, and only to set it: a flag-clear keepalive on resume precedes the resumed frame, which clears it.
 void FrameApplier::ApplyKeepalive(std::uint8_t flags)
 {
+    // The previous frame's per-frame state is cleared, as a frame would clear it: a caller re-reading the lists sees nothing new.
+    acks_.clear();
+    sources_.clear();
+    groups_.clear();
+    stats_.received = false;
+    self_.BeginFrame();
+    world_.ClearFrame();
+    for (const auto& grid : grids_)
+    {
+        grid->BeginFrame();
+    }
+
     keepalives_++;
     if ((flags & TickFlags::Paused) != 0)
     {
@@ -216,12 +228,12 @@ void FrameApplier::ApplyKeepalive(std::uint8_t flags)
     }
 }
 
-void FrameApplier::Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs)
+bool FrameApplier::Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs)
 {
     if (IsKeepalive(message))
     {
         ApplyKeepalive(message[KeepaliveFlagsOffset]);
-        return;
+        return false;
     }
 
     reader_.Read(message, *this, BlockMask::All & ~BlockMask::Events);
@@ -236,6 +248,7 @@ void FrameApplier::Apply(std::span<const std::uint8_t> message, std::optional<do
     leaves_.clear();
     leaveArchetypes_.clear();
     world_.EndFrame();
+    sessionFramed_ = true;
 
     Clock* clock = options_.clock;
     if (clock != nullptr)
@@ -270,6 +283,8 @@ void FrameApplier::Apply(std::span<const std::uint8_t> message, std::optional<do
             clock->OnFrame(tick_, *recvMs);
         }
     }
+
+    return true;
 }
 
 void FrameApplier::BeginTick(std::uint32_t tick, std::uint8_t flags, std::uint32_t periodUs)

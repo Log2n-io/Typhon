@@ -18,7 +18,8 @@ class RealmFrame;
 
 // What CommandQueue::Enqueue returns instead of a sequence number.
 inline constexpr std::int32_t CommandRateLimited = -1;
-// MaxUnsettledCommands commands are already unsettled - queued or sent, not yet covered by SELF.lastSeq (CommandQueue::Settle). Seqs are u16 compared
+// MaxUnsettledCommands commands are already unsettled - queued or sent, not yet covered by SELF.lastSeq (CommandQueue::Settle). -2 here and in TypeScript;
+// -3 in .NET, whose -2 is NotConnected. Seqs are u16 compared
 // with serial arithmetic, which breaks at 2^15 outstanding; a held server's lastSeq is frozen while a client keeps sending (17-tick-control), so the
 // queue stops well short of it. The command is not queued and spends no rate.
 inline constexpr std::int32_t CommandUnsettled = -2;
@@ -31,7 +32,8 @@ inline constexpr std::uint32_t MaxUnsettledCommands = 1u << 14;
 // - The cap: a batch is split into as many messages as limits.clientMessageBytes needs, all with the same clientTick; a single command
 //   above the cap is a caller error.
 // - The rate: a token bucket per type from the catalog's rate, a pre-check only — the server's bucket decides.
-// - The window: at most MaxUnsettledCommands seqs past the newest SELF.lastSeq given to Settle; past it Enqueue returns CommandUnsettled.
+// - The window: at most MaxUnsettledCommands seqs past the newest SELF.lastSeq given to Settle; past it Enqueue returns CommandUnsettled. Opt-in by feeding
+//   it: enforced only once Settle (or EnforceWindow) was called.
 // Values are COPIED at Enqueue (a C caller's buffers are not the queue's to hold), into storage reused across flushes.
 class CommandQueue {
 public:
@@ -46,13 +48,17 @@ public:
     // Pending commands a flush dropped because they carry a realm-framed field and the session held no realm (SUB-30).
     std::uint64_t DroppedWithoutRealm() const { return unframed_; }
     std::uint32_t NextSeq() const { return seq_; }
+    // Turns the window on before any SELF arrived: the Client does at every session, since it feeds every frame's SELF.
+    void EnforceWindow() { fed_ = true; }
+
     // Seqs taken and not yet settled: queued, or sent and waiting for SELF.lastSeq.
     std::uint32_t UnsettledCount() const { return (seq_ - 1 - settled_) & 0xFFFF; }
 
     // Records the server's SELF.lastSeq (on a frame that carried SELF): every seq up to it is settled. One outside (settled, newest taken] - stale, or
-    // another session's - is ignored.
+    // another session's - is ignored. The first call turns the window on: a queue nobody feeds never locks (and is not protected).
     void Settle(std::uint32_t lastSeq)
     {
+        fed_ = true;
         const std::uint32_t advance = (lastSeq - settled_) & 0xFFFF;
         if (advance != 0 && advance <= UnsettledCount())
         {
@@ -123,6 +129,7 @@ private:
     std::uint32_t seq_;
     // The newest settled seq (SELF.lastSeq), or the seq before the first: the window is seq_ - 1 - settled_, serial.
     std::uint32_t settled_;
+    bool fed_ = false;
     std::shared_ptr<const RealmFrame> measuringFrame_;
     WireWriter measuring_{512};
     WireWriter writer_{1024};

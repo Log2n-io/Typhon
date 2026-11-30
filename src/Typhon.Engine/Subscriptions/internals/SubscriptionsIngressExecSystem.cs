@@ -260,27 +260,45 @@ internal sealed class SessionIngress
     }
 
     /// <summary>The widest a PAUSED run may span, in seqs: a run reaching it is closed, so its range stays well inside RFC 1982's half-space.</summary>
+    /// <remarks>The client contract keeps a session's unsettled window below 2¹⁴ (every SDK refuses locally there); the server does not depend on it.</remarks>
     internal const int MaxPausedRunSpan = 1 << 14;
+
+    /// <summary>
+    /// Closed runs waiting for a drain (review 2): a run closed while untaken — at <see cref="MaxPausedRunSpan"/>, or by a framed Reject command — moves
+    /// here, so the next refusal starts a new run instead of falling back to per-command ACKs. Past it, the per-command path takes over.
+    /// </summary>
+    internal const int ReadyRunCapacity = 4;
 
     private const long RunValid = 1L << 32;
     private const long RunClosed = 1L << 33;
+    private const long RunHandoff = 1L << 34;
     private const long RunLastMask = 0xFFFF_0000L;
+    private const long RunBoundsMask = 0xFFFF_FFFFL;
 
-    // The PAUSED run (design/Runtime/17 § 6.4, policy C): the WhileHeld(Reject) commands one hold refused, as first | last << 16 | RunValid [| RunClosed],
-    // 0 for none. Changed by the transport thread (start, extend, close) and the drain (take) with CAS only. _pausedRunStamp is the ring position as `last`
-    // was added, written BEFORE the CAS that publishes it: a drain that reads the run then the stamp sees a stamp at least as new as its `last`, so its
-    // wait is only ever conservative.
+    // The PAUSED run (design/Runtime/17 § 6.4, policy C): the WhileHeld(Reject) commands one hold refused, as first | last << 16 | RunValid [| RunClosed]
+    // [| RunHandoff], 0 for none. Changed by the transport thread (start, extend, close, hand off) and the drain (take). _pausedRunStamp is the ring
+    // position as `last` was added, written BEFORE the store that publishes it: a drain that reads the run then the stamp sees a stamp at least as new as
+    // its `last`, so its wait is only ever conservative. RunHandoff marks a closed run the transport has claimed to move into the ready queue: the drain
+    // never takes it, and only the transport leaves that state, with one release store of the next run.
     private long _pausedRun;
     private long _pausedRunStamp;
 
+    // The ready-run queue: closed runs, oldest first, as (first | last << 16, stamp) pairs. SPSC: the transport writes an entry then releases _readyHead;
+    // the drain acquires _readyHead, reads, then releases _readyTail.
+    private readonly long[] _readyRuns = new long[2 * ReadyRunCapacity];
+    private int _readyHead;
+    private int _readyTail;
+
+    // Tick-owned: a run the drain took but whose ACK pair the shared log had no room for; delivered first at the next drain.
+    private long _deferredRun;
+
     /// <summary>
     /// Transport side: adds a PAUSED refusal to the session's run — starting one, or extending the open one to <paramref name="seq"/>. Never the ring, never
-    /// the side store: a hold of any length costs the session one run.
+    /// the side store: a hold costs the session one run per drain, plus one per run closed before a drain took it (up to <see cref="ReadyRunCapacity"/>).
     /// </summary>
     /// <param name="seq">The refused command's sequence number.</param>
     /// <returns>
-    /// <see langword="false"/> when the run is closed and not yet taken — a Reject command was applied after it (hold, resume, hold with no drain between) or
-    /// it reached <see cref="MaxPausedRunSpan"/> — and the caller must acknowledge this refusal on its own.
+    /// <see langword="false"/> when the run is closed, not yet taken and the ready queue is full — the caller must acknowledge this refusal on its own.
     /// </returns>
     public bool ExtendPausedRun(ushort seq)
     {
@@ -295,16 +313,24 @@ internal sealed class SessionIngress
             }
             else
             {
-                if ((current & RunClosed) != 0)
-                {
-                    return false;
-                }
-
                 var first = (ushort)current;
-                if ((ushort)(seq - first) >= MaxPausedRunSpan)
+
+                // Closed (a framed Reject command, or a queue that was full), too wide, or older than its first (which also wraps past the bound): the run
+                // ends here. Handed to the ready queue when it has room, and this refusal starts the next run; otherwise answered on its own.
+                if ((current & RunClosed) != 0 || (ushort)(seq - first) >= MaxPausedRunSpan)
                 {
-                    // Too wide — or older than its first, which also wraps past the bound: the run ends here, and this refusal is answered on its own.
-                    if (Interlocked.CompareExchange(ref _pausedRun, current | RunClosed, current) == current)
+                    var handed = TryHandOffPausedRun(current, RunValid | ((long)seq << 16) | seq, stamp);
+                    if (handed == HandOff.Done)
+                    {
+                        return true;
+                    }
+
+                    if (handed == HandOff.Changed)
+                    {
+                        continue;
+                    }
+
+                    if ((current & RunClosed) != 0 || Interlocked.CompareExchange(ref _pausedRun, current | RunClosed, current) == current)
                     {
                         return false;
                     }
@@ -331,20 +357,96 @@ internal sealed class SessionIngress
 
     /// <summary>
     /// Transport side: closes the open run, if any — a WhileHeld(Reject) command is being framed, so it will be applied, and no later refusal may extend a
-    /// run across it.
+    /// run across it. The closed run moves to the ready queue when it has room, so a hold after this one starts a run of its own.
     /// </summary>
     public void ClosePausedRun()
     {
         while (true)
         {
             var current = Volatile.Read(ref _pausedRun);
-            if ((current & RunValid) == 0 || (current & RunClosed) != 0
-                || Interlocked.CompareExchange(ref _pausedRun, current | RunClosed, current) == current)
+            if ((current & RunValid) == 0 || (current & RunClosed) != 0)
+            {
+                return;
+            }
+
+            var handed = TryHandOffPausedRun(current, 0, 0);
+            if (handed == HandOff.Done
+                || (handed == HandOff.QueueFull && Interlocked.CompareExchange(ref _pausedRun, current | RunClosed, current) == current))
             {
                 return;
             }
         }
     }
+
+    /// <summary>
+    /// Transport side: moves the untaken run <paramref name="current"/> into the ready queue and installs <paramref name="next"/> (0 for none). The run is
+    /// first claimed with a CAS to <see cref="RunHandoff"/>, so a drain cannot take it as well; the entry is published before the next run, so a drain that
+    /// sees the next run sees the closed one queued ahead of it.
+    /// </summary>
+    /// <returns>Done; QueueFull; or Changed — the drain took the run or it changed first, and the caller re-reads.</returns>
+    private HandOff TryHandOffPausedRun(long current, long next, long nextStamp)
+    {
+        var head = _readyHead;
+        if (unchecked(head - Volatile.Read(ref _readyTail)) >= ReadyRunCapacity)
+        {
+            return HandOff.QueueFull;
+        }
+
+        if (Interlocked.CompareExchange(ref _pausedRun, current | RunClosed | RunHandoff, current) != current)
+        {
+            return HandOff.Changed;
+        }
+
+        var at = 2 * (int)((uint)head % ReadyRunCapacity);
+        _readyRuns[at] = current & RunBoundsMask;
+        _readyRuns[at + 1] = Volatile.Read(ref _pausedRunStamp);
+        Volatile.Write(ref _readyHead, unchecked(head + 1));
+
+        if (next != 0)
+        {
+            Volatile.Write(ref _pausedRunStamp, nextStamp);
+        }
+
+        // Release: the queued entry, and the next run's stamp, are visible before the register leaves the hand-off state.
+        Volatile.Write(ref _pausedRun, next);
+        return HandOff.Done;
+    }
+
+    private enum HandOff
+    {
+        Done,
+        QueueFull,
+        Changed,
+    }
+
+    /// <summary>
+    /// Tick side: the run register, read once BEFORE the ready queue, so a run installed after a hand-off is never taken ahead of the one queued.
+    /// </summary>
+    public long ReadPausedRun() => Volatile.Read(ref _pausedRun);
+
+    /// <summary>Tick side: the oldest ready run, once the ring has been drained past its stamp. Taken with <see cref="TakeReadyRun"/>.</summary>
+    public bool TryPeekReadyRun(long drainedPosition, out ushort first, out ushort last)
+    {
+        first = last = 0;
+        var tail = _readyTail;
+        if (tail == Volatile.Read(ref _readyHead))
+        {
+            return false;
+        }
+
+        var at = 2 * (int)((uint)tail % ReadyRunCapacity);
+        if (_readyRuns[at + 1] > drainedPosition)
+        {
+            return false;
+        }
+
+        first = (ushort)_readyRuns[at];
+        last = (ushort)(_readyRuns[at] >> 16);
+        return true;
+    }
+
+    /// <summary>Tick side: removes the run <see cref="TryPeekReadyRun"/> returned.</summary>
+    public void TakeReadyRun() => Volatile.Write(ref _readyTail, unchecked(_readyTail + 1));
 
     /// <summary>Tick side: takes the PAUSED run, once the ring has been drained past the point its last refusal was added at.</summary>
     /// <param name="drainedPosition">The ring's <see cref="IngressRing.ConsumerPosition"/> after this tick's ring drain.</param>
@@ -352,19 +454,37 @@ internal sealed class SessionIngress
     /// <param name="last">Its last.</param>
     /// <returns><see langword="false"/> when there is none, or it waits for the next tick.</returns>
     public bool TryTakePausedRun(long drainedPosition, out ushort first, out ushort last)
+        => TryTakePausedRun(ReadPausedRun(), drainedPosition, out first, out last);
+
+    /// <summary>
+    /// Tick side: takes the run read as <paramref name="snapshot"/>, if the register still holds it and the ring has been drained past its stamp.
+    /// </summary>
+    public bool TryTakePausedRun(long snapshot, long drainedPosition, out ushort first, out ushort last)
     {
-        // One acquire load in the common case, where no hold refused anything.
-        var current = Volatile.Read(ref _pausedRun);
-        first = (ushort)current;
-        last = (ushort)(current >> 16);
-        if ((current & RunValid) == 0 || Volatile.Read(ref _pausedRunStamp) > drainedPosition)
+        first = (ushort)snapshot;
+        last = (ushort)(snapshot >> 16);
+        if ((snapshot & RunValid) == 0 || (snapshot & RunHandoff) != 0 || Volatile.Read(ref _pausedRunStamp) > drainedPosition)
         {
             return false;
         }
 
-        // A transport extending it in between makes the exchange fail; the wider run is taken at a coming drain.
-        return Interlocked.CompareExchange(ref _pausedRun, 0, current) == current;
+        // A transport extending or handing it off in between makes the exchange fail; it is taken at a coming drain.
+        return Interlocked.CompareExchange(ref _pausedRun, 0, snapshot) == snapshot;
     }
+
+    /// <summary>Tick side: keeps a taken run whose ACK pair did not fit the log, for the next drain.</summary>
+    public void DeferPausedRun(ushort first, ushort last) => _deferredRun = RunValid | ((long)last << 16) | first;
+
+    /// <summary>Tick side: the run deferred by <see cref="DeferPausedRun"/>, if any.</summary>
+    public bool TryGetDeferredRun(out ushort first, out ushort last)
+    {
+        first = (ushort)_deferredRun;
+        last = (ushort)(_deferredRun >> 16);
+        return (_deferredRun & RunValid) != 0;
+    }
+
+    /// <summary>Tick side: forgets the deferred run once delivered.</summary>
+    public void ClearDeferredRun() => _deferredRun = 0;
 
     /// <summary>The session's footprint, once it has sent a valid one. Tick owned.</summary>
     public ClientRegionCommand Region;
@@ -1077,18 +1197,7 @@ internal sealed class SubscriptionsIngress : IDisposable
         // ring was acquired above, and every one of these was published before a ring record it precedes: having seen the record, the drain sees them.
         var drained = row.Ring.ConsumerPosition;
 
-        // A hold's PAUSED refusals, as one run (design/Runtime/17 § 6.4): (first, PAUSED), then (last, PAUSED_THROUGH) when it spans more than one seq.
-        // Outside the session's share — at most two records per drain — and in the frame whose lastSeq settles `last`.
-        if (row.TryTakePausedRun(drained, out var runFirst, out var runLast))
-        {
-            Buffers.Acks.Add(row.Session, runFirst, AckReasons.Paused);
-            if (runLast != runFirst)
-            {
-                Buffers.Acks.Add(row.Session, runLast, AckReasons.PausedThrough);
-            }
-
-            NoteSeq(row, runLast);
-        }
+        DeliverPausedRuns(row, drained);
 
         while (row.TryTakeStoredAck(drained, out var storedSeq, out var storedReason))
         {
@@ -1193,6 +1302,51 @@ internal sealed class SubscriptionsIngress : IDisposable
 
         TyphonEvent.EmitIngressAdmitted(row.Session.Value, seq, wireIdx, unchecked((uint)Buffers.Tick));
         buffer.Append(segment, row.Session, seq, clientTick, built < 0 ? RealmId.NoneValue : (ushort)built, body);
+    }
+
+    /// <summary>
+    /// A hold's PAUSED refusals, as runs (design/Runtime/17 § 6.4): each (first, PAUSED), then (last, PAUSED_THROUGH) when it spans more than one seq —
+    /// outside the session's share, in the frame whose lastSeq settles `last`. Oldest first: a run deferred by a full log, the ready queue's closed runs,
+    /// then the open run. A pair is placed whole or not at all (<see cref="CommandAckLog.TryAddRun"/>); the first that does not fit stops the rest, which
+    /// wait for the next drain.
+    /// </summary>
+    private void DeliverPausedRuns(SessionIngress row, long drained)
+    {
+        if (row.TryGetDeferredRun(out var first, out var last))
+        {
+            if (!Buffers.Acks.TryAddRun(row.Session, first, last))
+            {
+                return;
+            }
+
+            row.ClearDeferredRun();
+            NoteSeq(row, last);
+        }
+
+        // Read BEFORE the ready queue: a run installed after a hand-off is published after the closed run it follows was queued.
+        var snapshot = row.ReadPausedRun();
+        while (row.TryPeekReadyRun(drained, out first, out last))
+        {
+            if (!Buffers.Acks.TryAddRun(row.Session, first, last))
+            {
+                return;
+            }
+
+            row.TakeReadyRun();
+            NoteSeq(row, last);
+        }
+
+        if (row.TryTakePausedRun(snapshot, drained, out first, out last))
+        {
+            if (!Buffers.Acks.TryAddRun(row.Session, first, last))
+            {
+                // Taken from the transport but not placed: kept tick-side, delivered first next drain — never a torn pair.
+                row.DeferPausedRun(first, last);
+                return;
+            }
+
+            NoteSeq(row, last);
+        }
     }
 
     /// <summary>

@@ -441,11 +441,6 @@ internal sealed partial class TcpExporter
                     case LiveFrameType.Resume:
                         _remoteHold = false;
                         break;
-                    case LiveFrameType.SetScale when _remoteHold:
-                        // The remote's own change bumped the generation: the hold is still the one it created, under the generation the change
-                        // captured with itself (TC-06).
-                        _remoteHoldGeneration = outcome.Generation;
-                        break;
                 }
             }
             _lastAckSeq = command.Seq;
@@ -466,7 +461,7 @@ internal sealed partial class TcpExporter
             {
                 case LiveFrameType.Pause:
                 {
-                    // The generation is the one captured with the hold, under the scheduler's lock: reading ControlGeneration afterwards would race
+                    // The HOLD generation captured with the hold, under the scheduler's lock: reading a generation afterwards would race
                     // every other control call (TC-06).
                     var outcome = runtime.RequestPause(ControlSource.Remote, out var generation);
                     return outcome == PauseOutcome.Terminal ? new CommandOutcome(0, TerminalRefusal) : new CommandOutcome(generation, null);
@@ -487,11 +482,10 @@ internal sealed partial class TcpExporter
                     return new CommandOutcome(generation, null);
                 }
                 case LiveFrameType.SetScale:
-                {
-                    // Validates like the TimeScale property: [1/MaxTimeScale, MaxTimeScale] or +∞. The record and the log carry Remote.
-                    runtime.SetTimeScale(command.Scale, ControlSource.Remote, out var generation);
-                    return new CommandOutcome(generation, null);
-                }
+                    // Validates like the TimeScale property: [1/MaxTimeScale, MaxTimeScale] or +∞. The record and the log carry Remote. A scale change
+                    // leaves the HOLD generation alone (TC-06), so the lease keeps the one its hold was created with: nothing to re-record.
+                    runtime.SetTimeScale(command.Scale, ControlSource.Remote);
+                    return new CommandOutcome(0, null);
                 default:
                     return new CommandOutcome(0, $"{command.Type} is not a runtime command.");
             }
@@ -565,7 +559,7 @@ internal sealed partial class TcpExporter
                 // Resumes only the hold the remote created, and only if nothing changed it since; an application's pause is left alone.
                 released = runtime.ReleaseRemoteLease(generation);
                 // Only asks whether the recorded generation is still the live one; it never chooses what to release, so it cannot race the release.
-                current = runtime.ControlGeneration == generation;
+                current = runtime.HoldGeneration == generation;
             }
             catch (ObjectDisposedException)
             {
@@ -648,7 +642,7 @@ internal sealed partial class TcpExporter
         }
         // The hold in place is the remote's own and unchanged (its lease would release it): the Workbench warns "disconnect resumes" only then. The live
         // run state is read here, never taken from an event, so a reordered event cannot publish a stale one.
-        if (remoteHold && runState is RunState.Paused or RunState.Stepping && runtime.ControlGeneration == remoteHoldGeneration)
+        if (remoteHold && runState is RunState.Paused or RunState.Stepping && runtime.HoldGeneration == remoteHoldGeneration)
         {
             flags |= LiveControlFlags.RemoteHold;
         }

@@ -183,8 +183,8 @@ void Clock::Update(double nowMs)
     ToTick(renderMs_);
 }
 
-// Paused: render time runs at local speed up to the newest frame and holds there - or jumps there from a snap away (a long Step). The offset is the hold's,
-// so the target is not used.
+// Paused: render time runs at local speed up to the newest frame and holds there - or jumps there from a snap away (a long Step). It never moves back: a
+// pause that finds it past the newest frame (slow motion, a late frame) holds it where it is. The offset is the hold's, so the target is not used.
 void Clock::UpdatePaused(double nowMs)
 {
     const double limit = ServerMsOf(newestTick_);
@@ -196,7 +196,7 @@ void Clock::UpdatePaused(double nowMs)
     else
     {
         const double predicted = renderMs_ + std::max(0.0, nowMs - lastUpdateMs_);
-        renderMs_ = limit - predicted >= snapMs_ ? limit : std::min(predicted, limit);
+        renderMs_ = std::max(renderMs_, limit - predicted >= snapMs_ ? limit : std::min(predicted, limit));
     }
 
     lastUpdateMs_ = nowMs;

@@ -585,83 +585,223 @@ partial class TyphonRuntimeTests
     }
 
     /// <summary>
-    /// TC-06 support: a remote Step while running returns the generation it was set up under, atomically. The hold it reaches carries that generation, so
-    /// the lease releases it; an application call after the step changes the generation, and the same lease then releases nothing.
+    /// Review 2, finding 1: an OnRunStateChanged handler that waits on a Step does not hang. The handler runs on a non-timer drainer (the Start caller,
+    /// delivering the initial transition); when step completions rode the ordered queue, the timer thread queued the completion behind the busy drainer
+    /// and the handler waited on itself.
     /// </summary>
     [Test]
-    public void ARemoteStepWhileRunningReturnsItsGeneration_AndTheLeaseReleasesOnlyItsHold()
+    public void AHandlerWaitingOnAStep_DoesNotHang()
     {
         using var dbe = SetupEngine();
         var runs = new StrongBox<int>();
-        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000 });
-        runtime.Start();
-        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 1, BaseTickRate = 1000, StartPaused = true });
+        var completed = (bool?)null;
+        runtime.OnRunStateChanged += (rt, c) =>
+        {
+            if (c.Previous == RunState.NotStarted)
+            {
+                completed = rt.Step().Wait(TimeSpan.FromSeconds(5));
+            }
+        };
 
-        var step = runtime.Step(3, ControlSource.Remote, out var generation);
-        Assert.That(step.Wait(StepTimeoutMs), Is.True);
+        var start = Task.Run(runtime.Start);
+        Assert.That(start.Wait(TimeSpan.FromSeconds(10)), Is.True, "Start never returned");
         Assert.Multiple(() =>
         {
-            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused), "precondition: the running step reached its hold");
-            Assert.That(runtime.ControlGeneration, Is.EqualTo(generation), "reaching the step's hold must not change the generation the step returned");
+            Assert.That(completed, Is.True, "the handler's Step never completed: it waited on a completion queued behind its own delivery");
+            Assert.That(runtime.CurrentTickNumber, Is.EqualTo(1));
         });
-        Assert.That(runtime.ReleaseRemoteLease(generation), Is.True, "the lease releases the hold its own step created");
-        Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
-
-        // A second remote step, then an application call before the lease expires: the lease must not release the hold any more.
-        var second = runtime.Step(2, ControlSource.Remote, out var secondGeneration);
-        Assert.That(second.Wait(StepTimeoutMs), Is.True);
-        runtime.TimeScale = 2;   // any control call moves the generation
-        Assert.Multiple(() =>
-        {
-            Assert.That(runtime.ReleaseRemoteLease(secondGeneration), Is.False, "a lease released a hold another call has changed since");
-            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
-        });
-
-        // Out of a hold an application created, a remote step does not hand the remote that hold.
-        Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
-        var third = runtime.Step(1, ControlSource.Remote, out var thirdGeneration);
-        Assert.That(third.Wait(StepTimeoutMs), Is.True);
-        Assert.That(runtime.ReleaseRemoteLease(thirdGeneration), Is.False, "a remote step out of an application's pause made the hold the remote's");
         runtime.Shutdown();
     }
 
     /// <summary>
-    /// TC-06 support: a remote scale change returns the generation it was made under, atomically. Under the remote's own hold the change moves the
-    /// generation the hold was created under, so the lease re-records it: the stale one releases nothing, the new one releases the remote's hold. The
-    /// overload validates like the property.
+    /// Review 2, finding 2: a Resume while a stepped tick is still in flight counts that tick — the preempted step's LastTick is the tick in flight and
+    /// the Running transition names the tick after it — instead of reporting the counter, which advances only at the tick's end.
     /// </summary>
     [Test]
-    public void ARemoteScaleChangeReturnsItsGeneration_AndTheLeaseFollowsIt()
+    public void AResumeDuringASteppedTick_CountsTheTickInFlight()
     {
         using var dbe = SetupEngine();
         var runs = new StrongBox<int>();
-        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000, MaxTimeScale = 16 });
+        using var inTick = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var block = 0;
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 1, BaseTickRate = 1000, StartPaused = true }, _ =>
+        {
+            if (Interlocked.Exchange(ref block, 0) == 1)
+            {
+                inTick.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        });
+        var events = new ConcurrentQueue<RunStateChange>();
+        runtime.OnRunStateChanged += (_, c) => events.Enqueue(c);
+        runtime.Start();
+
+        Volatile.Write(ref block, 1);
+        var step = runtime.Step(5);
+        Assert.That(inTick.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: stepped tick 0 is in flight");
+        Assert.That(runtime.Resume(), Is.True);
+        release.Set();
+
+        Assert.That(step.Wait(StepTimeoutMs), Is.True);
+        Assert.That(SpinWait.SpinUntil(() => System.Linq.Enumerable.Any(events, c => c.Current == RunState.Running), TimeSpan.FromSeconds(5)), Is.True);
+        var running = System.Linq.Enumerable.First(events, c => c.Current == RunState.Running);
+        Assert.Multiple(() =>
+        {
+            Assert.That(step.Result, Is.EqualTo(new StepResult(0, 0, 1, true)), "the tick in flight is the last the preempted step ran");
+            Assert.That(running.TickNumber, Is.EqualTo(1), "the Running transition names the tick after the one in flight");
+        });
+        runtime.Shutdown();
+    }
+
+    /// <summary>Review 2, finding 4: RuntimeOptions.MaxTimeScale must be finite and at least 1, or the scale range is empty or inverted.</summary>
+    [Test]
+    public void AMaxTimeScaleBelowOneOrNotFinite_IsRefusedAtCreate()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        Assert.Multiple(() =>
+        {
+            foreach (var max in new[] { 0.5, 0, -4, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            {
+                Assert.That(() => CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 1, MaxTimeScale = max }),
+                    Throws.InstanceOf<ArgumentOutOfRangeException>().With.Message.Contains("MaxTimeScale"), $"MaxTimeScale = {max}");
+            }
+        });
+        using var accepted = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 1, MaxTimeScale = 1 });
+        accepted.TimeScale = 1;
+        Assert.That(accepted.TimeScale, Is.EqualTo(1));
+    }
+
+    /// <summary>A started runtime at 1 kHz, ticking, for the lease cases below.</summary>
+    private TyphonRuntime RunningRuntime(DatabaseEngine dbe, StrongBox<int> runs)
+    {
+        var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000 });
         runtime.Start();
         Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+        return runtime;
+    }
 
-        Assert.That(runtime.Pause(TimeSpan.FromSeconds(5), ControlSource.Remote, out var holdGeneration), Is.EqualTo(PauseOutcome.Held));
-        runtime.SetTimeScale(0.5, ControlSource.Remote, out var scaleGeneration);
+    /// <summary>
+    /// TC-06, review 2 (Workbench HIGH): a lease expiring while a remote Step from running is still running cancels that step's pending hold — the engine
+    /// keeps running and the step completes Preempted — instead of refusing (the engine was not yet held) and letting the step reach a remote hold no lease
+    /// would ever release.
+    /// </summary>
+    [Test]
+    public void ALeaseExpiringMidRemoteStep_CancelsTheStepsHold()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = RunningRuntime(dbe, runs);
+
+        var step = runtime.Step(100_000, ControlSource.Remote, out var generation);   // 100 s of paced ticks: the lease lands mid-step
+        Assert.That(runtime.ReleaseRemoteLease(generation), Is.True, "the lease cancels the remote's pending step");
+        Assert.That(step.Wait(StepTimeoutMs), Is.True);
+        var after = runtime.CurrentTickNumber;
+        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= after + 5, TimeSpan.FromSeconds(5)), Is.True, "the engine keeps running");
         Assert.Multiple(() =>
         {
-            Assert.That(scaleGeneration, Is.Not.EqualTo(holdGeneration), "a scale change moves the generation");
-            Assert.That(runtime.ControlGeneration, Is.EqualTo(scaleGeneration));
-            Assert.That(runtime.TimeScale, Is.EqualTo(0.5));
-            Assert.That(() => runtime.SetTimeScale(17, ControlSource.Remote, out _), Throws.InstanceOf<ArgumentOutOfRangeException>());
-            Assert.That(() => runtime.SetTimeScale(1.0 / 17, ControlSource.Remote, out _), Throws.InstanceOf<ArgumentOutOfRangeException>());
-            Assert.That(() => runtime.SetTimeScale(0, ControlSource.Remote, out _), Throws.InstanceOf<ArgumentOutOfRangeException>());
+            Assert.That(step.Result.Preempted, Is.True);
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
         });
-        Assert.Multiple(() =>
-        {
-            Assert.That(runtime.ReleaseRemoteLease(holdGeneration), Is.False, "the generation recorded before the scale change is stale");
-            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
-        });
-        Assert.That(runtime.ReleaseRemoteLease(scaleGeneration), Is.True, "the re-recorded generation releases the remote's own hold");
+        runtime.Shutdown();
+    }
+
+    /// <summary>
+    /// TC-06, the hold generation: reaching a running step's hold does not move it, so the lease releases the hold the remote step reached; a scale change
+    /// (the application's, here) does not move it either.
+    /// </summary>
+    [Test]
+    public void ARemoteRunningStepsHold_IsReleasedByItsLease_AScaleChangeNotwithstanding()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = RunningRuntime(dbe, runs);
+
+        var step = runtime.Step(3, ControlSource.Remote, out var generation);
+        Assert.That(step.Wait(StepTimeoutMs), Is.True);
+        Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused), "precondition: the running step reached its hold");
+        runtime.TimeScale = 2;
+        Assert.That(runtime.HoldGeneration, Is.EqualTo(generation), "neither the step's boundary nor a scale change moves the hold generation");
+        Assert.That(runtime.ReleaseRemoteLease(generation), Is.True);
         Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
 
-        // An application scale change under a remote hold: the remote's latest generation is stale, the hold is not released.
-        Assert.That(runtime.Pause(TimeSpan.FromSeconds(5), ControlSource.Remote, out var second), Is.EqualTo(PauseOutcome.Held));
-        runtime.TimeScale = 2;
-        Assert.That(runtime.ReleaseRemoteLease(second), Is.False, "an application's change must stop the lease");
+        // An application scale change BEFORE the boundary: the pending step is still the remote's, and the lease cancels it.
+        var pending = runtime.Step(100_000, ControlSource.Remote, out var pendingGeneration);
+        runtime.TimeScale = 1;
+        Assert.That(runtime.ReleaseRemoteLease(pendingGeneration), Is.True, "an application scale change must not strand the remote's step");
+        Assert.That(pending.Wait(StepTimeoutMs), Is.True);
+        Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
+        runtime.Shutdown();
+    }
+
+    /// <summary>TC-06: remote Pause, then an application scale change: the lease still releases the remote's hold (the scale never moves the hold generation).</summary>
+    [Test]
+    public void ARemotePause_ThenAnApplicationScaleChange_IsStillReleasedByTheLease()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = RunningRuntime(dbe, runs);
+
+        Assert.That(runtime.Pause(TimeSpan.FromSeconds(5), ControlSource.Remote, out var generation), Is.EqualTo(PauseOutcome.Held));
+        var control = runtime.ControlGeneration;
+        runtime.TimeScale = 0.5;
+        runtime.SetTimeScale(0.25, ControlSource.Remote);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.ControlGeneration, Is.Not.EqualTo(control), "a scale change moves the control generation (waits are abandoned)");
+            Assert.That(runtime.HoldGeneration, Is.EqualTo(generation), "and never the hold generation");
+            Assert.That(() => runtime.SetTimeScale(1e-9, ControlSource.Remote), Throws.InstanceOf<ArgumentOutOfRangeException>(), "the source overload validates");
+        });
+        Assert.That(runtime.ReleaseRemoteLease(generation), Is.True);
+        Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
+        runtime.Shutdown();
+    }
+
+    /// <summary>
+    /// TC-06 ownership: an application's hold stays the application's. An application Pause then a remote Pause (whose generation is current) is not
+    /// released by the lease; nor is a pending application running step a remote Pause landed on; and an application Step out of a remote pause takes it.
+    /// </summary>
+    [Test]
+    public void AnApplicationsHold_IsNeverReleasedByALease()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = RunningRuntime(dbe, runs);
+
+        // app Pause -> remote Pause: the remote's generation is current, the hold is still the application's.
+        Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
+        runtime.RequestPause(ControlSource.Remote, out var overApp);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.HoldGeneration, Is.EqualTo(overApp), "precondition: the remote's generation is the current one");
+            Assert.That(runtime.ReleaseRemoteLease(overApp), Is.False, "a remote pause converted the application's hold into the remote's");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+        });
+        Assert.That(runtime.Resume(), Is.True);
+
+        // remote Pause -> app Step: the application stepped out of the remote's pause and took the hold.
+        Assert.That(runtime.Pause(TimeSpan.FromSeconds(5), ControlSource.Remote, out var remote), Is.EqualTo(PauseOutcome.Held));
+        Assert.That(runtime.Step(1).Wait(StepTimeoutMs), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.ReleaseRemoteLease(remote), Is.False, "the lease released a hold the application had taken");
+            Assert.That(runtime.ReleaseRemoteLease(runtime.HoldGeneration), Is.False, "even with the current generation: the hold is the application's");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+        });
+        Assert.That(runtime.Resume(), Is.True);
+
+        // pending app running Step -> remote Pause: the pending step's hold was the application's, and stays so under the pause.
+        var appStep = runtime.Step(100_000);
+        runtime.RequestPause(ControlSource.Remote, out var onAppStep);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.HoldGeneration, Is.EqualTo(onAppStep), "precondition: the remote's generation is the current one");
+            Assert.That(runtime.ReleaseRemoteLease(onAppStep), Is.False, "a remote pause took a pending application step's hold");
+        });
+        Assert.That(appStep.Wait(StepTimeoutMs), Is.True);
+        Assert.That(SpinWait.SpinUntil(() => runtime.RunState == RunState.Paused, TimeSpan.FromSeconds(5)), Is.True);
         runtime.Shutdown();
     }
 }

@@ -356,4 +356,21 @@ public partial class DagSchedulerTests
         });
         scheduler.Shutdown();
     }
+
+    /// <summary>TC-06 (review 2): a scale change moves the control generation — waits are abandoned (TC-02) — and never the hold generation a lease holds.</summary>
+    [Test]
+    public void ASetTimeScale_MovesTheControlGeneration_NotTheHoldGeneration()
+    {
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 100 }).CallbackSystem("S", _ => { }).Build(_registry.Runtime);
+        var control = scheduler.ControlGeneration;
+        var hold = scheduler.HoldGeneration;
+
+        scheduler.SetTimeScale(2, ControlSource.Remote);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(scheduler.ControlGeneration, Is.EqualTo(control + 1));
+            Assert.That(scheduler.HoldGeneration, Is.EqualTo(hold));
+        });
+    }
 }

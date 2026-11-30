@@ -340,6 +340,8 @@ TYPHON_API typhon_status typhon_group_unsubscribe(typhon_client* client, uint32_
  * ended since. Valid until the next typhon_client_poll. */
 TYPHON_API typhon_status typhon_subscribe_results_get(const typhon_client* client, const typhon_subscribe_result** results, size_t* count);
 
+/* Queues one command for the next typhon_commands_flush; *seq is its sequence. TYPHON_RATE_LIMITED refuses it locally, nothing queued: *seq is -1
+ * when the type's token bucket is empty, -2 when 2^14 commands already wait for the server's SELF.lastSeq (the unsettled window). */
 TYPHON_API typhon_status typhon_command_enqueue(typhon_client* client, uint32_t command, const typhon_value* values, size_t count,
                                                 int32_t* seq);
 TYPHON_API typhon_status typhon_commands_flush(typhon_client* client, int32_t* messages);

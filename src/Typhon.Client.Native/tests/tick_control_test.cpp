@@ -426,6 +426,8 @@ TEST(TickControl_TheUnsettledWindowIsBoundedAndSettleMovesIt)
                                  {"stance", FieldValue::OfNumbers({&one, 1})},
                                  {"note", FieldValue::OfText("go")}};
     const std::function<void(std::span<const std::uint8_t>)> send = [](std::span<const std::uint8_t>) {};
+    // Fed once (nothing settled yet): the window is on.
+    queue.Settle(59999);
     std::int32_t last = -1;
     for (std::uint32_t i = 0; i < MaxUnsettledCommands; i++)
     {
@@ -495,4 +497,149 @@ TEST(TickControl_AnAcksPausedRunReadsAsTwoRecordsInOrder)
     CHECK_EQ(static_cast<int>(acks[1].reason), static_cast<int>(AckReason::PausedThrough));
     CHECK_EQ(static_cast<int>(acks[2].seq), 5);
     CHECK_EQ(static_cast<int>(acks[2].reason), static_cast<int>(AckReason::RateLimited));
+}
+
+// Review 2: a queue nobody feeds never locks - the window is opt-in by Settle (the Client enforces it from every session's start).
+TEST(TickControl_AQueueNobodyFeedsNeverLocks)
+{
+    const auto plan = PlanOf("catalog-kitchen-sink");
+    CommandQueue queue(plan, [] { return 0.0; });
+    const MessagePlan& steer = *plan->CommandByName("Steer");
+    const double min[3] = {-8192, -8192, 0};
+    const double max[3] = {8192, 8192, 256};
+    const RealmFrame frame(0, 0, 0, 0, 24, 256.0, false, min, max);
+    const double one = 1;
+    const NamedValue values[] = {{"heading", FieldValue::OfNumbers({&one, 1})},
+                                 {"boost", FieldValue::OfNumbers({&one, 1})},
+                                 {"speed", FieldValue::OfNumbers({&one, 1})},
+                                 {"stance", FieldValue::OfNumbers({&one, 1})},
+                                 {"note", FieldValue::OfText("go")}};
+    const std::function<void(std::span<const std::uint8_t>)> send = [](std::span<const std::uint8_t>) {};
+    int refused = 0;
+    for (int i = 0; i < 20000; i++)
+    {
+        refused += queue.Enqueue(steer, values) < 0 ? 1 : 0;
+        if (i % 1000 == 999)
+        {
+            queue.Flush(1, send, &frame);
+        }
+    }
+
+    CHECK_EQ(refused, 0);
+    CHECK_EQ(queue.UnsettledCount(), 20000u);
+    queue.EnforceWindow();
+    CHECK_EQ(queue.Enqueue(steer, values), CommandUnsettled);
+}
+
+// Review 2: Apply says whether a frame applied, and a keepalive clears the previous frame's per-frame state; BeginSession makes a header-only TICK before
+// the new session's RESET a keepalive whatever its tick.
+TEST(TickControl_AKeepaliveReturnsFalseClearsTheFramesListsAndBeginSessionRestartsTheRule)
+{
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"));
+    CHECK(applier.Apply(Frame(1, TickFlags::Reset)));
+    std::vector<std::uint8_t> withAcks = Header(2, 0);
+    for (const std::uint8_t b : {BlockType::Acks, std::uint8_t{4}, std::uint8_t{1}, std::uint8_t{7}, std::uint8_t{0}, AckReason::Rejected,  //
+                                 BlockType::Self, std::uint8_t{5}, std::uint8_t{0}, std::uint8_t{0}, std::uint8_t{9}, std::uint8_t{0}, std::uint8_t{0}})
+    {
+        withAcks.push_back(b);
+    }
+
+    CHECK(applier.Apply(withAcks));
+    CHECK_EQ(applier.Acks().size(), 1u);
+    CHECK(applier.Self().received);
+
+    CHECK(!applier.Apply(Header(2, 0)));
+    CHECK_EQ(applier.Acks().size(), 0u);
+    CHECK(!applier.Self().received);
+    CHECK_EQ(applier.Self().lastSeq, 9u);
+
+    applier.BeginSession();
+    CHECK(!applier.Apply(Header(80, TickFlags::Paused)));
+    CHECK(applier.Apply(Header(80, TickFlags::Reset)));
+    CHECK(applier.Apply(Header(81, 0)));
+    CHECK_EQ(applier.Tick(), 81);
+    CHECK(!applier.Paused());
+    CHECK_EQ(applier.Keepalives(), 2u);
+}
+
+// AC 2.6 as amended: a pause that finds render time past the newest frame (slow motion x0.1, whose 500 ms period outlasts the 300 ms delay ceiling) holds
+// it where it is.
+TEST(TickControl_APauseThatFindsRenderTimePastTheNewestFrameHoldsIt)
+{
+    Clock clock(FiftyMs());
+    double now = 0;
+    std::int64_t tick = 100;
+    clock.OnFrame(tick, 0);
+    clock.OnPeriodChange(tick, 500);
+    double recv = 0;
+    for (int i = 0; i < 40; i++)
+    {
+        tick++;
+        recv += 500;
+        while (now < recv)
+        {
+            now += 16.67;
+            clock.Update(now);
+        }
+
+        clock.OnFrame(tick, recv);
+    }
+
+    while (now < recv + 400)
+    {
+        now += 16.67;
+        clock.Update(now);
+    }
+
+    const double before = RenderTime(clock);
+    clock.OnPause();
+    double worstBack = 0;
+    double previous = before;
+    for (int k = 0; k < 120; k++)
+    {
+        now += 16.67;
+        clock.Update(now);
+        worstBack = std::max(worstBack, previous - RenderTime(clock));
+        previous = RenderTime(clock);
+    }
+
+    CHECK(before > static_cast<double>(clock.LatestTick()));
+    CHECK_EQ(worstBack, 0.0);
+    CHECK_EQ(RenderTime(clock), before);
+}
+
+TEST(TickControl_AScaleChangedDuringAHoldShowsOnTheSecondFrameAfterResume)
+{
+    Clock clock(FiftyMs());
+    FrameApplierOptions options;
+    options.clock = &clock;
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+    for (std::uint32_t t = 1; t <= 10; t++)
+    {
+        applier.Apply(Frame(t, t == 1 ? TickFlags::Reset : 0), t * 50.0);
+    }
+
+    applier.Apply(Header(10, TickFlags::Paused), 520.0);
+    applier.Apply(Frame(11, 0, 3050000), 3550.0);
+    CHECK(!clock.IsPaused());
+    CHECK_EQ(clock.TimeScale(), 1.0);
+    applier.Apply(Frame(12, 0, 200000), 3750.0);
+    CHECK_EQ(clock.TimeScale(), 0.25);
+}
+
+TEST(TickControl_APeriodOnTheFirstFrameAfterResetSetsTheClocksPeriod)
+{
+    Clock clock(FiftyMs());
+    FrameApplierOptions options;
+    options.clock = &clock;
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+    applier.Apply(Frame(500, TickFlags::Reset, 200000), 1000.0);
+    CHECK_EQ(clock.TickPeriodMs(), 200.0);
+    CHECK_EQ(clock.TimeScale(), 0.25);
+    applier.Apply(Frame(501, 0), 1200.0);
+    CHECK_EQ(clock.OffsetMs(), 1000.0);
+    applier.Apply(Frame(3, TickFlags::Reset, 100000), 5000.0);
+    CHECK_EQ(clock.TickPeriodMs(), 100.0);
+    CHECK_EQ(clock.TimeScale(), 0.5);
+    CHECK_EQ(clock.LatestTick(), 3);
 }

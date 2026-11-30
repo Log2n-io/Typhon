@@ -316,6 +316,13 @@ public sealed partial class TyphonRuntime : IDisposable
         ArgumentNullException.ThrowIfNull(configure);
 
         var opts = options ?? new RuntimeOptions();
+        // The scale range is [1 / MaxTimeScale, MaxTimeScale]: below 1 it is empty (scale 1 itself refused), NaN refuses everything, <= 0 inverts it.
+        if (!double.IsFinite(opts.MaxTimeScale) || opts.MaxTimeScale < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), opts.MaxTimeScale,
+                "RuntimeOptions.MaxTimeScale must be finite and at least 1: it bounds fast forward and, inverted, slow motion. Unpaced (+∞) is always " +
+                "accepted by TimeScale whatever this is.");
+        }
         var schedule = RuntimeSchedule.Create(opts);
         configure(schedule);
 
