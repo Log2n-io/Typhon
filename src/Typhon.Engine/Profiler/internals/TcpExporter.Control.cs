@@ -412,14 +412,13 @@ internal sealed partial class TcpExporter
                     break;
 
                 case LiveFrameType.SetScale:
-                    runtime.TimeScale = command.Scale;
+                    // Validates like the TimeScale property (throws below 1/MaxTimeScale, above MaxTimeScale, 0, NaN); the record and log carry Remote.
+                    runtime.SetTimeScale(command.Scale, ControlSource.Remote, out var scaleGeneration);
                     if (_remoteHold)
                     {
-                        // The remote's own change bumped the generation: the hold is still the one it created. The ONE remaining non-atomic read —
-                        // there is no scale setter returning its generation yet. Its window is the two lines here: an application control call
-                        // landing in it is recorded as the remote's, and the release then still refuses an application Pause (the hold's source
-                        // is no longer Remote). Pause and Step capture theirs atomically.
-                        _remoteHoldGeneration = runtime.ControlGeneration;
+                        // The remote's own change bumped the generation: the hold is still the one it created, under the generation the change
+                        // captured with itself (TC-06) — no read after the fact.
+                        _remoteHoldGeneration = scaleGeneration;
                     }
                     break;
             }
