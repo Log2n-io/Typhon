@@ -152,6 +152,12 @@ export const AckReason = {
    * are not covered by it.
    */
   PausedThrough: 7,
+  /**
+   * Closes a run: `(first, RateLimited)` then `(last, RateLimitedThrough)` says every ring-bound command (a queued type —
+   * neither latest-wins nor off-tick) with a seq in [first, last] (serial) was not applied, unless it carries a more
+   * specific record. Precedence, all meaning "not applied": a per-seq record, then a `Paused` run, then this run.
+   */
+  RateLimitedThrough: 8,
   FirstApplicationReason: 128,
 } as const;
 

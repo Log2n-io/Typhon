@@ -105,6 +105,10 @@ inline constexpr std::uint8_t Paused = 6;
 // Closes a run: (first, Paused) then (last, PausedThrough) - every WhileHeld.Reject command sent with a seq in [first, last] (serial) was refused while
 // the server was held. Commands of other types inside the range are not covered by it.
 inline constexpr std::uint8_t PausedThrough = 7;
+// Closes a run: (first, RateLimited) then (last, RateLimitedThrough) - every ring-bound command (a queued type: neither latest-wins nor off-tick) with a seq
+// in [first, last] (serial) was not applied, unless it carries a more specific record. Precedence, all meaning "not applied": a per-seq record, then a
+// Paused run, then this run.
+inline constexpr std::uint8_t RateLimitedThrough = 8;
 inline constexpr std::uint8_t FirstApplicationReason = 128;
 }  // namespace AckReason
 

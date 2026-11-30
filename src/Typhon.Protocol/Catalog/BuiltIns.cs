@@ -366,6 +366,13 @@ public static class AckReasons
     /// </summary>
     public const byte PausedThrough = 7;
 
+    /// <summary>
+    /// Closes a run of <see cref="RateLimited"/> refusals: every ring-bound command (a queued type — neither latest-wins nor off-tick) with a seq in [the
+    /// preceding reason-1 seq of this session, this seq] was not applied, unless it carries a more specific acknowledgement. Precedence, all meaning "not
+    /// applied": a per-seq acknowledgement, then a <see cref="Paused"/> run, then this run.
+    /// </summary>
+    public const byte RateLimitedThrough = 8;
+
     /// <summary>The first application-defined reason code.</summary>
     public const byte FirstApplicationReason = 128;
 }
