@@ -1182,16 +1182,33 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
     /// </remarks>
     internal void PublishTickState(long tickNumber, long tickOriginTimestamp, int tickMultiplier)
     {
+        var multiplier = Math.Max(1, tickMultiplier);
+        PublishTickState(new TickPublishState
+        {
+            TickNumber = tickNumber,
+            OriginTimestamp = tickOriginTimestamp,
+            Multiplier = multiplier,
+            WallPeriodUs = NominalTickPeriodUs * (long)multiplier,
+            SimPeriodUs = NominalTickPeriodUs,
+        });
+    }
+
+    /// <summary>Publishes this tick's state to replication (#1695): see <see cref="TickPublishState"/>.</summary>
+    /// <param name="state">The tick's state, filled by the runtime at tick start.</param>
+    internal void PublishTickState(in TickPublishState state)
+    {
         if (!IsActive)
         {
             return;
         }
 
-        Volatile.Write(ref _tickOriginTimestamp, tickOriginTimestamp);
-        Volatile.Write(ref _tickPeriodUs, NominalTickPeriodUs * (uint)Math.Max(1, tickMultiplier));
-        AdvancePolicyClock(tickOriginTimestamp, NominalTickPeriodUs * (long)Math.Max(1, tickMultiplier));
-        _frames?.SetTickState(NominalTickPeriodUs * (uint)Math.Max(1, tickMultiplier), tickMultiplier);
-        Volatile.Write(ref _currentTick, (uint)tickNumber);
+        var tickMultiplier = Math.Max(1, state.Multiplier);
+        Volatile.Write(ref _tickOriginTimestamp, state.OriginTimestamp);
+        Volatile.Write(ref _tickPeriodUs, (uint)state.WallPeriodUs);
+        AdvancePolicyClock(state.OriginTimestamp, state.WallPeriodUs);
+        _frames?.SetTickState((uint)state.WallPeriodUs, tickMultiplier);
+        Volatile.Write(ref _currentTick, (uint)state.TickNumber);
+        var tickNumber = state.TickNumber;
 
         // Before any system of this tick emits: what a tick no frame stage encoded left behind is discarded, not delivered later.
         Events?.OnTickStart((uint)tickNumber);
