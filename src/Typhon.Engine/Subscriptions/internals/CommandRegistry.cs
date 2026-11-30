@@ -346,6 +346,21 @@ internal sealed class CommandTypeInfo
     /// <summary>Whether the engine, not an application struct, is this command's destination.</summary>
     public bool IsBuiltIn => IsClientRegion || IsSubscribeRequest;
 
+    /// <summary>What happens to it when it arrives while the engine is held; always queued for a built-in.</summary>
+    public CommandWhileHeld WhileHeld { get; init; }
+
+    /// <summary>The declaration's off-tick handler, or <see langword="null"/> for a command delivered to a tick.</summary>
+    public Delegate OffTick { get; init; }
+
+    /// <summary>Calls <see cref="OffTick"/> against raw payload bytes without knowing the struct type. <see langword="null"/> when there is none.</summary>
+    public CommandOffTickAdapter OffTickAdapter { get; init; }
+
+    /// <summary>
+    /// The index of this type's slot in a session's <see cref="SessionIngress.Slots"/> — a latest-wins type is coalesced where it is written, never framed into
+    /// the ring (D7) — or <c>-1</c> for a queued type. Assigned once, by <see cref="CommandRegistry.Build"/>.
+    /// </summary>
+    public int LatestSlot { get; internal set; } = -1;
+
     /// <summary>Whether <paramref name="role"/> may send this command.</summary>
     /// <param name="role">The session's role.</param>
     /// <returns><see langword="true"/> when the declaration allows it.</returns>
@@ -363,6 +378,15 @@ internal sealed class CommandTypeInfo
 /// per command type rather than an allocation per call.
 /// </remarks>
 internal delegate bool CommandPrecheckAdapter(Delegate precheck, ReadOnlySpan<byte> payload);
+
+/// <summary>Calls a typed <see cref="CommandOffTick{T}"/> against raw payload bytes.</summary>
+/// <param name="handler">The declaration's delegate.</param>
+/// <param name="session">The session that sent the command.</param>
+/// <param name="payload">The decoded command struct's bytes.</param>
+/// <remarks>
+/// Built by <see cref="CommandBuilder{T}.OffTick"/> from a <c>static</c> lambda, as <see cref="CommandPrecheckAdapter"/> is: AOT-safe, no allocation.
+/// </remarks>
+internal delegate void CommandOffTickAdapter(Delegate handler, SessionId session, ReadOnlySpan<byte> payload);
 
 /// <summary>
 /// Every command type a client may send, indexed by the wire index the catalog gave it, with the binding from wire fields to struct offsets resolved once.
@@ -386,14 +410,22 @@ internal sealed class CommandRegistry
     private readonly CommandTypeInfo[] _byWireIdx;
     private readonly Dictionary<Type, CommandTypeInfo> _byStruct;
 
-    private CommandRegistry(CommandTypeInfo[] byWireIdx, Dictionary<Type, CommandTypeInfo> byStruct, int count, int maxPayloadBytes, CatalogPlan plan)
+    private CommandRegistry(CommandTypeInfo[] byWireIdx, Dictionary<Type, CommandTypeInfo> byStruct, int count, int maxPayloadBytes, CatalogPlan plan,
+        CommandTypeInfo[] latestTypes)
     {
         _byWireIdx = byWireIdx;
         _byStruct = byStruct;
         Count = count;
         MaxDecodedPayloadBytes = maxPayloadBytes;
         Plan = plan;
+        LatestTypes = latestTypes;
     }
+
+    /// <summary>
+    /// The latest-wins types (the built-in region among them), indexed by <see cref="CommandTypeInfo.LatestSlot"/>: what a session's
+    /// <see cref="SessionIngress.Slots"/> are sized from.
+    /// </summary>
+    public CommandTypeInfo[] LatestTypes { get; }
 
     /// <summary>The compiled catalog every decode runs against.</summary>
     public CatalogPlan Plan { get; }
@@ -445,6 +477,7 @@ internal sealed class CommandRegistry
 
         var table = new CommandTypeInfo[highest + 1];
         var byStruct = new Dictionary<Type, CommandTypeInfo>();
+        var latest = new List<CommandTypeInfo>();
         var count = 0;
         var maxPayload = 0;
 
@@ -461,11 +494,17 @@ internal sealed class CommandRegistry
                 byStruct[info.StructType] = info;
             }
 
+            if (info.Coalesce == CommandCoalesce.LatestPerSession)
+            {
+                info.LatestSlot = latest.Count;
+                latest.Add(info);
+            }
+
             maxPayload = Math.Max(maxPayload, info.PayloadSize);
             count++;
         }
 
-        return new CommandRegistry(table, byStruct, count, maxPayload, plan);
+        return new CommandRegistry(table, byStruct, count, maxPayload, plan, latest.ToArray());
     }
 
     private static CommandTypeInfo BuildClientRegion(MessagePlan plan, CatalogCommand command)
@@ -532,7 +571,12 @@ internal sealed class CommandRegistry
         }
 
         return new CommandTypeInfo(plan.Idx, plan, structType, payloadSize, declaration.Coalesce, rolesMask, declaration.RatePerSecond, declaration.RateBurst,
-            bindings, declaration.Precheck, declaration.PrecheckAdapter, UnboundFields(structType, bound), isClientRegion: false);
+            bindings, declaration.Precheck, declaration.PrecheckAdapter, UnboundFields(structType, bound), isClientRegion: false)
+        {
+            WhileHeld = declaration.WhileHeld,
+            OffTick = declaration.OffTick,
+            OffTickAdapter = declaration.OffTickAdapter,
+        };
     }
 
     private static CommandFieldBinding BindField(CommandDeclaration declaration, Type structType, FieldPlan field, HashSet<string> bound)
