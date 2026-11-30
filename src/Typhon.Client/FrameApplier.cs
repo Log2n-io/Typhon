@@ -88,15 +88,19 @@ public sealed class FrameApplier
 
     /// <summary>
     /// A new session begins on this applier's store (a reconnect to the same catalog): until its first frame, which resets, a header-only <c>TICK</c> is a
-    /// keepalive whatever its tick, as it is before an applier's first frame. The applier's clock, if any, is reset: the old session's tick map, offset and
-    /// pause are not the new one's, whose first frame carries its <c>PERIOD</c>. An application that drives its own <see cref="Clock"/> calls
-    /// <see cref="Clock.Reset"/> on <see cref="TyphonClient.Connected"/> for the same reason.
+    /// keepalive whatever its tick, as it is before an applier's first frame. The applier's clock, if any, is reset at that first frame, not here: the old
+    /// session's tick map, offset and pause are not the new one's, whose first frame carries its <c>PERIOD</c>, but a session admitted while held gets
+    /// only a <c>PAUSED</c> keepalive until a step or resume, and render time must stay frozen where it was meanwhile. An application that drives its own
+    /// <see cref="Clock"/> resets it the same way, at the new session's first frame.
     /// </summary>
     public void BeginSession()
     {
         _sessionFramed = false;
-        _clock?.Reset();
+        _clockResetPending = _clock != null;
     }
+
+    // BeginSession was called and the session has applied no frame yet: its first one resets the clock before feeding it.
+    private bool _clockResetPending;
 
     /// <summary>Decodes and applies one <c>TICK</c> message.</summary>
     /// <param name="message">The whole message, type byte included.</param>
@@ -136,6 +140,12 @@ public sealed class FrameApplier
         TickReader.Read(message, _store.Plan, ref frame, ref pass, TickBlocks.Events);
         ApplyLeaves();
         _sessionFramed = true;
+        if (_clockResetPending)
+        {
+            _clockResetPending = false;
+            _clock.Reset();
+        }
+
         _clock?.OnTick(_store.Tick, _store.Flags, _store.PeriodUs, recvMs);
         return true;
     }

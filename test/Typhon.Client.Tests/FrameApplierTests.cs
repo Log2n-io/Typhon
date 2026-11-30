@@ -833,6 +833,50 @@ public class FrameApplierTests
         Assert.That(AckReasons.RateLimitedThrough, Is.EqualTo(8));
     }
 
+    /// <summary>
+    /// Review 4: a reconnect while the server is held. The new session gets WELCOME and a <c>PAUSED</c> keepalive and no frame until a step or resume, so
+    /// the kept clock must not be reset at <see cref="FrameApplier.BeginSession"/>: render time stays frozen at the old newest tick. The session's first
+    /// frame resets it and maps the new session fresh.
+    /// </summary>
+    [Test]
+    public void AReconnectWhileHeldKeepsTheFrozenRenderUntilTheFirstFrame()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        for (uint t = 1; t <= 40; t++)
+        {
+            applier.Apply(Frame(t, t == 1 ? TickFlags.Reset : TickFlags.None), t * 50);
+        }
+
+        applier.Apply(Header(40, TickFlags.Paused), 2010);
+        for (var now = 2010.0; now < 3000; now += 16)
+        {
+            clock.Update(now);
+        }
+
+        var frozen = clock.RenderTick;
+        applier.BeginSession();
+        applier.Apply(Header(40, TickFlags.Paused), 5000);
+        for (var now = 5000.0; now < 6000; now += 16)
+        {
+            clock.Update(now);
+        }
+
+        var afterKeepalive = (clock.RenderTick, clock.LatestTick, clock.IsPaused);
+        applier.Apply(Frame(41, TickFlags.Reset | TickFlags.Paused, periodUs: 50_000), 7000);
+        clock.Update(7000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(frozen, Is.EqualTo(40));
+            Assert.That(afterKeepalive, Is.EqualTo((40L, 40L, true)), "render time stays frozen at the old newest tick");
+            Assert.That(clock.LatestTick, Is.EqualTo(41), "the first frame maps the new session");
+            Assert.That(clock.RenderTick, Is.EqualTo(41), "paused, a fresh clock renders the newest frame");
+            Assert.That(clock.SubTickPhase(7000), Is.NaN, "a fresh map: no offset sample from the paused frame");
+        });
+    }
+
     private static byte[] Header(uint tick, TickFlags flags, uint periodUs = 0)
     {
         var buffer = new byte[16];
