@@ -407,6 +407,7 @@ internal sealed class SubscriptionsIngress : IDisposable
     private int _tickSessionCount;
     private long _refusedRings;
     private long _drainFaults;
+    private long _offTickFaults;
 
     /// <summary>Creates the ingress path for a started runtime.</summary>
     /// <param name="sessions">The session table.</param>
@@ -477,6 +478,20 @@ internal sealed class SubscriptionsIngress : IDisposable
 
     /// <summary>Drains that threw. A non-zero value is a defect: the drain runs on an engine track whose failure is terminal, so it never propagates.</summary>
     public long DrainFaults => Interlocked.Read(ref _drainFaults);
+
+    /// <summary>Off-tick handlers that threw: each one answered <c>REJECTED</c>, its connection kept. A non-zero value is an application defect.</summary>
+    public long OffTickFaults => Interlocked.Read(ref _offTickFaults);
+
+    /// <summary>The last exception an off-tick handler threw, kept so a test or an operator can see what it was.</summary>
+    public Exception LastOffTickFault { get; private set; }
+
+    /// <summary>Records an off-tick handler's fault. Transport side.</summary>
+    /// <param name="fault">What it threw.</param>
+    internal void NoteOffTickFault(Exception fault)
+    {
+        Interlocked.Increment(ref _offTickFaults);
+        LastOffTickFault = fault;
+    }
 
     /// <summary>The last exception a drain swallowed, kept so a test or an operator can see what it was.</summary>
     public Exception LastDrainFault { get; private set; }
@@ -1548,6 +1563,12 @@ internal ref struct IngressCommandSink : ICommandSink
             return;
         }
 
+        if (_current.OffTickAdapter != null)
+        {
+            RunOffTick();
+            return;
+        }
+
         if (_current.WhileHeld == CommandWhileHeld.Reject && _ingress.Held)
         {
             // Declared stale by the time the engine resumes: refused now, so it never takes room in the ring, and answered with the first frame after the hold.
@@ -1557,6 +1578,31 @@ internal ref struct IngressCommandSink : ICommandSink
 
         SubscriptionsIngress.Frame(_row, _current, (ushort)(_current.WireIdx | (_framed ? SubscriptionsIngress.FramedRecordFlag : 0)), _seq, _clientTick,
             _payload[.._current.PayloadSize]);
+    }
+
+    /// <summary>
+    /// Hands an off-tick command to its handler, here on the transport thread, in place of the ring (design/Runtime/17 § 6.4): it must reach the application
+    /// while the engine is held, when no tick drains anything and the ring may be full.
+    /// </summary>
+    /// <remarks>
+    /// Its seq settles <c>lastSeq</c> through the row's settled seq, since no ring record carries it — "coalesced away" in the protocol's terms (03 § 8). A
+    /// handler that throws costs the client its command, answered <c>REJECTED</c>, never its connection: the throw is counted, not propagated into the
+    /// transport's message loop.
+    /// </remarks>
+    private void RunOffTick()
+    {
+        try
+        {
+            _current.OffTickAdapter(_current.OffTick, _row.Session, _payload[.._current.PayloadSize]);
+        }
+        catch (Exception e)
+        {
+            _ingress.NoteOffTickFault(e);
+            Refuse(AckReasons.Rejected);
+            return;
+        }
+
+        _row.NoteSettledSeq(_seq);
     }
 
     private void FlushRegion()

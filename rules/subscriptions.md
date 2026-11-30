@@ -1060,6 +1060,10 @@
     (SUB-08) — is stamped with the ring position the transport had reached (IngressRing.ProducerPosition) and taken only once the drain has consumed
     the ring that far: lastSeq never covers a seq still waiting in the ring or a slot, and an ACK never arrives in a frame after the one whose lastSeq
     settled it
+  invariant a command declared OffTick is handed to its handler on the transport thread after its role, rate and pre-check, in place of the ring —
+    never delivered to a tick, so a held engine still hears it — and its seq settles lastSeq through the row's settled seq; a handler that throws is
+    answered REJECTED and counted (OffTickFaults), never propagated into the transport; a declaration with OffTick and no explicit Roles(...), or with
+    WhileHeld(Reject), is refused at the declaring call
   invariant the inbound budget (SubscriptionsOptions.IngressBytesPerSecond) is required whenever the catalog has commands, and at least
     ClientMessageBytes — both refused at Start; every open-session message is charged, a COMMANDS message over it is refused and acknowledged, a
     PING over it is dropped unanswered, a BYE and a protocol error are never delayed, and the bucket is exact (bytes × clock ticks, no fraction lost)
@@ -1075,7 +1079,8 @@
     SubscriptionsIngress.RefuseCommands, SubscriptionsIngress.Publish, SubscriptionsIngress.Held, CommandWhileHeld,
     SubscriptionsIngress.RefusalAcksPerTick, IngressCommandSink.Refuse, IngressCommandSink.Flush, CommandTypeBuffers.AckCapacity, IngressPolicy,
     SessionIngress.StoreAck, SessionIngress.TryTakeStoredAck, SessionIngress.NoteSettledSeq, SessionIngress.TryTakeSettledSeq,
-    SessionIngress.AckStoreCapacity, IngressRing.ProducerPosition, IngressRing.ConsumerPosition,
+    SessionIngress.AckStoreCapacity, IngressRing.ProducerPosition, IngressRing.ConsumerPosition, CommandOffTick, CommandBuilder.OffTick,
+    CommandDeclaration.CompleteDeclaration, IngressCommandSink.RunOffTick, SubscriptionsIngress.OffTickFaults,
     SubscriptionsRuntime.ValidateIngressRails, SubscriptionsOptions.IngressBytesPerSecond
   on_violation: silent. A command dropped with no answer leaves a predicting client waiting on it forever, or replaying it into a divergence; one
     session's refusals filling the shared log silently drop everyone else's; a client refused forever keeps a transport thread decoding for nothing,
@@ -1098,7 +1103,10 @@
     acknowledged RATE_LIMITED, every overflow acknowledged or counted, lastSeq the newest; red without the side store),
     IngressDrainTests.ARefusalTheFullRingCannotCarryIsStillAcknowledged, IngressDrainTests.ACommandDeclaredRejectWhileHeldIsRefusedOnlyWhileHeld,
     IngressDrainTests.AnOutOfRingRecordWaitsUntilTheRingIsDrainedPastIt (the stamp cut), and SelfBlockTests
-    .AHoldsRefusalsReachTheClientWithTheFirstFrameAfterIt (the PAUSED ACK and the overflow's share in the first frame after a hold, lastSeq the newest).
+    .AHoldsRefusalsReachTheClientWithTheFirstFrameAfterIt (the PAUSED ACK and the overflow's share in the first frame after a hold, lastSeq the newest);
+    off-tick: IngressDrainTests.AnOffTickCommandReachesItsHandlerOnTheReceiveThreadWithoutATick (inside OnCommands, on the receive thread, held with a
+    full ring, never in a tick, lastSeq settled; red with the hook removed), IngressDrainTests.AnOffTickCommandIsCheckedAgainstItsRolesAndPrecheckFirst,
+    IngressDrainTests.AnOffTickHandlerThatThrowsIsAnsweredRejectedAndCounted, IngressDrainTests.AnOffTickDeclarationWithoutRolesIsRefusedWhereItIsWritten.
 
 
 ### SUB-28: A session holds and resolves only its own realm `[fatal][silent]`

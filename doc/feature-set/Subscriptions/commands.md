@@ -19,7 +19,8 @@ refused, not just that time passed.
 
 - **Declaration.** `subs.Command<T>(c => …)` over an `unmanaged` struct: `Rate(perSecond, burst)`, `Roles(…)` (none = every role),
   `Coalesce(LatestPerSession)` for "only the newest counts" intents, `Precheck(in T → bool)` for stateless validation,
-  `WhileHeld(Reject)` for an intent that is stale once a paused engine resumes, `Field`/`Ignore` for codecs. Every public field
+  `WhileHeld(Reject)` for an intent that is stale once a paused engine resumes, `OffTick(handler)` for a control command handled on the receive
+  thread instead of in a tick (requires explicit `Roles`), `Field`/`Ignore` for codecs. Every public field
   travels; one with no default codec must be declared. Attributes on the struct can declare codecs instead
   ([Replication by attributes](replication-attributes.md)).
 - **On the transport thread**, per message: the session's inbound byte budget, then per command the wire, the role, the type's rate and the
@@ -56,6 +57,19 @@ foreach (ref readonly var cmd in ctx.Subscriptions.Commands<Attack>())
 | `SubscriptionsOptions.ClientMessageBytes` | 1 KiB | Largest client message; bigger closes with 1009 |
 | `AbuseWindow` / `AbuseRefusalsPerWindow` / `AbuseWindows` | 1 s / 64 / 3 | Refused commands (budget, rate, role) past the threshold for that many adjacent windows close the session with 1008 |
 | `IngressRingBytes` | 4 KiB | Per-session inbound ring; a full ring drops, counts and answers `RATE_LIMITED` (within the per-tick share below) |
+
+**Off-tick commands** reach the application while the engine is paused — a tick drains commands, so a paused engine would never hear a
+client's "resume" otherwise:
+
+```csharp
+subs.Command<ResumeGame>(c => c
+    .Roles(SessionRole.Player)                                   // required: an off-tick command is never open to every role
+    .OffTick((SessionId session, in ResumeGame cmd) => runtime.Resume()));
+```
+
+The handler runs on the transport thread that received the command, after its role, rate and pre-check. It may only call the runtime's
+non-blocking controls (`RequestPause`, `Resume`, `Step` without awaiting, `TimeScale`); it must not block, touch the database or session state.
+Its seq settles `lastSeq` with the next frame; a handler that throws is answered `REJECTED`.
 
 ## ⚠️ Guarantees & limits
 

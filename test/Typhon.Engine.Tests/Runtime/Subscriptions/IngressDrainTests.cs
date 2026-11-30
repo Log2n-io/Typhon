@@ -72,6 +72,12 @@ struct HeldOrder
 {
     public uint Order;
 }
+
+/// <summary>A control command handled off-tick: what a client sends to resume a held engine.</summary>
+struct ResumeWorld
+{
+    public uint Reason;
+}
 #pragma warning restore CS0649
 
 /// <summary>
@@ -101,7 +107,7 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     {
         private long _tick;
 
-        public Harness(int maxSessions = 256, int ringBytes = 4096)
+        public Harness(int maxSessions = 256, int ringBytes = 4096, Action<SubscriptionsRegistry> declare = null)
         {
             Registry = new ResourceRegistry(new ResourceRegistryOptions { Name = "IngressDrainTests" });
             Allocator = new MemoryAllocator(Registry, new MemoryAllocatorOptions { Name = "IngressDrainAllocator" });
@@ -137,6 +143,7 @@ class IngressDrainTests : TestBase<IngressDrainTests>
                 .Field(t => t.Text, Codec.Str(Utf8Text256.Capacity)));
             Subs.Command<Transfer64>(c => c.Rate(10_000, 20_000));
             Subs.Command<HeldOrder>(c => c.Rate(10_000, 20_000).WhileHeld(CommandWhileHeld.Reject));
+            declare?.Invoke(Subs);
             Subs.Freeze();
 
             var export = CatalogBuilder.Build(Subs, [], CatalogBuilder.DefaultAppName, appRevision: 0, tickPeriodUs: 10_000, systemNames: []);
@@ -929,6 +936,160 @@ class IngressDrainTests : TestBase<IngressDrainTests>
             Assert.That(last, Is.EqualTo(Writes), "the newest write is always the one left for the reader");
             Assert.That(taken, Is.GreaterThan(0));
         });
+    }
+
+    // ── off-tick commands (#1703, design/Runtime/17 § 6.4) ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// AC 2.7: an off-tick command reaches its handler on the receive thread, inside <c>OnCommands</c>, with no tick running — while the engine is held and
+    /// the session's ring is full — and is never delivered to a tick; its seq settles <c>lastSeq</c> at the next drain, unacknowledged.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AnOffTickCommandReachesItsHandlerOnTheReceiveThreadWithoutATick()
+    {
+        var calls = new List<(int Thread, SessionId Session, uint Reason)>();
+        using var harness = new Harness(ringBytes: 256, declare: subs => subs.Command<ResumeWorld>(c => c
+            .Roles(SessionRole.Player)
+            .OffTick((SessionId session, in ResumeWorld command) =>
+            {
+                lock (calls)
+                {
+                    calls.Add((Environment.CurrentManagedThreadId, session, command.Reason));
+                }
+            })));
+        var session = harness.Admit();
+        harness.Tick();
+
+        // A held engine: no tick drains, and the session's ring fills until it overflows.
+        harness.Ingress.Held = true;
+        ushort seq = 0;
+        while (harness.Ingress.RowOf(session) is not { DroppedCommands: > 0 } && seq < 1000)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", seq, Fire(1, seq))));
+            seq++;
+        }
+
+        var resume = Encode(harness.Plan, 1, ("ResumeWorld", seq, new RecordValues { ["Reason"] = FieldValue.Of(42) }));
+        var receiveThread = 0;
+        var seenInside = -1;
+        var receive = new Thread(() =>
+        {
+            receiveThread = Environment.CurrentManagedThreadId;
+            harness.Ingress.OnCommands(session, resume);
+            lock (calls)
+            {
+                seenInside = calls.Count;
+            }
+        }) { IsBackground = true, Name = "test receive" };
+        receive.Start();
+        Assert.That(receive.Join(TimeSpan.FromSeconds(5)), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(seenInside, Is.EqualTo(1), "the handler ran inside OnCommands, before it returned — no tick in between");
+            Assert.That(calls, Is.EqualTo(new[] { (receiveThread, session, 42u) }), "once, on the receive thread, with its session and value");
+            Assert.That(harness.Ingress.OffTickFaults, Is.Zero);
+        });
+
+        harness.Ingress.Held = false;
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Api.Commands<ResumeWorld>().Count, Is.Zero, "an off-tick command is never delivered to a tick");
+            Assert.That(AcksOf(harness, session).Select(a => a.Seq), Has.No.Member(seq), "it was handled, not refused");
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(seq), "its seq settles lastSeq");
+            Assert.That(calls, Has.Count.EqualTo(1), "the drain does not run it again");
+        });
+    }
+
+    /// <summary>
+    /// An off-tick handler runs only for what passed the transport's checks: a role the declaration does not name is refused <c>FORBIDDEN</c>, a failed
+    /// pre-check <c>REJECTED</c>, and neither reaches the handler.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AnOffTickCommandIsCheckedAgainstItsRolesAndPrecheckFirst()
+    {
+        var called = 0;
+        using (var spectatorsOnly = new Harness(declare: subs => subs.Command<ResumeWorld>(c => c
+                   .Roles(SessionRole.Spectator)
+                   .OffTick((SessionId _, in ResumeWorld _) => Interlocked.Increment(ref called)))))
+        {
+            var player = spectatorsOnly.Admit();
+            spectatorsOnly.Tick();
+            spectatorsOnly.Ingress.OnCommands(player, Encode(spectatorsOnly.Plan, 1, ("ResumeWorld", 5, new RecordValues { ["Reason"] = FieldValue.Of(1) })));
+            spectatorsOnly.Tick();
+            Assert.That(AcksOf(spectatorsOnly, player), Is.EqualTo(new[] { ((ushort)5, AckReasons.Forbidden) }));
+        }
+
+        using (var prechecked = new Harness(declare: subs => subs.Command<ResumeWorld>(c => c
+                   .Roles(SessionRole.Player)
+                   .Precheck(static (in ResumeWorld r) => r.Reason != 0)
+                   .OffTick((SessionId _, in ResumeWorld _) => Interlocked.Increment(ref called)))))
+        {
+            var player = prechecked.Admit();
+            prechecked.Tick();
+            prechecked.Ingress.OnCommands(player, Encode(prechecked.Plan, 1, ("ResumeWorld", 6, new RecordValues { ["Reason"] = FieldValue.Of(0) })));
+            prechecked.Tick();
+            Assert.That(AcksOf(prechecked, player), Is.EqualTo(new[] { ((ushort)6, AckReasons.Rejected) }));
+
+            prechecked.Ingress.OnCommands(player, Encode(prechecked.Plan, 2, ("ResumeWorld", 7, new RecordValues { ["Reason"] = FieldValue.Of(3) })));
+            Assert.That(called, Is.EqualTo(1), "past its checks, the handler runs");
+        }
+
+        Assert.That(called, Is.EqualTo(1), "a refused command never reaches the handler");
+    }
+
+    /// <summary>A handler that throws costs the client its command — answered <c>REJECTED</c> — and is counted; nothing escapes into the transport.</summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AnOffTickHandlerThatThrowsIsAnsweredRejectedAndCounted()
+    {
+        using var harness = new Harness(declare: subs => subs.Command<ResumeWorld>(c => c
+            .Roles(SessionRole.Player)
+            .OffTick(static (SessionId _, in ResumeWorld _) => throw new InvalidOperationException("handler bug"))));
+        var session = harness.Admit();
+        harness.Tick();
+
+        Assert.DoesNotThrow(() => harness.Ingress.OnCommands(session,
+            Encode(harness.Plan, 1, ("ResumeWorld", 9, new RecordValues { ["Reason"] = FieldValue.Of(1) }), ("FireAt", 10, Fire(1, 1)))));
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Ingress.OffTickFaults, Is.EqualTo(1));
+            Assert.That(harness.Ingress.LastOffTickFault?.Message, Is.EqualTo("handler bug"));
+            Assert.That(AcksOf(harness, session), Is.EqualTo(new[] { ((ushort)9, AckReasons.Rejected) }));
+            Assert.That(harness.Api.Commands<FireAt>().Count, Is.EqualTo(1), "the rest of the message is still delivered");
+        });
+    }
+
+    /// <summary>
+    /// An off-tick declaration must name its roles — a handler that can resume a world is never open to every role by default — and cannot be declared
+    /// rejected while held; both are refused at the declaring call.
+    /// </summary>
+    [Test]
+    public void AnOffTickDeclarationWithoutRolesIsRefusedWhereItIsWritten()
+    {
+        static void Handler(SessionId session, in ResumeWorld command)
+        {
+        }
+
+        var noRoles = Assert.Throws<InvalidOperationException>(() => new SubscriptionsRegistry().Command<ResumeWorld>(c => c.OffTick(Handler)));
+        Assert.That(noRoles.Message, Does.Contain("Roles"));
+
+        Assert.Throws<InvalidOperationException>(() => new SubscriptionsRegistry().Command<ResumeWorld>(c => c.Roles().OffTick(Handler)),
+            "an empty role list accepts every role, so it is no gate either");
+
+        var rejected = Assert.Throws<InvalidOperationException>(() => new SubscriptionsRegistry().Command<ResumeWorld>(c => c
+            .Roles(SessionRole.Player).OffTick(Handler).WhileHeld(CommandWhileHeld.Reject)));
+        Assert.That(rejected.Message, Does.Contain("held"));
+
+        var registry = new SubscriptionsRegistry();
+        Assert.DoesNotThrow(() => registry.Command<ResumeWorld>(c => c.Roles(SessionRole.Player).OffTick(Handler)));
+        Assert.That(registry.Commands.Single().HasOffTick, Is.True);
     }
 
     /// <summary>

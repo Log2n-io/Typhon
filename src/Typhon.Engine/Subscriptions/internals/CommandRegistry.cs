@@ -349,6 +349,12 @@ internal sealed class CommandTypeInfo
     /// <summary>What happens to it when it arrives while the engine is held; always queued for a built-in.</summary>
     public CommandWhileHeld WhileHeld { get; init; }
 
+    /// <summary>The declaration's off-tick handler, or <see langword="null"/> for a command delivered to a tick.</summary>
+    public Delegate OffTick { get; init; }
+
+    /// <summary>Calls <see cref="OffTick"/> against raw payload bytes without knowing the struct type. <see langword="null"/> when there is none.</summary>
+    public CommandOffTickAdapter OffTickAdapter { get; init; }
+
     /// <summary>
     /// The index of this type's slot in a session's <see cref="SessionIngress.Slots"/> — a latest-wins type is coalesced where it is written, never framed into
     /// the ring (D7) — or <c>-1</c> for a queued type. Assigned once, by <see cref="CommandRegistry.Build"/>.
@@ -372,6 +378,15 @@ internal sealed class CommandTypeInfo
 /// per command type rather than an allocation per call.
 /// </remarks>
 internal delegate bool CommandPrecheckAdapter(Delegate precheck, ReadOnlySpan<byte> payload);
+
+/// <summary>Calls a typed <see cref="CommandOffTick{T}"/> against raw payload bytes.</summary>
+/// <param name="handler">The declaration's delegate.</param>
+/// <param name="session">The session that sent the command.</param>
+/// <param name="payload">The decoded command struct's bytes.</param>
+/// <remarks>
+/// Built by <see cref="CommandBuilder{T}.OffTick"/> from a <c>static</c> lambda, as <see cref="CommandPrecheckAdapter"/> is: AOT-safe, no allocation.
+/// </remarks>
+internal delegate void CommandOffTickAdapter(Delegate handler, SessionId session, ReadOnlySpan<byte> payload);
 
 /// <summary>
 /// Every command type a client may send, indexed by the wire index the catalog gave it, with the binding from wire fields to struct offsets resolved once.
@@ -559,6 +574,8 @@ internal sealed class CommandRegistry
             bindings, declaration.Precheck, declaration.PrecheckAdapter, UnboundFields(structType, bound), isClientRegion: false)
         {
             WhileHeld = declaration.WhileHeld,
+            OffTick = declaration.OffTick,
+            OffTickAdapter = declaration.OffTickAdapter,
         };
     }
 
