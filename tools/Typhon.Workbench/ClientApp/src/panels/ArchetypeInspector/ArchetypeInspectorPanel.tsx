@@ -16,8 +16,8 @@ import { useInspectorTarget } from '@/panels/schemaCommon/useInspectorTarget';
 import { useArchetypeNames } from '@/hooks/queryConsole/useArchetypeNames';
 import type { TargetCandidate } from '@/panels/schemaCommon/inspectorTarget';
 import { findArchetype, resolveArchetypeComponents, indexedComponents } from './archetypeInspectorModel';
-import { useDatabasePaused } from '@/stores/useSessionStore';
-import DatabasePausedNotice from '@/shell/banners/DatabasePausedNotice';
+import { useDatabaseReleased } from '@/stores/useSessionStore';
+import DatabaseReleasedNotice from '@/shell/banners/DatabaseReleasedNotice';
 
 /**
  * Archetype Inspector (Stage 2, GAP-02) — the deep view for one archetype: tabs Components · Entities ·
@@ -38,7 +38,7 @@ const TABS: { id: Tab; label: string }[] = [
 export default function ArchetypeInspectorPanel(_props: IDockviewPanelProps) {
   const { list: archetypes, isLoading: aLoading, isError } = useArchetypeList();
   const { list: components } = useComponentList();
-  const databasePaused = useDatabasePaused();
+  const databaseReleased = useDatabaseReleased();
   const select = useSelectionStore((s) => s.select);
   const { label: archName } = useArchetypeNames();
 
@@ -70,10 +70,10 @@ export default function ArchetypeInspectorPanel(_props: IDockviewPanelProps) {
 
   // Before the error branch: while the database is released every schema request 409s, and the archetype list comes
   // back empty — so both the error and the no-target branch below would fire, each blaming the wrong thing (#621).
-  if (databasePaused) {
+  if (databaseReleased) {
     return (
       <div data-testid="archetype-inspector">
-        <DatabasePausedNotice subject="Archetypes" testId="archetype-inspector-paused" />
+        <DatabaseReleasedNotice subject="Archetypes" testId="archetype-inspector-released" />
       </div>
     );
   }

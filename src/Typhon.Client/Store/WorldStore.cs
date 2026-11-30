@@ -195,8 +195,20 @@ public sealed class WorldStore
     /// <summary>The elapsed interval's period reported by the frame most recently begun, or 0.</summary>
     public uint PeriodUs { get; internal set; }
 
-    /// <summary>Frames applied so far.</summary>
+    /// <summary>Frames applied so far. A keepalive is not a frame.</summary>
     public long Frames { get; internal set; }
+
+    /// <summary>
+    /// Whether the server said it will not advance on its own (<c>PAUSED</c>, 17-tick-control § 6.2): set by a frame or a keepalive that carries the flag,
+    /// cleared by the first frame that does not. A keepalive without it changes nothing.
+    /// </summary>
+    public bool Paused { get; internal set; }
+
+    /// <summary>
+    /// Header-only <c>TICK</c>s applied as keepalives: no frame, no tick, no anomaly (03 § 3). One whose tick is not above <see cref="Tick"/>, or that arrives
+    /// before the session's first frame, without <c>RESET</c>.
+    /// </summary>
+    public long Keepalives { get; internal set; }
 
     /// <summary>Protocol inconsistencies absorbed instead of thrown.</summary>
     public long Anomalies { get; internal set; }

@@ -39,6 +39,13 @@ const PERIOD_HISTORY = 8;
  *   first frame after a stall looks late) it holds until the target catches up.
  * - **Output.** {@link renderTick} (an integer) plus {@link renderFrac} in [0, 1): motion evaluation subtracts integer
  *   ticks first (`motion/motion.ts`). The milliseconds are float64 and stay sub-microsecond exact for centuries.
+ * - **Pause (17-tick-control § 6.5 f).** A `TICK` flagged `PAUSED` says the server will not advance on its own:
+ *   {@link onPause}. While paused, render time runs at local speed up to the newest frame and stops there — no
+ *   extrapolation past it — and no frame is an offset sample (a held server's frames and `PONG`s are stale by the
+ *   hold); a `PERIOD` is the wall length of a held or stepped tick and does not enter the map, so a stepped tick plays
+ *   at the running period. The first frame without `PAUSED` calls {@link onResume}, which flushes the offset window:
+ *   the hold then lands in the offset instead of the map, and render time leaves the frozen tick at once, slowed by at
+ *   most `maxRateAdjust` while the render delay refills — no jump, no hold.
  */
 export class Clock {
   renderTick = 0;
@@ -71,6 +78,7 @@ export class Clock {
   private sampleStart = 0;
   private sampleCount = 0;
   private minOffsetMs = 0;
+  private paused = false;
   private readonly scratch = new Float64Array(SAMPLE_CAPACITY);
 
   constructor(options: ClockOptions) {
@@ -137,6 +145,20 @@ export class Clock {
     return this.newestTick;
   }
 
+  /** Whether the server said it will not advance on its own (`PAUSED`): render time stops at the newest frame. */
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
+  /**
+   * The server's time scale as the tick period shows it: the period the clock was created with (`tickPeriodMs`, the
+   * catalog's nominal one) over the current one. 0.25 is slow motion, 4 fast forward, 0.5 an overload dilation ×2. Not 0
+   * while paused: {@link isPaused} says that, and this is the rate the server resumes at.
+   */
+  get timeScale(): number {
+    return this.initialPeriodMs / this.tickPeriodMs;
+  }
+
   /** Estimated offset between local time and the server timeline, in milliseconds. */
   get offsetMs(): number {
     return this.minOffsetMs;
@@ -200,7 +222,35 @@ export class Clock {
       this.newestTick = tick;
     }
 
+    if (this.paused) {
+      // A held server's frame is late by the hold: never an offset sample.
+      return;
+    }
+
     this.pushSample(recvMs, recvMs - this.serverMsOf(tick));
+  }
+
+  /**
+   * The server will not advance on its own after the current frame (`PAUSED`, on a frame or a keepalive): render time
+   * stops at the newest frame, frames stop being offset samples, and `PERIOD` stops entering the map. Idempotent.
+   */
+  onPause(): void {
+    this.paused = true;
+  }
+
+  /**
+   * The first frame without `PAUSED` after {@link onPause}: the offset window is flushed, so the next frame re-anchors
+   * the server timeline and the hold is absorbed by the offset. Call it before that frame's {@link onFrame}. A no-op when
+   * not paused.
+   */
+  onResume(): void {
+    if (!this.paused) {
+      return;
+    }
+
+    this.paused = false;
+    this.sampleStart = 0;
+    this.sampleCount = 0;
   }
 
   /** The server changed its tick period from `tick` on (the `PERIOD` flag). */
@@ -209,12 +259,23 @@ export class Clock {
       throw new Error(`periodMs must be positive, got ${periodMs}`);
     }
 
+    if (this.paused) {
+      // The wall length of a held or stepped tick, not a rate: a stepped tick plays at the running period, and the hold
+      // lands in the offset.
+      return;
+    }
+
     if (this.pieceCount === 0) {
       this.pendingPeriodMs = periodMs;
       return;
     }
 
     const ms = this.serverMsOf(tick);
+
+    // Render time already past the change keeps its tick. Re-read through the new piece, the same instant is another
+    // tick, and a renderer shows the difference as a step back (a slow-down) or forward: it happens when render time runs
+    // close to the newest frame, as it does after a resume.
+    const renderTicks = this.started && this.renderMs > ms ? this.ticksAt(this.renderMs) : NaN;
     if (this.pieceCount === PERIOD_HISTORY) {
       this.pieceTick.copyWithin(0, 1);
       this.pieceMs.copyWithin(0, 1);
@@ -226,12 +287,16 @@ export class Clock {
     this.pieceMs[this.pieceCount] = ms;
     this.piecePeriod[this.pieceCount] = periodMs;
     this.pieceCount++;
+    if (!Number.isNaN(renderTicks)) {
+      this.renderMs = ms + (renderTicks - tick) * periodMs;
+    }
   }
 
   /** Forgets every frame, sample and period change (a reconnection): the next frame re-anchors, next update snaps. */
   reset(): void {
     this.newestTick = -1;
     this.started = false;
+    this.paused = false;
     this.sampleCount = 0;
     this.sampleStart = 0;
     this.minOffsetMs = 0;
@@ -245,7 +310,18 @@ export class Clock {
 
   /** Advances render time to local time `nowMs`. Call once per rendered frame. */
   update(nowMs: number): void {
-    if (this.pieceCount === 0 || this.sampleCount === 0) {
+    if (this.pieceCount === 0) {
+      return;
+    }
+
+    if (this.paused) {
+      this.updatePaused(nowMs);
+      return;
+    }
+
+    if (this.sampleCount === 0) {
+      // Only between onResume and the frame that follows it: render time stays, and the next update measures from here.
+      this.lastUpdateMs = nowMs;
       return;
     }
 
@@ -276,6 +352,24 @@ export class Clock {
     this.toTick(this.renderMs);
   }
 
+  /**
+   * Paused: render time runs at local speed up to the newest frame and holds there — or jumps there from a snap away (a
+   * long step). The offset is the hold's, so the target is not used.
+   */
+  private updatePaused(nowMs: number): void {
+    const limit = this.serverMsOf(this.newestTick);
+    if (!this.started) {
+      this.renderMs = limit;
+      this.started = true;
+    } else {
+      const predicted = this.renderMs + Math.max(0, nowMs - this.lastUpdateMs);
+      this.renderMs = limit - predicted >= this.snapMs ? limit : Math.min(predicted, limit);
+    }
+
+    this.lastUpdateMs = nowMs;
+    this.toTick(this.renderMs);
+  }
+
   private serverMsOf(tick: number): number {
     let p = this.pieceCount - 1;
     while (p > 0 && tick < this.pieceTick[p]!) {
@@ -298,6 +392,11 @@ export class Clock {
     }
 
     return p;
+  }
+
+  private ticksAt(ms: number): number {
+    const p = this.pieceAt(ms);
+    return this.pieceTick[p]! + (ms - this.pieceMs[p]!) / this.piecePeriod[p]!;
   }
 
   private toTick(ms: number): void {

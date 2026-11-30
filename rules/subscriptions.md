@@ -1117,10 +1117,22 @@
 ### SUB-27: A command the server refuses is acknowledged, and a session refused for long enough is closed `[fatal][silent]`
   invariant every command a well-formed COMMANDS message carries is either framed into the tick or answered with an ACK — over the session's inbound
     budget (the whole message: every command RATE_LIMITED), over its type's rate (RATE_LIMITED), a role that may not send it (FORBIDDEN), the
-    declaration's pre-check (REJECTED), a region the hull builder refuses (REGION_INVALID) — and its seq settles lastSeq either way
+    declaration's pre-check (REJECTED), a region the hull builder refuses (REGION_INVALID), a type declared WhileHeld(Reject) arriving while the
+    engine is held (PAUSED) — and its seq settles lastSeq either way
   invariant a session places at most RefusalAcksPerTick transport-side refusals in a tick's shared ACK log, and the log holds that share for every
     session up to 2 048 (CommandTypeBuffers.AckCapacity): past its share a refusal settles through lastSeq alone and is counted (RefusalAcksCapped),
-    so no session's refusals crowd out another's; nothing else is unanswered but what the session's own ring overflowed, which is counted too
+    so no session's refusals crowd out another's
+  invariant a record the session's ring has no room for — a command, or a refusal, since an ACK is itself a ring record — is answered too (D7, DEC-9):
+    RATE_LIMITED for a command, its own reason for a refusal, through the session's ACK side store (SessionIngress.StoreAck, AckStoreCapacity entries)
+    and under the same share; past the store its seq settles through lastSeq alone and is counted (UnstoredAcks); nothing is dropped unanswered
+  invariant whatever the transport hands the tick OUTSIDE the ring — a side-store refusal, a seq settled with no record, a latest-wins command's slot
+    (SUB-08) — is stamped with the ring position the transport had reached (IngressRing.ProducerPosition) and taken only once the drain has consumed
+    the ring that far: lastSeq never covers a seq still waiting in the ring or a slot, and an ACK never arrives in a frame after the one whose lastSeq
+    settled it
+  invariant a command declared OffTick is handed to its handler on the transport thread after its role, rate and pre-check, in place of the ring —
+    never delivered to a tick, so a held engine still hears it — and its seq settles lastSeq through the row's settled seq; a handler that throws is
+    answered REJECTED and counted (OffTickFaults), never propagated into the transport; a declaration with OffTick and no explicit Roles(...), or with
+    WhileHeld(Reject), is refused at the declaring call
   invariant the inbound budget (SubscriptionsOptions.IngressBytesPerSecond) is required whenever the catalog has commands, and at least
     ClientMessageBytes — both refused at Start; every open-session message is charged, a COMMANDS message over it is refused and acknowledged, a
     PING over it is dropped unanswered, a BYE and a protocol error are never delayed, and the bucket is exact (bytes × clock ticks, no fraction lost)
@@ -1133,12 +1145,19 @@
     outcome and is not counted
   invariant the abuse rule is always on: AbuseWindow in (0, 1 h], AbuseRefusalsPerWindow and AbuseWindows positive, or Start refuses
   scope: SubscriptionConnection.HandleOpen, SubscriptionConnection.CheckAbuse, SubscriptionConnection.RefusePing, IngressPolicy.PingAllowance,
-    SubscriptionsIngress.RefuseCommands, SubscriptionsIngress.Publish,
-    SubscriptionsIngress.RefusalAcksPerTick, IngressCommandSink.Refuse, CommandTypeBuffers.AckCapacity, IngressPolicy,
+    SubscriptionsIngress.RefuseCommands, SubscriptionsIngress.Publish, SubscriptionsIngress.Held, CommandWhileHeld,
+    SubscriptionsIngress.RefusalAcksPerTick, IngressCommandSink.Refuse, IngressCommandSink.Flush, CommandTypeBuffers.AckCapacity, IngressPolicy,
+    SessionIngress.StoreAck, SessionIngress.TryTakeStoredAck, SessionIngress.NoteSettledSeq, SessionIngress.TryTakeSettledSeq,
+    SessionIngress.AckStoreCapacity, IngressRing.ProducerPosition, IngressRing.ConsumerPosition, CommandOffTick, CommandBuilder.OffTick,
+    CommandDeclaration.CompleteDeclaration, IngressCommandSink.RunOffTick, SubscriptionsIngress.OffTickFaults,
     SubscriptionsRuntime.ValidateIngressRails, SubscriptionsOptions.IngressBytesPerSecond
   on_violation: silent. A command dropped with no answer leaves a predicting client waiting on it forever, or replaying it into a divergence; one
     session's refusals filling the shared log silently drop everyone else's; a client refused forever keeps a transport thread decoding for nothing,
-    and one flooding without a budget has no bound at all.
+    and one flooding without a budget has no bound at all. An out-of-ring record taken before the ring records framed ahead of it gives a frame a
+    lastSeq that claims a command applied a tick before it is, or a refusal its ACK only in a later frame — a client reconciles against both.
+  note amended for tick control (design/Runtime/17 § 6.4, DEC-9): the ring's overflow used to be the one thing left unanswered. Under a held engine
+    the ring fills by construction, so the overflow is now acknowledged through a side store, never through the ring that overflowed. ACKs reach the
+    client with the first frame after the hold, since frames are built by ticks.
   verified: IngressHardeningTests.AMessageOverTheBudgetIsRefusedWholeAndAcknowledged (every refused command acknowledged, lastSeq settling all, the
     session beside it untouched), IngressHardeningTests.RoleAndPrecheckRefusalsAreAcknowledged, IngressHardeningTests
     .OneSessionsRefusalsCannotCrowdOutAnothersAcknowledgements, IngressHardeningTests.SustainedRefusalsCloseTheSessionWith1008 (closed at the third
@@ -1148,7 +1167,15 @@
     APingOverTheBudgetIsDroppedNotAnswered); the PING cap: IngressHardeningTests.APingFloodIsCappedAndClosedWith1008 (200 a window at a still clock: exactly
     the cap answered, closed at the third window; red without the cap, and red when a dropped PING is not counted) and
     IngressHardeningTests.AClientAtTheDeclaredPingRateIsNeverRefused;
-    SelfBlockTests.LastSeqAndRejectionsReachTheClient for the rate and application paths.
+    SelfBlockTests.LastSeqAndRejectionsReachTheClient for the rate and application paths; tick control (D7):
+    IngressDrainTests.AnOverflowingRingIsAcknowledgedUpToTheShareAndSettledByLastSeq (1 000 queued commands into a held session: exactly the share
+    acknowledged RATE_LIMITED, every overflow acknowledged or counted, lastSeq the newest; red without the side store),
+    IngressDrainTests.ARefusalTheFullRingCannotCarryIsStillAcknowledged, IngressDrainTests.ACommandDeclaredRejectWhileHeldIsRefusedOnlyWhileHeld,
+    IngressDrainTests.AnOutOfRingRecordWaitsUntilTheRingIsDrainedPastIt (the stamp cut), and SelfBlockTests
+    .AHoldsRefusalsReachTheClientWithTheFirstFrameAfterIt (the PAUSED ACK and the overflow's share in the first frame after a hold, lastSeq the newest);
+    off-tick: IngressDrainTests.AnOffTickCommandReachesItsHandlerOnTheReceiveThreadWithoutATick (inside OnCommands, on the receive thread, held with a
+    full ring, never in a tick, lastSeq settled; red with the hook removed), IngressDrainTests.AnOffTickCommandIsCheckedAgainstItsRolesAndPrecheckFirst,
+    IngressDrainTests.AnOffTickHandlerThatThrowsIsAnsweredRejectedAndCounted, IngressDrainTests.AnOffTickDeclarationWithoutRolesIsRefusedWhereItIsWritten.
 
 
 ### SUB-28: A session holds and resolves only its own realm `[fatal][silent]`
@@ -1370,7 +1397,8 @@
   never clear the per-session index by walking MaxSessions: it carries the tick it was written in, and an older stamp reads as absent
   never let a drain failure reach the scheduler: the drain is on Engine-Pre, whose failure IS terminal, so a fault is counted and the tick continues
   scope: SubscriptionsIngress.OnCommands, SubscriptionsIngress.BeginTick, SubscriptionsIngress.DrainChunk, SubscriptionsIngress.Publish,
-    SubscriptionsIngress.DrainFaults, SubscriptionsIngressExecSystem, SubscriptionsDagBuilder.DeclareSubscriptionsDag, RuntimeSchedule.EnginePreTrack,
+    SubscriptionsIngress.Frame, LatestCommandSlot, SubscriptionsIngress.DrainFaults, SubscriptionsIngressExecSystem,
+    SubscriptionsDagBuilder.DeclareSubscriptionsDag, RuntimeSchedule.EnginePreTrack,
     CommandTypeBuffer.Append, CommandTypeBuffer.TryGetSessionRange, CommandTypeBuffers.BeginTick, CommandBatch, CommandAckLog,
     SubscriptionsCommands.Commands, IngressRing.Drain, CommandsMessage.Read
   on_violation: a client's inputs stop being a sequence. Drained twice, a move is applied twice and a purchase charges twice; drained zero times, an
@@ -1379,7 +1407,9 @@
   rationale: order per session is free if a session is drained by exactly one worker and its records stay in that worker's segment, so the partition is
     over SESSIONS rather than over records. Order BETWEEN sessions is deliberately undefined — nothing needs it, and defining it would cost the
     partition. Coalescing overwrites the session's record in place rather than appending and filtering later, which is what makes "only the newest
-    survives" true of the batch itself instead of true only of TryGetLatest.
+    survives" true of the batch itself instead of true only of TryGetLatest — and it happens where the command is WRITTEN, in a per-(session, type)
+    triple buffer the transport thread overwrites and the drain takes (LatestCommandSlot, D7), not where it is drained: a ring nobody drains for a
+    while (a held engine) used to keep the oldest intents and drop the newest.
   note Engine-Pre is the placement, not an implementation detail: it runs before the application's track, so a command framed before this tick's drain
     is applied in this tick, and one framed afterwards waits exactly one tick rather than racing the systems that read it.
   note the whole COMMANDS message is validated before any of its commands is framed, by CommandsMessage.Read and by nothing else
@@ -1389,7 +1419,10 @@
   verified: IngressDrainTests.EachCommandIsVisibleInExactlyOneTickInSessionOrder — a randomized multi-session load over several ticks, requiring every
     command to appear exactly once across every tick observed, and each session's commands to appear in the order that session framed them.
     Falsifiability is proved by IngressDrainTests.ADuplicatedOrReorderedDeliveryIsDetected, which drives the same assertion over an observation log that
-    repeats one record and swaps two of a session's, and requires it to reject both.
+    repeats one record and swaps two of a session's, and requires it to reject both. The coalesced clause across a hold:
+    IngressDrainTests.AHeldEngineAppliesOnlyTheNewestLatestWinsCommandOnResume (1 000 latest-wins commands, no drain: the first tick applies seq 999 and
+    nothing else, the ring untouched; red when coalescing is left to the drain) and IngressDrainTests
+    .ALatestSlotHandsTheReaderWholeNewerRecordsUnderAConcurrentWriter (no torn and no stale record under a racing writer, 8 runs).
 
 ## Module: Push Replication (ADR-067)
 

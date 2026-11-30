@@ -1,5 +1,5 @@
 {
-  "description": "A held engine\u0027s keepalive: header-only, PAUSED (flag bit 4), at the last tick the link was sent.",
+  "description": "A header-only keepalive flagged PAUSED (bit 4): the server will not advance on its own after the tick it carries.",
   "catalog": "catalog-kitchen-sink",
   "log": [
     {

@@ -66,6 +66,18 @@ struct SayWrongCapacity
 {
     public Utf8Text256 Text;
 }
+
+/// <summary>A queued command declared stale while the engine is held: refused with a PAUSED ACK then, delivered otherwise.</summary>
+struct HeldOrder
+{
+    public uint Order;
+}
+
+/// <summary>A control command handled off-tick: what a client sends to resume a held engine.</summary>
+struct ResumeWorld
+{
+    public uint Reason;
+}
 #pragma warning restore CS0649
 
 /// <summary>
@@ -95,7 +107,7 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     {
         private long _tick;
 
-        public Harness(int maxSessions = 256, int ringBytes = 4096)
+        public Harness(int maxSessions = 256, int ringBytes = 4096, Action<SubscriptionsRegistry> declare = null)
         {
             Registry = new ResourceRegistry(new ResourceRegistryOptions { Name = "IngressDrainTests" });
             Allocator = new MemoryAllocator(Registry, new MemoryAllocatorOptions { Name = "IngressDrainAllocator" });
@@ -130,6 +142,8 @@ class IngressDrainTests : TestBase<IngressDrainTests>
                 .Field(t => t.To, Codec.Str(32))
                 .Field(t => t.Text, Codec.Str(Utf8Text256.Capacity)));
             Subs.Command<Transfer64>(c => c.Rate(10_000, 20_000));
+            Subs.Command<HeldOrder>(c => c.Rate(10_000, 20_000).WhileHeld(CommandWhileHeld.Reject));
+            declare?.Invoke(Subs);
             Subs.Freeze();
 
             var export = CatalogBuilder.Build(Subs, [], CatalogBuilder.DefaultAppName, appRevision: 0, tickPeriodUs: 10_000, systemNames: []);
@@ -639,6 +653,493 @@ class IngressDrainTests : TestBase<IngressDrainTests>
         harness.Ingress.OnCommands(session, Encode(harness.Plan, 2, ("FireAt", 999, Fire(7, 7))));
         harness.Tick();
         Assert.That(harness.Api.Commands<FireAt>().Count, Is.EqualTo(1));
+    }
+
+    // ── D7: ingress while the engine is held (design/Runtime/17 § 6.4) ─────────────────────────────────────────────────────────────────────────────────
+
+    private static RecordValues Order(uint order) => new() { ["Order"] = FieldValue.Of(order) };
+
+    /// <summary>This tick's acknowledgements for one session, in log order.</summary>
+    private static List<(ushort Seq, byte Reason)> AcksOf(Harness harness, SessionId session)
+    {
+        var acks = new List<(ushort, byte)>();
+        foreach (var ack in harness.Ingress.Buffers.Acks.AsSpan())
+        {
+            if (ack.Session == session.Value)
+            {
+                acks.Add((ack.Seq, ack.Reason));
+            }
+        }
+
+        return acks;
+    }
+
+    /// <summary>
+    /// AC 2.5, latest-wins half: 1 000 commands of a latest-wins type arrive with no tick to drain them — a held engine — and the first tick after applies
+    /// exactly the newest, settles every seq, and drops nothing. Red before D7: the ring kept the OLDEST two hundred and the resume applied the 200th.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-08")]
+    public void AHeldEngineAppliesOnlyTheNewestLatestWinsCommandOnResume()
+    {
+        using var harness = new Harness();
+        var session = harness.Admit();
+        harness.Tick();
+
+        for (var i = 0; i < 1000; i++)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("MoveIntent", (ushort)i, Move(i, -i, i % 1000))));
+        }
+
+        var row = harness.Ingress.RowOf(session);
+        Assert.That(row.Ring.IsEmpty, Is.True, "a latest-wins command must never take room in the ring");
+
+        harness.Tick();
+
+        var batch = harness.Api.Commands<MoveIntent>();
+        Assert.Multiple(() =>
+        {
+            Assert.That(batch.Count, Is.EqualTo(1), "one record per session, whatever the hold's length");
+            Assert.That(batch.TryGetLatest(session, out var latest), Is.True);
+            Assert.That(latest.Seq, Is.EqualTo(999), "the newest arrival is the one applied, not the oldest the ring could hold");
+            Assert.That(latest.Value.X, Is.EqualTo(999f).Within(0.01f));
+            Assert.That(latest.Value.Z, Is.EqualTo(-999f).Within(0.01f));
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq), Is.True);
+            Assert.That(lastSeq, Is.EqualTo(999), "every replaced seq is settled with the newest");
+            Assert.That(row.DroppedCommands, Is.Zero, "nothing overflowed: 999 were coalesced away at write, none dropped");
+            Assert.That(AcksOf(harness, session), Is.Empty, "a coalesced command is not a refusal");
+        });
+
+        harness.Tick();
+        Assert.That(harness.Api.Commands<MoveIntent>().Count, Is.Zero, "the slot is taken once: it must not deliver the same command again");
+    }
+
+    /// <summary>
+    /// AC 2.5, queued half: 1 000 queued commands overflow a held session's ring; the first drain answers the overflow with at most
+    /// <see cref="SubscriptionsIngress.RefusalAcksPerTick"/> <c>RATE_LIMITED</c> ACKs, settles the rest through <c>lastSeq</c>, and counts every one.
+    /// Red before D7: the overflow went unanswered.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AnOverflowingRingIsAcknowledgedUpToTheShareAndSettledByLastSeq()
+    {
+        using var harness = new Harness();
+        var session = harness.Admit();
+        harness.Tick();
+
+        const int Sent = 1000;
+        for (var i = 0; i < Sent; i++)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", (ushort)i, Fire(1, (uint)i))));
+        }
+
+        var row = harness.Ingress.RowOf(session);
+        Assert.That(row.DroppedCommands, Is.GreaterThan(SubscriptionsIngress.RefusalAcksPerTick), "the load must overflow the ring past the side store");
+
+        harness.Tick();
+
+        var delivered = harness.Api.Commands<FireAt>().Count;
+        var acks = AcksOf(harness, session);
+        Assert.Multiple(() =>
+        {
+            Assert.That(acks, Has.Count.EqualTo(SubscriptionsIngress.RefusalAcksPerTick), "the overflow is answered, up to the session's share");
+            Assert.That(acks.Select(a => a.Reason), Is.All.EqualTo(AckReasons.RateLimited));
+            Assert.That(acks.Select(a => (int)a.Seq), Is.All.GreaterThanOrEqualTo(delivered), "an ACK names an overflowed command, never a delivered one");
+            Assert.That(delivered + row.DroppedCommands, Is.EqualTo(Sent), "every command was delivered or overflowed");
+            Assert.That(acks.Count + row.RefusalAcksCapped + row.UnstoredAcks, Is.EqualTo(row.DroppedCommands),
+                "every overflow is acknowledged or counted as settled by lastSeq alone");
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq), Is.True);
+            Assert.That(lastSeq, Is.EqualTo(Sent - 1), "lastSeq settles the overflow beyond the acknowledged share");
+        });
+
+        harness.Tick();
+        Assert.That(AcksOf(harness, session), Is.Empty, "an overflow is answered once");
+    }
+
+    /// <summary>
+    /// An ACK is a ring record, so a refusal decided while the ring is full would have nowhere to go: it travels in the side store, and its reason is kept.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void ARefusalTheFullRingCannotCarryIsStillAcknowledged()
+    {
+        using var harness = new Harness(ringBytes: 256);
+        var session = harness.Admit();
+        harness.Tick();
+
+        ushort seq = 0;
+        while (harness.Ingress.RowOf(session) is not { DroppedCommands: > 0 } && seq < 1000)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", seq, Fire(1, seq))));
+            seq++;
+        }
+
+        var overflowed = (ushort)(seq - 1);
+        harness.Ingress.Held = true;
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("HeldOrder", seq, Order(7))));
+        harness.Ingress.Held = false;
+
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AcksOf(harness, session), Is.EquivalentTo(new[] { (overflowed, AckReasons.RateLimited), (seq, AckReasons.Paused) }),
+                "the overflowed command and the refusal decided while the ring was full are both answered");
+            Assert.That(harness.Api.Commands<HeldOrder>().Count, Is.Zero);
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(seq));
+        });
+    }
+
+    /// <summary>
+    /// <see cref="CommandWhileHeld.Reject"/>: refused with a <c>PAUSED</c> ACK while the engine is held, delivered when it is not; a queued type beside it is
+    /// delivered either way.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void ACommandDeclaredRejectWhileHeldIsRefusedOnlyWhileHeld()
+    {
+        using var harness = new Harness();
+        var session = harness.Admit();
+        harness.Tick();
+
+        harness.Ingress.Held = true;
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("HeldOrder", 1, Order(1)), ("FireAt", 2, Fire(5, 5))));
+        harness.Ingress.Held = false;
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AcksOf(harness, session), Is.EqualTo(new[] { ((ushort)1, AckReasons.Paused) }));
+            Assert.That(harness.Api.Commands<HeldOrder>().Count, Is.Zero, "a command refused while held is not delivered on resume");
+            Assert.That(harness.Api.Commands<FireAt>().Count, Is.EqualTo(1), "a queued type waits for the tick, held or not");
+            Assert.That(harness.Ingress.RowOf(session).PolicyRefusals, Is.Zero, "a PAUSED refusal is not a client ignoring its limits");
+        });
+
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 2, ("HeldOrder", 3, Order(3))));
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AcksOf(harness, session), Is.Empty);
+            Assert.That(harness.Api.Commands<HeldOrder>().Count, Is.EqualTo(1), "not held: delivered");
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(3));
+        });
+    }
+
+    /// <summary>
+    /// The cut that keeps <c>lastSeq</c> exact: a refusal, a settled seq or a latest-wins command handed to the tick outside the ring carries the ring
+    /// position the transport had reached, and the drain takes it only once the ring is drained that far — so a frame's <c>lastSeq</c> never covers a seq
+    /// still waiting in the ring, and an ACK never arrives in a frame after the one whose <c>lastSeq</c> settled it.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AnOutOfRingRecordWaitsUntilTheRingIsDrainedPastIt()
+    {
+        using var harness = new Harness();
+        var session = harness.Admit();
+        harness.Tick();
+
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", 1, Fire(1, 1))));
+        var row = harness.Ingress.RowOf(session);
+        var position = row.Ring.ProducerPosition;
+        Assert.That(position, Is.GreaterThan(row.Ring.ConsumerPosition), "the ring holds the first command, undrained");
+
+        // Handed to the tick after the ring record, as the transport would: a refusal, then a seq settled with no record.
+        row.StoreAck(2, AckReasons.Rejected);
+        row.NoteSettledSeq(3);
+        var slot = new LatestCommandSlot(payloadBytes: 4);
+        slot.Write(0, 4, 1, [1, 2, 3, 4], position, out _);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(row.TryTakeStoredAck(position - 1, out _, out _), Is.False, "a refusal stored after a ring record waits for that record's drain");
+            Assert.That(row.TryTakeSettledSeq(position - 1, out _), Is.False, "so does a settled seq");
+            Assert.That(slot.TryTake(position - 1, out _), Is.False, "and a latest-wins command");
+            Assert.That(slot.TryTake(position, out var record), Is.True, "once the ring is drained that far, it is taken");
+            Assert.That(record.Length, Is.EqualTo(SubscriptionsIngress.RecordHeaderBytes + 4));
+        });
+
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Api.Commands<FireAt>().Count, Is.EqualTo(1));
+            Assert.That(AcksOf(harness, session), Is.EqualTo(new[] { ((ushort)2, AckReasons.Rejected) }), "the drain takes it after the ring");
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(3), "and the settled seq with it");
+        });
+    }
+
+    /// <summary>
+    /// The triple buffer under a concurrent writer: every record the drain takes is whole (its payload matches its seq) and newer than the one before — no
+    /// torn read, no stale one handed back. Staged as a writer thread racing a reading loop; repeated in one process for the race.
+    /// </summary>
+    [Test]
+    [Repeat(8)]
+    public void ALatestSlotHandsTheReaderWholeNewerRecordsUnderAConcurrentWriter()
+    {
+        const int Writes = 100_000;
+        var slot = new LatestCommandSlot(payloadBytes: 64);
+        using var start = new ManualResetEventSlim();
+        var done = 0;
+
+        var writer = new Thread(() =>
+        {
+            Span<byte> payload = stackalloc byte[64];
+            start.Wait();
+            for (var i = 1; i <= Writes; i++)
+            {
+                payload.Fill((byte)i);
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(payload, i);
+                slot.Write(3, (ushort)i, (uint)i, payload, ringPosition: 0, out _);
+            }
+
+            Volatile.Write(ref done, 1);
+        }) { IsBackground = true, Name = "latest slot writer" };
+        writer.Start();
+        start.Set();
+
+        var last = 0;
+        var taken = 0;
+        var torn = 0;
+        var stale = 0;
+        while (true)
+        {
+            var finished = Volatile.Read(ref done) == 1;
+            if (slot.TryTake(long.MaxValue, out var record))
+            {
+                taken++;
+                var body = record[SubscriptionsIngress.RecordHeaderBytes..];
+                var value = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(body);
+                var seq = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(record[2..]);
+                var whole = record.Length == SubscriptionsIngress.RecordHeaderBytes + 64 && seq == (ushort)value
+                            && System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(record[4..]) == (uint)value;
+                for (var b = 4; whole && b < 64; b++)
+                {
+                    whole = body[b] == (byte)value;
+                }
+
+                torn += whole ? 0 : 1;
+                stale += value > last ? 0 : 1;
+                last = value;
+            }
+            else if (finished)
+            {
+                break;
+            }
+        }
+
+        Assert.That(writer.Join(TimeSpan.FromSeconds(10)), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(torn, Is.Zero, "a record was read while the writer was filling it");
+            Assert.That(stale, Is.Zero, "a record no newer than the last one taken was handed back");
+            Assert.That(last, Is.EqualTo(Writes), "the newest write is always the one left for the reader");
+            Assert.That(taken, Is.GreaterThan(0));
+        });
+    }
+
+    // ── off-tick commands (#1703, design/Runtime/17 § 6.4) ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// AC 2.7: an off-tick command reaches its handler on the receive thread, inside <c>OnCommands</c>, with no tick running — while the engine is held and
+    /// the session's ring is full — and is never delivered to a tick; its seq settles <c>lastSeq</c> at the next drain, unacknowledged.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AnOffTickCommandReachesItsHandlerOnTheReceiveThreadWithoutATick()
+    {
+        var calls = new List<(int Thread, SessionId Session, uint Reason)>();
+        using var harness = new Harness(ringBytes: 256, declare: subs => subs.Command<ResumeWorld>(c => c
+            .Roles(SessionRole.Player)
+            .OffTick((SessionId session, in ResumeWorld command) =>
+            {
+                lock (calls)
+                {
+                    calls.Add((Environment.CurrentManagedThreadId, session, command.Reason));
+                }
+            })));
+        var session = harness.Admit();
+        harness.Tick();
+
+        // A held engine: no tick drains, and the session's ring fills until it overflows.
+        harness.Ingress.Held = true;
+        ushort seq = 0;
+        while (harness.Ingress.RowOf(session) is not { DroppedCommands: > 0 } && seq < 1000)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", seq, Fire(1, seq))));
+            seq++;
+        }
+
+        var resume = Encode(harness.Plan, 1, ("ResumeWorld", seq, new RecordValues { ["Reason"] = FieldValue.Of(42) }));
+        var receiveThread = 0;
+        var seenInside = -1;
+        var receive = new Thread(() =>
+        {
+            receiveThread = Environment.CurrentManagedThreadId;
+            harness.Ingress.OnCommands(session, resume);
+            lock (calls)
+            {
+                seenInside = calls.Count;
+            }
+        }) { IsBackground = true, Name = "test receive" };
+        receive.Start();
+        Assert.That(receive.Join(TimeSpan.FromSeconds(5)), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(seenInside, Is.EqualTo(1), "the handler ran inside OnCommands, before it returned — no tick in between");
+            Assert.That(calls, Is.EqualTo(new[] { (receiveThread, session, 42u) }), "once, on the receive thread, with its session and value");
+            Assert.That(harness.Ingress.OffTickFaults, Is.Zero);
+        });
+
+        harness.Ingress.Held = false;
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Api.Commands<ResumeWorld>().Count, Is.Zero, "an off-tick command is never delivered to a tick");
+            Assert.That(AcksOf(harness, session).Select(a => a.Seq), Has.No.Member(seq), "it was handled, not refused");
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(seq), "its seq settles lastSeq");
+            Assert.That(calls, Has.Count.EqualTo(1), "the drain does not run it again");
+        });
+    }
+
+    /// <summary>
+    /// An off-tick handler runs only for what passed the transport's checks: a role the declaration does not name is refused <c>FORBIDDEN</c>, a failed
+    /// pre-check <c>REJECTED</c>, and neither reaches the handler.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AnOffTickCommandIsCheckedAgainstItsRolesAndPrecheckFirst()
+    {
+        var called = 0;
+        using (var spectatorsOnly = new Harness(declare: subs => subs.Command<ResumeWorld>(c => c
+                   .Roles(SessionRole.Spectator)
+                   .OffTick((SessionId _, in ResumeWorld _) => Interlocked.Increment(ref called)))))
+        {
+            var player = spectatorsOnly.Admit();
+            spectatorsOnly.Tick();
+            spectatorsOnly.Ingress.OnCommands(player, Encode(spectatorsOnly.Plan, 1, ("ResumeWorld", 5, new RecordValues { ["Reason"] = FieldValue.Of(1) })));
+            spectatorsOnly.Tick();
+            Assert.That(AcksOf(spectatorsOnly, player), Is.EqualTo(new[] { ((ushort)5, AckReasons.Forbidden) }));
+        }
+
+        using (var prechecked = new Harness(declare: subs => subs.Command<ResumeWorld>(c => c
+                   .Roles(SessionRole.Player)
+                   .Precheck(static (in ResumeWorld r) => r.Reason != 0)
+                   .OffTick((SessionId _, in ResumeWorld _) => Interlocked.Increment(ref called)))))
+        {
+            var player = prechecked.Admit();
+            prechecked.Tick();
+            prechecked.Ingress.OnCommands(player, Encode(prechecked.Plan, 1, ("ResumeWorld", 6, new RecordValues { ["Reason"] = FieldValue.Of(0) })));
+            prechecked.Tick();
+            Assert.That(AcksOf(prechecked, player), Is.EqualTo(new[] { ((ushort)6, AckReasons.Rejected) }));
+
+            prechecked.Ingress.OnCommands(player, Encode(prechecked.Plan, 2, ("ResumeWorld", 7, new RecordValues { ["Reason"] = FieldValue.Of(3) })));
+            Assert.That(called, Is.EqualTo(1), "past its checks, the handler runs");
+        }
+
+        Assert.That(called, Is.EqualTo(1), "a refused command never reaches the handler");
+    }
+
+    /// <summary>A handler that throws costs the client its command — answered <c>REJECTED</c> — and is counted; nothing escapes into the transport.</summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AnOffTickHandlerThatThrowsIsAnsweredRejectedAndCounted()
+    {
+        using var harness = new Harness(declare: subs => subs.Command<ResumeWorld>(c => c
+            .Roles(SessionRole.Player)
+            .OffTick(static (SessionId _, in ResumeWorld _) => throw new InvalidOperationException("handler bug"))));
+        var session = harness.Admit();
+        harness.Tick();
+
+        Assert.DoesNotThrow(() => harness.Ingress.OnCommands(session,
+            Encode(harness.Plan, 1, ("ResumeWorld", 9, new RecordValues { ["Reason"] = FieldValue.Of(1) }), ("FireAt", 10, Fire(1, 1)))));
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Ingress.OffTickFaults, Is.EqualTo(1));
+            Assert.That(harness.Ingress.LastOffTickFault?.Message, Is.EqualTo("handler bug"));
+            Assert.That(AcksOf(harness, session), Is.EqualTo(new[] { ((ushort)9, AckReasons.Rejected) }));
+            Assert.That(harness.Api.Commands<FireAt>().Count, Is.EqualTo(1), "the rest of the message is still delivered");
+        });
+    }
+
+    /// <summary>
+    /// An off-tick declaration must name its roles — a handler that can resume a world is never open to every role by default — and cannot be declared
+    /// rejected while held; both are refused at the declaring call.
+    /// </summary>
+    [Test]
+    public void AnOffTickDeclarationWithoutRolesIsRefusedWhereItIsWritten()
+    {
+        static void Handler(SessionId session, in ResumeWorld command)
+        {
+        }
+
+        var noRoles = Assert.Throws<InvalidOperationException>(() => new SubscriptionsRegistry().Command<ResumeWorld>(c => c.OffTick(Handler)));
+        Assert.That(noRoles.Message, Does.Contain("Roles"));
+
+        Assert.Throws<InvalidOperationException>(() => new SubscriptionsRegistry().Command<ResumeWorld>(c => c.Roles().OffTick(Handler)),
+            "an empty role list accepts every role, so it is no gate either");
+
+        var rejected = Assert.Throws<InvalidOperationException>(() => new SubscriptionsRegistry().Command<ResumeWorld>(c => c
+            .Roles(SessionRole.Player).OffTick(Handler).WhileHeld(CommandWhileHeld.Reject)));
+        Assert.That(rejected.Message, Does.Contain("held"));
+
+        var registry = new SubscriptionsRegistry();
+        Assert.DoesNotThrow(() => registry.Command<ResumeWorld>(c => c.Roles(SessionRole.Player).OffTick(Handler)));
+        Assert.That(registry.Commands.Single().HasOffTick, Is.True);
+    }
+
+    /// <summary>
+    /// The held-engine paths allocate nothing in steady state: latest-wins commands through their slots, queued ones overflowing the ring into the side store
+    /// and past it — SUB-07's bar for the ingress, and #1623's for the receive thread.
+    /// </summary>
+    [Test]
+    public void LatestWinsAndOverflowPathsAllocateNothingAfterWarmup()
+    {
+        const int Sessions = 50;
+        const int PerSession = 100;
+
+        using var harness = new Harness(maxSessions: 128, ringBytes: 256);
+        var ids = new SessionId[Sessions];
+        for (var i = 0; i < Sessions; i++)
+        {
+            ids[i] = harness.Admit();
+        }
+
+        harness.Tick();
+
+        var messages = new byte[Sessions][][];
+        for (var s = 0; s < Sessions; s++)
+        {
+            messages[s] = new byte[PerSession * 2][];
+            for (var c = 0; c < PerSession; c++)
+            {
+                messages[s][2 * c] = Encode(harness.Plan, (uint)c, ("MoveIntent", (ushort)(2 * c), Move(c, c, c)));
+                messages[s][(2 * c) + 1] = Encode(harness.Plan, (uint)c, ("FireAt", (ushort)((2 * c) + 1), Fire(1, (uint)c)));
+            }
+        }
+
+        for (var round = 0; round < 3; round++)
+        {
+            Feed(harness, ids, messages);
+            harness.Tick();
+        }
+
+        Assert.That(harness.Ingress.RowOf(ids[0]).UnstoredAcks, Is.GreaterThan(0), "the load must reach past the side store, or that path is not measured");
+
+        GC.Collect(2, GCCollectionMode.Forced, true, true);
+        GC.WaitForPendingFinalizers();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Feed(harness, ids, messages);
+        harness.Tick();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.That(harness.Api.Commands<MoveIntent>().Count, Is.EqualTo(Sessions), "one latest-wins record per session");
+        Assert.That(allocated, Is.Zero, $"the steady state allocated {allocated} managed bytes");
     }
 
     /// <summary>

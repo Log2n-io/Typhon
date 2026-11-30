@@ -173,8 +173,57 @@ FrameApplier::FrameApplier(std::shared_ptr<const CatalogPlan> plan, FrameApplier
 
 FrameApplier::~FrameApplier() = default;
 
+namespace {
+
+// Where a TICK's flags byte sits: after the type byte and the u32 tick.
+constexpr std::size_t KeepaliveFlagsOffset = 5;
+
+}  // namespace
+
+// A header-only TICK - type, tick, flags and the period when flagged, no block - without RESET, whose tick does not advance past the last frame or that
+// precedes the session's first: a keepalive (17-tick-control § 6.2). The server's pump sends it while a link is idle and while the engine is held, carrying
+// a tick already sent, so applying it as a frame would count a repeated tick as an anomaly and feed the clock an arrival stale by the hold. A header-only
+// TICK that advances is an empty frame (a PERIOD on a quiet tick) and applies as one.
+bool FrameApplier::IsKeepalive(std::span<const std::uint8_t> message) const
+{
+    if (message.size() <= KeepaliveFlagsOffset || message[0] != MessageType::Tick)
+    {
+        return false;
+    }
+
+    const std::uint8_t flags = message[KeepaliveFlagsOffset];
+    if (message.size() != KeepaliveFlagsOffset + 1 + ((flags & TickFlags::Period) != 0 ? 4 : 0) || (flags & TickFlags::Reset) != 0)
+    {
+        return false;
+    }
+
+    const std::uint32_t tick = static_cast<std::uint32_t>(message[1]) | (static_cast<std::uint32_t>(message[2]) << 8)
+                               | (static_cast<std::uint32_t>(message[3]) << 16) | (static_cast<std::uint32_t>(message[4]) << 24);
+    return tick_ < 0 || tick <= tick_;
+}
+
+// A keepalive changes nothing but the paused state, and only to set it: a flag-clear keepalive on resume precedes the resumed frame, which clears it.
+void FrameApplier::ApplyKeepalive(std::uint8_t flags)
+{
+    keepalives_++;
+    if ((flags & TickFlags::Paused) != 0)
+    {
+        paused_ = true;
+        if (options_.clock != nullptr)
+        {
+            options_.clock->OnPause();
+        }
+    }
+}
+
 void FrameApplier::Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs)
 {
+    if (IsKeepalive(message))
+    {
+        ApplyKeepalive(message[KeepaliveFlagsOffset]);
+        return;
+    }
+
     reader_.Read(message, *this, BlockMask::All & ~BlockMask::Events);
     eventPass_->tick = static_cast<std::uint32_t>(tick_);
     reader_.Read(message, *eventPass_, BlockMask::Events);
@@ -197,10 +246,23 @@ void FrameApplier::Apply(std::span<const std::uint8_t> message, std::optional<do
             clock->Reset();
         }
 
+        // A PAUSED frame pauses before its PERIOD and its arrival are read: a held or stepped tick's period is a wall length, and its arrival is stale.
+        const bool paused = (flags_ & TickFlags::Paused) != 0;
+        if (paused)
+        {
+            clock->OnPause();
+        }
+
         if (periodUs_ != 0)
         {
-            // PERIOD in frame N + 1 is the duration of [N, N + 1] (§ 3).
+            // PERIOD in frame N + 1 is the duration of [N, N + 1] (§ 3); ignored while paused, so the hold's length on the resumed frame too.
             clock->OnPeriodChange(tick_ - 1, periodUs_ / 1000.0);
+        }
+
+        if (!paused)
+        {
+            // The first frame after a hold: the offset window is flushed before this frame's arrival re-anchors it.
+            clock->OnResume();
         }
 
         if (recvMs.has_value())
@@ -215,6 +277,7 @@ void FrameApplier::BeginTick(std::uint32_t tick, std::uint8_t flags, std::uint32
     tick_ = tick;
     flags_ = flags;
     periodUs_ = periodUs;
+    paused_ = (flags & TickFlags::Paused) != 0;
     target_ = Target::None;
     leaves_.clear();
     leaveArchetypes_.clear();

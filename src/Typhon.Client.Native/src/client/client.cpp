@@ -260,7 +260,14 @@ void Client::OnWelcome(const SessionInfo& session)
 
 void Client::OnTick(std::span<const std::uint8_t> message, double recvMs)
 {
+    const std::uint64_t frames = applier_->World().frames;
     applier_->Apply(message, recvMs);
+    if (applier_->World().frames == frames)
+    {
+        // A keepalive (17-tick-control § 6.2): not a frame, so nothing to observe or announce. The applier and the clock carry its PAUSED.
+        return;
+    }
+
     if (subscriptions_ != nullptr)
     {
         subscriptions_->Observe(applier_->Acks(), applier_->Sources());

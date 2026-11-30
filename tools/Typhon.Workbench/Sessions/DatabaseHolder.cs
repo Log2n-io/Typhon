@@ -30,7 +30,7 @@ public sealed record DatabaseHolder(int Pid, string MachineName, DateTimeOffset 
         Typhon.Engine.DatabaseLockFile.TryReadLock(bundleOrDatabasePath, out var info) ? info.ProfilerEndpoint : null;
 
     /// <summary>
-    /// A one-line description for the paused banner — "PID 12345 on DESKTOP-ABC (since 2026-08-03 14:02:11Z)". Naming the holder is the difference between a
+    /// A one-line description for the released banner — "PID 12345 on DESKTOP-ABC (since 2026-08-03 14:02:11Z)". Naming the holder is the difference between a
     /// user closing the right process and guessing.
     /// </summary>
     public string Describe() => $"PID {Pid} on {MachineName} (since {StartedAt:u})";

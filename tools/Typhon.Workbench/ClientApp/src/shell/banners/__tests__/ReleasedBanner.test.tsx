@@ -4,9 +4,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { useSessionStore } from '@/stores/useSessionStore';
 
 /**
- * P5 — *Watch live* on the paused banner.
+ * P5 — *Watch live* on the released banner.
  *
- * A paused session is the moment the user learns their application took the database. When that application is a
+ * A released session is the moment the user learns their application took the database. When that application is a
  * Typhon app with a live port, watching it is possible right there — and reaching it as an Open session (rather than
  * through Connect → Attach) is what keeps Profiles, the correlation bridges and every database view available.
  *
@@ -27,23 +27,23 @@ vi.mock('@/api/bootstrapToken', () => ({
   applyWorkbenchAuthHeaders: (h: Headers) => h,
 }));
 
-import PausedBanner from '../PausedBanner';
+import ReleasedBanner from '../ReleasedBanner';
 
-const PAUSED_DTO = {
+const RELEASED_DTO = {
   sessionId: 'sess-A',
   kind: 'Open',
   state: 'Ready',
   filePath: 'C:/db/world.typhon',
-  isPaused: true,
+  isReleased: true,
   reason: 'Database released to pid 1234.',
 };
 
-function setPaused(over: { profilerEndpoint?: string | null; isWatchingLive?: boolean } = {}) {
+function setReleased(over: { profilerEndpoint?: string | null; isWatchingLive?: boolean } = {}) {
   useSessionStore.setState({
     kind: 'open',
     sessionId: 'sess-A',
-    isPaused: true,
-    pausedReason: 'Database released to pid 1234.',
+    isReleased: true,
+    releasedReason: 'Database released to pid 1234.',
     profilerEndpoint: over.profilerEndpoint ?? null,
     isWatchingLive: over.isWatchingLive ?? false,
   });
@@ -57,8 +57,8 @@ function stubFetch(ok: boolean): ReturnType<typeof vi.fn> {
 
 beforeEach(() => {
   // The banner polls /state; keep it agreeing with the store so the poll never triggers a re-read of its own.
-  spies.useState.mockReturnValue({ data: { data: { isPaused: true } } });
-  spies.getSession.mockResolvedValue({ data: { ...PAUSED_DTO, isWatchingLive: true, profilerEndpoint: 'localhost:9100' } });
+  spies.useState.mockReturnValue({ data: { data: { isReleased: true } } });
+  spies.getSession.mockResolvedValue({ data: { ...RELEASED_DTO, isWatchingLive: true, profilerEndpoint: 'localhost:9100' } });
 });
 
 afterEach(() => {
@@ -69,37 +69,37 @@ afterEach(() => {
   useSessionStore.getState().clearSession();
 });
 
-describe('PausedBanner — Watch live', () => {
+describe('ReleasedBanner — Watch live', () => {
   it('offers nothing to watch when the holder advertises no endpoint', () => {
-    setPaused({ profilerEndpoint: null });
-    render(<PausedBanner />);
+    setReleased({ profilerEndpoint: null });
+    render(<ReleasedBanner />);
 
-    expect(screen.getByTestId('paused-banner')).toBeTruthy();
-    expect(screen.queryByTestId('paused-banner-watch')).toBeNull();
+    expect(screen.getByTestId('released-banner')).toBeTruthy();
+    expect(screen.queryByTestId('released-banner-watch')).toBeNull();
   });
 
   it('offers Watch live when the holder advertises an endpoint', () => {
-    setPaused({ profilerEndpoint: 'localhost:9100' });
-    render(<PausedBanner />);
+    setReleased({ profilerEndpoint: 'localhost:9100' });
+    render(<ReleasedBanner />);
 
-    const btn = screen.getByTestId('paused-banner-watch');
+    const btn = screen.getByTestId('released-banner-watch');
     expect(btn.textContent).toMatch(/Watch live/i);
   });
 
-  it('renders nothing at all when the session is not paused, endpoint or not', () => {
-    setPaused({ profilerEndpoint: 'localhost:9100' });
-    useSessionStore.setState({ isPaused: false });
-    const { container } = render(<PausedBanner />);
+  it('renders nothing at all when the session is not released, endpoint or not', () => {
+    setReleased({ profilerEndpoint: 'localhost:9100' });
+    useSessionStore.setState({ isReleased: false });
+    const { container } = render(<ReleasedBanner />);
 
     expect(container.firstChild).toBeNull();
   });
 
   it('POSTs the watch request in cherry-pick mode and re-reads the session', async () => {
     const f = stubFetch(true);
-    setPaused({ profilerEndpoint: 'localhost:9100' });
-    render(<PausedBanner />);
+    setReleased({ profilerEndpoint: 'localhost:9100' });
+    render(<ReleasedBanner />);
 
-    fireEvent.click(screen.getByTestId('paused-banner-watch'));
+    fireEvent.click(screen.getByTestId('released-banner-watch'));
 
     await waitFor(() => expect(f).toHaveBeenCalled());
     const [url, init] = f.mock.calls[0] as [string, RequestInit];
@@ -115,11 +115,11 @@ describe('PausedBanner — Watch live', () => {
 
   it('offers Stop watching while watching, and DELETEs on click', async () => {
     const f = stubFetch(true);
-    setPaused({ profilerEndpoint: 'localhost:9100', isWatchingLive: true });
-    render(<PausedBanner />);
+    setReleased({ profilerEndpoint: 'localhost:9100', isWatchingLive: true });
+    render(<ReleasedBanner />);
 
-    expect(screen.getByTestId('paused-banner-watching').textContent).toMatch(/localhost:9100/);
-    const btn = screen.getByTestId('paused-banner-watch');
+    expect(screen.getByTestId('released-banner-watching').textContent).toMatch(/localhost:9100/);
+    const btn = screen.getByTestId('released-banner-watch');
     expect(btn.textContent).toMatch(/Stop watching/i);
 
     fireEvent.click(btn);
@@ -132,19 +132,19 @@ describe('PausedBanner — Watch live', () => {
 
   /**
    * The button must come back. Clearing the busy flag only on success would strand it on "Working…" for ever — nothing
-   * unmounts this banner on failure, because the database is still paused.
+   * unmounts this banner on failure, because the database is still released.
    */
   it('surfaces a failure and restores the button', async () => {
     stubFetch(false);
-    setPaused({ profilerEndpoint: 'localhost:9100' });
-    render(<PausedBanner />);
+    setReleased({ profilerEndpoint: 'localhost:9100' });
+    render(<ReleasedBanner />);
 
-    fireEvent.click(screen.getByTestId('paused-banner-watch'));
+    fireEvent.click(screen.getByTestId('released-banner-watch'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('paused-banner-watch-error').textContent).toMatch(/localhost:9100/);
+      expect(screen.getByTestId('released-banner-watch-error').textContent).toMatch(/localhost:9100/);
     });
-    const btn = screen.getByTestId('paused-banner-watch') as HTMLButtonElement;
+    const btn = screen.getByTestId('released-banner-watch') as HTMLButtonElement;
     expect(btn.disabled).toBe(false);
     expect(btn.textContent).toMatch(/Watch live/i);
     expect(spies.getSession).not.toHaveBeenCalled();

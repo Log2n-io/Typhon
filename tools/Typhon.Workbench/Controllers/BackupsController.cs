@@ -219,7 +219,7 @@ public sealed partial class BackupsController : ControllerBase
         var plan = _ops.PlanRestore(store, point, target,
             new BackupRestoreOptions { Replace = request.Replace, AllowFormatMismatch = request.AllowFormatMismatch });
 
-        // WB-12: a target held by a session of this Workbench, open or paused — a paused one's watcher would reopen it mid-restore.
+        // WB-12: a target held by a session of this Workbench, open or released — a released one's watcher would reopen it mid-restore.
         string refusal = plan.Refusal?.ToString();
         var message = plan.RefusalMessage;
         Guid? heldBy = null;

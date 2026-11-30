@@ -8,14 +8,14 @@ import { closeAllSessions, DEMO_DIR } from './_session';
  *
  * <p>The scenario is the dev loop this feature exists for: your application is running and owns the database, and you
  * want to look at a capture. Before this change the Workbench had no session at all in that state, so there was
- * nothing to show; now it opens <b>paused</b>, keeps every file-backed capability, and reopens on its own when the
+ * nothing to show; now it opens <b>released</b>, keeps every file-backed capability, and reopens on its own when the
  * application exits.</p>
  *
  * <p>The holder is simulated by writing <c>db.lock</c> with a live PID — which is exactly what the engine's own
  * acquisition path reads. It never asks whether that PID is <i>another</i> process, so this takes the same branch a
  * real second engine takes, with none of the timing flake of spawning one.</p>
  */
-const BUNDLE = path.join(DEMO_DIR, 'paused-e2e.typhon');
+const BUNDLE = path.join(DEMO_DIR, 'released-e2e.typhon');
 const LOCK = path.join(BUNDLE, 'db.lock');
 
 async function seedBundle(request: APIRequestContext): Promise<void> {
@@ -57,14 +57,14 @@ async function openBundle(page: import('@playwright/test').Page): Promise<void> 
   await page.getByRole('button', { name: /^open typhon database$/i }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.getByPlaceholder(/path/i).first().fill(DEMO_DIR);
-  const row = page.getByText(/^paused-e2e\.typhon$/).first();
+  const row = page.getByText(/^released-e2e\.typhon$/).first();
   await expect(row).toBeVisible({ timeout: 10_000 });
   await row.click();
   await page.getByRole('button', { name: /^open$/i }).click();
   await expect(page.getByRole('dialog')).not.toBeVisible({ timeout: 15_000 });
 }
 
-test.describe('#621 — paused session', () => {
+test.describe('#621 — released session', () => {
   test.beforeEach(async ({ request, page }) => {
     await closeAllSessions(request);
     releaseDatabase();
@@ -83,18 +83,18 @@ test.describe('#621 — paused session', () => {
     await closeAllSessions(request);
   });
 
-  test('opening a held database shows the paused banner naming the holder', async ({ page }) => {
+  test('opening a held database shows the released banner naming the holder', async ({ page }) => {
     lockDatabase();
 
     await openBundle(page);
 
     // The banner is the whole point: "busy" without naming who is not actionable.
-    const banner = page.getByTestId('paused-banner');
+    const banner = page.getByTestId('released-banner');
     await expect(banner).toBeVisible({ timeout: 20_000 });
     await expect(banner).toContainText(/database released/i);
     await expect(banner).toContainText(String(process.pid));
 
-    // A paused session is NOT an error state — the shell stays up rather than bouncing back to Welcome.
+    // A released session is NOT an error state — the shell stays up rather than bouncing back to Welcome.
     await expect(page.getByRole('button', { name: /^open typhon database$/i })).toHaveCount(0);
   });
 
@@ -102,24 +102,24 @@ test.describe('#621 — paused session', () => {
     lockDatabase();
 
     await openBundle(page);
-    await expect(page.getByTestId('paused-banner')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('released-banner')).toBeVisible({ timeout: 20_000 });
 
-    // The application exits. Nothing is clicked — resume is detected server-side and the banner must follow.
+    // The application exits. Nothing is clicked — reacquire is detected server-side and the banner must follow.
     releaseDatabase();
 
-    await expect(page.getByTestId('paused-banner')).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.getByTestId('released-banner')).toHaveCount(0, { timeout: 30_000 });
   });
 
-  test('a normally-opened database settles live, with no paused banner', async ({ page }) => {
+  test('a normally-opened database settles live, with no released banner', async ({ page }) => {
     // Negative control. It asserts the shell actually loaded FIRST — otherwise "no banner" would also be true of a page
     // where nothing opened at all, and the two tests above would be passing for free.
     //
-    // Written as "settles unpaused" rather than "never pauses": the seed session's file handle is released
-    // asynchronously on Windows, so an open moments later can legitimately land paused for a beat and resume itself.
+    // Written as "settles live" rather than "never releases": the seed session's file handle is released
+    // asynchronously on Windows, so an open moments later can legitimately land released for a beat and reacquire itself.
     // That is the feature working, not a defect, and a stricter assertion here would fail on the engine being correct.
     await openBundle(page);
     await expect(page.locator('body')).toContainText(/Storage|DataEngine|Inspector/i, { timeout: 20_000 });
-    await expect(page.getByTestId('paused-banner')).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.getByTestId('released-banner')).toHaveCount(0, { timeout: 30_000 });
   });
 });
 
@@ -149,7 +149,7 @@ test.describe('#621 — cooperative handoff', () => {
     // engine finds a lock advertising `yieldable`, publishes a claim, and waits instead of failing. Writing that claim
     // directly is exactly what the engine's claimant path does — the protocol is entirely file-mediated.
     await openBundle(page);
-    await expect(page.getByTestId('paused-banner')).toHaveCount(0);
+    await expect(page.getByTestId('released-banner')).toHaveCount(0);
 
     // Our own lock must carry the advertisement, or no claimant would ever ask.
     const lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
@@ -160,7 +160,7 @@ test.describe('#621 — cooperative handoff', () => {
       JSON.stringify({ pid: process.pid, machineName: process.env.COMPUTERNAME ?? 'unknown', requestedAt: new Date().toISOString() }),
     );
 
-    const banner = page.getByTestId('paused-banner');
+    const banner = page.getByTestId('released-banner');
     await expect(banner).toBeVisible({ timeout: 20_000 });
     await expect(banner).toContainText(String(process.pid));
     // Yielding means dropping the lock, not merely closing the engine — otherwise the claimant still cannot get in.

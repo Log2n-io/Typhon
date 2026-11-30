@@ -270,8 +270,9 @@ public class GoldenTickTests
     }
 
     /// <summary>
-    /// The keepalive a held engine sends (#1700, SUB-41): header-only, <c>PAUSED</c> — "the server will not advance on its own" — at a tick the client has
-    /// already applied, so it is a no-op the client reads <c>PAUSED</c> from.
+    /// The keepalive a held engine's pump sends (17-tick-control § 6.2, SUB-41): header-only, flagged PAUSED (bit 4), at a tick the client has already
+    /// applied — the last one its link was sent, the held tick for a joiner sent none. Every decoder reads the flag through; what a client does with it (a
+    /// no-op, the pause) is its applier's.
     /// </summary>
     [Test]
     public void PausedKeepalive()
@@ -280,8 +281,9 @@ public class GoldenTickTests
         var w = new WireWriter(buffer);
         TickWriter.WriteHeader(ref w, Tick, TickFlags.Paused);
         var log = Record(w.Written);
-        Golden.Assert("tick-keepalive-paused", w.Written.ToArray(),
-            Expectation("A held engine's keepalive: header-only, PAUSED (flag bit 4), at the last tick the link was sent.", log));
+        Assert.That(w.Written.Length, Is.EqualTo(6), "type, tick and flags: no block");
+        Golden.Assert("tick-paused-keepalive", w.Written.ToArray(),
+            Expectation("A header-only keepalive flagged PAUSED (bit 4): the server will not advance on its own after the tick it carries.", log));
     }
 
     [Test]

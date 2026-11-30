@@ -3,7 +3,7 @@ import type { SessionDto } from '@/api/generated/model';
 import { isLiveStreamSession, useSessionStore } from '@/stores/useSessionStore';
 
 /**
- * P5 — the session fields that make a paused database watchable, and the predicate that decides whether anything
+ * P5 — the session fields that make a released database watchable, and the predicate that decides whether anything
  * subscribes to the live stream.
  */
 const BASE = {
@@ -19,7 +19,7 @@ describe('setSession — watch fields', () => {
   it('carries the advertised endpoint and the watching flag', () => {
     useSessionStore.getState().setSession({
       ...BASE,
-      isPaused: true,
+      isReleased: true,
       profilerEndpoint: 'localhost:9100',
       isWatchingLive: true,
     });

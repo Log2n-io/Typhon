@@ -80,7 +80,7 @@ public sealed class AttachSessionSchemaTests
     /// <c>SessionDto</c> as soon as the TCP connect succeeded, so the created session advertised <c>profiler</c> alone and acquired <c>schema</c>
     /// milliseconds later, on the read loop, with nobody left to ask. Measured on the wire against the SWG demo: <c>profiler</c> at create,
     /// <c>schema, profiler</c> three seconds on. The SPA seeds its store from the create response and re-reads a session only on profile
-    /// attach/detach and pause flips, so the Schema Explorer stayed absent from the View menu and the palette for the session's whole life —
+    /// attach/detach and release flips, so the Schema Explorer stayed absent from the View menu and the palette for the session's whole life —
     /// in exactly the remote-attach mode #WB-01 exists to serve.
     /// </para>
     /// <para>

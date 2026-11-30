@@ -9,7 +9,7 @@ import {
   type MessagePlan,
   type MetricPlan,
 } from '../protocol/catalog.js';
-import { TickFlags } from '../protocol/constants.js';
+import { MessageType, TickFlags } from '../protocol/constants.js';
 import { HIGH_WORD, LOW_WORD } from '../protocol/int64.js';
 import type { RealmFrame } from '../protocol/realm-frame.js';
 import { catalogHashToHex } from '../protocol/messages.js';
@@ -95,6 +95,9 @@ const COLUMN_KIND: Readonly<Record<NumericFieldKind, number>> = {
   f64: 7,
 };
 
+/** Where a `TICK`'s flags byte sits: after the type byte and the `u32` tick. */
+const KEEPALIVE_FLAGS_OFFSET = 5;
+
 /** What the field values that follow a record call belong to. */
 const Target = { None: 0, Entity: 1, Owner: 2 } as const;
 type Target = (typeof Target)[keyof typeof Target];
@@ -136,6 +139,16 @@ export class FrameApplier implements TickSink, EntitiesTarget {
   flags = 0;
   /** The elapsed interval's period in microseconds when the frame carried `PERIOD`, otherwise 0. */
   periodUs = 0;
+  /**
+   * Whether the server said it will not advance on its own (`PAUSED`, 17-tick-control § 6.2): set by a frame or a
+   * keepalive that carries the flag, cleared by the first frame that does not. A keepalive without it changes nothing.
+   */
+  paused = false;
+  /**
+   * Header-only `TICK`s applied as keepalives: no frame, no tick, no anomaly (03 § 3). One whose tick does not advance
+   * past {@link tick}, or that arrives before the session's first frame, without `RESET`.
+   */
+  keepalives = 0;
 
   private readonly options: FrameApplierOptions;
   private readonly reader: TickReader;
@@ -213,6 +226,11 @@ export class FrameApplier implements TickSink, EntitiesTarget {
    * in the clock when one is configured.
    */
   apply(message: Uint8Array, recvMs?: number): void {
+    if (this.isKeepalive(message)) {
+      this.applyKeepalive(message[KEEPALIVE_FLAGS_OFFSET]!);
+      return;
+    }
+
     this.reader.read(message, this, BlockMask.All & ~BlockMask.Events);
     this.eventPass.tick = this.tick;
     this.reader.read(message, this.eventPass, BlockMask.Events);
@@ -233,14 +251,63 @@ export class FrameApplier implements TickSink, EntitiesTarget {
         clock.reset();
       }
 
+      // A PAUSED frame pauses before its PERIOD and its arrival are read: a held or stepped tick's period is a wall
+      // length, and its arrival is stale.
+      const paused = (this.flags & TickFlags.Paused) !== 0;
+      if (paused) {
+        clock.onPause();
+      }
+
       if (this.periodUs !== 0) {
-        // PERIOD in frame N + 1 is the duration of [N, N + 1] (§ 3).
+        // PERIOD in frame N + 1 is the duration of [N, N + 1] (§ 3); ignored while paused, so the hold's length on the
+        // resumed frame too.
         clock.onPeriodChange(this.tick - 1, this.periodUs / 1000);
+      }
+
+      if (!paused) {
+        // The first frame after a hold: the offset window is flushed before this frame's arrival re-anchors it.
+        clock.onResume();
       }
 
       if (recvMs !== undefined) {
         clock.onFrame(this.tick, recvMs);
       }
+    }
+  }
+
+  /**
+   * A header-only `TICK` — type, tick, flags and the period when flagged, no block — without `RESET`, whose tick does
+   * not advance past the last frame or that precedes the session's first: a keepalive (17-tick-control § 6.2). The
+   * server's pump sends it while a link is idle and while the engine is held, carrying a tick already sent, so applying
+   * it as a frame would count a repeated tick as an anomaly and feed the clock an arrival stale by the hold. A
+   * header-only `TICK` that advances is an empty frame (a `PERIOD` on a quiet tick) and applies as one.
+   */
+  private isKeepalive(message: Uint8Array): boolean {
+    if (message.length <= KEEPALIVE_FLAGS_OFFSET || message[0] !== MessageType.Tick) {
+      return false;
+    }
+
+    const flags = message[KEEPALIVE_FLAGS_OFFSET]!;
+    if (
+      message.length !== KEEPALIVE_FLAGS_OFFSET + 1 + ((flags & TickFlags.Period) !== 0 ? 4 : 0) ||
+      (flags & TickFlags.Reset) !== 0
+    ) {
+      return false;
+    }
+
+    const tick = (message[1]! | (message[2]! << 8) | (message[3]! << 16) | (message[4]! << 24)) >>> 0;
+    return this.tick < 0 || tick <= this.tick;
+  }
+
+  /**
+   * A keepalive changes nothing but the paused state, and only to set it: a flag-clear keepalive on resume precedes the
+   * resumed frame, which clears it.
+   */
+  private applyKeepalive(flags: number): void {
+    this.keepalives++;
+    if ((flags & TickFlags.Paused) !== 0) {
+      this.paused = true;
+      this.options.clock?.onPause();
     }
   }
 
@@ -276,6 +343,7 @@ export class FrameApplier implements TickSink, EntitiesTarget {
     this.tick = tick;
     this.flags = flags;
     this.periodUs = periodUs;
+    this.paused = (flags & TickFlags.Paused) !== 0;
     this.target = Target.None;
     this.leaveCount = 0;
     this.acks.count = 0;

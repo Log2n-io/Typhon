@@ -14,7 +14,7 @@ namespace Typhon.Workbench.Tests.Sessions;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The pairing: your application holds the database, so the session opened <b>paused</b> (#621). From there it watches
+/// The pairing: your application holds the database, so the session opened <b>released</b> (#621). From there it watches
 /// the application's live profiler, and when the application exits the coordinator promotes the session to a real open —
 /// at which point the database and the capture the engine wrote into its own <c>profilings/</c> are both available.
 /// </para>
@@ -29,17 +29,17 @@ public sealed class WatchingOpenSessionTests
 {
     private static CancellationToken Timeout10s => new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token;
 
-    private static OpenSession PausedSession(string profilerEndpoint) =>
+    private static OpenSession ReleasedSession(string profilerEndpoint) =>
         new(Guid.NewGuid(), @"C:\nowhere\world.typhon",
             new DatabaseHolder(4242, Environment.MachineName, DateTimeOffset.UtcNow, profilerEndpoint), []);
 
     [Test]
-    public void APausedSessionWithNoLiveRuntime_DoesNotClaimTheProfilerCapability()
+    public void AReleasedSessionWithNoLiveRuntime_DoesNotClaimTheProfilerCapability()
     {
-        var session = PausedSession("localhost:9100");
+        var session = ReleasedSession("localhost:9100");
         Assert.Multiple(() =>
         {
-            Assert.That(session.IsPaused, Is.True);
+            Assert.That(session.IsReleased, Is.True);
             Assert.That(session.IsWatchingLive, Is.False);
             Assert.That(session.LiveRuntime, Is.Null);
             Assert.That(session.Capabilities, Does.Not.Contain(SessionCapability.Profiler),
@@ -48,12 +48,12 @@ public sealed class WatchingOpenSessionTests
     }
 
     [Test]
-    public async Task WatchingAPausedSession_AcquiresTheProfilerCapability()
+    public async Task WatchingAReleasedSession_AcquiresTheProfilerCapability()
     {
         await using var server = new MockTcpProfilerServer { Scripted = true };
         server.Start();
 
-        var session = PausedSession($"127.0.0.1:{server.Port}");
+        var session = ReleasedSession($"127.0.0.1:{server.Port}");
         var runtime = await AttachSessionRuntime.StartAsync(
             session.Id, $"127.0.0.1:{server.Port}", NullLogger.Instance, Timeout10s, CaptureMode.CherryPick);
         session.StartWatching(runtime);
@@ -84,7 +84,7 @@ public sealed class WatchingOpenSessionTests
         await using var server = new MockTcpProfilerServer { Scripted = true };
         server.Start();
 
-        var session = PausedSession($"127.0.0.1:{server.Port}");
+        var session = ReleasedSession($"127.0.0.1:{server.Port}");
         session.StartWatching(await AttachSessionRuntime.StartAsync(
             session.Id, $"127.0.0.1:{server.Port}", NullLogger.Instance, Timeout10s, CaptureMode.CherryPick));
 
@@ -121,7 +121,7 @@ public sealed class WatchingOpenSessionTests
         await using var server = new MockTcpProfilerServer { Scripted = true };
         server.Start();
 
-        var session = PausedSession($"127.0.0.1:{server.Port}");
+        var session = ReleasedSession($"127.0.0.1:{server.Port}");
         var runtime = await AttachSessionRuntime.StartAsync(
             session.Id, $"127.0.0.1:{server.Port}", NullLogger.Instance, Timeout10s, CaptureMode.CherryPick);
 

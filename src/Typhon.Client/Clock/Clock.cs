@@ -61,6 +61,14 @@ public sealed class ClockOptions
 /// <see cref="MotionEvaluator"/>). The milliseconds are <see cref="double"/> and stay sub-microsecond exact for centuries.
 /// </para>
 /// <para>
+/// <b>Pause (17-tick-control § 6.5 f).</b> A <c>TICK</c> flagged <c>PAUSED</c> says the server will not advance on its own: <see cref="OnPause"/>. While
+/// paused, render time runs at local speed up to the newest frame and stops there — no extrapolation past it — and no frame is an offset sample (a held
+/// server's frames and <c>PONG</c>s are stale by the hold); a <c>PERIOD</c> is the wall length of a held or stepped tick and does not enter the map, so a
+/// stepped tick plays at the running period. The first frame without <c>PAUSED</c> calls <see cref="OnResume"/>, which flushes the offset window: the
+/// hold then lands in the offset instead of the map, and render time leaves the frozen tick at once, slowed by at most
+/// <see cref="ClockOptions.MaxRateAdjust"/> while the render delay refills — no jump, no hold.
+/// </para>
+/// <para>
 /// A port of the TypeScript SDK's <c>clock/clock.ts</c>, arithmetic for arithmetic, so both SDKs land on the same render tick from the same frame arrivals.
 /// Nothing here allocates after construction.
 /// </para>
@@ -99,6 +107,7 @@ public sealed class Clock
     private int _sampleStart;
     private int _sampleCount;
     private double _minOffsetMs;
+    private bool _paused;
 
     /// <summary>Creates a clock.</summary>
     /// <param name="options">The tuning; only <see cref="ClockOptions.TickPeriodMs"/> has no default.</param>
@@ -140,6 +149,16 @@ public sealed class Clock
 
     /// <summary>The newest tick received, or −1.</summary>
     public long LatestTick => _newestTick;
+
+    /// <summary>Whether the server said it will not advance on its own (<c>PAUSED</c>): render time stops at the newest frame.</summary>
+    public bool IsPaused => _paused;
+
+    /// <summary>
+    /// The server's time scale as the tick period shows it: the period the clock was created with (<see cref="ClockOptions.TickPeriodMs"/>, the catalog's
+    /// nominal one) over the current one. 0.25 is slow motion, 4 fast forward, 0.5 an overload dilation ×2. Not 0 while paused: <see cref="IsPaused"/> says
+    /// that, and this is the rate the server resumes at.
+    /// </summary>
+    public double TimeScale => _initialPeriodMs / TickPeriodMs;
 
     /// <summary>The estimated offset between local time and the server timeline, in milliseconds: the smallest over the window.</summary>
     public double OffsetMs => _minOffsetMs;
@@ -207,7 +226,35 @@ public sealed class Clock
             _newestTick = tick;
         }
 
+        if (_paused)
+        {
+            // A held server's frame is late by the hold: never an offset sample.
+            return;
+        }
+
         PushSample(recvMs, recvMs - ServerMsOf(tick));
+    }
+
+    /// <summary>
+    /// The server will not advance on its own after the current frame (<c>PAUSED</c>, on a frame or a keepalive): render time stops at the newest frame,
+    /// frames stop being offset samples, and <c>PERIOD</c> stops entering the map. Idempotent.
+    /// </summary>
+    public void OnPause() => _paused = true;
+
+    /// <summary>
+    /// The first frame without <c>PAUSED</c> after <see cref="OnPause"/>: the offset window is flushed, so the next frame re-anchors the server timeline
+    /// and the hold is absorbed by the offset. Call it before that frame's <see cref="OnFrame"/>. A no-op when not paused.
+    /// </summary>
+    public void OnResume()
+    {
+        if (!_paused)
+        {
+            return;
+        }
+
+        _paused = false;
+        _sampleStart = 0;
+        _sampleCount = 0;
     }
 
     /// <summary>The server changed its tick period from <paramref name="tick"/> on (the <c>PERIOD</c> flag).</summary>
@@ -221,6 +268,12 @@ public sealed class Clock
             throw new ArgumentOutOfRangeException(nameof(periodMs), periodMs, "the tick period must be positive");
         }
 
+        if (_paused)
+        {
+            // The wall length of a held or stepped tick, not a rate: a stepped tick plays at the running period, and the hold lands in the offset.
+            return;
+        }
+
         if (_pieceCount == 0)
         {
             _pendingPeriodMs = periodMs;
@@ -228,6 +281,10 @@ public sealed class Clock
         }
 
         var ms = ServerMsOf(tick);
+
+        // Render time already past the change keeps its tick. Re-read through the new piece, the same instant is another tick, and a renderer shows the
+        // difference as a step back (a slow-down) or forward: it happens when render time runs close to the newest frame, as it does after a resume.
+        var renderTicks = _started && _renderMs > ms ? TicksAt(_renderMs) : double.NaN;
         if (_pieceCount == PeriodHistory)
         {
             _pieceTick.AsSpan(1).CopyTo(_pieceTick);
@@ -240,6 +297,10 @@ public sealed class Clock
         _pieceMs[_pieceCount] = ms;
         _piecePeriod[_pieceCount] = periodMs;
         _pieceCount++;
+        if (!double.IsNaN(renderTicks))
+        {
+            _renderMs = ms + ((renderTicks - tick) * periodMs);
+        }
     }
 
     /// <summary>Forgets every frame, sample and period change (a reconnection): the next frame re-anchors and the next update snaps.</summary>
@@ -247,6 +308,7 @@ public sealed class Clock
     {
         _newestTick = -1;
         _started = false;
+        _paused = false;
         _sampleCount = 0;
         _sampleStart = 0;
         _minOffsetMs = 0;
@@ -262,8 +324,21 @@ public sealed class Clock
     /// <param name="nowMs">Local time in milliseconds.</param>
     public void Update(double nowMs)
     {
-        if (_pieceCount == 0 || _sampleCount == 0)
+        if (_pieceCount == 0)
         {
+            return;
+        }
+
+        if (_paused)
+        {
+            UpdatePaused(nowMs);
+            return;
+        }
+
+        if (_sampleCount == 0)
+        {
+            // Only between OnResume and the frame that follows it: render time stays, and the next update measures from here.
+            _lastUpdateMs = nowMs;
             return;
         }
 
@@ -301,6 +376,26 @@ public sealed class Clock
         ToTick(_renderMs);
     }
 
+    // Paused: render time runs at local speed up to the newest frame and holds there — or jumps there from a snap away (a long Step). The offset is the
+    // hold's, so the target is not used.
+    private void UpdatePaused(double nowMs)
+    {
+        var limit = ServerMsOf(_newestTick);
+        if (!_started)
+        {
+            _renderMs = limit;
+            _started = true;
+        }
+        else
+        {
+            var predicted = _renderMs + Math.Max(0, nowMs - _lastUpdateMs);
+            _renderMs = limit - predicted >= _snapMs ? limit : Math.Min(predicted, limit);
+        }
+
+        _lastUpdateMs = nowMs;
+        ToTick(_renderMs);
+    }
+
     private static double Clamp(double value, double min, double max) => value < min ? min : value > max ? max : value;
 
     private double ServerMsOf(long tick)
@@ -329,6 +424,12 @@ public sealed class Clock
         }
 
         return p;
+    }
+
+    private double TicksAt(double ms)
+    {
+        var p = PieceAt(ms);
+        return _pieceTick[p] + ((ms - _pieceMs[p]) / _piecePeriod[p]);
     }
 
     private void ToTick(double ms)

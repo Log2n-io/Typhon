@@ -58,6 +58,25 @@ public class FrameAppliedTests
         });
     }
 
+    /// <summary>A keepalive (17-tick-control § 6.2) is not a frame: nothing is raised for it, and its <c>PAUSED</c> reaches the store.</summary>
+    [Test]
+    public void AKeepaliveRaisesNothing()
+    {
+        var client = Client(null);
+        var raised = 0;
+        client.FrameApplied += _ => raised++;
+
+        client.Replay(Recording(Welcome(), Frame(1, TickFlags.Reset, enters: [5]), Header(1, TickFlags.Paused), Header(1, TickFlags.None)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(raised, Is.EqualTo(1), "the frame only");
+            Assert.That(client.Store.Keepalives, Is.EqualTo(2));
+            Assert.That(client.Store.Paused, Is.True, "a flag-clear keepalive does not resume: the resumed frame does");
+            Assert.That(client.LastAppliedTick, Is.EqualTo(1u));
+        });
+    }
+
     /// <summary>A frame whose apply throws is partly applied: the handler is not told it is complete.</summary>
     [Test]
     public void AFrameWhoseApplyThrowsRaisesNothing()
@@ -219,6 +238,14 @@ public class FrameAppliedTests
         }
 
         return recorder;
+    }
+
+    private static byte[] Header(uint tick, TickFlags flags)
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, tick, flags);
+        return w.Written.ToArray();
     }
 
     private static byte[] Welcome()

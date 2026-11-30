@@ -322,7 +322,7 @@ public sealed partial class ProfilerController : WorkbenchControllerBase
     }
 
     /// <summary>
-    /// Begin watching the live engine that holds this database (#805 / unified mode). Valid on a <b>paused</b> Open
+    /// Begin watching the live engine that holds this database (#805 / unified mode). Valid on a <b>released</b> Open
     /// session whose holder advertises a profiler endpoint in <c>db.lock</c>.
     /// </summary>
     /// <remarks>
@@ -339,13 +339,13 @@ public sealed partial class ProfilerController : WorkbenchControllerBase
             return ConflictKindMismatch("Watching is started from a database session. An Attach session is already watching.");
         }
 
-        var endpoint = open.PausedBy?.ProfilerEndpoint;
+        var endpoint = open.ReleasedTo?.ProfilerEndpoint;
         if (string.IsNullOrWhiteSpace(endpoint))
         {
             return Conflict(new ProblemDetails
             {
                 Title = "no_profiler_advertised",
-                Detail = open.IsPaused
+                Detail = open.IsReleased
                     ? "The process holding this database does not advertise a live profiler. Run it with a live port to watch it."
                     : "This database is not held by another process, so there is nothing to watch. Its captures are in the Profiles list.",
                 Status = StatusCodes.Status409Conflict,

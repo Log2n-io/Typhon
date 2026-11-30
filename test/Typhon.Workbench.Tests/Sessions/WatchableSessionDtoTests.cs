@@ -11,18 +11,18 @@ using Typhon.Workbench.Sessions;
 namespace Typhon.Workbench.Tests.Sessions;
 
 /// <summary>
-/// P5 — the client's test for "can this paused database be watched?" is <see cref="SessionDto.ProfilerEndpoint"/>.
+/// P5 — the client's test for "can this released database be watched?" is <see cref="SessionDto.ProfilerEndpoint"/>.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The endpoint is read from the holder's <c>db.lock</c>, so a non-null value means the process holding this database
 /// is advertising a profiler port. Before P5 that fact lived only on <c>DatabaseHolder.IsWatchable</c>, server-side,
-/// which is why the paused banner could not offer to watch anything.
+/// which is why the released banner could not offer to watch anything.
 /// </para>
 /// <para>
-/// These register a session directly with <see cref="SessionManager.Create"/> rather than driving a real pause: the
-/// mapping under test reads <c>PausedBy</c>, and a genuine pause needs a second process holding a real database — which
-/// is what makes <c>DatabasePauseTests</c> heavy enough to be quarantined (#811). The paused <c>OpenSession</c>
+/// These register a session directly with <see cref="SessionManager.Create"/> rather than driving a real release: the
+/// mapping under test reads <c>ReleasedTo</c>, and a genuine release needs a second process holding a real database — which
+/// is what makes <c>DatabaseReleaseTests</c> heavy enough to be quarantined (#811). The released <c>OpenSession</c>
 /// constructor takes the holder directly and opens no engine, so the DTO can be exercised end-to-end through the real
 /// endpoint for the cost of a dictionary insert.
 /// </para>
@@ -49,7 +49,7 @@ public sealed class WatchableSessionDtoTests
         _factory?.Dispose();
     }
 
-    private OpenSession RegisterPaused(string profilerEndpoint)
+    private OpenSession RegisterReleased(string profilerEndpoint)
     {
         var session = new OpenSession(
             Guid.NewGuid(),
@@ -72,32 +72,32 @@ public sealed class WatchableSessionDtoTests
     }
 
     [Test]
-    public async Task PausedByAHolderAdvertisingAPort_ReportsTheEndpoint()
+    public async Task ReleasedToAHolderAdvertisingAPort_ReportsTheEndpoint()
     {
-        var session = RegisterPaused("localhost:9100");
+        var session = RegisterReleased("localhost:9100");
 
         var dto = await GetDtoAsync(session.Id);
         Assert.Multiple(() =>
         {
-            Assert.That(dto.IsPaused, Is.True, "the session must still present as paused");
+            Assert.That(dto.IsReleased, Is.True, "the session must still present as released");
             Assert.That(dto.ProfilerEndpoint, Is.EqualTo("localhost:9100"), "the client offers 'Watch live' on exactly this field");
             Assert.That(dto.IsWatchingLive, Is.False, "advertising a port is not the same as watching it");
         });
     }
 
     /// <summary>
-    /// The ordinary pause: something holds the database but is not a Typhon app with a live port — an editor, a backup,
+    /// The ordinary release: something holds the database but is not a Typhon app with a live port — an editor, a backup,
     /// an older build. Offering to watch it would produce a connection refused, so the field must stay null.
     /// </summary>
     [Test]
-    public async Task PausedByAHolderWithNoPort_ReportsNoEndpoint()
+    public async Task ReleasedToAHolderWithNoPort_ReportsNoEndpoint()
     {
-        var session = RegisterPaused(null);
+        var session = RegisterReleased(null);
 
         var dto = await GetDtoAsync(session.Id);
         Assert.Multiple(() =>
         {
-            Assert.That(dto.IsPaused, Is.True);
+            Assert.That(dto.IsReleased, Is.True);
             Assert.That(dto.ProfilerEndpoint, Is.Null);
             Assert.That(dto.IsWatchingLive, Is.False);
         });
@@ -108,12 +108,12 @@ public sealed class WatchableSessionDtoTests
     /// truncated lock can still yield whitespace, and `IsWatchable` already treats that as unwatchable.
     /// </summary>
     [Test]
-    public async Task PausedByAHolderWithABlankPort_ReportsItAsUnwatchable()
+    public async Task ReleasedToAHolderWithABlankPort_ReportsItAsUnwatchable()
     {
-        var session = RegisterPaused("   ");
+        var session = RegisterReleased("   ");
 
         var dto = await GetDtoAsync(session.Id);
-        Assert.That(session.PausedBy.IsWatchable, Is.False, "blank is not an endpoint");
+        Assert.That(session.ReleasedTo.IsWatchable, Is.False, "blank is not an endpoint");
         Assert.That(string.IsNullOrWhiteSpace(dto.ProfilerEndpoint), Is.True);
     }
 
