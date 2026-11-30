@@ -839,6 +839,8 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         _announcePeriodUs = _periodBaselineUs;
         _tickFlags = multiplier > 1 ? TickFlags.Overload : TickFlags.None;
         _steppedTick = false;
+        _sizingPeriodUs = _periodBaselineUs;
+        _silenceBoundNowUs = SilenceBoundAt(_periodBaselineUs);
     }
 
     /// <summary>
@@ -873,7 +875,45 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         _tickFlags = (multiplier > 1 ? TickFlags.Overload : TickFlags.None)
             | (state.HoldsAfter || state.Kind == TickKind.Stepped ? TickFlags.Paused : TickFlags.None);
         _steppedTick = state.Kind == TickKind.Stepped;
+
+        // A step burst runs its ticks back to back, far faster than the period it announces: the rings that hold a DURATION of ticks are sized at the
+        // interval the ticks really run at (review 1, finding 4), or a Step(1000) on a link K frames behind is closed by the reliable ring's depth long before
+        // CloseStalledAfter has passed. The first tick after a hold measures the hold, not the burst.
+        _sizingPeriodUs = state.Kind == TickKind.Stepped && !state.HeldBefore && state.WallDeltaUs > 0
+            ? (uint)Math.Clamp(Math.Min(state.WallDeltaUs, wallUs), 1, uint.MaxValue)
+            : wallUs;
+        _silenceBoundNowUs = SilenceBoundAt(wallUs);
     }
+
+    // The period the duration rings are sized at this tick (StampTickClock): the wall period, or a step burst's measured interval.
+    private uint _sizingPeriodUs = 1;
+
+    // The silence bound in force this tick, in policy-clock microseconds: see SilenceBoundAt.
+    private long _silenceBoundNowUs = long.MaxValue;
+
+    /// <summary>
+    /// The silence bound at a wall period of <paramref name="wallUs"/>: three ping periods, or two wall periods and a ping period when that is longer.
+    /// </summary>
+    /// <remarks>
+    /// <b>Why a slowed tick widens it (review 1, finding 1).</b> A PING is stamped with the policy clock, which moves only at a tick's start, by up to two
+    /// wall periods (the stall cap) — so a client pinging at its rate reads, at the next tick's start, as silent for up to two wall periods. Three ping periods
+    /// (750 ms) was always above that at the nominal rate; slowed past it — scale 1/15 at 20 Hz, 1/4 under a ×4 overload, a 3.2 s period at 1/64 — every
+    /// healthy session read silent and was closed 4001. The clock has no finer resolution than a tick, so no bound below two of them can be decided; the
+    /// alternative, stamping a PING with the clock plus the time into the tick, keeps 750 ms of real time but puts a second clock read and a torn pair
+    /// (clock, origin) on the transport thread for a bound that only matters while an operator is watching in slow motion.
+    /// </remarks>
+    private long SilenceBoundAt(uint wallUs)
+    {
+        if (_silenceBoundUs == long.MaxValue || _options.PingHz <= 0)
+        {
+            return _silenceBoundUs;
+        }
+
+        return Math.Max(_silenceBoundUs, (2L * wallUs) + (1_000_000L / _options.PingHz));
+    }
+
+    /// <summary>The silence bound in force this tick, in microseconds.</summary>
+    internal long SilenceBoundUs => _silenceBoundNowUs;
 
     // What this tick's frames tell their clients: the period a session is owed when its client believes another, and the flags every frame carries. Written
     // at the tick's start, read by the frame stage's chunks, which the dispatch orders after it.
@@ -905,24 +945,41 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     /// hold's first tick misses that one interval's length and keeps the error, as § 6.1 accepts.
     /// </remarks>
     private uint PeriodOwedBy(SessionFrameState state, ref SessionSendState send)
+        => BeliefOf(state, ref send) != _announcePeriodUs ? _announcePeriodUs : 0;
+
+    /// <summary>
+    /// What a session's client believes the period is: its last frame's, else its <c>WELCOME</c>'s, else — admitted without one — this tick's announced period.
+    /// Never stored before a frame is published (review 1, finding 6): latched on a first look, a hold's interval read on a tick that sent nothing would
+    /// become a belief the client never held.
+    /// </summary>
+    private uint BeliefOf(SessionFrameState state, ref SessionSendState send)
     {
-        if (state.AnnouncedPeriodUs == 0)
+        if (state.AnnouncedPeriodUs != 0)
         {
-            var welcomed = send.WelcomePeriodUs;
-            state.AnnouncedPeriodUs = welcomed != 0 ? welcomed : _announcePeriodUs;
+            return state.AnnouncedPeriodUs;
         }
 
-        return state.AnnouncedPeriodUs != _announcePeriodUs ? _announcePeriodUs : 0;
+        var welcomed = send.WelcomePeriodUs;
+        return welcomed != 0 ? welcomed : _announcePeriodUs;
     }
 
-    /// <summary>Records that a session's frame carrying <paramref name="periodUs"/> was published: its client now believes it.</summary>
-    private static void NotePeriodPublished(SessionFrameState state, uint periodUs)
+    /// <summary>
+    /// The <c>PERIOD</c> a frame carries once it is known to be a <c>RESET</c>: never a hold's interval (review 1, finding 5). A session admitted while held
+    /// ignored its pre-RESET keepalive, so its first frame — a RESET — would hand it the held span as a live period; it is told the running period instead.
+    /// </summary>
+    private uint PeriodOnReset(SessionFrameState state, ref SessionSendState send, bool reset, uint period)
     {
-        if (periodUs != 0)
+        if (!reset || _announcePeriodUs == _periodBaselineUs)
         {
-            state.AnnouncedPeriodUs = periodUs;
+            return period;
         }
+
+        return BeliefOf(state, ref send) != _periodBaselineUs ? _periodBaselineUs : 0;
     }
+
+    /// <summary>Records that a session's frame was published, carrying <paramref name="periodUs"/> or none: its client now believes it, or what it believed.</summary>
+    private void NotePeriodPublished(SessionFrameState state, ref SessionSendState send, uint periodUs)
+        => state.AnnouncedPeriodUs = periodUs != 0 ? periodUs : BeliefOf(state, ref send);
 
     /// <summary>The runtime's policy clock at this tick's start, in microseconds (SubscriptionsRuntime.AdvancePolicyClock).</summary>
     /// <param name="clockUs">The clock.</param>
@@ -1110,18 +1167,22 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     /// </summary>
     private bool TryOldestClockFrom(long from, out long clockUs)
     {
-        var oldest = Math.Max(from, _tick - _tickClocks.Length + 1);
-        for (var t = oldest; t <= _tick; t++)
+        // The ring holds every tick from _stampedFrom to _tick (StampTickClock keeps it so), so the oldest it can answer is found in one probe — a scan
+        // over the holes a growth or a gap left was O(depth) per lagging session per tick, 65 536 probes after an unpaced switch (review 1, finding 3).
+        var oldest = Math.Max(from, Math.Max(_stampedFrom, _tick - _tickClocks.Length + 1));
+        if (oldest <= _tick && TryClockAt(oldest, out clockUs))
         {
-            if (TryClockAt(t, out clockUs))
-            {
-                return true;
-            }
+            return true;
         }
 
         clockUs = 0;
         return false;
     }
+
+    // The oldest tick from which every tick up to the last stamped one is in the tick-clock ring: a gap (ticks with no frame stage) or a growth (only the
+    // old ring's ticks are carried over) restarts it.
+    private long _stampedFrom;
+    private long _lastStamped = -1;
 
     /// <summary>
     /// Grows the tick-clock ring, and the reliable ring with it, to hold both bounds at the current wall period, then stamps this tick's clock. Serial, in the
@@ -1129,7 +1190,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     /// </summary>
     private void StampTickClock(long tickNumber)
     {
-        var wallUs = Math.Max(1L, (long)(Volatile.Read(ref _tickSeconds) * 1_000_000d));
+        var wallUs = Math.Max(1L, (long)_sizingPeriodUs);
         var reliable = Events is { HasReliable: true } events ? events : null;
         if (reliable != null)
         {
@@ -1142,6 +1203,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         if (need > _tickClocks.Length && _tickClocks.Length < MaxTickClockDepth)
         {
             var depth = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Min(MaxTickClockDepth, need));
+            _stampedFrom = Math.Max(_stampedFrom, tickNumber - _tickClocks.Length);
             var grown = new TickClock[depth];
             foreach (var entry in _tickClocks)
             {
@@ -1155,6 +1217,12 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         }
 
         _tickClocks[tickNumber & (_tickClocks.Length - 1)] = new TickClock { Tick = tickNumber, ClockUs = Volatile.Read(ref _policyClockUs) };
+        if (tickNumber != _lastStamped + 1)
+        {
+            _stampedFrom = tickNumber;
+        }
+
+        _lastStamped = tickNumber;
     }
 
     private static long CeilDiv(long a, long b) => (a + b - 1) / b;
@@ -1340,7 +1408,9 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         _lagBoundUs = (long)_lagBoundTicks * tickPeriodUs;
         _nominalPeriodUs = Math.Max(1u, tickPeriodUs);
         _tickSeconds = tickPeriodUs / 1_000_000d;
-        _silenceBoundUs = (long)SkipPolicy.SilenceBoundTicks(options, tickPeriodUs) * tickPeriodUs;
+        var silenceTicks = SkipPolicy.SilenceBoundTicks(options, tickPeriodUs);
+        _silenceBoundUs = silenceTicks == int.MaxValue ? long.MaxValue : (long)silenceTicks * tickPeriodUs;
+        _silenceBoundNowUs = _silenceBoundUs;
 
 
         // Converted once, here, beside the other two. The policy takes tick counts and never the options, so a duration cannot be read as a tick count by
@@ -2087,7 +2157,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
             // use. The policy clock, not the tick number: after a stall the metronome runs its missed ticks back to back, and counted in ticks that catch-up
             // was silence nobody had kept.
             var heardFrom = send.PingStamp;
-            if (heardFrom > 0 && Volatile.Read(ref _policyClockUs) - (heardFrom - 1) > _silenceBoundUs)
+            if (heardFrom > 0 && Volatile.Read(ref _policyClockUs) - (heardFrom - 1) > _silenceBoundNowUs)
             {
                 _sessions.RequestClose(session, SessionCloseReason.Unacknowledged, CloseCodes.NoAcknowledgement);
                 Interlocked.Increment(ref _sessionsClosedSilent);

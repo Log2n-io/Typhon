@@ -432,4 +432,106 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
             Assert.That(harness.Assembler.SkipsBy(FrameSkipCause.Gated), Is.GreaterThan(0), "the degrade gate was live while running");
         });
     }
+
+    // ── Review 1 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Review 1, finding 1: in slow motion a client pinging at 4 Hz stays open — its PINGs are stamped with a policy clock that moves only at tick starts, by a
+    /// wall period of 2 s here (scale 0.05) or 6.4 s (1/64 of this 10 Hz harness's period), longer than three ping periods — and a client that stopped pinging
+    /// is still closed 4001, once two wall periods and a ping period have passed.
+    /// </summary>
+    [TestCase(2_000_000)]
+    [TestCase(6_400_000)]
+    [VerifiesRule("SUB-15")]
+    public void InSlowMotionAPingingClientStaysOpenAndASilentOneIsClosed(long wallPeriodUs)
+    {
+        using var harness = Create();
+        long tick = 0;
+        var sessions = OpenQuiet(harness, 2, ref tick);
+        harness.WallPeriodUs = wallPeriodUs;
+        foreach (var session in sessions)
+        {
+            harness.Assembler.SendStateOf(session.Slot).NotePing(harness.Assembler.PolicyClockUs);
+        }
+
+        for (var i = 0; i < 6; i++)
+        {
+            harness.RunTick(++tick);
+
+            // Only the first pings: four PINGs during each tick, all stamped with the clock the tick started at.
+            harness.Assembler.SendStateOf(sessions[0].Slot).NotePing(harness.Assembler.PolicyClockUs);
+            foreach (var session in sessions)
+            {
+                harness.Deliver(session);
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Sessions.Row(sessions[0]).PendingClose, Is.Zero, "the pinging client is open");
+            Assert.That((ushort)(harness.Sessions.Row(sessions[1]).PendingClose & 0xFFFF), Is.EqualTo(CloseCodes.NoAcknowledgement),
+                "the silent one is closed 4001");
+            Assert.That(harness.Assembler.SilenceBoundUs, Is.EqualTo((2 * wallPeriodUs) + 250_000), "two wall periods and a ping period");
+        });
+    }
+
+    /// <summary>
+    /// Review 1, finding 5: a session whose first frame — a RESET — falls on the first tick after a hold is told the running period, never the held span: its
+    /// WELCOME told it the running one, and the keepalive that said held it ignored, coming before its first RESET.
+    /// </summary>
+    [Test]
+    public void ARESETOnTheFirstTickAfterAHoldNeverCarriesTheHeldSpan()
+    {
+        using var harness = Create();
+        var session = harness.OpenSessions(1, Profile)[0];
+        harness.Assembler.SendStateOf(session.Slot).NoteWelcomePeriod(NominalUs);
+        harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d));
+        harness.HoldBeforeNextUs = 5_000_000;
+        harness.RunTick(1);
+        var first = harness.DeliverLogged(session);
+        harness.RunTick(2);
+        var second = harness.DeliverLogged(session);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Has.Count.EqualTo(1));
+            Assert.That(first[0].Flags & TickFlags.Reset, Is.EqualTo(TickFlags.Reset), "the session's first frame is a RESET");
+            Assert.That(first[0].PeriodUs, Is.Zero, "with no PERIOD: the WELCOME's period is the running one");
+            Assert.That(second.TrueForAll(f => f.PeriodUs == 0), Is.True, "and nothing owed after it");
+        });
+    }
+
+    /// <summary>
+    /// Review 1, finding 6: a session sent nothing on a hold's first tick does not come to believe the held span — the belief is stored only when a frame is
+    /// published.
+    /// </summary>
+    [Test]
+    public void ASessionSentNothingOnAHoldsFirstTickBelievesNothingNew()
+    {
+        using var harness = Create();
+        var session = harness.OpenSessions(1, null)[0];
+        harness.RunTick(1);
+        harness.HoldBeforeNextUs = 5_000_000;
+        harness.RunTick(2);
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.DeliverLogged(session), Is.Empty, "a session bound to no profile is sent nothing");
+            Assert.That(harness.StateOf(session)?.AnnouncedPeriodUs ?? 0, Is.Zero, "and holds no belief");
+        });
+    }
+
+    /// <summary>Review 1, finding 7: the unpaced average is seeded by its first sample, and a stall moves it by an eighth of twice the average at most.</summary>
+    [Test]
+    public void TheUnpacedAverageIsSeededAndAStallSampleIsCapped()
+    {
+        var ema = TyphonRuntime.NextUnpacedPeriodEma(0, 1_000);
+        var afterStall = TyphonRuntime.NextUnpacedPeriodEma(ema, 4_000_000);
+        var steady = TyphonRuntime.NextUnpacedPeriodEma(ema, 1_000);
+        Assert.Multiple(() =>
+        {
+            Assert.That(ema, Is.EqualTo(1_000d), "seeded by the first sample");
+            Assert.That(afterStall, Is.EqualTo(1_000d + (1_000d / 8)), "a 4 s stall counts as twice the average");
+            Assert.That(steady, Is.EqualTo(1_000d));
+        });
+    }
 }
