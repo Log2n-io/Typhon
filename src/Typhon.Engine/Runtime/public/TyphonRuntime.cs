@@ -437,6 +437,7 @@ public sealed partial class TyphonRuntime : IDisposable
 
         Scheduler.OnCriticalOverloadCallback = () => OnCriticalOverload?.Invoke(this);
         Scheduler.RunStateChangedCallback = OnSchedulerRunStateChanged;
+        Scheduler.TimeScaleChangedCallback = OnSchedulerTimeScaleChanged;
         _nominalTickPeriodUs = SubscriptionsRuntime.NominalTickPeriodUsFor(options.BaseTickRate);
         _fixedDeltaTime = 1f / options.BaseTickRate;
 
@@ -709,8 +710,10 @@ public sealed partial class TyphonRuntime : IDisposable
     /// and the session figures when replication is running.
     /// </summary>
     /// <param name="windowTicks">
-    /// How many recorded ticks to compute the percentiles over. <c>0</c> (the default) means one second's worth at the configured tick rate, which is the
-    /// window the <c>STATS</c> wire block uses — so a caller comparing the two reads the same thing. Clamped to what the ring still holds.
+    /// How many recorded ticks to compute the percentiles over. <c>0</c> (the default) means one WALL second's worth at the current time scale —
+    /// <c>BaseTickRate × TimeScale</c> ticks, and for unpaced the achieved rate (#1695) — which at scale 1 is the window the <c>STATS</c> wire block uses.
+    /// (STATS is tick-counted, so away from scale 1 the two windows differ: a second of wall time is what an operator reading this means.) Clamped to what
+    /// the ring still holds.
     /// </param>
     /// <returns>A snapshot. Never null; every figure is zero on an engine that has not ticked.</returns>
     /// <remarks>
@@ -730,9 +733,7 @@ public sealed partial class TyphonRuntime : IDisposable
     {
         var ring = Telemetry;
         var targetMs = Options.BaseTickRate > 0 ? 1000.0 / Options.BaseTickRate : 0.0;
-        var window = windowTicks > 0
-            ? windowTicks
-            : Math.Max(1, (int)Math.Round((double)Options.BaseTickRate, MidpointRounding.AwayFromZero));
+        var window = windowTicks > 0 ? windowTicks : DefaultStatsWindowTicks();
 
         var newest = ring?.NewestTick ?? -1;
         if (ring == null || newest < 0)
@@ -756,6 +757,10 @@ public sealed partial class TyphonRuntime : IDisposable
                 FramesSkipped = ReadSkipCounts(_subscriptionsRuntime),
                 FramePool = ReadFramePool(_subscriptionsRuntime),
                 InTickQueueDepth = Volatile.Read(ref _inTickQueue)?.Count ?? 0,
+                RunState = RunState,
+                TimeScale = Scheduler.TimeScale,
+                AchievedTimeScale = AchievedTimeScale,
+                MissedTicks = Scheduler.MissedTicks,
             };
         }
 
@@ -848,7 +853,27 @@ public sealed partial class TyphonRuntime : IDisposable
             OwedLargest = subscriptions?.Frames?.OwedLargest ?? 0,
             LogResets = ReadLogResets(subscriptions),
             InTickQueueDepth = Volatile.Read(ref _inTickQueue)?.Count ?? 0,
+            RunState = RunState,
+            TimeScale = Scheduler.TimeScale,
+            AchievedTimeScale = AchievedTimeScale,
+            MissedTicks = Scheduler.MissedTicks,
         };
+    }
+
+    /// <summary>
+    /// <see cref="ReadStats"/>'s default window: one wall second of ticks at the current time scale (the achieved one when unpaced), within the ring.
+    /// </summary>
+    private int DefaultStatsWindowTicks()
+    {
+        var scale = Scheduler.TimeScale;
+        if (double.IsPositiveInfinity(scale))
+        {
+            var achieved = AchievedTimeScale;
+            scale = achieved > 0 ? achieved : 1;
+        }
+
+        var ticks = Math.Round(Options.BaseTickRate * scale, MidpointRounding.AwayFromZero);
+        return (int)Math.Clamp(ticks, 1, Math.Max(1, Options.TelemetryRingCapacity));
     }
 
     /// <summary>

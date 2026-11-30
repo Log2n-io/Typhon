@@ -24,4 +24,14 @@ public sealed partial class TyphonRuntime
     [LoggerMessage(Level = LogLevel.Information,
         Message = "Run state {Previous} -> {Current} at tick {Tick} ({Source})")]
     private partial void LogRunStateChanged(RunState previous, RunState current, long tick, ControlSource source);
+
+    // Warning, not Information: a remote controller stopped renewing its lease — the Workbench died, or lost its link — and the engine released the hold it
+    // had created. Worth an operator's attention even though the engine did the right thing.
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "A remote controller's lease expired: the hold it created was released ({Previous} -> {Current} at tick {Tick})")]
+    private partial void LogLeaseReleased(RunState previous, RunState current, long tick);
+
+    [LoggerMessage(Level = LogLevel.Information,
+        Message = "Time scale set to {Scale} ({State})")]
+    private partial void LogTimeScaleChanged(double scale, RunState state);
 }

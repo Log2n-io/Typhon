@@ -622,10 +622,17 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             return long.MaxValue;
         }
 
+        _lastTargetUnpaced = false;
+
         // Held: idle, or step now (DEC-5: a step out of a hold is unpaced). Neither branch touches the metronome — the resume rebases it.
         if (Volatile.Read(ref _held) != 0)
         {
-            return Volatile.Read(ref _stepBudget) > 0 ? Stopwatch.GetTimestamp() : long.MaxValue;
+            if (Volatile.Read(ref _stepBudget) <= 0)
+            {
+                return long.MaxValue;
+            }
+            _lastTargetUnpaced = true;
+            return Stopwatch.GetTimestamp();
         }
 
         // A rebase never advances: D1's first tick, a resume (now), a running step or a rate change (the phase kept, no debt carried). The exchange is the
@@ -645,6 +652,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         // Unpaced: back-to-back, so there is no debt to cap. The overload detector still measures each tick against the base budget.
         if (interval == 0)
         {
+            _lastTargetUnpaced = true;
             _nextTickTimestamp = Stopwatch.GetTimestamp();
             return _nextTickTimestamp;
         }
@@ -851,26 +859,24 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             return;
         }
 
-        // intentClass: 0=CatchUp, 1=Throttled, 2=Headroom.
-        // CatchUp wins over Throttled — if we've fallen behind, the multiplier is irrelevant for *this* wait (we're not waiting because of it; we're not
-        // waiting at all).
-        byte intentClass;
-        if (startTimestamp >= scheduledTimestamp)
-        {
-            intentClass = 0;
-        }
-        else if (_tickMultiplier > 1)
-        {
-            intentClass = 1;
-        }
-        else
-        {
-            intentClass = 2;
-        }
-
+        var intentClass = ClassifyMetronomeWait(scheduledTimestamp, startTimestamp, _tickMultiplier, _lastTargetUnpaced);
         var multByte = (byte)Math.Min(_tickMultiplier, byte.MaxValue);
         TyphonEvent.EmitSchedulerMetronomeWait(startTimestamp, endTimestamp, scheduledTimestamp, multByte, intentClass, phaseFlags);
     }
+
+    /// <summary>
+    /// The metronome-wait intent class: 0 = CatchUp, 1 = Throttled, 2 = Headroom, 3 = Unpaced (#1695 — a step out of a hold, or time scale +∞).
+    /// </summary>
+    /// <remarks>
+    /// Unpaced wins over everything: such a target is "now" by design, and classifying it by the CatchUp test (start ≥ scheduled) would misreport every
+    /// step as debt being repaid. CatchUp wins over Throttled — if we've fallen behind, the multiplier is irrelevant for this wait (we are not waiting at
+    /// all).
+    /// </remarks>
+    internal static byte ClassifyMetronomeWait(long scheduledTimestamp, long startTimestamp, int multiplier, bool unpaced) =>
+        unpaced ? (byte)3 : startTimestamp >= scheduledTimestamp ? (byte)0 : multiplier > 1 ? (byte)1 : (byte)2;
+
+    // The target GetNextTick last returned is "now" by design (a step out of a hold, unpaced): the wait is classified Unpaced. Timer thread only.
+    private bool _lastTargetUnpaced;
 
     // ═══════════════════════════════════════════════════════════════
     // Constructor

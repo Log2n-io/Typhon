@@ -135,6 +135,24 @@ public sealed partial class DagScheduler
     /// <summary>The requested time scale: (0, MaxTimeScale], or <see cref="double.PositiveInfinity"/> for unpaced.</summary>
     internal double TimeScale => BitConverter.Int64BitsToDouble(Volatile.Read(ref _timeScaleBits));
 
+    /// <summary>Ticks a step still has to run: the budget out of a hold, or the ticks before a running step's hold. Racy by design (telemetry).</summary>
+    internal int StepsPending
+    {
+        get
+        {
+            var budget = Volatile.Read(ref _stepBudget);
+            if (budget > 0)
+            {
+                return budget;
+            }
+            var holdAt = Volatile.Read(ref _holdAtTick);
+            return holdAt == 0 ? 0 : (int)Math.Clamp(holdAt - Volatile.Read(ref _currentTickNumber), 0, int.MaxValue);
+        }
+    }
+
+    /// <summary>Raised after every time-scale change, on the calling thread, with the new scale. Set by the runtime (telemetry).</summary>
+    internal Action<double> TimeScaleChangedCallback;
+
     /// <summary>Whether ticks run back-to-back (time scale +∞).</summary>
     internal bool IsUnpaced => Volatile.Read(ref _scaledIntervalTicks) == 0;
 
@@ -387,6 +405,7 @@ public sealed partial class DagScheduler
         }
 
         WakeIdle();
+        TimeScaleChangedCallback?.Invoke(scale);
     }
 
     /// <summary>

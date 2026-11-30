@@ -254,6 +254,24 @@ public sealed class RuntimeStatsSnapshot
     /// needs several <see cref="TyphonRuntime.Step(int)"/>s to apply them all: a tool steps until this reads 0.
     /// </remarks>
     public int InTickQueueDepth { get; init; }
+
+    /// <summary>Where the tick loop is at the read: running, held, stepping, stopped or faulted (#1695). See <see cref="TyphonRuntime.RunState"/>.</summary>
+    public RunState RunState { get; init; }
+
+    /// <summary>The time scale requested (#1695): 1 at the configured pace, +∞ unpaced. See <see cref="TyphonRuntime.TimeScale"/>.</summary>
+    public double TimeScale { get; init; }
+
+    /// <summary>
+    /// The time scale achieved over the last second's worth of ticks — below <see cref="TimeScale"/> when fast forward is CPU-bound, 0 while held (#1695).
+    /// See <see cref="TyphonRuntime.AchievedTimeScale"/>.
+    /// </summary>
+    public double AchievedTimeScale { get; init; }
+
+    /// <summary>
+    /// Ticks the metronome dropped instead of repaying after a stall, since the runtime started (#1695): beyond
+    /// <see cref="RuntimeOptions.MaxCatchUpTicks"/> intervals of lateness the rest is counted here. <b>Cumulative.</b>
+    /// </summary>
+    public long MissedTicks { get; init; }
 }
 
 /// <summary>

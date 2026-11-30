@@ -28,9 +28,10 @@ public sealed partial class DagScheduler
         var multiplierClamped = Math.Max(1, _tickMultiplier);
         var effectiveRatio = actualMs / (targetMs * multiplierClamped);
 
-        // Tick-to-tick interval: the real period seen by the simulation
+        // Tick-to-tick interval: the real period seen by the simulation. 0 on the first tick after a hold (#1695): the interval includes the time held, which
+        // is not a slow tick — WallDeltaMs carries the raw value, HeldBefore says why this one is 0.
         var tickIntervalMs = 0f;
-        if (_previousTickStart > 0)
+        if (_previousTickStart > 0 && !_tickHeldBefore)
         {
             tickIntervalMs = (float)((tickStart - _previousTickStart) * 1000.0 / Stopwatch.Frequency);
         }

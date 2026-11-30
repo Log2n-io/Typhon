@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Typhon.Engine.Internals;
+using Typhon.Profiler;
 
 namespace Typhon.Engine;
 
@@ -167,10 +168,39 @@ public sealed partial class TyphonRuntime
     /// </summary>
     internal bool ReleaseRemoteLease(int generation) => Scheduler.ReleaseIfHoldUnchanged(ControlSource.Remote, generation);
 
-    /// <summary>The scheduler's transition, forwarded to the application.</summary>
+    /// <summary>The scheduler's transition: logged, traced (one <see cref="TraceEventKind.RuntimeControl"/> record), then forwarded to the application.</summary>
     private void OnSchedulerRunStateChanged(RunStateChange change)
     {
-        LogRunStateChanged(change.Previous, change.Current, change.TickNumber, change.Source);
+        if (change.Source == ControlSource.Lease)
+        {
+            LogLeaseReleased(change.Previous, change.Current, change.TickNumber);
+        }
+        else
+        {
+            LogRunStateChanged(change.Previous, change.Current, change.TickNumber, change.Source);
+        }
+
+        TyphonEvent.EmitRuntimeControl((byte)ActionOf(change), (byte)change.Current, (byte)change.Source, Scheduler.StepsPending, Scheduler.TimeScale);
         OnRunStateChanged?.Invoke(this, change);
     }
+
+    /// <summary>A time-scale change: logged and traced.</summary>
+    private void OnSchedulerTimeScaleChanged(double scale)
+    {
+        var state = Scheduler.RunState;
+        LogTimeScaleChanged(scale, state);
+        TyphonEvent.EmitRuntimeControl((byte)RuntimeControlAction.SetScale, (byte)state, (byte)ControlSource.Application, 0, scale);
+    }
+
+    /// <summary>What a transition was, for its trace record.</summary>
+    internal static RuntimeControlAction ActionOf(RunStateChange change) => change.Current switch
+    {
+        _ when change.Previous == RunState.NotStarted => RuntimeControlAction.Start,
+        RunState.Paused => change.Source == ControlSource.Engine ? RuntimeControlAction.HoldReached : RuntimeControlAction.Pause,
+        RunState.Stepping => RuntimeControlAction.Step,
+        RunState.Running => RuntimeControlAction.Resume,
+        RunState.Stopped => RuntimeControlAction.Stop,
+        RunState.Faulted => RuntimeControlAction.Fault,
+        _ => RuntimeControlAction.Pause,
+    };
 }
