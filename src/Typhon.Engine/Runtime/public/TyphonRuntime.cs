@@ -437,6 +437,7 @@ public sealed partial class TyphonRuntime : IDisposable
 
         Scheduler.OnCriticalOverloadCallback = () => OnCriticalOverload?.Invoke(this);
         Scheduler.RunStateChangedCallback = OnSchedulerRunStateChanged;
+        Scheduler.DeferEventDelivery = true;   // delivered once Start has returned, outside _lifecycleLock (see Start)
         Scheduler.TimeScaleChangedCallback = OnSchedulerTimeScaleChanged;
         _nominalTickPeriodUs = SubscriptionsRuntime.NominalTickPeriodUsFor(options.BaseTickRate);
         _fixedDeltaTime = 1f / options.BaseTickRate;
@@ -528,6 +529,11 @@ public sealed partial class TyphonRuntime : IDisposable
         {
             StartCore();
         }
+
+        // The initial run-state transition, and any a quick first tick already queued, are delivered here: after _started is set and outside the
+        // lifecycle lock. Delivered from inside StartCore, a handler calling WriteInTick ran it inline off the tick (the runtime not yet started), and one
+        // blocking in Pause could deadlock against CloseInTick, which takes the same lock.
+        Scheduler.EnableEventDelivery();
     }
 
     private void StartCore()
