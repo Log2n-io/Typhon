@@ -434,6 +434,76 @@ public class FrameApplierTests
         });
     }
 
+    /// <summary>
+    /// D6: the applier feeds a clock as the TypeScript and native appliers do — <c>PERIOD</c> in frame N + 1 becomes the period of [N, N + 1], and an arrival
+    /// time becomes a frame of the clock.
+    /// </summary>
+    [Test]
+    public void TheClockReceivesEachFramesPeriodAndArrival()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        for (uint t = 10; t < 20; t++)
+        {
+            applier.Apply(Frame(t, TickFlags.None), 1000 + ((t - 10) * 50));
+        }
+
+        // Ticks 20.. are stretched to 100 ms: frame 21 says [20, 21] lasted 100 ms.
+        applier.Apply(Frame(20, TickFlags.None), 1500);
+        applier.Apply(Frame(21, TickFlags.Overload, periodUs: 100_000), 1600);
+        applier.Apply(Frame(22, TickFlags.Overload), 1700);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applier.Clock, Is.SameAs(clock));
+            Assert.That(clock.LatestTick, Is.EqualTo(22));
+            Assert.That(clock.TickPeriodMs, Is.EqualTo(100));
+            // Every arrival sits on the piecewise map at the same offset, so the least-delayed one is exactly it: tick 10 anchors server time 0 at 1 000.
+            Assert.That(clock.OffsetMs, Is.EqualTo(1000));
+            Assert.That(clock.SubTickPhase(1000 + 500 + 100 + 25), Is.EqualTo(0.25).Within(1e-12), "25 ms into a 100 ms tick");
+        });
+    }
+
+    /// <summary>D6: a frame applied without an arrival time still carries its period to the clock, and records no arrival.</summary>
+    [Test]
+    public void AFrameWithoutAnArrivalTimeStillCarriesItsPeriod()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        applier.Apply(Frame(5, TickFlags.None, periodUs: 75_000));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(clock.LatestTick, Is.EqualTo(-1), "no arrival, no frame of the clock");
+            Assert.That(clock.TickPeriodMs, Is.EqualTo(75), "before the first arrival a period change becomes the anchor's period");
+        });
+    }
+
+    /// <summary>D6: a <c>RESET</c> frame going back in tick is a restarted server — the clock forgets the old timeline instead of holding at its tick.</summary>
+    [Test]
+    public void ARestartedServerResetsTheClock()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        for (uint t = 1000; t < 1010; t++)
+        {
+            applier.Apply(Frame(t, TickFlags.None), 5000 + ((t - 1000) * 50));
+        }
+
+        applier.Apply(Frame(1, TickFlags.Reset), 9000);
+        clock.Update(9000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(clock.LatestTick, Is.EqualTo(1));
+            Assert.That(clock.OffsetMs, Is.EqualTo(9000), "re-anchored on the restarted server's first frame");
+            Assert.That(clock.RenderTick, Is.LessThan(1), "render time follows the new timeline, one render delay behind tick 1");
+        });
+    }
+
     // The tick sits right after the message type (03 § 3); rewriting it in place keeps the measured loop free of allocation.
     private static byte[] Retick(byte[] frame, uint tick)
     {
@@ -462,11 +532,12 @@ public class FrameApplierTests
         uint[] enters = null,
         uint[] states = null,
         uint[] leaves = null,
-        (MessagePlan, RecordValues)[] events = null)
+        (MessagePlan, RecordValues)[] events = null,
+        uint periodUs = 0)
     {
         var buffer = new byte[1 << 20];
         var w = new WireWriter(buffer);
-        TickWriter.WriteHeader(ref w, tick, flags);
+        TickWriter.WriteHeader(ref w, tick, flags, periodUs);
         if (events != null)
         {
             TickWriter.WriteEvents(ref w, events, TestFrames.Kitchen);

@@ -48,6 +48,7 @@ public sealed class FrameApplier
 
     private readonly WorldStore _store;
     private readonly IEventHandler _events;
+    private readonly Clock _clock;
     private uint[] _leaves = new uint[64];
     private int[] _leaveArchetypes = new int[64];
     private int _leaveCount;
@@ -66,18 +67,36 @@ public sealed class FrameApplier
     /// <summary>Creates an applier.</summary>
     /// <param name="store">The store frames are applied to.</param>
     /// <param name="events">Receives decoded events, or <see langword="null"/> to drop them.</param>
-    public FrameApplier(WorldStore store, IEventHandler events = null)
+    /// <param name="clock">
+    /// Receives each frame's <c>PERIOD</c> change, and its receive time when <see cref="Apply(ReadOnlySpan{byte}, double)"/> is given one; or
+    /// <see langword="null"/>. The TypeScript and native appliers' <c>clock</c> option. Not thread-safe: the clock must be driven (<see cref="Clock.Update"/>)
+    /// on the thread that applies frames, or behind the caller's own lock.
+    /// </param>
+    public FrameApplier(WorldStore store, IEventHandler events = null, Clock clock = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         _store = store;
         _events = events;
+        _clock = clock;
     }
+
+    /// <summary>The clock this applier feeds, or <see langword="null"/>.</summary>
+    public Clock Clock => _clock;
 
     /// <summary>Decodes and applies one <c>TICK</c> message.</summary>
     /// <param name="message">The whole message, type byte included.</param>
     /// <exception cref="WireFormatException">The message is malformed; the store may hold part of the frame and the session must be closed.</exception>
     /// <remarks>An exception thrown by the event handler propagates the same way: the frame is partly applied, and the session must be closed.</remarks>
-    public void Apply(ReadOnlySpan<byte> message)
+    public void Apply(ReadOnlySpan<byte> message) => Apply(message, double.NaN);
+
+    /// <summary>Decodes and applies one <c>TICK</c> message received at local time <paramref name="recvMs"/>, which the clock records.</summary>
+    /// <param name="message">The whole message, type byte included.</param>
+    /// <param name="recvMs">
+    /// The local time the message was received, in milliseconds, on the clock <see cref="Clock.Update"/> is driven with; <see cref="double.NaN"/> records no
+    /// arrival (the clock still receives the frame's <c>PERIOD</c>).
+    /// </param>
+    /// <exception cref="WireFormatException">The message is malformed; the store may hold part of the frame and the session must be closed.</exception>
+    public void Apply(ReadOnlySpan<byte> message, double recvMs)
     {
         // The realm frame is the session's, carried across frames by the store: a REALM block in the first pass replaces it, and the events pass then
         // decodes its positions over the new one (12-realms § 5.2).
@@ -87,6 +106,35 @@ public sealed class FrameApplier
         pass = new Pass(this, events: true);
         TickReader.Read(message, _store.Plan, ref frame, ref pass, TickBlocks.Events);
         ApplyLeaves();
+        FeedClock(recvMs);
+    }
+
+    // The TypeScript and native appliers' clock feed, step for step.
+    private void FeedClock(double recvMs)
+    {
+        var clock = _clock;
+        if (clock == null)
+        {
+            return;
+        }
+
+        // A RESET frame going back in time is a restarted server: the clock's timeline and render time belong to the old one, and would otherwise hold
+        // render time at the old tick until the new one caught up.
+        if ((_store.Flags & TickFlags.Reset) != 0 && _store.Tick < clock.LatestTick)
+        {
+            clock.Reset();
+        }
+
+        if (_store.PeriodUs != 0)
+        {
+            // PERIOD in frame N + 1 is the duration of [N, N + 1] (03 § 3).
+            clock.OnPeriodChange(_store.Tick - 1, _store.PeriodUs / 1000.0);
+        }
+
+        if (!double.IsNaN(recvMs))
+        {
+            clock.OnFrame(_store.Tick, recvMs);
+        }
     }
 
     private void BeginTick(uint tick, TickFlags flags, uint periodUs)
