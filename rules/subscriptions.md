@@ -1123,16 +1123,20 @@
     session up to 2 048 (CommandTypeBuffers.AckCapacity): past its share a refusal settles through lastSeq alone and is counted (RefusalAcksCapped),
     so no session's refusals crowd out another's
   invariant a record the session's ring has no room for — a command, or a refusal, since an ACK is itself a ring record — is answered too (D7, DEC-9):
-    RATE_LIMITED for a command, its own reason for a refusal, through the session's ACK side store (SessionIngress.StoreAck, AckStoreCapacity entries)
-    and under the same share; past the store its seq settles through lastSeq alone and is counted (UnstoredAcks); nothing is dropped unanswered
+    RATE_LIMITED for a command (counted DroppedCommands), its own reason for a refusal (counted OverflowedRefusals, never as a drop), through the
+    session's ACK side store (SessionIngress.StoreAck, AckStoreCapacity entries) and under the same share; past the store its seq settles through
+    lastSeq alone and is counted (UnstoredAcks); nothing is dropped unanswered
+  invariant a PAUSED refusal never enters the ring: it goes straight to the side store (IngressCommandSink.RefuseOffRing), so any number of
+    WhileHeld(Reject) commands through a hold cannot crowd the session's queued commands out of its ring
   invariant whatever the transport hands the tick OUTSIDE the ring — a side-store refusal, a seq settled with no record, a latest-wins command's slot
     (SUB-08) — is stamped with the ring position the transport had reached (IngressRing.ProducerPosition) and taken only once the drain has consumed
     the ring that far: lastSeq never covers a seq still waiting in the ring or a slot, and an ACK never arrives in a frame after the one whose lastSeq
     settled it
   invariant a command declared OffTick is handed to its handler on the transport thread after its role, rate and pre-check, in place of the ring —
     never delivered to a tick, so a held engine still hears it — and its seq settles lastSeq through the row's settled seq; a handler that throws is
-    answered REJECTED and counted (OffTickFaults), never propagated into the transport; a declaration with OffTick and no explicit Roles(...), or with
-    WhileHeld(Reject), is refused at the declaring call
+    answered REJECTED and counted (OffTickFaults), never propagated into the transport; the handler runs inside OffTickHandlerScope, which the engine's
+    hold reads to never block it (TC-05); a declaration with OffTick and no explicit Roles(...), with WhileHeld(Reject) or with LatestPerSession is
+    refused at the declaring call
   invariant the inbound budget (SubscriptionsOptions.IngressBytesPerSecond) is required whenever the catalog has commands, and at least
     ClientMessageBytes — both refused at Start; every open-session message is charged, a COMMANDS message over it is refused and acknowledged, a
     PING over it is dropped unanswered, a BYE and a protocol error are never delayed, and the bucket is exact (bytes × clock ticks, no fraction lost)
@@ -1149,7 +1153,8 @@
     SubscriptionsIngress.RefusalAcksPerTick, IngressCommandSink.Refuse, IngressCommandSink.Flush, CommandTypeBuffers.AckCapacity, IngressPolicy,
     SessionIngress.StoreAck, SessionIngress.TryTakeStoredAck, SessionIngress.NoteSettledSeq, SessionIngress.TryTakeSettledSeq,
     SessionIngress.AckStoreCapacity, IngressRing.ProducerPosition, IngressRing.ConsumerPosition, CommandOffTick, CommandBuilder.OffTick,
-    CommandDeclaration.CompleteDeclaration, IngressCommandSink.RunOffTick, SubscriptionsIngress.OffTickFaults,
+    CommandDeclaration.CompleteDeclaration, IngressCommandSink.RunOffTick, IngressCommandSink.RefuseOffRing, OffTickHandlerScope,
+    SessionIngress.OverflowedRefusals, SubscriptionsIngress.OffTickFaults,
     SubscriptionsRuntime.ValidateIngressRails, SubscriptionsOptions.IngressBytesPerSecond
   on_violation: silent. A command dropped with no answer leaves a predicting client waiting on it forever, or replaying it into a divergence; one
     session's refusals filling the shared log silently drop everyone else's; a client refused forever keeps a transport thread decoding for nothing,
@@ -1175,7 +1180,10 @@
     .AHoldsRefusalsReachTheClientWithTheFirstFrameAfterIt (the PAUSED ACK and the overflow's share in the first frame after a hold, lastSeq the newest);
     off-tick: IngressDrainTests.AnOffTickCommandReachesItsHandlerOnTheReceiveThreadWithoutATick (inside OnCommands, on the receive thread, held with a
     full ring, never in a tick, lastSeq settled; red with the hook removed), IngressDrainTests.AnOffTickCommandIsCheckedAgainstItsRolesAndPrecheckFirst,
-    IngressDrainTests.AnOffTickHandlerThatThrowsIsAnsweredRejectedAndCounted, IngressDrainTests.AnOffTickDeclarationWithoutRolesIsRefusedWhereItIsWritten.
+    IngressDrainTests.AnOffTickHandlerThatThrowsIsAnsweredRejectedAndCounted, IngressDrainTests.AnOffTickDeclarationWithoutRolesIsRefusedWhereItIsWritten,
+    IngressDrainTests.AnOffTickHandlerRunsInsideTheOffTickScope; PAUSED off the ring: IngressDrainTests.ManyRejectsThroughOneHoldTakeNoRoomInTheRing and
+    SelfBlockTests.ManyRefusalsThroughOneHoldLeaveTheQueuedCommandsDeliverable (400 refusals through one hold, the queued commands after them all
+    delivered; red when PAUSED is framed into the ring).
 
 
 ### SUB-28: A session holds and resolves only its own realm `[fatal][silent]`

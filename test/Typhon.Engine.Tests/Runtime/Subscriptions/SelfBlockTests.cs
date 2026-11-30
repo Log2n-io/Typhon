@@ -485,6 +485,51 @@ unsafe class SelfBlockTests : TestBase<SelfBlockTests>
         });
     }
 
+    /// <summary>
+    /// Many refusals through one hold, at the wire: 400 commands declared <see cref="CommandWhileHeld.Reject"/> — enough to fill a 4 KiB ring as ACK records —
+    /// then 100 queued commands. The queued ones all reach the tick (no <c>RATE_LIMITED</c>), the first frame after the hold carries the <c>PAUSED</c>
+    /// ACKs the side store holds, and its <c>lastSeq</c> settles every seq. The count past the store is the current policy, under review.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void ManyRefusalsThroughOneHoldLeaveTheQueuedCommandsDeliverable()
+    {
+        var dbe = ProjectionTestSchema.SetupEngine(ServiceProvider);
+        Spawn(dbe, 10, credits: 1, items: 1);
+        using var harness = Harness(dbe, nameof(ManyRefusalsThroughOneHoldLeaveTheQueuedCommandsDeliverable));
+        harness.RunIngress = true;
+        var session = harness.OpenSessions(1, "world")[0];
+        Run(harness, 2, session);
+
+        var delivered = 0;
+        var commands = harness.Subscriptions.Commands;
+        harness.AfterIngress = _ => delivered += commands.Commands<SelfStep>().Count;
+
+        var ingress = harness.Subscriptions.Ingress;
+        ingress.Held = true;
+        for (var seq = 1; seq <= 400; seq++)
+        {
+            ingress.OnCommands(session, Commands(harness.CatalogPlan, nameof(SelfHeldStep), 1, (ushort)seq));
+        }
+
+        for (var seq = 401; seq <= 500; seq++)
+        {
+            ingress.OnCommands(session, Commands(harness.CatalogPlan, 1, (ushort)seq));
+        }
+
+        ingress.Held = false;
+        var frames = Run(harness, 1, session)[0];
+
+        var acks = frames.SelectMany(f => f.Acks).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(delivered, Is.EqualTo(100), "the queued commands sent after the refusals are delivered, none refused for a full ring");
+            Assert.That(acks.Select(a => a.Reason), Is.All.EqualTo(AckReasons.Paused));
+            Assert.That(acks, Has.Count.EqualTo(SessionIngress.AckStoreCapacity), "the side store's refusals, with the first frame after the hold");
+            Assert.That(frames.SelectMany(f => f.Selves).Last().LastSeq, Is.EqualTo(500), "lastSeq settles every seq");
+        });
+    }
+
     /// <summary>A rejection whose tick left the acknowledgement history before the session's next frame is counted, never silently dropped.</summary>
     [Test]
     public void ARejectionOlderThanTheHistoryIsCountedAsLost()

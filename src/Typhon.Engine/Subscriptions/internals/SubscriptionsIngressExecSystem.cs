@@ -145,8 +145,14 @@ internal sealed class SessionIngress
     /// </summary>
     public long RefusalAcksCapped;
 
-    /// <summary>Records — commands and refusals — the ring had no room for. Each one is answered through the side store. Transport-thread owned.</summary>
+    /// <summary>Commands the ring had no room for. Each one is answered <c>RATE_LIMITED</c> through the side store. Transport-thread owned.</summary>
     public long DroppedCommands;
+
+    /// <summary>
+    /// Refusals — already decided, so not drops — whose ACK record the ring had no room for: each one travels in the side store instead. Transport-thread
+    /// owned.
+    /// </summary>
+    public long OverflowedRefusals;
 
     /// <summary>
     /// Refusals the side store had no room for either: settled by <c>lastSeq</c> alone, never acknowledged. Transport-thread owned.
@@ -751,9 +757,20 @@ internal sealed class SubscriptionsIngress : IDisposable
         if (!row.Ring.TryWrite(record[..(RecordHeaderBytes + payload.Length)]))
         {
             // Never a throw and never a wait: the producer is a network thread, and the drop counter is the session's own backpressure signal (EQ-03's shape).
-            row.DroppedCommands++;
-            row.StoreAck(seq, wireIdx != AckRecordMarker ? AckReasons.RateLimited : payload.Length > 0 ? payload[0] : AckReasons.Rejected);
-            TyphonEvent.EmitIngressDropped(row.Session.Value, seq, IngressDropReason.RingFull);
+            if (wireIdx != AckRecordMarker)
+            {
+                row.DroppedCommands++;
+                row.StoreAck(seq, AckReasons.RateLimited);
+                TyphonEvent.EmitIngressDropped(row.Session.Value, seq, IngressDropReason.RingFull);
+            }
+            else
+            {
+                // A refusal, not a drop: its command was refused for its own reason, which its ACK keeps, and its trace says (#1517).
+                var reason = payload.Length > 0 ? payload[0] : AckReasons.Rejected;
+                row.OverflowedRefusals++;
+                row.StoreAck(seq, reason);
+                TyphonEvent.EmitIngressDropped(row.Session.Value, seq, DropReasonOf(reason));
+            }
         }
         else if (wireIdx != AckRecordMarker)
         {
@@ -1383,6 +1400,18 @@ internal ref struct IngressCommandSink : ICommandSink
         }
     }
 
+    /// <summary>
+    /// Answers the command being decoded with a refusal <c>ACK</c> through the side store, never the ring, and counts it: for a refusal a held engine can
+    /// produce without bound. Past the store, its seq settles through <c>lastSeq</c> and is counted (<see cref="SessionIngress.UnstoredAcks"/>).
+    /// </summary>
+    /// <param name="reasonCode">An <see cref="AckReasons"/> code.</param>
+    private void RefuseOffRing(byte reasonCode)
+    {
+        _row.RefusedCommands++;
+        _row.StoreAck(_seq, reasonCode);
+        TyphonEvent.EmitIngressDropped(_row.Session.Value, _seq, IngressDropReason.Rejected);
+    }
+
     /// <summary>Answers the command being decoded with a refusal <c>ACK</c> and counts it.</summary>
     /// <param name="reasonCode">An <see cref="AckReasons"/> code.</param>
     private void Refuse(byte reasonCode)
@@ -1571,8 +1600,9 @@ internal ref struct IngressCommandSink : ICommandSink
 
         if (_current.WhileHeld == CommandWhileHeld.Reject && _ingress.Held)
         {
-            // Declared stale by the time the engine resumes: refused now, so it never takes room in the ring, and answered with the first frame after the hold.
-            Refuse(AckReasons.Paused);
+            // Declared stale by the time the engine resumes: refused now, and answered with the first frame after the hold. Its ACK goes to the side store,
+            // never the ring: a client sending these through a hold would otherwise fill the ring with refusals and get its queued commands RATE_LIMITED.
+            RefuseOffRing(AckReasons.Paused);
             return;
         }
 
@@ -1591,6 +1621,9 @@ internal ref struct IngressCommandSink : ICommandSink
     /// </remarks>
     private void RunOffTick()
     {
+        // The engine's hold treats a marked thread as in-tick (TC-05): a Pause from the handler answers Requested rather than blocking this thread, which holds
+        // its connection's gate.
+        OffTickHandlerScope.Enter();
         try
         {
             _current.OffTickAdapter(_current.OffTick, _row.Session, _payload[.._current.PayloadSize]);
@@ -1600,6 +1633,10 @@ internal ref struct IngressCommandSink : ICommandSink
             _ingress.NoteOffTickFault(e);
             Refuse(AckReasons.Rejected);
             return;
+        }
+        finally
+        {
+            OffTickHandlerScope.Exit();
         }
 
         _row.NoteSettledSeq(_seq);

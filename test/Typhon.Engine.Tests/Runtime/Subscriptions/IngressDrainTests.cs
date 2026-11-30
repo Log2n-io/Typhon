@@ -757,13 +757,14 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     }
 
     /// <summary>
-    /// An ACK is a ring record, so a refusal decided while the ring is full would have nowhere to go: it travels in the side store, and its reason is kept.
+    /// An ACK is a ring record, so a refusal decided while the ring is full would have nowhere to go: it travels in the side store, its reason is kept, and
+    /// it is counted as an overflowed refusal — never as a dropped command, which it is not.
     /// </summary>
     [Test]
     [VerifiesRule("SUB-27")]
     public void ARefusalTheFullRingCannotCarryIsStillAcknowledged()
     {
-        using var harness = new Harness(ringBytes: 256);
+        using var harness = new Harness(ringBytes: 256, declare: subs => subs.Command<ResumeWorld>(c => c.Roles(SessionRole.Spectator)));
         var session = harness.Admit();
         harness.Tick();
 
@@ -775,18 +776,71 @@ class IngressDrainTests : TestBase<IngressDrainTests>
         }
 
         var overflowed = (ushort)(seq - 1);
-        harness.Ingress.Held = true;
-        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("HeldOrder", seq, Order(7))));
-        harness.Ingress.Held = false;
+        var row = harness.Ingress.RowOf(session);
+
+        // A player sending a spectators-only command: refused FORBIDDEN on the transport, its ACK framed into the full ring.
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("ResumeWorld", seq, new RecordValues { ["Reason"] = FieldValue.Of(1) })));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(row.DroppedCommands, Is.EqualTo(1), "only the command the ring refused is a drop");
+            Assert.That(row.OverflowedRefusals, Is.EqualTo(1), "the refusal whose ACK the ring refused is counted apart");
+        });
 
         harness.Tick();
 
         Assert.Multiple(() =>
         {
-            Assert.That(AcksOf(harness, session), Is.EquivalentTo(new[] { (overflowed, AckReasons.RateLimited), (seq, AckReasons.Paused) }),
-                "the overflowed command and the refusal decided while the ring was full are both answered");
-            Assert.That(harness.Api.Commands<HeldOrder>().Count, Is.Zero);
+            Assert.That(AcksOf(harness, session), Is.EquivalentTo(new[] { (overflowed, AckReasons.RateLimited), (seq, AckReasons.Forbidden) }),
+                "the overflowed command and the refusal decided while the ring was full are both answered, each with its own reason");
             Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(seq));
+        });
+    }
+
+    /// <summary>
+    /// A <c>PAUSED</c> refusal never takes room in the ring (review 1): 400 commands declared <see cref="CommandWhileHeld.Reject"/> sent through one hold — as
+    /// ring ACK records they would fill a 4 KiB ring — leave it empty, so the queued commands sent after them are delivered, not refused
+    /// <c>RATE_LIMITED</c>. The first drain answers up to the side store's capacity; the rest are counted and settled by <c>lastSeq</c>.
+    /// </summary>
+    /// <remarks>
+    /// The delivery past <see cref="SessionIngress.AckStoreCapacity"/> PAUSED refusals per hold is the current policy, under review; the ring half is not.
+    /// </remarks>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void ManyRejectsThroughOneHoldTakeNoRoomInTheRing()
+    {
+        using var harness = new Harness();
+        var session = harness.Admit();
+        harness.Tick();
+
+        const int Rejects = 400;
+        harness.Ingress.Held = true;
+        for (var i = 0; i < Rejects; i++)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("HeldOrder", (ushort)i, Order((uint)i))));
+        }
+
+        var row = harness.Ingress.RowOf(session);
+        Assert.That(row.Ring.IsEmpty, Is.True, "a PAUSED refusal is never framed into the ring");
+
+        for (var i = 0; i < 50; i++)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", (ushort)(Rejects + i), Fire(1, (uint)i))));
+        }
+
+        harness.Ingress.Held = false;
+        harness.Tick();
+
+        var acks = AcksOf(harness, session);
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Api.Commands<FireAt>().Count, Is.EqualTo(50), "the queued commands after the refusals are all delivered");
+            Assert.That(row.DroppedCommands, Is.Zero);
+            Assert.That(acks, Has.Count.EqualTo(SessionIngress.AckStoreCapacity));
+            Assert.That(acks.Select(a => a.Reason), Is.All.EqualTo(AckReasons.Paused));
+            Assert.That(acks.Count + row.UnstoredAcks + row.RefusalAcksCapped, Is.EqualTo(Rejects), "every refusal is answered or counted");
+            Assert.That(row.RefusedCommands, Is.EqualTo(Rejects));
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(Rejects + 49), "lastSeq settles them all");
         });
     }
 
@@ -1042,6 +1096,41 @@ class IngressDrainTests : TestBase<IngressDrainTests>
         Assert.That(called, Is.EqualTo(1), "a refused command never reaches the handler");
     }
 
+    /// <summary>
+    /// The handler runs inside <see cref="OffTickHandlerScope"/>, which the engine's hold reads to answer a <c>Pause</c> from it without blocking (TC-05);
+    /// the scope ends with the handler, whether it returns or throws.
+    /// </summary>
+    [Test]
+    public void AnOffTickHandlerRunsInsideTheOffTickScope()
+    {
+        var inside = new List<bool>();
+        using var harness = new Harness(declare: subs => subs.Command<ResumeWorld>(c => c
+            .Roles(SessionRole.Player)
+            .OffTick((SessionId _, in ResumeWorld command) =>
+            {
+                inside.Add(OffTickHandlerScope.Active);
+                if (command.Reason == 0)
+                {
+                    throw new InvalidOperationException("handler bug");
+                }
+            })));
+        var session = harness.Admit();
+        harness.Tick();
+
+        Assert.That(OffTickHandlerScope.Active, Is.False);
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("ResumeWorld", 1, new RecordValues { ["Reason"] = FieldValue.Of(1) })));
+        var afterReturn = OffTickHandlerScope.Active;
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("ResumeWorld", 2, new RecordValues { ["Reason"] = FieldValue.Of(0) })));
+        var afterThrow = OffTickHandlerScope.Active;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(inside, Is.EqualTo(new[] { true, true }), "the handler ran inside the scope");
+            Assert.That(afterReturn, Is.False, "the scope ends when the handler returns");
+            Assert.That(afterThrow, Is.False, "and when it throws");
+        });
+    }
+
     /// <summary>A handler that throws costs the client its command — answered <c>REJECTED</c> — and is counted; nothing escapes into the transport.</summary>
     [Test]
     [VerifiesRule("SUB-27")]
@@ -1086,6 +1175,10 @@ class IngressDrainTests : TestBase<IngressDrainTests>
         var rejected = Assert.Throws<InvalidOperationException>(() => new SubscriptionsRegistry().Command<ResumeWorld>(c => c
             .Roles(SessionRole.Player).OffTick(Handler).WhileHeld(CommandWhileHeld.Reject)));
         Assert.That(rejected.Message, Does.Contain("held"));
+
+        var latest = Assert.Throws<InvalidOperationException>(() => new SubscriptionsRegistry().Command<ResumeWorld>(c => c
+            .Roles(SessionRole.Player).Coalesce(CommandCoalesce.LatestPerSession).OffTick(Handler)));
+        Assert.That(latest.Message, Does.Contain("LatestPerSession"), "an off-tick command never reaches a tick, so it has nothing to coalesce");
 
         var registry = new SubscriptionsRegistry();
         Assert.DoesNotThrow(() => registry.Command<ResumeWorld>(c => c.Roles(SessionRole.Player).OffTick(Handler)));
