@@ -50,7 +50,25 @@ void Clock::OnFrame(std::int64_t tick, double recvMs)
     }
 
     newestTick_ = std::max(newestTick_, tick);
+    if (paused_)
+    {
+        // A held server's frame is late by the hold: never an offset sample.
+        return;
+    }
+
     PushSample(recvMs, recvMs - ServerMsOf(tick));
+}
+
+void Clock::OnResume()
+{
+    if (!paused_)
+    {
+        return;
+    }
+
+    paused_ = false;
+    sampleStart_ = 0;
+    sampleCount_ = 0;
 }
 
 void Clock::OnPeriodChange(std::int64_t tick, double periodMs)
@@ -60,6 +78,12 @@ void Clock::OnPeriodChange(std::int64_t tick, double periodMs)
         throw std::invalid_argument("periodMs must be positive");
     }
 
+    if (paused_)
+    {
+        // The wall length of a held or stepped tick, not a rate: a stepped tick plays at the running period, and the hold lands in the offset.
+        return;
+    }
+
     if (pieceCount_ == 0)
     {
         pendingPeriodMs_ = periodMs;
@@ -67,6 +91,10 @@ void Clock::OnPeriodChange(std::int64_t tick, double periodMs)
     }
 
     const double ms = ServerMsOf(tick);
+
+    // Render time already past the change keeps its tick. Re-read through the new piece, the same instant is another tick, and a renderer shows the
+    // difference as a step back (a slow-down) or forward: it happens when render time runs close to the newest frame, as it does after a resume.
+    const double renderTicks = started_ && renderMs_ > ms ? TicksAt(renderMs_) : std::numeric_limits<double>::quiet_NaN();
     if (pieceCount_ == PeriodHistory)
     {
         std::copy(pieceTick_.begin() + 1, pieceTick_.end(), pieceTick_.begin());
@@ -79,12 +107,17 @@ void Clock::OnPeriodChange(std::int64_t tick, double periodMs)
     pieceMs_[pieceCount_] = ms;
     piecePeriod_[pieceCount_] = periodMs;
     pieceCount_++;
+    if (!std::isnan(renderTicks))
+    {
+        renderMs_ = ms + (renderTicks - static_cast<double>(tick)) * periodMs;
+    }
 }
 
 void Clock::Reset()
 {
     newestTick_ = -1;
     started_ = false;
+    paused_ = false;
     sampleCount_ = 0;
     sampleStart_ = 0;
     minOffsetMs_ = 0;
@@ -103,8 +136,21 @@ void Clock::Update(double nowMs)
         throw std::invalid_argument("nowMs must be finite and within ±10^15 ms");
     }
 
-    if (pieceCount_ == 0 || sampleCount_ == 0)
+    if (pieceCount_ == 0)
     {
+        return;
+    }
+
+    if (paused_)
+    {
+        UpdatePaused(nowMs);
+        return;
+    }
+
+    if (sampleCount_ == 0)
+    {
+        // Only between OnResume and the frame that follows it: render time stays, and the next update measures from here.
+        lastUpdateMs_ = nowMs;
         return;
     }
 
@@ -134,6 +180,26 @@ void Clock::Update(double nowMs)
     lastUpdateMs_ = nowMs;
     const double limit = ServerMsOf(newestTick_) + maxExtrapolationMs_;
     renderMs_ = std::min(renderMs_, limit);
+    ToTick(renderMs_);
+}
+
+// Paused: render time runs at local speed up to the newest frame and holds there - or jumps there from a snap away (a long Step). The offset is the hold's,
+// so the target is not used.
+void Clock::UpdatePaused(double nowMs)
+{
+    const double limit = ServerMsOf(newestTick_);
+    if (!started_)
+    {
+        renderMs_ = limit;
+        started_ = true;
+    }
+    else
+    {
+        const double predicted = renderMs_ + std::max(0.0, nowMs - lastUpdateMs_);
+        renderMs_ = limit - predicted >= snapMs_ ? limit : std::min(predicted, limit);
+    }
+
+    lastUpdateMs_ = nowMs;
     ToTick(renderMs_);
 }
 
@@ -173,6 +239,12 @@ double Clock::SubTickPhase(double atMs, double oneWayDelayMs) const
     // `rel - floor(rel)` can land on exactly 1 for a `rel` a hair below an integer: the range is half-open.
     const double fraction = rel - std::floor(rel);
     return fraction < 1 ? fraction : 0;
+}
+
+double Clock::TicksAt(double ms) const
+{
+    const int p = PieceAt(ms);
+    return pieceTick_[p] + (ms - pieceMs_[p]) / piecePeriod_[p];
 }
 
 void Clock::ToTick(double ms)

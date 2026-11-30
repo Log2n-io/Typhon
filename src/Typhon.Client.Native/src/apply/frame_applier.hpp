@@ -94,6 +94,12 @@ public:
     std::uint8_t Flags() const { return flags_; }
     // The elapsed interval's period in microseconds when the frame carried PERIOD, otherwise 0.
     std::uint32_t PeriodUs() const { return periodUs_; }
+    // Whether the server said it will not advance on its own (PAUSED, 17-tick-control § 6.2): set by a frame or a keepalive that carries the flag, cleared
+    // by the first frame that does not. A keepalive without it changes nothing.
+    bool Paused() const { return paused_; }
+    // Header-only TICKs applied as keepalives: no frame, no tick, no anomaly (03 § 3). One whose tick does not advance past Tick(), or that arrives before
+    // the session's first frame, without RESET.
+    std::uint64_t Keepalives() const { return keepalives_; }
 
     // The session's realm, or null before the first REALM and after a REALM(NONE).
     const RealmFrame* Realm() const { return reader_.realm.get(); }
@@ -168,6 +174,8 @@ private:
     // Per Region set told it left groups out: (set, count), the count never 0.
     Vec<std::pair<std::uint32_t, std::uint32_t>> overLimit_;
     void MergeGroupChanges();
+    bool IsKeepalive(std::span<const std::uint8_t> message) const;
+    void ApplyKeepalive(std::uint8_t flags);
     StatsState stats_;
     TickReader reader_;
     std::unique_ptr<EventPass> eventPass_;
@@ -177,6 +185,8 @@ private:
     std::int64_t tick_ = -1;
     std::uint8_t flags_ = 0;
     std::uint32_t periodUs_ = 0;
+    bool paused_ = false;
+    std::uint64_t keepalives_ = 0;
     Target target_ = Target::None;
     std::uint32_t archetype_ = 0;
     ArchetypeStore* store_ = nullptr;

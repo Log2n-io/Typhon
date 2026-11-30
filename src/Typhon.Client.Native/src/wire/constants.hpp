@@ -72,6 +72,9 @@ inline constexpr std::uint8_t ViewComplete = 1;
 inline constexpr std::uint8_t Reset = 2;
 inline constexpr std::uint8_t Overload = 4;
 inline constexpr std::uint8_t Period = 8;
+// The server will not advance on its own after this frame (17-tick-control § 6.2): the last frame before a known hold, every stepped frame, and the
+// header-only keepalives sent while held. The clock stops render time at the newest frame (Clock::OnPause).
+inline constexpr std::uint8_t Paused = 16;
 }  // namespace TickFlags
 
 namespace Capabilities {

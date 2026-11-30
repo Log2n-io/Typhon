@@ -207,4 +207,171 @@ public class ClockTraceGoldenTests
 
         GoldenFiles.Assert(VectorName, [], expectation);
     }
+
+    private const string PausedDescription =
+        "The clock under tick control pinned across the SDKs (17-tick-control § 6.5 f, AC 2.6): `options` builds the clock, then `events` are applied in "
+        + "order — `frame` (onFrame), `period` (onPeriodChange), `pause` (onPause), `resume` (onResume) and `update` (update(nowMs), then the clock's state "
+        + "must equal `expect`). The events are what a FrameApplier calls for each TICK: pause when it carries PAUSED, then the period, then resume when it "
+        + "does not, then the arrival; a keepalive calls only pause, and only when flagged. Every double is its IEEE bits as 16 hex digits; ticks are plain "
+        + "integers. Generated from the .NET Clock.";
+
+    /// <summary>
+    /// The pause half of the pin: a 20 Hz stream held through a <c>PAUSED</c> keepalive, stepped one tick and then sixty (a snap) while held, resumed with
+    /// the held span as <c>PERIOD</c>, held again for less than the render delay, and slowed to ×0.25 — every <c>update</c> carrying
+    /// <see cref="Clock.IsPaused"/> and <see cref="Clock.TimeScale"/>.
+    /// </summary>
+    [Test]
+    public void ThePausedClockTraceMatchesTheCommittedVector()
+    {
+        var clock = new Clock(new ClockOptions { TickPeriodMs = TickPeriodMs });
+        var events = new JsonArray();
+        var random = new Random(1705);
+        var now = 9_990d;
+        var lastRecv = 0d;
+        long tick = 2000;
+
+        void Update(double nowMs)
+        {
+            clock.Update(nowMs);
+            events.Add(new JsonObject
+            {
+                ["op"] = "update",
+                ["nowMs"] = GoldenFiles.Bits(nowMs),
+                ["expect"] = new JsonObject
+                {
+                    ["renderTick"] = clock.RenderTick,
+                    ["renderFrac"] = GoldenFiles.Bits(clock.RenderFrac),
+                    ["offsetMs"] = GoldenFiles.Bits(clock.OffsetMs),
+                    ["renderDelayMs"] = GoldenFiles.Bits(clock.RenderDelayMs),
+                    ["tickPeriodMs"] = GoldenFiles.Bits(clock.TickPeriodMs),
+                    ["latestTick"] = clock.LatestTick,
+                    ["isPaused"] = clock.IsPaused,
+                    ["timeScale"] = GoldenFiles.Bits(clock.TimeScale),
+                },
+            });
+        }
+
+        // What a FrameApplier calls for one TICK, in its order.
+        void Tick(long t, bool paused, double periodMs, bool keepalive, double recvMs)
+        {
+            if (paused)
+            {
+                clock.OnPause();
+                events.Add(new JsonObject { ["op"] = "pause" });
+            }
+
+            if (keepalive)
+            {
+                return;
+            }
+
+            if (periodMs != 0)
+            {
+                clock.OnPeriodChange(t - 1, periodMs);
+                events.Add(new JsonObject { ["op"] = "period", ["tick"] = t - 1, ["periodMs"] = GoldenFiles.Bits(periodMs) });
+            }
+
+            if (!paused)
+            {
+                clock.OnResume();
+                events.Add(new JsonObject { ["op"] = "resume" });
+            }
+
+            clock.OnFrame(t, recvMs);
+            events.Add(new JsonObject { ["op"] = "frame", ["tick"] = t, ["recvMs"] = GoldenFiles.Bits(recvMs) });
+        }
+
+        // Renders at 60 Hz until `untilMs`, applying every arrival due at or before each render, as a client's loop would.
+        var queue = new System.Collections.Generic.Queue<(long Tick, bool Paused, double PeriodMs, bool Keepalive, double RecvMs)>();
+        void Send(long t, bool paused, double periodMs, bool keepalive, double sentMs)
+        {
+            lastRecv = Math.Max(lastRecv, sentMs + 20 + (random.NextDouble() * 30));
+            queue.Enqueue((t, paused, periodMs, keepalive, lastRecv));
+        }
+
+        void Run(double untilMs)
+        {
+            while (now < untilMs)
+            {
+                now += 1000d / 60d;
+                while (queue.Count > 0 && queue.Peek().RecvMs <= now)
+                {
+                    var a = queue.Dequeue();
+                    Tick(a.Tick, a.Paused, a.PeriodMs, a.Keepalive, a.RecvMs);
+                }
+
+                Update(now);
+            }
+        }
+
+        // A steady stream: tick t starts at serverStart + (t − first) × period.
+        var serverMs = 10_000d;
+        var period = TickPeriodMs;
+        void Stream(int ticks)
+        {
+            for (var i = 0; i < ticks; i++)
+            {
+                Send(tick++, false, 0, false, serverMs);
+                serverMs += period;
+            }
+        }
+
+        Stream(60);
+        Run(serverMs + 100);
+
+        // Pause after the last tick sent: the pump's PAUSED keepalive carries it. Render time runs up to it and stops.
+        var held = tick - 1;
+        var heldStart = serverMs - period;
+        Send(held, true, 0, true, heldStart + 2);
+        Run(heldStart + 1500);
+
+        // Step(1) 1.5 s into the hold: PAUSED, PERIOD = the held span. Then Step(60), back to back: render time snaps to its last tick.
+        var stepStart = heldStart + 1500;
+        Send(tick++, true, stepStart - heldStart, false, stepStart);
+        Run(stepStart + 400);
+        var burst = stepStart + 400;
+        for (var i = 0; i < 60; i++)
+        {
+            Send(tick++, true, i == 0 ? burst - stepStart : 0.25, false, burst + (i * 0.25));
+        }
+
+        Run(burst + 800);
+
+        // Resume 3 s after the last step: the resumed frame carries the held span, the next the running period again.
+        var resumeStart = burst + (59 * 0.25) + 3000;
+        Send(tick++, false, resumeStart - (burst + (59 * 0.25)), false, resumeStart);
+        Send(tick++, false, period, false, resumeStart + period);
+        serverMs = resumeStart + (2 * period);
+        Stream(80);
+        Run(serverMs);
+
+        // A hold shorter than the render delay: 100 ms, no step.
+        Send(tick - 1, true, 0, true, serverMs - period + 1);
+        Run(serverMs + 60);
+        serverMs += 100;
+        Send(tick++, false, period + 100, false, serverMs);
+        serverMs += period;
+        Send(tick++, false, period, false, serverMs);
+        serverMs += period;
+        Stream(40);
+        Run(serverMs);
+
+        // Slow motion ×0.25 while running: the period quadruples, the time scale reads 0.25.
+        period = TickPeriodMs * 4;
+        Send(tick, false, period, false, serverMs + period - TickPeriodMs);
+        tick++;
+        serverMs += period - TickPeriodMs;
+        serverMs += period;
+        Stream(15);
+        Run(serverMs + 200);
+
+        GoldenFiles.Assert(PausedVectorName, [], new JsonObject
+        {
+            ["description"] = PausedDescription,
+            ["options"] = new JsonObject { ["tickPeriodMs"] = GoldenFiles.Bits(TickPeriodMs) },
+            ["events"] = events,
+        });
+    }
+
+    private const string PausedVectorName = "clock-paused-trace";
 }
