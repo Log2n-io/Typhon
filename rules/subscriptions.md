@@ -905,6 +905,8 @@
     which the engine holds (TickPublishState.Kind, .HoldsAfter)
   never a keepalive carrying the committed tick read after the pump's last claim: a frame of that tick published in between would follow a TICK of its
     own number
+  never a PAUSED keepalive for a hold older than a frame the link was already sent (review 3): a Resume that landed between the engine's look at its state
+    and its notification leaves a stale hold behind the next tick's frame, and a PAUSED keepalive then would re-pause a running client
   scope: SendPump.TryKeepaliveAsync, SendPump.TryTakeKeepalive, SendPump.KeepaliveOf, SendPump.SetKeepaliveInterval, KeepaliveState,
     SendPump.NotifyHoldChanged, SendPump.TransitionKeepaliveOwed, SubscriptionsRuntime.NotifyHoldChanged, FrameAssembler.SetTickPublishState,
     TickReader.IsKeepalive
@@ -919,6 +921,7 @@
     KeepaliveTests.ALinkSentNoFrameIsSentNoIdleKeepalive; the hold: KeepaliveTests.AHoldIsToldToEveryLinkOnceThenEveryIntervalAndTheResumeOnce,
     KeepaliveTests.ASessionAdmittedWhileHeldIsToldAfterItsHandshake, KeepaliveTests.FiftyHeldSessionsAreToldWithinSixHundredMillisecondsAndEverySixHundredAfter
     (AC 2.3 at the production interval), KeepaliveTests.ConcurrentHoldNotificationsEachPublishOneConsistentWord,
+    KeepaliveTests.AHoldOlderThanAFrameAlreadySentIsNeverToldAsPaused (red before the stale-hold check),
     TickControlFrameTests.PausedIsSetOnTheLastFrameBeforeAHoldAndOnSteppedFrames; end to end, a real runtime held
     with Pause() and fifty TCP bots: TickControlEndToEndTests.FiftyBotsHeldStayOpenAndAreToldPausedEverySixHundredMilliseconds; the decode predicate every client applies, KeepaliveReaderTests (Typhon.Protocol); the
     client-side clauses (no-op, anomaly

@@ -235,15 +235,15 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
     }
 
     /// <summary>
-    /// Review 2: a session joining in slow motion (×0.25) is told the period on its first frame — no SDK reads the WELCOME's, so a new session is taken to
-    /// believe the nominal one — and a session joining at the nominal rate is told none.
+    /// Reviews 2 and 3: a joiner's first frame always carries the period — in slow motion (×0.25) and at the nominal rate alike: no SDK reads the WELCOME's,
+    /// and a client that reconnected keeps a clock mapping at its old session's period.
     /// </summary>
     [TestCase(4u, TestName = "AJoinerInSlowMotionIsToldThePeriodOnItsFirstFrame")]
-    [TestCase(1u, TestName = "AJoinerAtTheNominalRateIsToldNoPeriod")]
+    [TestCase(1u, TestName = "AJoinerAtTheNominalRateIsToldTheNominalPeriod")]
     public void AJoinersFirstFrameCarriesThePeriodWhenItIsNotNominal(uint slowdown)
     {
         var wallPeriodUs = slowdown * NominalUs;
-        var expected = slowdown == 1 ? 0u : wallPeriodUs;
+        var expected = wallPeriodUs;
         using var harness = Create();
         harness.WallPeriodUs = wallPeriodUs;
         long tick = 0;
@@ -263,17 +263,18 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
         {
             Assert.That(first, Is.Not.Empty);
             Assert.That(first[0].Flags & TickFlags.Reset, Is.EqualTo(TickFlags.Reset), "the joiner's first frame");
-            Assert.That(first[0].PeriodUs, Is.EqualTo(expected), "carries the period only when it is not the nominal one");
+            Assert.That(first[0].PeriodUs, Is.EqualTo(expected), "carries the period, whatever it is");
             Assert.That(next.TrueForAll(f => f.PeriodUs == 0), Is.True, "and once");
         });
     }
 
     /// <summary>
-    /// Review 2: a session that takes over a slot whose last session had been told the slowed period — a resumed session is a new session like any — is
-    /// told the period again on its first frame, a RESET: the belief is the session's, never the slot's.
+    /// Reviews 2 and 3: a session that takes over a slot whose last session had been told the slowed period — a resumed session is a new session like any —
+    /// is told the period on its first frame, a RESET, whether the period is still slowed or back to nominal: its client may keep the old session's clock.
     /// </summary>
-    [Test]
-    public void AResumedSessionsFirstFrameCarriesThePeriodAgain()
+    [TestCase(4u, TestName = "AResumedSessionInSlowMotionIsToldThePeriodAgain")]
+    [TestCase(1u, TestName = "AReconnectAtTheNominalRateAfterASlowedSessionIsToldTheNominalPeriod")]
+    public void AResumedSessionsFirstFrameCarriesThePeriodAgain(uint slowdownAfter)
     {
         using var harness = Create();
         harness.WallPeriodUs = 4 * NominalUs;
@@ -299,6 +300,7 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
         }
 
         Assert.That(resumed.IsValid, Is.True, "a new session took the slot the old one left");
+        harness.WallPeriodUs = slowdownAfter * NominalUs;
         harness.Sessions.SetProfile(resumed, Profile);
         harness.Sessions.SetViewpoint(resumed, new Vector3D(0d, 0d, 0d));
         harness.RunTick(++tick);
@@ -308,7 +310,7 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
         {
             Assert.That(first, Is.Not.Empty);
             Assert.That(first[0].Flags & TickFlags.Reset, Is.EqualTo(TickFlags.Reset), "its first frame is a RESET");
-            Assert.That(first[0].PeriodUs, Is.EqualTo(4 * NominalUs), "carrying the slowed period");
+            Assert.That(first[0].PeriodUs, Is.EqualTo(slowdownAfter * NominalUs), "carrying the period in force");
         });
     }
 
@@ -531,8 +533,8 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
     }
 
     /// <summary>
-    /// Review 1, finding 5: a session whose first frame — a RESET — falls on the first tick after a hold is told the running period, never the held span: its
-    /// WELCOME told it the running one, and the keepalive that said held it ignored, coming before its first RESET.
+    /// Reviews 1 (finding 5) and 3: a session whose first frame — a RESET — falls on the first tick after a hold is told the running period, never the held
+    /// span; and because a client paused by an earlier keepalive drops a PERIOD that arrives before it resumes, the next plain frame announces it again.
     /// </summary>
     [Test]
     public void ARESETOnTheFirstTickAfterAHoldNeverCarriesTheHeldSpan()
@@ -545,13 +547,17 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
         var first = harness.DeliverLogged(session);
         harness.RunTick(2);
         var second = harness.DeliverLogged(session);
+        harness.RunTick(3);
+        var third = harness.DeliverLogged(session);
 
         Assert.Multiple(() =>
         {
             Assert.That(first, Has.Count.EqualTo(1));
             Assert.That(first[0].Flags & TickFlags.Reset, Is.EqualTo(TickFlags.Reset), "the session's first frame is a RESET");
-            Assert.That(first[0].PeriodUs, Is.Zero, "with no PERIOD: the WELCOME's period is the running one");
-            Assert.That(second.TrueForAll(f => f.PeriodUs == 0), Is.True, "and nothing owed after it");
+            Assert.That(first[0].PeriodUs, Is.EqualTo(NominalUs), "carrying the running period, not the held span");
+            Assert.That(second, Has.Count.EqualTo(1), "the next tick owes the period again");
+            Assert.That(second[0].PeriodUs, Is.EqualTo(NominalUs), "announced on the first plain frame");
+            Assert.That(third.TrueForAll(f => f.PeriodUs == 0), Is.True, "then believed");
         });
     }
 
@@ -586,6 +592,86 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
             Assert.That(ema, Is.EqualTo(1_000d), "seeded by the first sample");
             Assert.That(afterStall, Is.EqualTo(1_000d + (1_000d / 8)), "a 4 s stall counts as twice the average");
             Assert.That(steady, Is.EqualTo(1_000d));
+        });
+    }
+
+    // ── Review 3: a PERIOD a paused client drops ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Review 3, finding 1: a joiner admitted while the engine is held (its client paused by the keepalive it got after the handshake) has its first frame on
+    /// the resume tick — a RESET carrying the running period, which its paused clock drops — so the next plain frame announces the period again.
+    /// </summary>
+    [Test]
+    public void AJoinerAdmittedWhileHeldIsToldTheRunningPeriodAgainAfterTheResume()
+    {
+        using var harness = Create();
+        harness.WallPeriodUs = 4 * NominalUs;
+        long tick = 0;
+        OpenQuiet(harness, 1, ref tick);
+        harness.HoldsAfter = true;
+        harness.RunTick(++tick);
+        harness.HoldsAfter = false;
+
+        var joiner = harness.OpenSessions(1, Profile)[0];
+        harness.Sessions.SetViewpoint(joiner, new Vector3D(0d, 0d, 0d));
+        harness.HoldBeforeNextUs = 2_000_000;
+        harness.RunTick(++tick);
+        var first = harness.DeliverLogged(joiner);
+        harness.RunTick(++tick);
+        var second = harness.DeliverLogged(joiner);
+        harness.RunTick(++tick);
+        var third = harness.DeliverLogged(joiner);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Has.Count.EqualTo(1));
+            Assert.That(first[0].Flags & TickFlags.Reset, Is.EqualTo(TickFlags.Reset), "the joiner's first frame, on the resume tick");
+            Assert.That(first[0].PeriodUs, Is.EqualTo(4 * NominalUs), "carries the running period");
+            Assert.That(second, Has.Count.EqualTo(1), "a frame on the next tick, if only for the period");
+            Assert.That(second[0].PeriodUs, Is.EqualTo(4 * NominalUs), "which is announced again");
+            Assert.That(third.TrueForAll(f => f.PeriodUs == 0), Is.True, "then believed");
+        });
+    }
+
+    /// <summary>
+    /// Review 3, finding 3: a period change announced on a PAUSED frame — dropped by a paused client — is announced again on the first plain frame after the
+    /// resume, even when the session was skipped on the resume tick itself (two frames still in flight), so the hold's own interval never reached it.
+    /// </summary>
+    [Test]
+    public void APeriodOnAPausedFrameIsAnnouncedAgainAfterTheResumeEvenWhenTheResumeTickIsSkipped()
+    {
+        using var harness = Create();
+        long tick = 0;
+        var session = OpenQuiet(harness, 1, ref tick)[0];
+
+        // One plain frame left in flight, then the change on the tick before a hold: a PAUSED frame carrying the new period, the second in flight.
+        MoveOne(harness, tick + 1);
+        harness.RunTick(++tick);
+        harness.WallPeriodUs = 4 * NominalUs;
+        harness.HoldsAfter = true;
+        MoveOne(harness, tick + 1);
+        harness.RunTick(++tick);
+        harness.HoldsAfter = false;
+
+        // The resume tick: both slots full, so the session is skipped.
+        harness.HoldBeforeNextUs = 2_000_000;
+        MoveOne(harness, tick + 1);
+        harness.RunTick(++tick);
+        var skippedOnResume = harness.Assembler.SendStateOf(session.Slot).SkipRun;
+        var inFlight = harness.DeliverLogged(session);
+
+        MoveOne(harness, tick + 1);
+        harness.RunTick(++tick);
+        var after = harness.DeliverLogged(session);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(inFlight, Has.Count.EqualTo(2), "the two frames that were in flight");
+            Assert.That(inFlight[1].Flags & (TickFlags.Paused | TickFlags.Period), Is.EqualTo(TickFlags.Paused | TickFlags.Period),
+                "the second announced the change on a PAUSED frame");
+            Assert.That(skippedOnResume, Is.GreaterThan(0), "the session was skipped on the resume tick");
+            Assert.That(after, Has.Count.EqualTo(1));
+            Assert.That(after[0].PeriodUs, Is.EqualTo(4 * NominalUs), "the first plain frame after the resume announces the period again");
         });
     }
 }
