@@ -258,6 +258,42 @@ public interface ITickSink : IFieldSink
 public static class TickReader
 {
     /// <summary>
+    /// Whether a <c>TICK</c> message is a keepalive (SUB-41, design Runtime/17 § 6.2): header-only — no block — and at or below the newest tick the session
+    /// has applied, or arriving before it has applied any frame. A client applies it as a no-op: its store, its applied tick and its acknowledgement stay as
+    /// they were, it is no anomaly, and it is never a clock sample. A header-only <c>TICK</c> above the applied tick is an ordinary, empty frame — a
+    /// <c>PERIOD</c> announcement, for one — and is applied; so is any frame carrying <c>RESET</c>.
+    /// </summary>
+    /// <param name="message">The whole message, type byte included.</param>
+    /// <param name="lastAppliedTick">The newest tick the session has applied.</param>
+    /// <param name="anyApplied">Whether the session has applied any frame yet; a keepalive before its first <c>RESET</c> (a joiner while held) is ignored.</param>
+    /// <param name="flags">The keepalive's flags (<see cref="TickFlags.Paused"/> is what a client reads from one); <see cref="TickFlags.None"/> otherwise.</param>
+    /// <returns><see langword="true"/> for a keepalive.</returns>
+    public static bool IsKeepalive(ReadOnlySpan<byte> message, uint lastAppliedTick, bool anyApplied, out TickFlags flags)
+    {
+        flags = TickFlags.None;
+        if (message.Length < 6 || message[0] != MessageTypes.Tick)
+        {
+            return false;
+        }
+
+        // A RESET clears the store whatever its tick (a restarted server begins again low): never a keepalive.
+        var header = (TickFlags)message[5];
+        if (message.Length != ((header & TickFlags.Period) != 0 ? 10 : 6) || (header & TickFlags.Reset) != 0)
+        {
+            return false;
+        }
+
+        var tick = (uint)(message[1] | (message[2] << 8) | (message[3] << 16) | (message[4] << 24));
+        if (anyApplied && tick > lastAppliedTick)
+        {
+            return false;
+        }
+
+        flags = header;
+        return true;
+    }
+
+    /// <summary>
     /// Decodes one self-contained <c>TICK</c> message: the session holds no realm frame before it, so any positioned value must follow a <c>REALM</c> block of
     /// the same message. A session decoder keeps its frame across messages with the other overload.
     /// </summary>

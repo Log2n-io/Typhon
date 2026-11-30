@@ -872,6 +872,32 @@
     and its mutant AReliableRingThatDoesNotFollowTheRateIsDetected. Hold: TickControlFrameTests.AHoldAdvancesThePolicyClockByAtMostOnePeriod (a 10 s
     hold charges at most one period; no close, no skip after it).
 
+### SUB-41: A header-only TICK at or below the last applied tick is a keepalive — a no-op, never a frame, never a clock sample `[fatal][silent]`
+  invariant ∀ header-only TICK k (no block) a session is sent with k.tick ≤ the newest tick its client has applied: the client applies it as a no-op — its
+    store, its applied tick and its acknowledgement are unchanged, it is not counted as a produced frame for lag or acknowledgement, it is exempt from
+    the anomaly count, and it never feeds the clock's offset window (Clock.OnFrame): its offset sample would be stale by however long the link was idle
+    or the engine held. A keepalive before the session's first RESET|REALM (a joiner while held) is legal and ignored
+  invariant the server sends a keepalive from the session's own send pump, never from the tick (SUB-14's single writer): after the frames and the PONG it
+    owes, before a KICK; only once the link is past its handshake (the pump has sent it a frame or a PONG, both of which follow the WELCOME); with no
+    sequence, no frame slot and no row write, so the skip run, the lag bound and the acknowledgement never see it
+  invariant an idle keepalive carries the last tick the pump sent the link, and is due once no TICK has gone out for 500 ms (less half a ping period,
+    since it rides the PING wake: 03 § 3, design/Runtime/17-tick-control.md § 6.2); a link sent no frame yet is sent none
+  never a keepalive carrying the committed tick read after the pump's last claim: a frame of that tick published in between would follow a TICK of its
+    own number
+  scope: SendPump.TryKeepaliveAsync, SendPump.TryTakeKeepalive, SendPump.KeepaliveOf, SendPump.SetKeepaliveInterval, KeepaliveState,
+    TickReader.IsKeepalive
+  on_violation: a client that counts the keepalive as a frame acknowledges a tick it never received the frame of, and the server's lag bound reads a
+    healthy client as caught up; one that samples the clock on it learns an offset stale by the idle span and snaps its render time; and with no
+    keepalive at all an idle or held server is indistinguishable from a dead link.
+  rationale: 03 § 3 documented "a header-only keepalive every 500 ms" from the first draft and the decode golden tick-keepalive existed with no encoder
+    behind it (D5). The PONG had already solved the hard part — a per-slot latch and a per-slot native buffer answered by the pump — so the keepalive
+    reuses that shape and adds no timer.
+  verified: KeepaliveTests.AnIdleLinkIsSentItsLastTickHeaderOnlyOnThePingWake (the last frame's tick, one per PING wake past the interval, no sequence or
+    produced tick moved, no overlapped send) with its mutant AKeepaliveCarryingTheCommittedTickIsDetected, and
+    KeepaliveTests.ALinkSentNoFrameIsSentNoIdleKeepalive; the decode predicate every client applies, KeepaliveReaderTests (Typhon.Protocol); the
+    client-side clauses (no-op, anomaly
+    exemption, no clock sample) are the SDKs' to verify (design/Runtime/17-tick-control.md § 6.2, § 6.5 f).
+
 ---
 
 ### SUB-12: Exactly one of resumed and expired follows a resumable close `[fatal][silent]`
