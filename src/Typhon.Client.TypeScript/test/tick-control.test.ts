@@ -11,7 +11,9 @@ import {
   TickFlags,
   TickReader,
   WireWriter,
+  writeAcksBlock,
   writeEntitiesBlock,
+  writeSelfNoneBlock,
   writeTickHeader,
   type EnterRecord,
 } from '../src/index.js';
@@ -361,6 +363,8 @@ describe('CommandQueue unsettled window', () => {
   // outstanding: the queue refuses its 2^14 + 1-th unsettled command locally, spending no seq, until settle() moves.
   it('refuses past 2^14 unsettled commands, across the seq wrap, until SELF.lastSeq settles some', () => {
     const queue = new CommandQueue({ plan, now: () => 0, firstSeq: 60_000 });
+    // Fed once (nothing settled yet): the window is on.
+    queue.settle(59_999);
     let last = -1;
     for (let i = 0; i < MAX_UNSETTLED_COMMANDS; i++) {
       last = queue.enqueue(steer, values);
@@ -452,5 +456,130 @@ describe('ACKS PAUSED run', () => {
       5,
       AckReason.RateLimited,
     ]);
+  });
+});
+
+describe('review 2', () => {
+  const steer = plan.commandByName('Steer')!;
+  const values = { boost: 1, stance: 1, heading: 0, note: 'go', speed: 0.5 };
+
+  it('never locks a queue nobody feeds: the window is opt-in by settle()', () => {
+    const queue = new CommandQueue({ plan, now: () => 0 });
+    let refused = 0;
+    for (let i = 0; i < 20_000; i++) {
+      refused += queue.enqueue(steer, values) < 0 ? 1 : 0;
+      if (i % 1000 === 999) {
+        queue.flush(1, () => {}, KITCHEN);
+      }
+    }
+
+    expect(refused).toBe(0);
+    expect(queue.unsettledCount).toBe(20_000);
+  });
+
+  it('settles a commandQueue from every frame that carries SELF', () => {
+    const queue = new CommandQueue({ plan, now: () => 0 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, commandQueue: queue });
+    for (let i = 0; i < 10; i++) {
+      queue.enqueue(steer, values);
+    }
+
+    const w = new WireWriter();
+    writeTickHeader(w, 1, TickFlags.Reset, 0);
+    writeSelfNoneBlock(w, 4);
+    applier.apply(w.toBytes());
+    expect(queue.unsettledCount).toBe(6);
+  });
+
+  it('returns false for a keepalive and clears the previous frame’s per-frame lists', () => {
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN });
+    expect(applier.apply(beaconFrame(1, TickFlags.Reset, [5, 6]))).toBe(true);
+    const w = new WireWriter();
+    writeTickHeader(w, 2, 0, 0);
+    writeAcksBlock(w, [{ seq: 7, reason: AckReason.Rejected }]);
+    writeSelfNoneBlock(w, 9);
+    applier.apply(w.toBytes());
+    expect([applier.acks.count, applier.selfState.received]).toEqual([1, true]);
+
+    expect(applier.apply(header(2, 0))).toBe(false);
+    expect([applier.acks.count, applier.selfState.received, applier.selfState.lastSeq]).toEqual([0, false, 9]);
+    expect(applier.world.archetypeStore(beacon.idx).enteredCount).toBe(0);
+    expect(applier.world.entityCount).toBe(2);
+  });
+
+  it('after beginSession, a header-only TICK before the new RESET is a keepalive whatever its tick', () => {
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN });
+    applier.apply(beaconFrame(10, TickFlags.Reset, [5]));
+    applier.beginSession();
+    expect(applier.apply(header(80, TickFlags.Paused))).toBe(false);
+    expect(applier.apply(header(80, TickFlags.Reset))).toBe(true);
+    expect(applier.apply(header(81, 0))).toBe(true);
+    expect([applier.tick, applier.paused, applier.keepalives]).toEqual([81, false, 1]);
+  });
+
+  // AC 2.6 as amended: a pause that finds render time past the newest frame (slow motion x0.1, whose 500 ms period
+  // outlasts the 300 ms delay ceiling) holds it where it is.
+  it('holds render time where it is when a pause finds it past the newest frame', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    let now = 0;
+    let tick = 100;
+    clock.onFrame(tick, 0);
+    clock.onPeriodChange(tick, 500);
+    let recv = 0;
+    for (let i = 0; i < 40; i++) {
+      tick++;
+      recv += 500;
+      while (now < recv) {
+        now += 16.67;
+        clock.update(now);
+      }
+
+      clock.onFrame(tick, recv);
+    }
+
+    while (now < recv + 400) {
+      now += 16.67;
+      clock.update(now);
+    }
+
+    const before = clock.renderTime;
+    clock.onPause();
+    let worstBack = 0;
+    let previous = before;
+    for (let k = 0; k < 120; k++) {
+      now += 16.67;
+      clock.update(now);
+      worstBack = Math.max(worstBack, previous - clock.renderTime);
+      previous = clock.renderTime;
+    }
+
+    expect(before).toBeGreaterThan(clock.latestTick);
+    expect(worstBack).toBe(0);
+    expect(clock.renderTime).toBe(before);
+  });
+
+  it('shows a scale changed during a hold on the second frame after resume', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+    for (let t = 1; t <= 10; t++) {
+      applier.apply(beaconFrame(t, t === 1 ? TickFlags.Reset : 0, []), t * 50);
+    }
+
+    applier.apply(header(10, TickFlags.Paused), 520);
+    applier.apply(beaconFrame(11, 0, [], 3_050_000), 3550);
+    expect([clock.isPaused, clock.timeScale]).toEqual([false, 1]);
+    applier.apply(beaconFrame(12, 0, [], 200_000), 3750);
+    expect(clock.timeScale).toBe(0.25);
+  });
+
+  it('maps from a PERIOD on the very first frame after RESET, fresh or after a restarted server', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+    applier.apply(beaconFrame(500, TickFlags.Reset, [], 200_000), 1000);
+    expect([clock.tickPeriodMs, clock.timeScale]).toEqual([200, 0.25]);
+    applier.apply(beaconFrame(501, 0, []), 1200);
+    expect(clock.offsetMs).toBe(1000);
+    applier.apply(beaconFrame(3, TickFlags.Reset, [], 100_000), 5000);
+    expect([clock.tickPeriodMs, clock.timeScale, clock.latestTick]).toEqual([100, 0.5, 3]);
   });
 });

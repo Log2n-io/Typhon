@@ -1,5 +1,6 @@
 import { AggregateGrid } from '../aggregates/aggregate-grid.js';
 import type { Clock } from '../clock/clock.js';
+import type { CommandQueue } from '../commands/queue.js';
 import {
   ValueKind,
   type ArchetypePlan,
@@ -38,6 +39,11 @@ export interface FrameApplierOptions {
   readonly maxRenderDelayMs?: number;
   /** Receives `PERIOD` changes, and each frame's receive time when {@link FrameApplier.apply} is given one. */
   readonly clock?: Clock;
+  /**
+   * A command queue to settle from every frame that carries `SELF` (`CommandQueue.settle(selfState.lastSeq)`), which
+   * turns its unsettled window on (17-tick-control).
+   */
+  readonly commandQueue?: CommandQueue;
   /**
    * Called once per event, after every other block of its frame has applied and before its leaves, with a record reused
    * for every event of its type.
@@ -149,6 +155,8 @@ export class FrameApplier implements TickSink, EntitiesTarget {
    * past {@link tick}, or that arrives before the session's first frame, without `RESET`.
    */
   keepalives = 0;
+  /** Whether this session has applied a frame ({@link beginSession}). */
+  private sessionFramed = false;
 
   private readonly options: FrameApplierOptions;
   private readonly reader: TickReader;
@@ -222,13 +230,24 @@ export class FrameApplier implements TickSink, EntitiesTarget {
   }
 
   /**
-   * Decodes and applies one `TICK` message, type byte included. `recvMs`, the local time it was received, is recorded
-   * in the clock when one is configured.
+   * A new session begins on this applier (a reconnect to the same catalog): until its first frame, which resets, a
+   * header-only `TICK` is a keepalive whatever its tick, as it is before an applier's first frame.
    */
-  apply(message: Uint8Array, recvMs?: number): void {
+  beginSession(): void {
+    this.sessionFramed = false;
+  }
+
+  /**
+   * Decodes and applies one `TICK` message, type byte included. `recvMs`, the local time it was received, is recorded
+   * in the clock when one is configured. Returns whether a frame was applied: `false` for a keepalive (17-tick-control
+   * § 6.2), which changes nothing but {@link paused} and clears the per-frame state (the world's change lists,
+   * {@link acks}, {@link sources}, {@link groups}, {@link stats}' `received`, {@link selfState}'s `received`), so a
+   * caller re-reading them sees nothing new.
+   */
+  apply(message: Uint8Array, recvMs?: number): boolean {
     if (this.isKeepalive(message)) {
       this.applyKeepalive(message[KEEPALIVE_FLAGS_OFFSET]!);
-      return;
+      return false;
     }
 
     this.reader.read(message, this, BlockMask.All & ~BlockMask.Events);
@@ -242,6 +261,10 @@ export class FrameApplier implements TickSink, EntitiesTarget {
 
     this.leaveCount = 0;
     world.endFrame();
+    this.sessionFramed = true;
+    if (this.selfState.received) {
+      this.options.commandQueue?.settle(this.selfState.lastSeq);
+    }
 
     const clock = this.options.clock;
     if (clock !== undefined) {
@@ -273,6 +296,8 @@ export class FrameApplier implements TickSink, EntitiesTarget {
         clock.onFrame(this.tick, recvMs);
       }
     }
+
+    return true;
   }
 
   /**
@@ -296,14 +321,25 @@ export class FrameApplier implements TickSink, EntitiesTarget {
     }
 
     const tick = (message[1]! | (message[2]! << 8) | (message[3]! << 16) | (message[4]! << 24)) >>> 0;
-    return this.tick < 0 || tick <= this.tick;
+    return !this.sessionFramed || this.tick < 0 || tick <= this.tick;
   }
 
   /**
    * A keepalive changes nothing but the paused state, and only to set it: a flag-clear keepalive on resume precedes the
-   * resumed frame, which clears it.
+   * resumed frame, which clears it. The previous frame's per-frame state is cleared, as a frame would clear it.
    */
   private applyKeepalive(flags: number): void {
+    this.acks.count = 0;
+    this.sources.count = 0;
+    this.groups.count = 0;
+    this.stats.received = false;
+    this.selfState.beginFrame();
+    this.world.clearFrame();
+    const grids = this.grids;
+    for (let i = 0; i < grids.length; i++) {
+      grids[i]!.beginFrame();
+    }
+
     this.keepalives++;
     if ((flags & TickFlags.Paused) !== 0) {
       this.paused = true;

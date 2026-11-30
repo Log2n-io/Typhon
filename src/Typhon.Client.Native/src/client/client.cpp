@@ -251,6 +251,10 @@ void Client::OnWelcome(const SessionInfo& session)
         planHash_ = session.catalogHash;
     }
 
+    // A new session: until its first frame, a header-only TICK is a keepalive whatever its tick (a kept store still holds the old session's), and the
+    // command window is enforced from its first command - this client settles it from every frame's SELF.
+    applier_->BeginSession();
+    commands_->EnforceWindow();
     ping_->Start(now_());
     if (options_.onWelcome)
     {
@@ -260,9 +264,7 @@ void Client::OnWelcome(const SessionInfo& session)
 
 void Client::OnTick(std::span<const std::uint8_t> message, double recvMs)
 {
-    const std::uint64_t frames = applier_->World().frames;
-    applier_->Apply(message, recvMs);
-    if (applier_->World().frames == frames)
+    if (!applier_->Apply(message, recvMs))
     {
         // A keepalive (17-tick-control § 6.2): not a frame, so nothing to observe or announce. The applier and the clock carry its PAUSED.
         return;

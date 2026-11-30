@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading;
 using Typhon.Protocol;
 
 namespace Typhon.Client;
@@ -207,7 +208,14 @@ public sealed class WorldStore
     /// Whether the server said it will not advance on its own (<c>PAUSED</c>, 17-tick-control § 6.2): set by a frame or a keepalive that carries the flag,
     /// cleared by the first frame that does not. A keepalive without it changes nothing.
     /// </summary>
-    public bool Paused { get; internal set; }
+    /// <remarks>Read and written with acquire/release semantics: the receive thread writes it, a render thread may poll it.</remarks>
+    public bool Paused
+    {
+        get => Volatile.Read(ref _paused);
+        internal set => Volatile.Write(ref _paused, value);
+    }
+
+    private bool _paused;
 
     /// <summary>
     /// Header-only <c>TICK</c>s applied as keepalives: no frame, no tick, no anomaly (03 § 3). One whose tick is not above <see cref="Tick"/>, or that arrives

@@ -77,6 +77,24 @@ public class FrameAppliedTests
         });
     }
 
+    /// <summary>
+    /// <see cref="TyphonClient.PausedChanged"/>: a pause announced only by keepalive raises it (and no <see cref="TyphonClient.FrameApplied"/>), a flag-clear
+    /// keepalive does not, and the resumed frame raises it again, before its <see cref="TyphonClient.FrameApplied"/>.
+    /// </summary>
+    [Test]
+    public void PausedChangedIsRaisedForAKeepaliveOnlyPauseAndForTheResume()
+    {
+        var client = Client(null);
+        var seen = new List<string>();
+        client.PausedChanged += paused => seen.Add(paused ? "paused" : "resumed");
+        client.FrameApplied += store => seen.Add($"frame {store.Tick}");
+
+        client.Replay(Recording(Welcome(), Frame(1, TickFlags.Reset, enters: [5]), Header(1, TickFlags.Paused), Header(1, TickFlags.None),
+            Frame(2, TickFlags.None, enters: [6])));
+
+        Assert.That(seen, Is.EqualTo(new[] { "frame 1", "paused", "resumed", "frame 2" }));
+    }
+
     /// <summary>A frame whose apply throws is partly applied: the handler is not told it is complete.</summary>
     [Test]
     public void AFrameWhoseApplyThrowsRaisesNothing()

@@ -217,7 +217,8 @@ public class ClockTraceGoldenTests
 
     /// <summary>
     /// The pause half of the pin: a 20 Hz stream held through a <c>PAUSED</c> keepalive, stepped one tick and then sixty (a snap) while held, resumed with
-    /// the held span as <c>PERIOD</c>, held again for less than the render delay, and slowed to ×0.25 — every <c>update</c> carrying
+    /// the held span as <c>PERIOD</c>, held again for less than the render delay, slowed to ×0.25, then to ×0.1 and paused with render time past the newest
+    /// frame, and set back to ×1 during that hold — every <c>update</c> carrying
     /// <see cref="Clock.IsPaused"/> and <see cref="Clock.TimeScale"/>.
     /// </summary>
     [Test]
@@ -363,6 +364,29 @@ public class ClockTraceGoldenTests
         serverMs += period - TickPeriodMs;
         serverMs += period;
         Stream(15);
+        Run(serverMs + 200);
+
+        // Slow motion ×0.1: the 500 ms period outlasts the render delay's 300 ms ceiling, so render time runs past the newest frame between arrivals. The
+        // PAUSED keepalive lands 400 ms after the last frame was sent: render time holds where it is, never back to the newest frame.
+        var lastStart = serverMs - period;
+        period = TickPeriodMs * 10;
+        serverMs = lastStart + period;
+        Send(tick++, false, period, false, serverMs);
+        serverMs += period;
+        Stream(9);
+        var slowHeld = serverMs - period;
+        Run(slowHeld + 300);
+        Send(tick - 1, true, 0, true, slowHeld + 400);
+        Run(slowHeld + 1400);
+
+        // The scale goes back to ×1 during the hold: the resumed frame carries the held span, which is no rate, and the next one the new 50 ms period, so
+        // the time scale reads 1 from the second frame after resume.
+        var slowResume = slowHeld + 2000;
+        Send(tick++, false, slowResume - slowHeld, false, slowResume);
+        period = TickPeriodMs;
+        Send(tick++, false, period, false, slowResume + period);
+        serverMs = slowResume + (2 * period);
+        Stream(40);
         Run(serverMs + 200);
 
         GoldenFiles.Assert(PausedVectorName, [], new JsonObject

@@ -172,6 +172,17 @@ public sealed class TyphonClient : IAsyncDisposable
     /// </remarks>
     public event Action<WorldStore> FrameApplied;
 
+    /// <summary>
+    /// Raised when <see cref="WorldStore.Paused"/> changes (17-tick-control § 6.2), with its new value: a frame or a keepalive flagged <c>PAUSED</c> sets it,
+    /// the first frame without the flag clears it. A pause the server announces only by keepalive raises no <see cref="FrameApplied"/>, so this is the one
+    /// way an application learns of it.
+    /// </summary>
+    /// <remarks>
+    /// <b>Raised on the receive thread</b>, after the message applied and before <see cref="FrameApplied"/> for a frame: keep the handler short and hand
+    /// the value to the thread that drives the <see cref="Clock"/> (<see cref="Clock.OnTick"/> with <c>keepalive: true</c>, or <see cref="Clock.OnPause"/>).
+    /// </remarks>
+    public event Action<bool> PausedChanged;
+
     /// <summary>The decoded world, or <see langword="null"/> until the first <c>WELCOME</c> has been applied.</summary>
     public WorldStore Store { get; private set; }
 
@@ -987,8 +998,10 @@ public sealed class TyphonClient : IAsyncDisposable
                 "the server skipped the catalog but this client holds none — it sent a catalog hash it could not have obtained from this session");
         }
 
-        // The catalog was skipped because the hash matched. The store is kept; the server will send whatever the session needs to be told.
+        // The catalog was skipped because the hash matched. The store is kept; the server will send whatever the session needs to be told. Until this
+        // session's first frame, a header-only TICK is a keepalive whatever its tick: the store still holds the old session's.
         _applier ??= new FrameApplier(Store, _options.Events);
+        _applier.BeginSession();
     }
 
     private async Task ReceiveLoopAsync(CancellationToken ct)
@@ -1158,11 +1171,16 @@ public sealed class TyphonClient : IAsyncDisposable
             case MessageTypes.Tick:
                 if (_applier != null)
                 {
-                    var frames = Store.Frames;
-                    _applier.Apply(message);
-                    if (Store.Frames == frames)
+                    var wasPaused = Store.Paused;
+                    var applied = _applier.Apply(message);
+                    if (Store.Paused != wasPaused)
                     {
-                        // A keepalive (17-tick-control § 6.2): not a frame, so nothing to observe or announce. Store.Paused carries its PAUSED.
+                        PausedChanged?.Invoke(!wasPaused);
+                    }
+
+                    if (!applied)
+                    {
+                        // A keepalive (17-tick-control § 6.2): not a frame, so nothing to observe or announce.
                         break;
                     }
 

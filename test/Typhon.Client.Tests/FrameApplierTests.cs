@@ -626,6 +626,93 @@ public class FrameApplierTests
         });
     }
 
+    /// <summary>
+    /// A session's first frame carrying <c>PERIOD</c> (a joiner while the server runs slowed): the clock maps from it at that period at once, whether the
+    /// clock is fresh or follows a restarted server.
+    /// </summary>
+    [Test]
+    public void APeriodOnTheFirstFrameAfterResetSetsTheClocksPeriod()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        applier.Apply(Frame(500, TickFlags.Reset, periodUs: 200_000), 1000);
+        var fresh = (clock.TickPeriodMs, clock.TimeScale);
+        applier.Apply(Frame(501, TickFlags.None), 1200);
+        var offset = clock.OffsetMs;
+
+        // A restarted server's first frame, low again, slowed ×0.5.
+        applier.Apply(Frame(3, TickFlags.Reset, periodUs: 100_000), 5000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fresh, Is.EqualTo((200d, 0.25)));
+            Assert.That(offset, Is.EqualTo(1000), "tick 501 sits one 200 ms period after tick 500");
+            Assert.That(clock.TickPeriodMs, Is.EqualTo(100));
+            Assert.That(clock.TimeScale, Is.EqualTo(0.5));
+            Assert.That(clock.LatestTick, Is.EqualTo(3));
+        });
+    }
+
+    /// <summary>
+    /// <see cref="FrameApplier.Apply(ReadOnlySpan{byte})"/> says whether a frame applied, and a keepalive clears the previous frame's per-frame state, so a
+    /// caller re-reading the lists sees nothing new.
+    /// </summary>
+    [Test]
+    public void AKeepaliveReturnsFalseAndClearsThePreviousFramesLists()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var applier = new FrameApplier(store);
+        var framed = applier.Apply(Frame(1, TickFlags.Reset, enters: [5, 6]));
+        var w = new WireWriter(new byte[64]);
+        TickWriter.WriteHeader(ref w, 2, TickFlags.None);
+        TickWriter.WriteAcks(ref w, [(7, AckReasons.Rejected)]);
+        TickWriter.WriteSelfNone(ref w, 9);
+        applier.Apply(w.Written.ToArray());
+        var before = (store.Acks.Count, store.Self.Received);
+
+        var keepalive = applier.Apply(Header(2, TickFlags.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(framed, Is.True);
+            Assert.That(before, Is.EqualTo((1, true)));
+            Assert.That(keepalive, Is.False);
+            Assert.That(store.Acks, Is.Empty);
+            Assert.That(store.Self.Received, Is.False);
+            Assert.That(store.Self.LastSeq, Is.EqualTo(9), "kept: it is the session's, not the frame's");
+            Assert.That(store.Archetypes[Beacon.Idx].EnteredCount, Is.Zero);
+            Assert.That(store.TryLocate(5, out _, out _), Is.True);
+        });
+    }
+
+    /// <summary>
+    /// A new session on a kept store (a reconnect to the same catalog): until its first frame, a header-only <c>TICK</c> is a keepalive whatever its tick —
+    /// the store still holds the old session's.
+    /// </summary>
+    [Test]
+    public void BeginSessionMakesAHeaderOnlyTickBeforeTheNewResetAKeepalive()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var applier = new FrameApplier(store);
+        applier.Apply(Frame(10, TickFlags.Reset, enters: [5]));
+        applier.BeginSession();
+
+        var ahead = applier.Apply(Header(80, TickFlags.Paused));
+        var reset = applier.Apply(Header(80, TickFlags.Reset));
+        var next = applier.Apply(Header(81, TickFlags.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ahead, Is.False, "before the new session's RESET");
+            Assert.That(store.Paused, Is.False, "the RESET frame cleared the keepalive's PAUSED");
+            Assert.That(reset, Is.True);
+            Assert.That(next, Is.True, "an advancing header-only TICK after it is an empty frame again");
+            Assert.That(store.Tick, Is.EqualTo(81));
+            Assert.That(store.Keepalives, Is.EqualTo(1));
+        });
+    }
+
     private static byte[] Header(uint tick, TickFlags flags, uint periodUs = 0)
     {
         var buffer = new byte[16];

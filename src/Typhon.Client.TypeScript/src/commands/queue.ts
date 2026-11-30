@@ -28,7 +28,8 @@ export const CommandRefused = {
    * {@link MAX_UNSETTLED_COMMANDS} commands are already unsettled — queued or sent, not yet covered by `SELF.lastSeq`
    * ({@link CommandQueue.settle}). Seqs are `u16` compared with serial arithmetic, which breaks at 2¹⁵ outstanding; a
    * held server's `lastSeq` is frozen while a client keeps sending (17-tick-control), so the queue stops well short of
-   * it. The command is not queued and spends no rate.
+   * it. The command is not queued and spends no rate. −2 here and in the native SDK; −3 in .NET, whose −2 is
+   * `NotConnected`.
    */
   Unsettled: -2,
 } as const;
@@ -104,7 +105,9 @@ interface Bucket {
  * - **The rate.** A token bucket per type, from the catalog's `rate` (`perSec`, `burst`); a type with no rate is
  *   unlimited. This is a pre-check, not the authority: the server's bucket decides.
  * - **The window.** At most {@link MAX_UNSETTLED_COMMANDS} seqs past the newest `SELF.lastSeq` handed to {@link settle};
- *   past it a command is refused with {@link CommandRefused.Unsettled}. Feed it every frame that carried `SELF`.
+ *   past it a command is refused with {@link CommandRefused.Unsettled}. **Opt-in by feeding it**: the window is
+ *   enforced only once {@link settle} has been called, so a queue nobody feeds never locks (and is not protected).
+ *   `FrameApplierOptions.commandQueue` feeds it from every frame that carries `SELF`.
  */
 export class CommandQueue {
   readonly plan: CatalogPlan;
@@ -121,6 +124,8 @@ export class CommandQueue {
   private seq: number;
   /** The newest settled seq (`SELF.lastSeq`), or the seq before the first one: the window is `seq − 1 − settled`, serial. */
   private settled: number;
+  /** Whether {@link settle} was ever called: the window is enforced only for a queue that is fed. */
+  private fed = false;
   private dropped = 0;
   private coalesced = 0;
   private unframed = 0;
@@ -189,6 +194,7 @@ export class CommandQueue {
    * seq up to it is settled. One outside (settled, newest taken] — stale, or another session's — is ignored.
    */
   settle(lastSeq: number): void {
+    this.fed = true;
     const advance = (lastSeq - this.settled) & 0xffff;
     if (advance !== 0 && advance <= this.unsettledCount) {
       this.settled = lastSeq & 0xffff;
@@ -204,7 +210,7 @@ export class CommandQueue {
       throw new Error(`command '${type.name}' does not belong to this catalog`);
     }
 
-    if (this.unsettledCount >= MAX_UNSETTLED_COMMANDS) {
+    if (this.windowFull()) {
       return CommandRefused.Unsettled;
     }
 
@@ -232,7 +238,7 @@ export class CommandQueue {
    */
   enqueueTyped<T>(command: GeneratedCommand<T>, value: T, frame: RealmFrame | null = null): number {
     const type = this.typedPlan(command);
-    if (this.unsettledCount >= MAX_UNSETTLED_COMMANDS) {
+    if (this.windowFull()) {
       return CommandRefused.Unsettled;
     }
 
@@ -346,6 +352,10 @@ export class CommandQueue {
   clear(): void {
     this.dropPending();
     this.settled = (this.seq - 1) & 0xffff;
+  }
+
+  private windowFull(): boolean {
+    return this.fed && this.unsettledCount >= MAX_UNSETTLED_COMMANDS;
   }
 
   /** Empties the batch: after a flush, whose seqs are now outstanding, or a {@link clear}. */

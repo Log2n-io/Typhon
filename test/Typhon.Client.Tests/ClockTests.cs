@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using NUnit.Framework;
+using Typhon.Protocol;
 
 namespace Typhon.Client.Tests;
 
@@ -410,6 +411,83 @@ public class ClockTests
             Assert.That(run.WorstJumpTicks, Is.LessThan(1));
             Assert.That(run.LongestTickMs, Is.LessThanOrEqualTo(PausedRun.TickBoundMs));
             Assert.That(run.WentBackwards, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// AC 2.6 as amended (review 2): a pause that finds render time past the newest frame — slow motion ×0.1, whose 500 ms period outlasts the 300 ms delay
+    /// ceiling, so render time extrapolates between arrivals — holds it where it is: render time never moves back.
+    /// </summary>
+    [Test]
+    public void APauseThatFindsRenderTimePastTheNewestFrameHoldsIt()
+    {
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        double now = 0;
+        long tick = 100;
+        clock.OnFrame(tick, 0);
+        clock.OnPeriodChange(tick, 500);
+        double recv = 0;
+        for (var i = 0; i < 40; i++)
+        {
+            tick++;
+            recv += 500;
+            while (now < recv)
+            {
+                now += 16.67;
+                clock.Update(now);
+            }
+
+            clock.OnFrame(tick, recv);
+        }
+
+        while (now < recv + 400)
+        {
+            now += 16.67;
+            clock.Update(now);
+        }
+
+        var before = clock.RenderTime;
+        clock.OnPause();
+        var worstBack = 0.0;
+        var previous = before;
+        for (var k = 0; k < 120; k++)
+        {
+            now += 16.67;
+            clock.Update(now);
+            worstBack = Math.Max(worstBack, previous - clock.RenderTime);
+            previous = clock.RenderTime;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.GreaterThan(clock.LatestTick), "the case: render time past the newest frame when the pause arrives");
+            Assert.That(worstBack, Is.Zero, "render time moved back");
+            Assert.That(clock.RenderTime, Is.EqualTo(before), "and holds where it was");
+        });
+    }
+
+    /// <summary>
+    /// A scale change during a hold: the resumed frame's <c>PERIOD</c> is the held span (no rate), the next frame carries the new period, so
+    /// <see cref="Clock.TimeScale"/> reads the old scale until then — the order <see cref="Clock.OnTick"/> applies.
+    /// </summary>
+    [Test]
+    public void AScaleChangedDuringAHoldShowsOnTheSecondFrameAfterResume()
+    {
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        for (long t = 0; t < 10; t++)
+        {
+            clock.OnTick(t, TickFlags.None, 0, t * 50);
+        }
+
+        clock.OnTick(9, TickFlags.Paused, 0, 470, keepalive: true);
+        clock.OnTick(10, TickFlags.None, 3_050_000, 3500);
+        var afterResume = (clock.IsPaused, clock.TimeScale);
+        clock.OnTick(11, TickFlags.None, 200_000, 3700);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterResume, Is.EqualTo((false, 1d)), "the held span is no rate");
+            Assert.That(clock.TimeScale, Is.EqualTo(0.25), "the new scale, from the second frame after resume");
         });
     }
 

@@ -80,14 +80,27 @@ public sealed class FrameApplier
         _clock = clock;
     }
 
+    // Whether this session has applied a frame: until it has, a header-only TICK without RESET is a keepalive whatever its tick (BeginSession).
+    private bool _sessionFramed;
+
     /// <summary>The clock this applier feeds, or <see langword="null"/>.</summary>
     public Clock Clock => _clock;
 
+    /// <summary>
+    /// A new session begins on this applier's store (a reconnect to the same catalog): until its first frame, which resets, a header-only <c>TICK</c> is a
+    /// keepalive whatever its tick, as it is before an applier's first frame.
+    /// </summary>
+    public void BeginSession() => _sessionFramed = false;
+
     /// <summary>Decodes and applies one <c>TICK</c> message.</summary>
     /// <param name="message">The whole message, type byte included.</param>
+    /// <returns>
+    /// Whether a frame was applied; <see langword="false"/> for a keepalive (17-tick-control § 6.2), which changes nothing but <see cref="WorldStore.Paused"/>
+    /// and clears the per-frame state (change lists, <c>ACKS</c>, <c>SOURCES</c>, <c>SELF</c>'s received flag), so a re-read sees nothing new.
+    /// </returns>
     /// <exception cref="WireFormatException">The message is malformed; the store may hold part of the frame and the session must be closed.</exception>
     /// <remarks>An exception thrown by the event handler propagates the same way: the frame is partly applied, and the session must be closed.</remarks>
-    public void Apply(ReadOnlySpan<byte> message) => Apply(message, double.NaN);
+    public bool Apply(ReadOnlySpan<byte> message) => Apply(message, double.NaN);
 
     /// <summary>Decodes and applies one <c>TICK</c> message received at local time <paramref name="recvMs"/>, which the clock records.</summary>
     /// <param name="message">The whole message, type byte included.</param>
@@ -95,15 +108,17 @@ public sealed class FrameApplier
     /// The local time the message was received, in milliseconds, on the clock <see cref="Clock.Update"/> is driven with; <see cref="double.NaN"/> records no
     /// arrival (the clock still receives the frame's <c>PERIOD</c>).
     /// </param>
+    /// <returns>Whether a frame was applied; <see langword="false"/> for a keepalive (see <see cref="Apply(ReadOnlySpan{byte})"/>).</returns>
     /// <exception cref="WireFormatException">The message is malformed; the store may hold part of the frame and the session must be closed.</exception>
-    public void Apply(ReadOnlySpan<byte> message, double recvMs)
+    public bool Apply(ReadOnlySpan<byte> message, double recvMs)
     {
-        // A keepalive (SUB-41, 17-tick-control § 6.2): the one predicate every .NET decoder shares, in Typhon.Protocol. The store's tick is -1 before the
-        // session's first frame, which is what "nothing applied yet" means there.
-        if (TickReader.IsKeepalive(message, (uint)Math.Max(0, _store.Tick), _store.Tick >= 0, out var keepaliveFlags))
+        // A keepalive (SUB-41, 17-tick-control § 6.2): the one predicate every .NET decoder shares, in Typhon.Protocol. "Nothing applied yet" is this
+        // session's: a store kept across a reconnect still holds the old session's tick (BeginSession).
+        var framed = _sessionFramed && _store.Tick >= 0;
+        if (TickReader.IsKeepalive(message, (uint)Math.Max(0, _store.Tick), framed, out var keepaliveFlags))
         {
             ApplyKeepalive(keepaliveFlags);
-            return;
+            return false;
         }
 
         // The realm frame is the session's, carried across frames by the store: a REALM block in the first pass replaces it, and the events pass then
@@ -114,58 +129,21 @@ public sealed class FrameApplier
         pass = new Pass(this, events: true);
         TickReader.Read(message, _store.Plan, ref frame, ref pass, TickBlocks.Events);
         ApplyLeaves();
-        FeedClock(recvMs);
+        _sessionFramed = true;
+        _clock?.OnTick(_store.Tick, _store.Flags, _store.PeriodUs, recvMs);
+        return true;
     }
 
-    // A keepalive changes nothing but the paused state, and only to set it: a flag-clear keepalive on resume precedes the resumed frame, which clears it.
+    // A keepalive changes nothing but the paused state, and only to set it: a flag-clear keepalive on resume precedes the resumed frame, which clears it. The
+    // previous frame's per-frame state is cleared, as a frame would clear it: a caller re-reading the lists sees nothing new.
     private void ApplyKeepalive(TickFlags flags)
     {
+        _store.BeginFrame();
         _store.Keepalives++;
         if ((flags & TickFlags.Paused) != 0)
         {
             _store.Paused = true;
-            _clock?.OnPause();
-        }
-    }
-
-    // The TypeScript and native appliers' clock feed, step for step.
-    private void FeedClock(double recvMs)
-    {
-        var clock = _clock;
-        if (clock == null)
-        {
-            return;
-        }
-
-        // A RESET frame going back in time is a restarted server: the clock's timeline and render time belong to the old one, and would otherwise hold
-        // render time at the old tick until the new one caught up.
-        if ((_store.Flags & TickFlags.Reset) != 0 && _store.Tick < clock.LatestTick)
-        {
-            clock.Reset();
-        }
-
-        // A PAUSED frame pauses before its PERIOD and its arrival are read: a held or stepped tick's period is a wall length, and its arrival is stale.
-        var paused = (_store.Flags & TickFlags.Paused) != 0;
-        if (paused)
-        {
-            clock.OnPause();
-        }
-
-        if (_store.PeriodUs != 0)
-        {
-            // PERIOD in frame N + 1 is the duration of [N, N + 1] (03 § 3); ignored while paused, so the hold's length on the resumed frame too.
-            clock.OnPeriodChange(_store.Tick - 1, _store.PeriodUs / 1000.0);
-        }
-
-        if (!paused)
-        {
-            // The first frame after a hold: the offset window is flushed before this frame's arrival re-anchors it.
-            clock.OnResume();
-        }
-
-        if (!double.IsNaN(recvMs))
-        {
-            clock.OnFrame(_store.Tick, recvMs);
+            _clock?.OnTick(_store.Tick, flags, 0, double.NaN, keepalive: true);
         }
     }
 
