@@ -644,7 +644,7 @@ class IngressDrainTests : TestBase<IngressDrainTests>
         Assert.Multiple(() =>
         {
             Assert.That(row.DroppedCommands, Is.GreaterThan(0), "a ring far past its capacity has to have dropped something");
-            Assert.That(row.Ring.DroppedRecords, Is.EqualTo(row.DroppedCommands), "the ring's own counter and the session's must agree");
+            Assert.That(row.Ring.DroppedRecords, Is.EqualTo(1), "the ring refused one; every later command joined the RATE_LIMITED run unwritten (sticky)");
             Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(2)), "the producer waited on the tick, which is the one thing it must never do");
         });
 
@@ -719,13 +719,13 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     }
 
     /// <summary>
-    /// AC 2.5, queued half: 1 000 queued commands overflow a held session's ring; the first drain answers the overflow with at most
-    /// <see cref="SubscriptionsIngress.RefusalAcksPerTick"/> <c>RATE_LIMITED</c> ACKs, settles the rest through <c>lastSeq</c>, and counts every one.
-    /// Red before D7: the overflow went unanswered.
+    /// AC 2.5, queued half: 1 000 queued commands overflow a held session's ring; the first drain answers the overflow as one RATE_LIMITED run —
+    /// (first dropped, RATE_LIMITED) + (last, RATE_LIMITED_THROUGH), outside the share — and nothing settles silently. Red before D7: the overflow went
+    /// unanswered; red before item 3: past the 8-entry side store it settled through lastSeq alone.
     /// </summary>
     [Test]
     [VerifiesRule("SUB-27")]
-    public void AnOverflowingRingIsAcknowledgedUpToTheShareAndSettledByLastSeq()
+    public void AnOverflowingRingIsAcknowledgedAsOneRateLimitedRun()
     {
         using var harness = new Harness();
         var session = harness.Admit();
@@ -738,22 +738,17 @@ class IngressDrainTests : TestBase<IngressDrainTests>
         }
 
         var row = harness.Ingress.RowOf(session);
-        Assert.That(row.DroppedCommands, Is.GreaterThan(SubscriptionsIngress.RefusalAcksPerTick), "the load must overflow the ring past the side store");
-
         harness.Tick();
 
         var delivered = harness.Api.Commands<FireAt>().Count;
-        var acks = AcksOf(harness, session);
         Assert.Multiple(() =>
         {
-            Assert.That(acks, Has.Count.EqualTo(SubscriptionsIngress.RefusalAcksPerTick), "the overflow is answered, up to the session's share");
-            Assert.That(acks.Select(a => a.Reason), Is.All.EqualTo(AckReasons.RateLimited));
-            Assert.That(acks.Select(a => (int)a.Seq), Is.All.GreaterThanOrEqualTo(delivered), "an ACK names an overflowed command, never a delivered one");
-            Assert.That(delivered + row.DroppedCommands, Is.EqualTo(Sent), "every command was delivered or overflowed");
-            Assert.That(acks.Count + row.RefusalAcksCapped + row.UnstoredAcks, Is.EqualTo(row.DroppedCommands),
-                "every overflow is acknowledged or counted as settled by lastSeq alone");
-            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq), Is.True);
-            Assert.That(lastSeq, Is.EqualTo(Sent - 1), "lastSeq settles the overflow beyond the acknowledged share");
+            Assert.That(AcksOf(harness, session),
+                Is.EqualTo(new[] { ((ushort)delivered, AckReasons.RateLimited), ((ushort)(Sent - 1), AckReasons.RateLimitedThrough) }),
+                "one run from the first command the ring refused to the last");
+            Assert.That(delivered + row.DroppedCommands, Is.EqualTo(Sent), "every command was delivered or joined the run");
+            Assert.That((row.UnstoredAcks, row.RefusalAcksCapped), Is.EqualTo((0L, 0L)), "nothing settled silently");
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(Sent - 1));
         });
 
         harness.Tick();
@@ -985,10 +980,9 @@ class IngressDrainTests : TestBase<IngressDrainTests>
         {
             Assert.That(acksA.Where(x => x.Reason is AckReasons.Paused or AckReasons.PausedThrough),
                 Is.EqualTo(new[] { ((ushort)0, AckReasons.Paused), ((ushort)19, AckReasons.PausedThrough) }));
-            Assert.That(acksA.Count(x => x.Reason == AckReasons.RateLimited), Is.EqualTo(SubscriptionsIngress.RefusalAcksPerTick),
-                "the run takes none of A's share");
-            Assert.That(acksB, Has.Count.EqualTo(SubscriptionsIngress.RefusalAcksPerTick), "nor any of B's");
-            Assert.That(acksB.Select(x => x.Reason), Is.All.EqualTo(AckReasons.RateLimited));
+            Assert.That(acksA.Where(x => x.Reason is AckReasons.RateLimited or AckReasons.RateLimitedThrough).Select(x => x.Reason),
+                Is.EqualTo(new[] { AckReasons.RateLimited, AckReasons.RateLimitedThrough }), "A's overflow is its own run beside the PAUSED one");
+            Assert.That(acksB.Select(x => x.Reason), Is.EqualTo(new[] { AckReasons.RateLimited, AckReasons.RateLimitedThrough }), "B's run, untouched");
         });
     }
 
@@ -1013,8 +1007,8 @@ class IngressDrainTests : TestBase<IngressDrainTests>
 
         Assert.Multiple(() =>
         {
-            Assert.That(row.TryTakePausedRun(position - 1, out _, out _), Is.False, "the ring record ahead of the run is not drained yet");
-            Assert.That(row.TryTakePausedRun(position, out var first, out var last), Is.True);
+            Assert.That(row.PausedRun.TryTake(position - 1, out _, out _), Is.False, "the ring record ahead of the run is not drained yet");
+            Assert.That(row.PausedRun.TryTake(position, out var first, out var last), Is.True);
             Assert.That((first, last), Is.EqualTo(((ushort)2, (ushort)4)));
         });
     }
@@ -1033,12 +1027,12 @@ class IngressDrainTests : TestBase<IngressDrainTests>
             Assert.That(row.ExtendPausedRun(65_000), Is.True);
             Assert.That(row.ExtendPausedRun(end), Is.True, "across the wrap, within the span");
             Assert.That(row.ExtendPausedRun(unchecked((ushort)(end + 1))), Is.True, "the span closes the run, and this refusal starts the next one");
-            Assert.That(row.TryPeekReadyRun(long.MaxValue, out var first, out var last), Is.True, "the closed run waits in the ready queue");
+            Assert.That(row.PausedRun.TryPeekReady(long.MaxValue, out var first, out var last), Is.True, "the closed run waits in the ready queue");
             Assert.That((first, last), Is.EqualTo(((ushort)65_000, end)));
         });
 
-        row.TakeReadyRun();
-        Assert.That(row.TryTakePausedRun(long.MaxValue, out var openFirst, out var openLast), Is.True);
+        row.PausedRun.TakeReady();
+        Assert.That(row.PausedRun.TryTake(long.MaxValue, out var openFirst, out var openLast), Is.True);
         Assert.That((openFirst, openLast), Is.EqualTo((unchecked((ushort)(end + 1)), unchecked((ushort)(end + 1)))));
 
         // Fill the queue with runs no drain takes: each closed by a framed Reject command.
@@ -1231,7 +1225,7 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     public void TheAckLogHoldsEveryRunADrainCanDeliverForEverySession()
     {
         Assert.That(CommandTypeBuffers.AckCapacity(100),
-            Is.EqualTo(100 * (SubscriptionsIngress.RefusalAcksPerTick + (2 * (SessionIngress.ReadyRunCapacity + 2)))));
+            Is.EqualTo(100 * (SubscriptionsIngress.RefusalAcksPerTick + (CommandTypeBuffers.RunKinds * 2 * (SessionIngress.ReadyRunCapacity + 2)))));
 
         const int Sessions = 4;
         using var harness = new Harness(maxSessions: Sessions, ringBytes: 256);
@@ -1274,7 +1268,7 @@ class IngressDrainTests : TestBase<IngressDrainTests>
             {
                 var acks = AcksOf(harness, session);
                 Assert.That(acks.Count(a => a.Reason == AckReasons.PausedThrough), Is.EqualTo(SessionIngress.ReadyRunCapacity + 1), "every run delivered");
-                Assert.That(acks.Count(a => a.Reason == AckReasons.RateLimited), Is.EqualTo(SubscriptionsIngress.RefusalAcksPerTick), "and the share");
+                Assert.That(acks.Count(a => a.Reason == AckReasons.RateLimitedThrough), Is.EqualTo(1), "and the overflow's run");
             }
         });
     }
@@ -1363,6 +1357,308 @@ class IngressDrainTests : TestBase<IngressDrainTests>
         var tight = new CommandAck[FrameAssembler.MaxAcksPerFrame - 10];
         history.Collect(session, 0, 1, tight, out count, out overflowed, out _);
         Assert.That((count, overflowed), Is.EqualTo((FrameAssembler.MaxAcksPerFrame - 10, 11)));
+
+        // The same for a RATE_LIMITED run: a lone (first, RATE_LIMITED) is never kept without its RATE_LIMITED_THROUGH.
+        records[^2] = new CommandAck { Session = session.Value, Seq = 300, Reason = AckReasons.RateLimited };
+        records[^1] = new CommandAck { Session = session.Value, Seq = 310, Reason = AckReasons.RateLimitedThrough };
+        var limited = new AckHistory(records.Count);
+        limited.Record(1, records.ToArray());
+        limited.Collect(session, 0, 1, into, out count, out overflowed, out _);
+        Assert.That((count, overflowed), Is.EqualTo((FrameAssembler.MaxAcksPerFrame - 1, 2)));
+    }
+
+    // ── item 3: the RATE_LIMITED run (sticky overflow) and refusals deferred past the share ─────────────────────────────────────────────────────────────
+
+    private static List<ushort> SeqsOf<T>(Harness harness) where T : unmanaged
+    {
+        var seqs = new List<ushort>();
+        foreach (ref readonly var c in harness.Api.Commands<T>())
+        {
+            seqs.Add(c.Seq);
+        }
+
+        return seqs;
+    }
+
+    /// <summary>
+    /// (1) Sticky overflow makes the drop a suffix: 2 000 queued commands of mixed sizes, largest first, into a held session's 4 KiB ring. On resume exactly
+    /// a prefix is applied and one (first, RATE_LIMITED) + (last, RATE_LIMITED_THROUGH) pair covers the rest. Red without sticky: after a large command
+    /// is refused a small one still fits and is applied inside the run's range.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void StickyOverflowAppliesExactlyAPrefixAndAcknowledgesTheRestAsOneRun()
+    {
+        using var harness = new Harness();
+        var session = harness.Admit();
+        harness.Tick();
+
+        const int Sent = 2000;
+        var text = new string('x', 200);
+        harness.Ingress.Held = true;
+        for (var i = 0; i < Sent; i++)
+        {
+            harness.Ingress.OnCommands(session, i % 2 == 0
+                ? Encode(harness.Plan, 1, ("SayText", (ushort)i, Say(text, 1)))
+                : Encode(harness.Plan, 1, ("FireAt", (ushort)i, Fire(1, (uint)i))));
+        }
+
+        harness.Ingress.Held = false;
+        harness.Tick();
+
+        var applied = SeqsOf<SayText>(harness);
+        applied.AddRange(SeqsOf<FireAt>(harness));
+        applied.Sort();
+        var row = harness.Ingress.RowOf(session);
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.EqualTo(Enumerable.Range(0, applied.Count).Select(i => (ushort)i).ToList()), "exactly a prefix is applied");
+            Assert.That(AcksOf(harness, session),
+                Is.EqualTo(new[] { ((ushort)applied.Count, AckReasons.RateLimited), ((ushort)(Sent - 1), AckReasons.RateLimitedThrough) }));
+            Assert.That(row.UnstoredAcks, Is.Zero);
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(Sent - 1));
+        });
+    }
+
+    /// <summary>
+    /// (2) A hold mixing Reject, latest-wins and overflowing queued commands: both runs arrive, and every seq resolves to exactly one outcome — applied, or
+    /// covered by the PAUSED run (Reject commands), or by the RATE_LIMITED run (ring-bound commands), with precedence PAUSED over RATE_LIMITED.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AMixedHoldResolvesEverySeqToExactlyOneOutcome()
+    {
+        using var harness = new Harness(ringBytes: 256);
+        var session = harness.Admit();
+        harness.Tick();
+
+        var orders = new List<ushort>();
+        var moves = new List<ushort>();
+        var shots = new List<ushort>();
+        harness.Ingress.Held = true;
+        for (ushort seq = 0; seq < 300; seq++)
+        {
+            switch (seq % 3)
+            {
+                case 0:
+                    harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("HeldOrder", seq, Order(seq))));
+                    orders.Add(seq);
+                    break;
+                case 1:
+                    harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("MoveIntent", seq, Move(seq, 0, 1))));
+                    moves.Add(seq);
+                    break;
+                default:
+                    harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", seq, Fire(1, seq))));
+                    shots.Add(seq);
+                    break;
+            }
+        }
+
+        harness.Ingress.Held = false;
+        harness.Tick();
+
+        var acks = AcksOf(harness, session);
+        var paused = (First: acks.Single(a => a.Reason == AckReasons.Paused).Seq, Last: acks.Single(a => a.Reason == AckReasons.PausedThrough).Seq);
+        var limited = (First: acks.Single(a => a.Reason == AckReasons.RateLimited).Seq, Last: acks.Single(a => a.Reason == AckReasons.RateLimitedThrough).Seq);
+        var appliedShots = SeqsOf<FireAt>(harness);
+        harness.Api.Commands<MoveIntent>().TryGetLatest(session, out var latestMove);
+
+        static bool In(ushort seq, (ushort First, ushort Last) run) => (short)(seq - run.First) >= 0 && (short)(run.Last - seq) >= 0;
+        Assert.Multiple(() =>
+        {
+            Assert.That(acks, Has.Count.EqualTo(4), "two runs, no per-command ACK");
+            Assert.That(orders.All(o => In(o, paused)), Is.True, "every Reject command is covered by the PAUSED run");
+            Assert.That(SeqsOf<HeldOrder>(harness), Is.Empty);
+            Assert.That(latestMove.Seq, Is.EqualTo(moves[^1]), "the newest latest-wins command is applied");
+            foreach (var shot in shots)
+            {
+                Assert.That(appliedShots.Contains(shot) ^ In(shot, limited), Is.True, $"shot {shot}: exactly one of applied or rate-limited");
+            }
+
+            Assert.That(appliedShots, Is.EqualTo(shots.Take(appliedShots.Count).ToList()), "the applied shots are a prefix");
+        });
+    }
+
+    /// <summary>(3) Not held: a one-tick burst overflows into a run, and the next tick's commands use the ring again and are applied in order.</summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void ABurstOutsideAHoldIsARunAndTheNextTickUsesTheRingAgain()
+    {
+        using var harness = new Harness(ringBytes: 256);
+        var session = harness.Admit();
+        harness.Tick();
+
+        for (ushort seq = 0; seq < 100; seq++)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", seq, Fire(1, seq))));
+        }
+
+        harness.Tick();
+        var delivered = harness.Api.Commands<FireAt>().Count;
+        Assert.That(AcksOf(harness, session), Is.EqualTo(new[] { ((ushort)delivered, AckReasons.RateLimited), ((ushort)99, AckReasons.RateLimitedThrough) }));
+
+        for (ushort seq = 100; seq < 105; seq++)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 2, ("FireAt", seq, Fire(1, seq))));
+        }
+
+        harness.Tick();
+        Assert.Multiple(() =>
+        {
+            Assert.That(SeqsOf<FireAt>(harness), Is.EqualTo(new List<ushort> { 100, 101, 102, 103, 104 }),
+                "the run was taken: the ring is used again, in order");
+            Assert.That(AcksOf(harness, session), Is.Empty);
+        });
+    }
+
+    /// <summary>
+    /// (4) A RATE_LIMITED run that reaches 2¹⁴ seqs is queued and the next run starts; with room for one pair only, the first goes out whole and the
+    /// second waits whole for the next drain, lastSeq kept below it. Never a torn pair.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void ARateLimitedRunAcrossItsSpanAndAFullLogIsNeverTorn()
+    {
+        using var harness = new Harness(maxSessions: 4, ringBytes: 256);
+        var session = harness.Admit();
+        var other = harness.Admit();
+        harness.Tick();
+
+        const int Sent = SessionIngress.MaxPausedRunSpan + 100;
+        for (var start = 0; start < Sent; start += 500)
+        {
+            var count = Math.Min(500, Sent - start);
+            var batch = new (string, ushort, RecordValues)[count];
+            for (var i = 0; i < count; i++)
+            {
+                batch[i] = ("FireAt", (ushort)(start + i), Fire(1, 1));
+            }
+
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, batch));
+        }
+
+        var acks = harness.Ingress.Buffers.Acks;
+        harness.BeforeDrain = () =>
+        {
+            while (acks.Free > 3)
+            {
+                acks.Add(other, 0, AckReasons.Rejected);
+            }
+        };
+        harness.Tick();
+        var k = (ushort)harness.Api.Commands<FireAt>().Count;
+        var firstEnd = (ushort)(k + SessionIngress.MaxPausedRunSpan - 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AcksOf(harness, session), Is.EqualTo(new[] { (k, AckReasons.RateLimited), (firstEnd, AckReasons.RateLimitedThrough) }),
+                "the first run, whole; the second does not fit and is not placed at all");
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(firstEnd), "lastSeq stays below the second run");
+        });
+
+        harness.BeforeDrain = null;
+        harness.Tick();
+        Assert.Multiple(() =>
+        {
+            Assert.That(AcksOf(harness, session),
+                Is.EqualTo(new[] { ((ushort)(firstEnd + 1), AckReasons.RateLimited), ((ushort)(Sent - 1), AckReasons.RateLimitedThrough) }));
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(Sent - 1));
+        });
+    }
+
+    /// <summary>
+    /// (5) A refusal neither the ring nor the side store can hold joins the RATE_LIMITED run instead of settling silently — and the run, once open, is sticky
+    /// for the queued command after it. Every seq ends acknowledged: its own FORBIDDEN (some a few drains later, past the share) or the run.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void ARefusalPastTheSideStoreJoinsTheRateLimitedRun()
+    {
+        using var harness = new Harness(ringBytes: 256, declare: subs => subs.Command<ResumeWorld>(c => c.Rate(10_000, 20_000).Roles(SessionRole.Spectator)));
+        var session = harness.Admit();
+        harness.Tick();
+
+        for (ushort seq = 0; seq < 40; seq++)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("ResumeWorld", seq, new RecordValues { ["Reason"] = FieldValue.Of(1) })));
+        }
+
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", 40, Fire(1, 40))));
+        var row = harness.Ingress.RowOf(session);
+        var forbidden = new HashSet<ushort>();
+        (ushort First, ushort Last)? run = null;
+        for (var t = 0; t < 8; t++)
+        {
+            harness.Tick();
+            foreach (var (seq, reason) in AcksOf(harness, session))
+            {
+                if (reason == AckReasons.Forbidden)
+                {
+                    Assert.That(forbidden.Add(seq), Is.True, $"seq {seq} acknowledged twice");
+                }
+                else if (reason == AckReasons.RateLimited)
+                {
+                    run = (seq, run?.Last ?? seq);
+                }
+                else if (reason == AckReasons.RateLimitedThrough)
+                {
+                    run = (run?.First ?? seq, seq);
+                }
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run, Is.Not.Null, "the refusals past the store opened the RATE_LIMITED run");
+            Assert.That(run?.Last, Is.EqualTo(40), "the queued command after them joined it (sticky)");
+            Assert.That(SeqsOf<FireAt>(harness), Is.Empty);
+            for (ushort seq = 0; seq <= 40; seq++)
+            {
+                Assert.That(forbidden.Contains(seq) ^ (run is { } r && seq >= r.First && seq <= r.Last), Is.True, $"seq {seq}: exactly one acknowledgement");
+            }
+
+            Assert.That((row.UnstoredAcks, row.RefusalAcksCapped), Is.EqualTo((0L, 0L)));
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(40));
+        });
+    }
+
+    /// <summary>
+    /// (6) More than <see cref="SubscriptionsIngress.RefusalAcksPerTick"/> FORBIDDEN refusals in one drain: the share goes out, the rest are deferred and
+    /// acknowledged by the next drains, and lastSeq stays below the first one not yet acknowledged — none is ever read as applied.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void RefusalsPastTheShareAreAcknowledgedByLaterDrainsNeverSettledSilently()
+    {
+        using var harness = new Harness(declare: subs => subs.Command<ResumeWorld>(c => c.Rate(10_000, 20_000).Roles(SessionRole.Spectator)));
+        var session = harness.Admit();
+        harness.Tick();
+
+        for (ushort seq = 0; seq < 20; seq++)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("ResumeWorld", seq, new RecordValues { ["Reason"] = FieldValue.Of(1) })));
+        }
+
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", 20, Fire(1, 20))));
+
+        var perDrain = new List<List<ushort>>();
+        var lastSeqs = new List<int>();
+        for (var t = 0; t < 3; t++)
+        {
+            harness.Tick();
+            perDrain.Add(AcksOf(harness, session).Where(a => a.Reason == AckReasons.Forbidden).Select(a => a.Seq).ToList());
+            lastSeqs.Add(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(perDrain[0], Is.EqualTo(Enumerable.Range(0, 8).Select(i => (ushort)i).ToList()), "the share, oldest first");
+            Assert.That(perDrain[1], Is.EqualTo(Enumerable.Range(8, 8).Select(i => (ushort)i).ToList()));
+            Assert.That(perDrain[2], Is.EqualTo(Enumerable.Range(16, 4).Select(i => (ushort)i).ToList()));
+            Assert.That(lastSeqs, Is.EqualTo(new[] { 7, 15, 20 }), "lastSeq waits below the first refusal not yet acknowledged");
+            Assert.That(harness.Ingress.RowOf(session).RefusalAcksCapped, Is.Zero);
+        });
     }
 
     /// <summary>
@@ -1663,7 +1959,8 @@ class IngressDrainTests : TestBase<IngressDrainTests>
             harness.Tick();
         }
 
-        Assert.That(harness.Ingress.RowOf(ids[0]).UnstoredAcks, Is.GreaterThan(0), "the load must reach past the side store, or that path is not measured");
+        Assert.That(harness.Ingress.RowOf(ids[0]).DroppedCommands, Is.GreaterThan(0),
+            "the load must overflow into the RATE_LIMITED run, or that path is not measured");
 
         GC.Collect(2, GCCollectionMode.Forced, true, true);
         GC.WaitForPendingFinalizers();

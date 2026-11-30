@@ -303,6 +303,23 @@ public class GoldenTickTests
                 + "every Reject command from 65530 to 3 was not applied.", log));
     }
 
+    /// <summary>
+    /// A session's RATE_LIMITED run (17-tick-control § 6.4, item 3): its inbound ring overflowed, and every ring-bound command from the first it refused to
+    /// the last before a drain took the run was not applied — (first, 1 RATE_LIMITED) then (last, 8 RATE_LIMITED_THROUGH), here across the seq wrap.
+    /// </summary>
+    [Test]
+    public void AcksRateLimitedRun()
+    {
+        var buffer = new byte[32];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.None);
+        TickWriter.WriteAcks(ref w, [(65_520, AckReasons.RateLimited), (17, AckReasons.RateLimitedThrough)]);
+        var log = Record(w.Written);
+        Golden.Assert("acks-rate-limited-run", w.Written.ToArray(),
+            Expectation("A RATE_LIMITED run across the seq wrap: (65520, 1 RATE_LIMITED) then (17, 8 RATE_LIMITED_THROUGH) — "
+                + "every ring-bound command from 65520 to 17 was not applied.", log));
+    }
+
     [Test]
     public void AStateRecordWithAnUnknownGroupBitIsMalformed()
     {

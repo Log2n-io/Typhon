@@ -479,9 +479,9 @@ unsafe class SelfBlockTests : TestBase<SelfBlockTests>
         Assert.Multiple(() =>
         {
             Assert.That(acks, Does.Contain(((ushort)1, AckReasons.Paused)), "the command refused while held is answered with the first frame after the hold");
-            Assert.That(acks, Has.Count.EqualTo(SubscriptionsIngress.RefusalAcksPerTick + 1),
-                "the overflow is answered up to the session's share, and the one-refusal run outside it");
-            Assert.That(acks.Where(a => a.Seq != 1).Select(a => a.Reason), Is.All.EqualTo(AckReasons.RateLimited));
+            Assert.That(acks.Where(a => a.Seq != 1).Select(a => a.Reason), Is.EqualTo(new[] { AckReasons.RateLimited, AckReasons.RateLimitedThrough }),
+                "the overflow is answered as one RATE_LIMITED run");
+            Assert.That(acks.Single(a => a.Reason == AckReasons.RateLimitedThrough).Seq, Is.EqualTo(1000));
             Assert.That(frames.SelectMany(f => f.Selves).Last().LastSeq, Is.EqualTo(1000), "lastSeq settles the rest");
         });
     }
