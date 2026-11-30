@@ -4,6 +4,7 @@ import type { ControlStateDto } from '@/api/generated/model';
 import { useEventSource } from '@/hooks/streams/useEventSource';
 import { useLiveStreamSession, useSessionStore } from '@/stores/useSessionStore';
 import { toControlState, useRuntimeControlStore } from '@/stores/useRuntimeControlStore';
+import { logWarn } from '@/stores/useLogStore';
 
 /**
  * Subscribes to `GET /api/sessions/{id}/runtime/stream` (ADR-078) while the session watches a live engine, and feeds the engine's echoed control
@@ -27,9 +28,17 @@ export function useRuntimeControlStream(): void {
       control: (data: { control?: ControlStateDto | null }) => apply(toControlState(data.control)),
       // A re-read rather than a payload: the session projection stays the one place the capability set is computed.
       capabilitiesChanged: () => {
-        if (sessionId != null) {
-          void getApiSessionsId(sessionId).then((r) => useSessionStore.getState().setSession(r.data));
-        }
+        if (sessionId == null) return;
+        getApiSessionsId(sessionId)
+          .then((r) => {
+            // The re-read can land after a session switch: never write one session's projection over another's (review 2).
+            if (useSessionStore.getState().sessionId === sessionId) {
+              useSessionStore.getState().setSession(r.data);
+            }
+          })
+          .catch((err: unknown) => {
+            logWarn('Could not re-read the session after a capability change', { sessionId, error: String(err) });
+          });
       },
     }),
     [apply, sessionId],

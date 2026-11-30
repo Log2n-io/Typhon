@@ -136,7 +136,7 @@ export default function RuntimeTransport({ compact = false }: Props) {
         </span>
       )}
 
-      {held && (
+      {state.remoteHold && (
         <span
           className="flex items-center gap-1 text-amber-600 dark:text-amber-400"
           title={DISCONNECT_RESUMES_WARNING}

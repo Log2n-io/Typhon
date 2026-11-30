@@ -37,6 +37,7 @@ public sealed partial class MockTcpProfilerServer
     private long _controlTick;
     private double _timeScale = 1.0;
     private uint _lastAckSeq;
+    private string _lastRefusal;
     private bool _remoteHold;
     private long _lastLeaseActivityMs;
     private TcpClient _controller;
@@ -250,6 +251,9 @@ public sealed partial class MockTcpProfilerServer
                 }
                 _controller = client;
                 _lastLeaseActivityMs = _leaseClock.ElapsedMilliseconds;
+                // Like the engine: a new session's acks start again, so a stale one never answers a new command.
+                _lastAckSeq = 0;
+                _lastRefusal = null;
                 Interlocked.Increment(ref _helloCount);
                 return true;
             }
@@ -268,7 +272,18 @@ public sealed partial class MockTcpProfilerServer
             }
 
             var terminal = _runState is LiveRunState.Stopped or LiveRunState.Faulted;
-            switch (command.Type)
+            // Like the engine: a command it cannot apply is answered, flagged Refused, with a reason — never acknowledged as if it ran.
+            _lastRefusal = null;
+            if (terminal && command.Type != LiveFrameType.SetScale)
+            {
+                _lastRefusal = "The runtime is stopped or faulted: no command can change it.";
+            }
+            else if (command.Type == LiveFrameType.SetScale && !LiveControlProtocol.IsInEngineRange(command.Scale))
+            {
+                var max = LiveControlProtocol.DefaultMaxTimeScale;
+                _lastRefusal = $"Time scale {command.Scale} refused: outside [1/{max}, {max}].";
+            }
+            switch (_lastRefusal == null ? command.Type : LiveFrameType.LeasePing)
             {
                 case LiveFrameType.Pause when !terminal && _runState != LiveRunState.Paused:
                     _runState = LiveRunState.Paused;
@@ -356,8 +371,17 @@ public sealed partial class MockTcpProfilerServer
             {
                 flags |= LiveControlFlags.Terminal;
             }
+            if (ControlAllowed && _lastRefusal != null)
+            {
+                flags |= LiveControlFlags.Refused;
+            }
+            if (_remoteHold && _runState == LiveRunState.Paused)
+            {
+                flags |= LiveControlFlags.RemoteHold;
+            }
+            var reason = !ControlAllowed ? ControlDisallowedReason : _lastRefusal ?? string.Empty;
             state = new LiveControlState(_runState, flags, _controlTick, _timeScale, double.IsPositiveInfinity(_timeScale) ? 100 : _timeScale, 0, LeaseMs,
-                _lastAckSeq, ControlAllowed ? string.Empty : ControlDisallowedReason);
+                _lastAckSeq, reason);
         }
 
         var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(state.Reason)];

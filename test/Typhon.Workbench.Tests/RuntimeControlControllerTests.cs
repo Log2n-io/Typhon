@@ -157,6 +157,8 @@ public sealed class RuntimeControlControllerTests
     [TestCase("step", "{\"count\":0}", "invalid_step_count")]
     [TestCase("scale", "{\"scale\":0}", "invalid_scale")]
     [TestCase("scale", "{\"scale\":-2}", "invalid_scale")]
+    [TestCase("scale", "{\"scale\":0.001}", "invalid_scale")] // below 1/64: the engine's default range (review 2)
+    [TestCase("scale", "{\"scale\":100}", "invalid_scale")]   // above 64
     public async Task Invalid_arguments_are_rejected_before_reaching_the_engine(string command, string json, string title)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -172,6 +174,26 @@ public sealed class RuntimeControlControllerTests
             Assert.That(resp.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
             Assert.That(await resp.Content.ReadAsStringAsync(cts.Token), Does.Contain(title));
             Assert.That(server.ExecutedControlCommands, Is.Zero);
+        });
+    }
+
+    /// <summary>Review 2: a command the engine answers as refused is a 409 with the engine's reason, never a 200 that reads as success.</summary>
+    [Test]
+    public async Task A_refused_command_is_a_conflict_with_the_engines_reason()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var server = StartServer();
+        var session = await AttachAsync(server, cts.Token);
+        await WaitForCapabilityAsync(session.SessionId, SessionCapability.Control, cts.Token);
+        server.SetRunState(LiveRunState.Faulted); // the engine faulted: nothing can change it
+
+        var resp = await _client.SendAsync(Request(HttpMethod.Post, session.SessionId, "runtime/resume"), cts.Token);
+        var body = await resp.Content.ReadAsStringAsync(cts.Token);
+        Assert.Multiple(() =>
+        {
+            Assert.That(resp.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), body);
+            Assert.That(body, Does.Contain("command_refused"));
+            Assert.That(body, Does.Contain("stopped or faulted"));
         });
     }
 

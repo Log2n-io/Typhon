@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { IDockviewPanelProps } from 'dockview-react';
 import { Button } from '@/components/ui/button';
-import { useLiveStreamSession, useSessionCapability, useSessionStore } from '@/stores/useSessionStore';
+import { useLiveStreamSession, useSessionStore } from '@/stores/useSessionStore';
 import { DISCONNECT_RESUMES_WARNING } from '@/shell/components/RuntimeTransport';
 import { useProfilerSessionStore, type ConnectionStatus } from '@/stores/useProfilerSessionStore';
 import { postApiSessionsSessionIdProfilerDisconnect } from '@/api/generated/profiler/profiler';
@@ -9,6 +9,7 @@ import { useAnomalyDetection } from '@/hooks/profiler/useAnomalyDetection';
 import { captureAndAnalyse } from '@/shell/commands/captureAndAnalyse';
 import EngineHealthScalars from './EngineHealthScalars';
 import AnomalyLog from './AnomalyLog';
+import { useRuntimeControlStore } from '@/stores/useRuntimeControlStore';
 
 /**
  * Engine Live Health — the consolidated live-attach surface (#377 Stage 4). The panel surfaces the
@@ -28,7 +29,8 @@ export default function EngineLiveHealthPanel(_props: IDockviewPanelProps) {
   const sessionKind = useSessionStore((s) => s.kind);
   // Live = an Attach session or an Open session watching its holder (design Runtime/17 §7.5): both stream, so both have health to show.
   const isLive = useLiveStreamSession();
-  const hasControl = useSessionCapability('control');
+  // "Disconnect resumes the engine" is true only while the hold is this Workbench's own (its lease releases it), not an application's pause.
+  const remoteHold = useRuntimeControlStore((s) => s.state?.remoteHold === true);
   const sessionId = useSessionStore((s) => s.sessionId);
   // A capture attaches its replay to this session as the active profile (#621), so a non-null id means it was already done.
   const alreadyCaptured = useSessionStore((s) => s.activeProfileId !== null);
@@ -147,7 +149,7 @@ export default function EngineLiveHealthPanel(_props: IDockviewPanelProps) {
             data-testid="engine-live-health-disconnect"
             title={
               (isConnected ? 'Freeze the live stream — the session stays open for analysis' : 'Already disconnected — the session is frozen')
-              + (hasControl ? ` ${DISCONNECT_RESUMES_WARNING}` : '')
+              + (remoteHold ? ` ${DISCONNECT_RESUMES_WARNING}` : '')
             }
           >
             {isDisconnecting ? 'Disconnecting…' : 'Disconnect'}

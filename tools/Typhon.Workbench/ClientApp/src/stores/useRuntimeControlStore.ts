@@ -25,6 +25,10 @@ export interface ControlState {
   leaseMs: number;
   ackSeq: number;
   reason: string;
+  /** The command `ackSeq` answers was refused by the engine; `reason` says why. */
+  refused: boolean;
+  /** The engine is held by this Workbench's own, unchanged hold — the one its lease releases. False for an application's pause. */
+  remoteHold: boolean;
 }
 
 /** Normalises a server DTO (from SSE or a command response). Null/undefined in, null out. */
@@ -43,6 +47,8 @@ export function toControlState(dto: ControlStateDto | null | undefined): Control
     leaseMs: Number(dto.leaseMs),
     ackSeq: Number(dto.ackSeq),
     reason: dto.reason ?? '',
+    refused: dto.refused ?? false,
+    remoteHold: dto.remoteHold ?? false,
   };
 }
 

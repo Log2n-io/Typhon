@@ -11,7 +11,7 @@ import { getApiSessionsId } from '@/api/generated/sessions/sessions';
 import { captureFileName } from '@/libs/profiles/captureLocation';
 import { useDeleteApiSessionsSessionIdProfileProfileId, usePostApiSessionsSessionIdProfile } from '@/api/generated/profiles/profiles';
 import { logError, logInfo } from '@/stores/useLogStore';
-import { useLiveStreamSession, useSessionCapability, useSessionStore, useTraceBackedSession } from '@/stores/useSessionStore';
+import { useLiveStreamSession, useSessionStore, useTraceBackedSession } from '@/stores/useSessionStore';
 import { useNavHistoryStore } from '@/stores/useNavHistoryStore';
 import { useSelectionStore } from '@/stores/useSelectionStore';
 import { useProfilerSessionStore, type ConnectionStatus } from '@/stores/useProfilerSessionStore';
@@ -33,6 +33,7 @@ import TickOverview from './sections/TickOverview';
 import TimeArea from './sections/TimeArea';
 import OverloadStrip from './sections/OverloadStrip';
 import { applyWorkbenchAuthHeaders } from '@/api/bootstrapToken';
+import { useRuntimeControlStore } from '@/stores/useRuntimeControlStore';
 
 /**
  * Empty-shell profiler panel. Handles both session kinds:
@@ -97,7 +98,8 @@ function ProfilerPanelInner(props: IDockviewPanelProps) {
   }, [sessionId, token, disconnecting]);
 
   const isAttach = kind === 'attach';
-  const hasControl = useSessionCapability('control');
+  // "Disconnect resumes the engine" is true only while the hold is this Workbench's own (its lease releases it), not an application's pause.
+  const remoteHold = useRuntimeControlStore((s) => s.state?.remoteHold === true);
   const isTrace = useTraceBackedSession();
   // P5 — a released Open session watching its holder's engine is live too, so the subscription follows the live runtime
   // rather than the session kind. See `isLiveStreamSession` for why that distinction is the whole bug.
@@ -298,7 +300,7 @@ function ProfilerPanelInner(props: IDockviewPanelProps) {
                 aria-label="Disconnect from the engine"
                 title={
                   'Drop the TCP link to the engine. Captured ticks remain visible for inspection; close the tab to discard them.'
-                  + (hasControl ? ` ${DISCONNECT_RESUMES_WARNING}` : '')
+                  + (remoteHold ? ` ${DISCONNECT_RESUMES_WARNING}` : '')
                 }
               >
                 <Unplug className="mr-1 h-3 w-3" aria-hidden="true" />

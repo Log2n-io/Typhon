@@ -34,6 +34,8 @@ const RUNNING: ControlState = {
   leaseMs: 10000,
   ackSeq: 0,
   reason: '',
+  refused: false,
+  remoteHold: false,
 };
 
 beforeEach(() => {
@@ -74,7 +76,7 @@ describe('RuntimeTransport', () => {
   });
 
   it('offers Resume and the lease warning once the engine reports itself held', async () => {
-    useRuntimeControlStore.getState().apply({ ...RUNNING, runState: 'Paused', ackSeq: 1 });
+    useRuntimeControlStore.getState().apply({ ...RUNNING, runState: 'Paused', ackSeq: 1, remoteHold: true });
     render(<RuntimeTransport />);
     expect(screen.getByTestId('runtime-state').textContent).toBe('Paused');
     expect(screen.queryByTestId('runtime-pause')).toBeNull();
@@ -108,6 +110,15 @@ describe('RuntimeTransport', () => {
     render(<RuntimeTransport compact />);
     expect(screen.getByTestId('profiler-runtime-transport')).toBeTruthy();
     expect(screen.queryByTestId('profiler-runtime-tick')).toBeNull();
+  });
+});
+
+describe('the disconnect warning (review 2)', () => {
+  it('is shown only while the hold is the remote one, never for an application pause', () => {
+    useRuntimeControlStore.getState().apply({ ...RUNNING, runState: 'Paused', remoteHold: false });
+    render(<RuntimeTransport />);
+    expect(screen.getByTestId('runtime-resume')).toBeTruthy();
+    expect(screen.queryByTestId('runtime-lease-warning')).toBeNull();
   });
 });
 
