@@ -245,6 +245,15 @@ public sealed class RuntimeStatsSnapshot
 
     /// <summary>Ticks the frame stage was busy, the denominator for <see cref="ReplicationPrologueMsTotal"/>. Zero unless phase timing is enabled.</summary>
     public long ReplicationPrologueTicks { get; init; }
+
+    /// <summary>
+    /// In-tick items (<see cref="TyphonRuntime.WriteInTick"/>, <see cref="TyphonRuntime.InTick{T}"/>) waiting for a tick to run them. A gauge.
+    /// </summary>
+    /// <remarks>
+    /// A tick runs at most <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> of them, a stepped tick included (#1695), so a held runtime fed more than that
+    /// needs several <see cref="TyphonRuntime.Step(int)"/>s to apply them all: a tool steps until this reads 0.
+    /// </remarks>
+    public int InTickQueueDepth { get; init; }
 }
 
 /// <summary>

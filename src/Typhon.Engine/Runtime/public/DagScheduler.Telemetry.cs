@@ -169,7 +169,8 @@ public sealed partial class DagScheduler
             LogTickOverrun(_currentTickNumber, actualMs, targetMs, overrunRatio);
         }
 
-        _currentTickNumber++;
+        // Release: the tick's end, published to a control call or a stats read on another thread (paired with CurrentTickNumber's acquire).
+        Volatile.Write(ref _currentTickNumber, _currentTickNumber + 1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

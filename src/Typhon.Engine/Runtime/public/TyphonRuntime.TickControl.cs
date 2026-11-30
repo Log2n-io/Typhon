@@ -1,0 +1,108 @@
+using System;
+using System.Threading.Tasks;
+using Typhon.Engine.Internals;
+
+namespace Typhon.Engine;
+
+/// <summary>
+/// Tick control (#1695, design Runtime/17): pause, resume, step and the run state. The mechanism lives on <see cref="DagScheduler"/>; this is the public
+/// surface and the internal overloads a remote controller calls with its own <see cref="ControlSource"/>.
+/// </summary>
+public sealed partial class TyphonRuntime
+{
+    /// <summary>Where the tick loop is: running, held, stepping out of a hold, or stopped for good. The pull surface; see <see cref="OnRunStateChanged"/>.</summary>
+    /// <remarks>
+    /// <see cref="RunState.Stopped"/> and <see cref="RunState.Faulted"/> are derived from the engine's own latches, never stored, so no call can undo them;
+    /// <see cref="RunState.Faulted"/> wins over <see cref="RunState.Stopped"/>. <see cref="RunState.Paused"/> means held at a fenced boundary: the last tick
+    /// finished — systems, fence, flush, publish, telemetry — and none runs.
+    /// </remarks>
+    public RunState RunState => Scheduler.RunState;
+
+    /// <summary>
+    /// Raised after every run-state transition — on the thread that completed it, which may be the tick driver (a running <see cref="Step(int)"/> reaching its
+    /// tick, a stepping budget running out, a pause completed at the end of the tick in flight). Never block in it, and never wait on a tick from it.
+    /// </summary>
+    /// <remarks>A handler that throws is logged; the transition stands.</remarks>
+    public event Action<TyphonRuntime, RunStateChange> OnRunStateChanged;
+
+    /// <summary>
+    /// Holds the runtime: no new tick starts, and — called off the tick — the call returns once the tick in flight, if any, has finished its systems, fence,
+    /// flush, publish and telemetry. The engine is then quiescent: it holds no epoch, no unit of work and no transaction (rule TC-07).
+    /// </summary>
+    /// <param name="timeout">How long to wait for the tick in flight. <c>default</c> (and <see cref="System.Threading.Timeout.InfiniteTimeSpan"/>) waits
+    /// as long as it takes.</param>
+    /// <returns>
+    /// <see cref="PauseOutcome.Held"/> once held (immediately when already held, or before <see cref="Start"/>, which then comes up paused);
+    /// <see cref="PauseOutcome.Requested"/> when called from inside a tick — a system, <see cref="OnFirstTick"/>, <see cref="OnTickAborted"/>, in-tick work,
+    /// an <see cref="OnRunStateChanged"/> handler on the tick driver — where it never blocks (rule TC-05) and the next tick simply does not start;
+    /// <see cref="PauseOutcome.TimedOut"/> when the tick in flight outlasted <paramref name="timeout"/> (the hold stands);
+    /// <see cref="PauseOutcome.Terminal"/> when the runtime is stopped or faulted.
+    /// </returns>
+    /// <remarks>
+    /// <para>A pause while <see cref="RunState.Stepping"/> drops the remaining step budget; the pending <see cref="Step(int)"/> tasks complete
+    /// <see cref="StepResult.Preempted"/> at the boundary. Checkpoints, the WAL, deadlines and epochs keep running on wall time while held.</para>
+    /// <para><b>Edits while held</b> go through <see cref="WriteInTick"/> / <see cref="InTick{T}"/>, unchanged: they run on the next tick that runs — a
+    /// <see cref="Step(int)"/> or after <see cref="Resume()"/> — at most <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> per tick. Rule EW-02 still holds off the
+    /// tick: SingleVersion, Transient and spatial writes throw there.</para>
+    /// </remarks>
+    public PauseOutcome Pause(TimeSpan timeout = default) => Pause(timeout, ControlSource.Application);
+
+    /// <summary><see cref="Pause(TimeSpan)"/> on behalf of <paramref name="source"/> (the live-attach channel calls it as <see cref="ControlSource.Remote"/>).</summary>
+    internal PauseOutcome Pause(TimeSpan timeout, ControlSource source) => Scheduler.Hold(timeout, source);
+
+    /// <summary>
+    /// Requests a hold and returns at once: no new tick starts after the one in flight. Any thread — a system, a tick hook, a command handler running off
+    /// the tick. Watch <see cref="RunState"/> or <see cref="OnRunStateChanged"/> for <see cref="RunState.Paused"/>.
+    /// </summary>
+    public void RequestPause() => RequestPause(ControlSource.Application);
+
+    /// <summary><see cref="RequestPause()"/> on behalf of <paramref name="source"/>.</summary>
+    internal void RequestPause(ControlSource source) => Scheduler.RequestHold(source);
+
+    /// <summary>
+    /// Releases a hold: the next tick starts at once — no catch-up for the time held (rule TC-02) — and the runtime runs at its pace again. Pending
+    /// <see cref="Step(int)"/> tasks complete <see cref="StepResult.Preempted"/>; a running step's hold is cancelled, even if it is reached in the same instant.
+    /// </summary>
+    /// <returns><c>false</c> when the runtime is stopped or faulted (rule TC-03); <c>true</c> otherwise, including when it was not held.</returns>
+    public bool Resume() => Resume(ControlSource.Application);
+
+    /// <summary><see cref="Resume()"/> on behalf of <paramref name="source"/>.</summary>
+    internal bool Resume(ControlSource source) => Scheduler.Release(source);
+
+    /// <summary>
+    /// Runs exactly <paramref name="ticks"/> more ticks, then holds. From a hold (<see cref="RunState.Paused"/>) they run back-to-back, unpaced; while
+    /// <see cref="RunState.Running"/> they are the next <paramref name="ticks"/> paced ticks that START after the call — the tick in flight does not count —
+    /// and the last of them publishes its frame flagged <c>PAUSED</c>.
+    /// </summary>
+    /// <param name="ticks">At least 1.</param>
+    /// <returns>A task completed at the fenced boundary after the last tick (on a thread-pool thread, never inline on the tick driver), with what ran.
+    /// Faulted when the runtime is stopped or faulted, or faults before the ticks ran; canceled when it is stopped.</returns>
+    /// <remarks>
+    /// <para>A step while stepping adds its ticks to the budget, and every pending task completes at the boundary that reaches
+    /// <see cref="RunState.Paused"/>. <see cref="Pause(TimeSpan)"/> and <see cref="Resume()"/> preempt it.</para>
+    /// <para>Each stepped tick drains at most <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> in-tick items, exactly as a running tick does, so a step
+    /// stays faithful to the running engine; <see cref="RuntimeStatsSnapshot.InTickQueueDepth"/> says how many are still waiting, for a tool that steps
+    /// until the queue is drained.</para>
+    /// <para>With <see cref="RuntimeOptions.StartPaused"/> this is a deterministic driver: exactly N ticks, no wall-clock wait.</para>
+    /// </remarks>
+    public Task<StepResult> Step(int ticks = 1) => Step(ticks, ControlSource.Application);
+
+    /// <summary><see cref="Step(int)"/> on behalf of <paramref name="source"/>.</summary>
+    internal Task<StepResult> Step(int ticks, ControlSource source) => Scheduler.StepTicks(ticks, source);
+
+    /// <summary>The control generation: a remote lease records it with the hold it creates (rule TC-06).</summary>
+    internal int ControlGeneration => Scheduler.ControlGeneration;
+
+    /// <summary>
+    /// A remote lease expired: resumes only the hold the remote created, and only if nothing changed it since <paramref name="generation"/> (rule TC-06).
+    /// An application's pause is never released by a lease.
+    /// </summary>
+    internal bool ReleaseRemoteLease(int generation) => Scheduler.ReleaseIfHoldUnchanged(ControlSource.Remote, generation);
+
+    /// <summary>The scheduler's transition, forwarded to the application.</summary>
+    private void OnSchedulerRunStateChanged(RunStateChange change)
+    {
+        LogRunStateChanged(change.Previous, change.Current, change.TickNumber, change.Source);
+        OnRunStateChanged?.Invoke(this, change);
+    }
+}

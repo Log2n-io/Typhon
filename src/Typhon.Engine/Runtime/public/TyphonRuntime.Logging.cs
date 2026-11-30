@@ -20,4 +20,8 @@ public sealed partial class TyphonRuntime
     [LoggerMessage(Level = LogLevel.Critical,
         Message = "System '{SystemName}' started while a run of it was still live (tick {Tick}, worker {WorkerId}): the start is refused (RT-02)")]
     private partial void LogSystemStartedOverALiveRun(string systemName, long tick, int workerId);
+
+    [LoggerMessage(Level = LogLevel.Information,
+        Message = "Run state {Previous} -> {Current} at tick {Tick} ({Source})")]
+    private partial void LogRunStateChanged(RunState previous, RunState current, long tick, ControlSource source);
 }

@@ -1,5 +1,7 @@
 using NUnit.Framework;
 using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading;
 
 namespace Typhon.Engine.Tests.Runtime;
@@ -87,5 +89,139 @@ public partial class DagSchedulerTests
             Assert.That(scheduler.MissedTicks, Is.GreaterThanOrEqualTo(stallMs / (1000 / rate) - cap - 5),
                 "the ticks the cap dropped are counted as missed");
         });
+    }
+
+    /// <summary>Holds the scheduler and waits until the timer thread is parked in its idle wait.</summary>
+    private static void HoldAndAwaitPark(DagScheduler scheduler)
+    {
+        var idle = scheduler.IdleWaitCount;
+        Assert.That(scheduler.Hold(TimeSpan.FromSeconds(10), ControlSource.Application), Is.EqualTo(PauseOutcome.Held), "precondition: held");
+        Assert.That(SpinWait.SpinUntil(() => scheduler.IdleWaitCount > idle, TimeSpan.FromSeconds(5)), Is.True, "precondition: the timer thread parked");
+    }
+
+    /// <summary>
+    /// G3 / AC 1.3: a resume wakes the parked timer thread at once and the first tick starts at once — not one interval later (rev 1's rule), and not after
+    /// the 100 ms the idle wait used to poll at. 10 Hz, so either regression would read 100 ms.
+    /// </summary>
+    [Test]
+    [Category("Sensitive")]
+    public void Resume_StartsTheFirstTickAtOnce()
+    {
+        long ranAt = 0;
+        using var ran = new ManualResetEventSlim(false);
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 10 })
+            .CallbackSystem("S", _ =>
+            {
+                Interlocked.Exchange(ref ranAt, Stopwatch.GetTimestamp());
+                ran.Set();
+            })
+            .Build(_registry.Runtime);
+        scheduler.Start();
+        Assert.That(ran.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        const int runs = 100;
+        var latencyMs = new double[runs];
+        for (var i = 0; i < runs; i++)
+        {
+            HoldAndAwaitPark(scheduler);
+            ran.Reset();
+            var t0 = Stopwatch.GetTimestamp();
+            Assert.That(scheduler.Release(ControlSource.Application), Is.True);
+            Assert.That(ran.Wait(TimeSpan.FromSeconds(2)), Is.True, $"run {i}: no tick after the resume");
+            latencyMs[i] = (Interlocked.Read(ref ranAt) - t0) * 1000.0 / Stopwatch.Frequency;
+        }
+
+        scheduler.Shutdown();
+        Array.Sort(latencyMs);
+        var p50 = latencyMs[runs / 2];
+        var p99 = latencyMs[runs * 99 / 100];
+        TestContext.Out.WriteLine($"resume -> first system run: p50 {p50:F3} ms, p99 {p99:F3} ms, max {latencyMs[runs - 1]:F3} ms");
+        Assert.Multiple(() =>
+        {
+            Assert.That(p50, Is.LessThan(1.0), "median: the first tick starts at once");
+            // AC 1.3 asks < 1 ms p99 on a quiet box; the bound here has slack for a loaded one and is still 20x below the 100 ms either regression gives.
+            Assert.That(p99, Is.LessThan(5.0), "p99");
+        });
+    }
+
+    /// <summary>TC-02 / AC 1.4: a hold carries no debt — after half a second held at 60 Hz, the first 100 ms after a resume start ~7 ticks, not 37.</summary>
+    [Test]
+    [Category("Sensitive")]
+    [VerifiesRule("TC-02")]
+    public void AHold_IsNotRepaidAfterTheResume()
+    {
+        var starts = new ConcurrentQueue<long>();
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 60 })
+            .CallbackSystem("S", _ => starts.Enqueue(Stopwatch.GetTimestamp()))
+            .Build(_registry.Runtime);
+        scheduler.Start();
+        Assert.That(SpinWait.SpinUntil(() => scheduler.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        HoldAndAwaitPark(scheduler);
+        Thread.Sleep(500);   // the stimulus: 30 intervals held
+        var t0 = Stopwatch.GetTimestamp();
+        Assert.That(scheduler.Release(ControlSource.Application), Is.True);
+        var window = Stopwatch.Frequency / 10;   // 100 ms
+        Assert.That(SpinWait.SpinUntil(() => Stopwatch.GetTimestamp() - t0 > 2 * window, TimeSpan.FromSeconds(2)), Is.True);
+        scheduler.Shutdown();
+
+        var inWindow = 0;
+        foreach (var ts in starts)
+        {
+            if (ts >= t0 && ts - t0 <= window)
+            {
+                inWindow++;
+            }
+        }
+
+        TestContext.Out.WriteLine($"ticks in the first 100 ms after a 500 ms hold at 60 Hz: {inWindow}");
+        Assert.That(inWindow, Is.InRange(1, 7), "the held time was repaid as back-to-back ticks");
+    }
+
+    /// <summary>
+    /// AC 1.17: a resume landing while the tick that reaches a running step's hold is still in flight wins — the engine keeps running. Staged, not raced:
+    /// the system blocks in exactly that tick (the one whose start decided the engine holds after it) until the resume has returned.
+    /// </summary>
+    [Test]
+    [Repeat(8)]
+    public void AResumeRacingAReachedHold_NeverReholds()
+    {
+        using var inHoldingTick = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var armed = 0;
+        DagScheduler sched = null;
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 200 })
+            .CallbackSystem("S", _ =>
+            {
+                // WorkerCount 1: the system runs on the timer thread, which is the only thread that may read the tick's own decision.
+                if (Volatile.Read(ref armed) == 1 && sched.CurrentTickHoldsAfter)
+                {
+                    Volatile.Write(ref armed, 0);
+                    inHoldingTick.Set();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                }
+            })
+            .Build(_registry.Runtime);
+        sched = scheduler;
+        scheduler.Start();
+        Assert.That(SpinWait.SpinUntil(() => scheduler.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        Volatile.Write(ref armed, 1);
+        var step = scheduler.StepTicks(1, ControlSource.Application);
+        Assert.That(inHoldingTick.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: the tick that reaches the hold is in flight");
+
+        Assert.That(scheduler.Release(ControlSource.Application), Is.True);
+        release.Set();
+
+        Assert.That(step.Wait(TimeSpan.FromSeconds(5)), Is.True, "the step completed");
+        var after = scheduler.CurrentTickNumber;
+        Assert.That(SpinWait.SpinUntil(() => scheduler.CurrentTickNumber >= after + 3, TimeSpan.FromSeconds(5)), Is.True,
+            "the engine re-held after the resume: no tick ran");
+        Assert.Multiple(() =>
+        {
+            Assert.That(scheduler.RunState, Is.EqualTo(RunState.Running));
+            Assert.That(step.Result.Preempted, Is.True, "the resume preempted the step");
+        });
+        scheduler.Shutdown();
     }
 }

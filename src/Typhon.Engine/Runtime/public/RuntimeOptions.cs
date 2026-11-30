@@ -97,6 +97,17 @@ public class RuntimeOptions
     /// </remarks>
     public int MaxCatchUpTicks { get; set; } = -1;
 
+    /// <summary>
+    /// <see cref="TyphonRuntime.Start"/> starts the threads and holds before tick 0: <see cref="TyphonRuntime.RunState"/> is
+    /// <see cref="RunState.Paused"/> and nothing ticks until <see cref="TyphonRuntime.Step(int)"/> or <see cref="TyphonRuntime.Resume()"/> (#1695).
+    /// </summary>
+    /// <remarks>
+    /// With <see cref="TyphonRuntime.Step(int)"/> this is a deterministic driver for tests and tools: exactly N ticks, no wall-clock wait. It is also the debug
+    /// flow for a profiler attached before the first tick — the profiler starts in <see cref="TyphonRuntime.Create"/>, before <c>Start</c>.
+    /// <c>OnFirstTick</c> runs on the first tick that actually runs.
+    /// </remarks>
+    public bool StartPaused { get; set; }
+
     /// <summary><see cref="MaxCatchUpTicks"/> resolved: <c>-1</c> → <c>BaseTickRate / 4</c>; a negative value other than -1 is treated as -1.</summary>
     internal int ResolveMaxCatchUpTicks() => MaxCatchUpTicks >= 0 ? MaxCatchUpTicks : Math.Max(0, BaseTickRate / 4);
 

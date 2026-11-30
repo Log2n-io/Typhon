@@ -367,13 +367,15 @@ this is the only thing that sees it.
       return before TickStartCallback, so no UoW is created and no SV/Transient write happens. This rule's failure mode is mutate-then-skip;
       with no mutation there is nothing for a fence to cover. The damage a fence failure DOES leave is on its own tick, and stopping bounds
       it rather than undoing it.
+  invariant a hold (#1695, TC-01) keeps the tick in flight whole the same way: the hold closes the tick entry on the stop's gate and Pause()
+      waits for the tick in flight; it never runs a fence of its own because it never interrupts one
   invariant a graceful stop keeps the tick in flight whole: TyphonRuntime.Shutdown, called off the tick thread, closes the tick entry and
       waits for the tick it did not stop in time — its systems, its fence, its flush — before the workers go. A stop that abandons a tick
       between its systems and its fence is mutate-then-skip by another route (#1085: the moved entities a box query then missed, the
       un-logged pages a checkpoint could then persist). On the tick thread (an OnTickAborted handler calling it) it cannot wait for the
       tick it is part of, and a tick hung past the drain's timeout is logged and abandoned
   scope: TyphonRuntime.OnTickEndInternal; RuntimeOptions.SystemExceptionPolicy = AbortTickAndStop; DagScheduler.ExecuteCallbacks;
-    TyphonRuntime.Shutdown, DagScheduler.StopTicksAndDrain
+    TyphonRuntime.Shutdown, DagScheduler.StopTicksAndDrain; the hold (TC-01: TyphonRuntime.Pause, DagScheduler.Hold) rides the same gate
   on_violation: SingleVersion / Transient writes are made IN PLACE into cluster pages and receive their WAL record at
     the fence. Skipping the fence leaves the page mutated, dirty and un-logged; the checkpoint thread then persists it
     on its own schedule, producing a durable mutation with no WAL record behind it. CK-02's WAL-before-data ordering
@@ -473,6 +475,8 @@ descends from this one property.
   compliance: TyphonRuntime.WriteInTick / InTick — the supported way to make, from any thread, a write this rule refuses there. The
         work is drained on the scheduler thread at tick start, before any system dispatches, each item in its own runtime-owned
         transaction; bounded by RuntimeOptions.InTickQueueCapacity (TickQueueFullException beyond) and InTickMaxItemsPerTick.
+        It is also the held-edit path (#1695): a hold widens nothing (TC-07), and a held runtime applies queued items on the next tick that
+        runs — a Step or after Resume — at most InTickMaxItemsPerTick per tick, a stepped tick included.
   host_mode: the write checks are unenforced (without a runtime nothing ticks); the structural gate still applies, so an unbound structural
         commit on one thread and a host's WriteTickFence on another are kept apart. The rest of EW-01 is the host's to own.
   on_violation: thrown at the write (enforced); silent data loss / structural corruption for a host that breaks it.
@@ -483,6 +487,8 @@ descends from this one property.
         by that tick's systems). The gate, both orders, staged: AnOffTickStructuralCommit_WaitsOutARunningFence and
         AFence_WaitsForAnAdmittedStructuralCommit_AndAFenceThreadIsNeverGated (red with the fence-side wait removed). The Versioned-is-safe half is also pinned by
         ExclusiveWindowTests.ForeignThreadMutatingATreeTheFenceIsNotRewriting_IsFine and ForeignThreadREADINGInsideTheWindow_IsNotAViolation.
+        Held: HeldWriteInTickDurabilityTests.AWriteInTickQueuedWhileHeld_IsAppliedOnTheNextStep_Fenced_AndSurvivesACrash [VerifiesRule] (off-tick SV
+        write still refused while held; the queued write runs on the step and recovers from the WAL after a crash).
 
 ### EW-01: The tick fence runs with no concurrent mutation of the structures it writes WITHOUT their protocol `[fatal]` `[silent]`
   invariant ∀ t ∈ fence_window: ¬∃ thread ≠ fence_thread mutating a structure the fence is, at t, writing
@@ -1238,27 +1244,87 @@ what earlier sessions completed.
 
 ## Module: Tick Control
 
-The tick loop's pacing — when the next tick starts, and how much lateness it repays. One `Typhon.TickDriver` thread runs a metronome
-(`DagScheduler.GetNextTick`): it advances `_nextTickTimestamp` by one interval per tick, so a tick that starts late is followed by ticks that start
-early until the metronome is caught up. That is the right answer to jitter and the wrong one to a long stall. Design: `design/Runtime/17-tick-control.md`
-(private knowledge base — named, not linked).
+The tick loop's pacing and its hold (#1695). One `Typhon.TickDriver` thread runs a metronome (`DagScheduler.GetNextTick`): it advances
+`_nextTickTimestamp` by one interval per tick, so a tick that starts late is followed by ticks that start early until the metronome is caught up — the
+right answer to jitter, the wrong one to a long stall, a hold or a rate change. On top of it, `TyphonRuntime` holds the loop (`Pause` / `RequestPause`),
+releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), on the same Dekker gate the graceful stop uses. Design:
+`design/Runtime/17-tick-control.md` (private knowledge base — named, not linked).
 
-### TC-02: No catch-up debt is created by anything but a stall, and a stall's is capped `[silent]`
+### TC-01: A hold never splits a tick `[fatal][silent]`
+  invariant the hold boundary is `_tickExecuting == 0`: the tick in flight has finished its systems, its fence, its flush, its publish and its telemetry.
+            The gate is TP-01a's: ExecuteCallbacks writes `_tickExecuting = 1` with a full fence and then reads `_held`; the control side writes `_held`
+            with a full fence and then reads `_tickExecuting`. A tick that sees the hold at its entry does not run; a tick the control side sees in flight
+            runs to its end, and `Pause()` (off the tick) returns only after it
+  invariant at the tick's end the timer thread clears `_tickExecuting` with a full fence (Interlocked, not a release store) before it reads the hold, so
+            the transition to Paused is completed by the control side (it saw 0) or by the timer thread (it saw the hold) — never by neither
+  invariant a held engine runs no tick: GetNextTick returns long.MaxValue (or `now` for a step), and the timer thread parks on its idle event with an
+            infinite wait — every way out of it (a control action, a stop) sets the event, after a Reset → full fence → recheck of `_controlGen`
+  scope: DagScheduler.ExecuteCallbacks, DagScheduler.GetNextTick, DagScheduler.RequestHold, DagScheduler.Hold, DagScheduler.OnHoldBoundary,
+         DagScheduler.TryReachPausedLocked, DagScheduler.IdleWaitMs, HighResolutionTimerServiceBase.WakeIdle, HighResolutionTimerServiceBase.ShouldAbandonWait,
+         TyphonRuntime.Pause, TyphonRuntime.RequestPause
+  on_violation: a hold landing between a tick's systems and its fence leaves their writes committed and unfenced — moves the spatial index has not caught
+                up with, SingleVersion pages mutated and un-logged that a checkpoint then persists (AP-01's phantom); a lost transition leaves the engine
+                held while RunState says Running and step tasks never complete
+  verified: ShutdownDrainTests.APauseDuringATick_ReturnsOnlyOnceThatTickIsFenced [VerifiesRule] (the moved entity answers where it went);
+            TyphonRuntimeTests.AHeldRuntime_RunsNoTick_AndItsTickDriverIsParked [VerifiesRule] (500 ms held: no tick, no system run, no idle re-entry)
+
+### TC-02: No catch-up debt crosses a hold, a step or a rate change; a stall's is capped `[silent]`
   invariant the metronome is anchored at the first tick, never at the scheduler's construction: DagScheduler's constructor leaves a rebase pending
             (`_rebasePending`), which the first GetNextTick consumes by anchoring at its own `now`. Nothing is written at Start, so the timer thread stays
             the single writer of `_nextTickTimestamp`
+  invariant a resume out of a hold rebases to `now` (the first tick starts at once); a running step, a resume that was not held and a rate change
+            rebase keeping the phase: max(last tick start + interval × multiplier, now). A rebase never advances the metronome, and every `_controlGen`
+            bump is paired with one (or lands on the held branch), so a GetNextTick re-asked after an abandoned wait never advances twice
   invariant a stall (a tick or a pause in the timer thread longer than an interval) is repaid by at most RuntimeOptions.MaxCatchUpTicks back-to-back
             ticks: when the advanced target is more than MaxCatchUpTicks intervals behind now, the metronome keeps that much debt and drops the rest in
             whole intervals (the phase is kept), adding them to HighResolutionTimerServiceBase.MissedTicks. MaxCatchUpTicks -1 = BaseTickRate / 4;
             0 = never catch up
-  scope: DagScheduler.GetNextTick, DagScheduler constructor (_rebasePending, _maxCatchUpTicks), RuntimeOptions.MaxCatchUpTicks,
-         RuntimeOptions.ResolveMaxCatchUpTicks, HighResolutionTimerServiceBase.AddMissedTicks
-  on_violation: a burst of back-to-back ticks — (Start − construction) / interval of them for a late Start (D1), one per interval a stall lasted (D2) —
-                which a client sees as the world fast-forwarding and the overload detector reads as a run of short ticks
+  scope: DagScheduler.GetNextTick, DagScheduler constructor (_rebasePending, _maxCatchUpTicks), DagScheduler.RaiseRebase, DagScheduler.Release,
+         DagScheduler.StepTicks, RuntimeOptions.MaxCatchUpTicks, RuntimeOptions.ResolveMaxCatchUpTicks, HighResolutionTimerServiceBase.AddMissedTicks
+  on_violation: a burst of back-to-back ticks — (Start − construction) / interval of them for a late Start (D1), one per interval a stall lasted (D2), one
+                per interval held — which a client sees as the world fast-forwarding and the overload detector reads as a run of short ticks
   verified: DagSchedulerTests.AStartLongAfterConstruction_DoesNotBurstTheTicksItMissed [VerifiesRule] (red before the D1 fix: tick 2 began 0.01 ms
             after tick 1 when Start came 300 ms after construction at 100 Hz);
             DagSchedulerTests.AStallInsideATick_IsRepaidAtMostMaxCatchUpTicks_AndTheRestIsCountedMissed [VerifiesRule] (red before the D2 fix: a
-            500 ms stall at 100 Hz with a cap of 5 was repaid with 50 back-to-back ticks and 0 missed)
+            500 ms stall at 100 Hz with a cap of 5 was repaid with 50 back-to-back ticks and 0 missed);
+            DagSchedulerTests.AHold_IsNotRepaidAfterTheResume [VerifiesRule] (6 ticks in the 100 ms after a 500 ms hold at 60 Hz)
+
+### TC-03: Terminal states win `[fatal]`
+  invariant no tick runs after a tick abort, a fence failure, a Shutdown or a FatalStop, whatever Resume or Step is called: `_held` is separate from
+            `_ticksStopped`, so a resume clears only the hold. Stopped is derived from `_ticksStopped || _workerShutdown` (FatalStop sets only the
+            latter) and Faulted from IsTickAborted || IsFenceFailed; neither is stored, neither is cleared, and Faulted wins over Stopped
+  invariant once terminal, Resume returns false, Step returns a faulted task, Pause returns Terminal; a Pause whose drain ends on a tick that aborted
+            re-checks after the drain and returns Terminal; pending steps are cancelled by the stop (Shutdown, FatalStop, Dispose: StopWorkers) and
+            faulted by a fault (the runtime's tick end, NoteFaulted)
+  scope: DagScheduler.RunState, DagScheduler.IsTerminalState, DagScheduler.ExecuteCallbacks, DagScheduler.Hold, DagScheduler.Release, DagScheduler.StepTicks,
+         DagScheduler.NoteStopped, DagScheduler.NoteFaulted, DagScheduler.CancelStepWaiters, DagScheduler.FaultStepWaiters, TyphonRuntime.Resume,
+         TyphonRuntime.Step, TyphonRuntime.FatalStop
+  on_violation: a resume restarts a simulation whose systems only partly ran (08 D3), or layers ticks on a fence that did not finish — un-logged page
+                mutations compounding every tick
+  verified: StrictTickAbortRuntimeTests.AfterAnAbort_ResumeIsRefused_StepFaults_AndNoTickRunsAgain [VerifiesRule];
+            TyphonRuntimeTests.FatalStop_WhilePaused_IsTerminal_AndCancelsAPendingStep [VerifiesRule]
+
+### TC-05: A control call made in-tick never blocks `[fatal]`
+  invariant Pause called on the timer thread or inside the DAG (`IsOnTimerThread || DagThread.InDag` — a system body, OnFirstTick, OnTickAborted, an in-tick
+            item, an OnRunStateChanged handler raised on the timer thread) requests the hold and returns Requested (Terminal when the runtime is already
+            faulted, as in OnTickAborted) without waiting: the tick it would wait for is its own. RequestPause, Resume and Step never block anywhere.
+            OnRunStateChanged handlers and step completions run after `_holdLock` is released (task continuations asynchronously), never under it
+  scope: DagScheduler.Hold, DagScheduler.IsInTick, DagScheduler.Raise, DagScheduler.StepWaiter, TyphonRuntime.Pause, TyphonRuntime.RequestPause,
+         TyphonRuntime.Resume, TyphonRuntime.Step
+  on_violation: a self-deadlock — the tick waits for the pause, the pause waits for the tick — that stalls the runtime for the pause's timeout or forever
+  verified: StrictTickAbortRuntimeTests.APauseFromInsideATick_NeverBlocks_AndTheNextTickDoesNotStart [VerifiesRule] (system body at 1 and 2 workers, in-tick
+            item); StrictTickAbortRuntimeTests.APauseFromOnTickAborted_ReturnsAtOnce [VerifiesRule]
+
+### TC-07: A hold holds nothing `[fatal][silent]`
+  invariant a held engine holds no epoch scope, no unit of work and no transaction: the hold is a flag on the gate, entered between ticks, after the
+            tick's UoW was flushed and disposed. DatabaseEngine.RuntimeTicking stays true while held — TickWriteGuard stays armed, public WriteTickFence
+            keeps throwing, UnnoteTicking is never called by a hold — so EW-02 is unchanged: held edits go through WriteInTick / InTick
+  scope: DagScheduler.RequestHold, DagScheduler.Hold, TyphonRuntime.Pause, DatabaseEngine.RuntimeTicking
+  on_violation: a pinned epoch blocks every deferred reclamation for the length of the hold; an open transaction or UoW blocks the transaction chain's
+                cutoff (TXC-01) and the checkpoint; a guard disarmed by a hold lets an off-tick SV write land unfenced before a Shutdown that runs no
+                final fence (AP-01)
+  verified: TyphonRuntimeTests.AHold_HoldsNoEpochNoUnitOfWorkAndNoTransaction [VerifiesRule] (min active epoch = global epoch, no UoW, no transaction,
+            RuntimeTicking true, sampled over 500 ms)
 
 ## Module: Deferred Entity Commands
 

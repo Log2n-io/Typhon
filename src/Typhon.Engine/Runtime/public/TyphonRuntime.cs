@@ -183,6 +183,12 @@ public sealed partial class TyphonRuntime : IDisposable
     private long _previousTickTimestamp;
     private float _currentDeltaTime;
 
+    // The nominal tick period in microseconds (1 / BaseTickRate): the simulation period replication is told at every tick start.
+    private readonly long _nominalTickPeriodUs;
+
+    /// <summary>Test seam: called on the tick driver with the state handed to replication at every tick start (#1695). Null outside tests.</summary>
+    internal Action<TickPublishState> TickPublishStateObserver;
+
     // ═══════════════════════════════════════════════════════════════
     // Lifecycle events
     // ═══════════════════════════════════════════════════════════════
@@ -422,6 +428,8 @@ public sealed partial class TyphonRuntime : IDisposable
         }
 
         Scheduler.OnCriticalOverloadCallback = () => OnCriticalOverload?.Invoke(this);
+        Scheduler.RunStateChangedCallback = OnSchedulerRunStateChanged;
+        _nominalTickPeriodUs = SubscriptionsRuntime.NominalTickPeriodUsFor(options.BaseTickRate);
 
         // Bind the engine's shared FenceContext onto every typed fence-phase system. Done in the ctor — after schedule build, before Start.
         // Required for Start-time context-binding validation to pass on parallel-fence runtimes.
@@ -636,6 +644,11 @@ public sealed partial class TyphonRuntime : IDisposable
     /// dispatches: nothing runs concurrently with it, so it needs no access declaration. Each item gets its own transaction, committed after the work
     /// returns. <b>It is applied before this tick's systems run, and they may overwrite it.</b> A read sees the state as of the tick start, before this
     /// tick's writes. At most <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> items run per tick, and their time is the tick's: keep each short.</para>
+    /// <para><b>While the runtime is held</b> (<see cref="Pause(TimeSpan)"/>, <see cref="RuntimeOptions.StartPaused"/>) this is the way to edit the world:
+    /// items wait for the next tick that runs — a <see cref="Step(int)"/> or after <see cref="Resume()"/> — and a stepped tick drains at most
+    /// <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> of them like any other (<see cref="RuntimeStatsSnapshot.InTickQueueDepth"/> counts the rest). Never
+    /// wait on the task on the thread that would resume or step the runtime: nothing else will run the tick it waits for. A long hold can fill
+    /// <see cref="RuntimeOptions.InTickQueueCapacity"/>.</para>
     /// <para><b>Faults</b> go to the task, never to the tick: an exception from <paramref name="work"/> or a failed commit rolls the item back. A full queue
     /// (<see cref="RuntimeOptions.InTickQueueCapacity"/>) faults the task at once with <see cref="TickQueueFullException"/>; a stopped runtime faults every
     /// pending and later item with <see cref="InvalidOperationException"/> (inner: the aborted tick's fault, after <see cref="FatalStop"/>).</para>
@@ -733,6 +746,7 @@ public sealed partial class TyphonRuntime : IDisposable
                 SessionsClosed = ReadCloseCounts(_subscriptionsRuntime),
                 FramesSkipped = ReadSkipCounts(_subscriptionsRuntime),
                 FramePool = ReadFramePool(_subscriptionsRuntime),
+                InTickQueueDepth = Volatile.Read(ref _inTickQueue)?.Count ?? 0,
             };
         }
 
@@ -824,6 +838,7 @@ public sealed partial class TyphonRuntime : IDisposable
             OwedLosts = subscriptions?.Frames?.OwedLosts ?? 0L,
             OwedLargest = subscriptions?.Frames?.OwedLargest ?? 0,
             LogResets = ReadLogResets(subscriptions),
+            InTickQueueDepth = Volatile.Read(ref _inTickQueue)?.Count ?? 0,
         };
     }
 
@@ -3396,8 +3411,23 @@ public sealed partial class TyphonRuntime : IDisposable
 
         // Where the tick is, for the transport threads that answer WELCOME and PONG: the tick number, the period it is running at, and the instant it began.
         // Here rather than from a timer of replication's own, because this is the statement that already knows all three — `now` is the tick's origin, and it
-        // has just been taken. Three volatile writes, no allocation, and nothing at all when the application declared no subscriptions.
-        _subscriptionsRuntime?.PublishTickState(scheduler.CurrentTickNumber, now, scheduler.CurrentTickMultiplier);
+        // has just been taken. A few volatile writes, no allocation, and nothing at all when the application declared no subscriptions.
+        // #1695: the hold decided at this tick's start rides along — HoldsAfter is what flags this tick's frame PAUSED.
+        var multiplier = Math.Max(1, scheduler.CurrentTickMultiplier);
+        var publish = new TickPublishState
+        {
+            TickNumber = scheduler.CurrentTickNumber,
+            OriginTimestamp = now,
+            Multiplier = multiplier,
+            WallPeriodUs = _nominalTickPeriodUs * multiplier,
+            SimPeriodUs = _nominalTickPeriodUs,
+            WallDeltaUs = (long)(scheduler.CurrentTickWallDeltaTicks * (1_000_000d / Stopwatch.Frequency)),
+            HeldBefore = scheduler.CurrentTickHeldBefore,
+            HoldsAfter = scheduler.CurrentTickHoldsAfter,
+            Kind = scheduler.CurrentTickKind,
+        };
+        TickPublishStateObserver?.Invoke(publish);
+        _subscriptionsRuntime?.PublishTickState(in publish);
 
         // Every checkerboard system starts the tick at phase 0 (CB-02). A system that failed in its Red phase starts no Black phase, and its cleanup has left
         // phase 1 behind; kept, it would make this tick's first prepare serve the previous tick's Black list and skip Red.
@@ -3854,6 +3884,8 @@ public sealed partial class TyphonRuntime : IDisposable
             // No later tick drains the in-tick queue: its callers are failed now, with the tick's exception, rather than left waiting for a host that may
             // never stop the runtime (#1651).
             CloseInTick(LastTickOutcome.FailedSystemException);
+            // Pending steps fault (their ticks will never run) and the run state reports Faulted, before the host's handler — which may FatalStop.
+            scheduler.NoteFaulted(LastTickOutcome.FailedSystemException);
             OnTickAborted?.Invoke(this, LastTickOutcome);
         }
 

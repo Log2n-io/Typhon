@@ -610,6 +610,10 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     /// <inheritdoc />
     protected override long GetNextTick()
     {
+        // Sampled FIRST, before any state it guards is read (#1695): a control action writes its state, then bumps the generation; a bump after this
+        // sample abandons the wait (ShouldAbandonWait) and one before it is seen by the reads below.
+        _waitGen = Volatile.Read(ref _controlGen);
+
         // A terminal abort or fence failure parks the timer like a stop does: the loop's idle sleep, not its sleep-yield-spin wait for ticks that would
         // only return at ExecuteEnteredTick's gate. A host that never reacts to OnTickAborted — a test that threw before disposing the runtime — kept a
         // thread yield-spinning per dead runtime, which on an oversubscribed box is a core each.
@@ -618,11 +622,21 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             return long.MaxValue;
         }
 
-        // D1: the first tick is anchored where it actually starts, not at construction — a scheduler started N intervals after it was built used to run
-        // N ticks back-to-back first. The exchange is the consume; nothing else writes _nextTickTimestamp.
-        if (Interlocked.Exchange(ref _rebasePending, RebaseNone) != RebaseNone)
+        // Held: idle, or step now (DEC-5: a step out of a hold is unpaced). Neither branch touches the metronome — the resume rebases it.
+        if (Volatile.Read(ref _held) != 0)
         {
-            _nextTickTimestamp = Stopwatch.GetTimestamp();
+            return Volatile.Read(ref _stepBudget) > 0 ? Stopwatch.GetTimestamp() : long.MaxValue;
+        }
+
+        // A rebase never advances: D1's first tick, a resume (now), a running step or a rate change (the phase kept, no debt carried). The exchange is the
+        // consume; nothing else writes _nextTickTimestamp.
+        var rebase = Interlocked.Exchange(ref _rebasePending, RebaseNone);
+        if (rebase != RebaseNone)
+        {
+            var now = Stopwatch.GetTimestamp();
+            _nextTickTimestamp = rebase == RebaseToNow || _lastTickStartTimestamp == 0
+                ? now
+                : Math.Max(_lastTickStartTimestamp + _tickIntervalTicks * _tickMultiplier, now);
             return _nextTickTimestamp;
         }
 
@@ -657,21 +671,65 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             return;
         }
 
-        // Entered before the stop is read, with a full fence between: StopTicksAndDrain writes its flag and then reads this one, so one of the two sees the
-        // other. A tick that sees the stop never starts; a tick the drain sees runs to its end, fence included, before the drain returns.
+        // Entered before the stop and the hold are read, with a full fence between: StopTicksAndDrain and the hold write their flag and then read this one,
+        // so one of the two sees the other. A tick that sees the stop or the hold never starts; a tick the drain sees runs to its end, fence included,
+        // before the drain returns (TC-01: the same gate for a stop and a hold).
         Interlocked.Exchange(ref _tickExecuting, 1);
         try
         {
-            if (Volatile.Read(ref _ticksStopped) != 0)
+            if (Volatile.Read(ref _ticksStopped) != 0 || IsTickAborted || IsFenceFailed)
             {
                 return;
             }
+
+            // The tick's kind is decided here, at its start, once (#1695): everything that differs between a paced and a stepped tick switches on it.
+            TickKind kind;
+            if (Volatile.Read(ref _held) != 0)
+            {
+                if (!TryConsumeStep())
+                {
+                    return;   // held, no step: a tick that saw the hold at its entry does not run
+                }
+                kind = TickKind.Stepped;
+            }
+            else
+            {
+                kind = TickKind.Normal;
+            }
+
+            var tick = _currentTickNumber;
+            if (Volatile.Read(ref _unstampedWaiters) != 0)
+            {
+                StampWaiters(tick);   // the first tick after a Step call: it counts from here, and a running step's hold is placed
+            }
+
+            _tickKind = kind;
+            if (kind == TickKind.Stepped)
+            {
+                _tickHoldsAfter = Volatile.Read(ref _stepBudget) == 0;
+            }
+            else
+            {
+                var holdAt = Volatile.Read(ref _holdAtTick);
+                _tickHoldsAfter = holdAt != 0 && tick + 1 >= holdAt;
+            }
+            _tickHeldBefore = Volatile.Read(ref _pausedSinceLastTick) != 0 && Interlocked.Exchange(ref _pausedSinceLastTick, 0) != 0;
+            _tickWallDeltaTicks = _lastTickStartTimestamp != 0 ? actualTick - _lastTickStartTimestamp : 0;
+            _lastTickStartTimestamp = actualTick;
 
             ExecuteEnteredTick(actualTick);
         }
         finally
         {
-            Volatile.Write(ref _tickExecuting, 0);
+            // A full fence, not a release store: the hold's Dekker pair has a second half here. The control side writes the hold and then reads this flag;
+            // the timer thread clears it and then reads the hold. Either the control side sees 0 and completes the transition itself, or the reads below see
+            // the hold and complete it here — never neither.
+            Interlocked.Exchange(ref _tickExecuting, 0);
+            if (Volatile.Read(ref _holdAtTick) != 0
+                || (Volatile.Read(ref _held) != 0 && Volatile.Read(ref _runState) != (int)RunState.Paused))
+            {
+                OnHoldBoundary();
+            }
         }
     }
 
@@ -981,6 +1039,9 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         _started = true;
         LogStarted(AllSystemCount, _workerCount, _options.BaseTickRate);
 
+        // Running, or Paused under StartPaused / a Pause made before Start: decided before any thread exists, raised once they run.
+        var initial = EnterInitialRunState();
+
         // Start worker threads, each from the generation before the first dispatch
         _generationAtStart = Volatile.Read(ref _tickGeneration);
         for (var i = 0; i < _workers.Length; i++)
@@ -991,6 +1052,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
 
         // Start the timer thread (HighResolutionTimerServiceBase.Start)
         base.Start();
+        Raise(initial);
     }
 
     private bool _started;
@@ -1096,6 +1158,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     private void StopWorkers()
     {
         Volatile.Write(ref _workerShutdown, 1);
+        NoteStopped();   // pending steps are cancelled: no tick runs any more
         Interlocked.Increment(ref _tickGeneration);
         WakeWorkers();
         WakeParked(int.MaxValue);
@@ -1267,7 +1330,8 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     public int AllSystemCount { get; }
 
     /// <summary>Number of ticks executed so far.</summary>
-    public long CurrentTickNumber => _currentTickNumber;
+    /// <remarks>An acquire load: read off the timer thread — by a control call, a test, a stats read — it pairs with the release store at tick end.</remarks>
+    public long CurrentTickNumber => Volatile.Read(ref _currentTickNumber);
 
     /// <summary>The world tick of this session's tick 0 (<see cref="DatabaseEngine.WorldTickBase"/>, #1495); set by the runtime, 0 without an engine.</summary>
     internal long WorldTickBase { get; set; }
