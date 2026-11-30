@@ -479,7 +479,8 @@ unsafe class SelfBlockTests : TestBase<SelfBlockTests>
         Assert.Multiple(() =>
         {
             Assert.That(acks, Does.Contain(((ushort)1, AckReasons.Paused)), "the command refused while held is answered with the first frame after the hold");
-            Assert.That(acks, Has.Count.EqualTo(SubscriptionsIngress.RefusalAcksPerTick), "the overflow is answered, up to the session's share");
+            Assert.That(acks, Has.Count.EqualTo(SubscriptionsIngress.RefusalAcksPerTick + 1),
+                "the overflow is answered up to the session's share, and the one-refusal run outside it");
             Assert.That(acks.Where(a => a.Seq != 1).Select(a => a.Reason), Is.All.EqualTo(AckReasons.RateLimited));
             Assert.That(frames.SelectMany(f => f.Selves).Last().LastSeq, Is.EqualTo(1000), "lastSeq settles the rest");
         });
@@ -487,8 +488,8 @@ unsafe class SelfBlockTests : TestBase<SelfBlockTests>
 
     /// <summary>
     /// Many refusals through one hold, at the wire: 400 commands declared <see cref="CommandWhileHeld.Reject"/> — enough to fill a 4 KiB ring as ACK records —
-    /// then 100 queued commands. The queued ones all reach the tick (no <c>RATE_LIMITED</c>), the first frame after the hold carries the <c>PAUSED</c>
-    /// ACKs the side store holds, and its <c>lastSeq</c> settles every seq. The count past the store is the current policy, under review.
+    /// then 100 queued commands. The queued ones all reach the tick (no <c>RATE_LIMITED</c>), the first frame after the hold carries the hold's run —
+    /// (1, PAUSED) and (400, PAUSED_THROUGH) — and its <c>lastSeq</c> settles every seq.
     /// </summary>
     [Test]
     [VerifiesRule("SUB-27")]
@@ -524,8 +525,8 @@ unsafe class SelfBlockTests : TestBase<SelfBlockTests>
         Assert.Multiple(() =>
         {
             Assert.That(delivered, Is.EqualTo(100), "the queued commands sent after the refusals are delivered, none refused for a full ring");
-            Assert.That(acks.Select(a => a.Reason), Is.All.EqualTo(AckReasons.Paused));
-            Assert.That(acks, Has.Count.EqualTo(SessionIngress.AckStoreCapacity), "the side store's refusals, with the first frame after the hold");
+            Assert.That(acks, Is.EqualTo(new[] { ((ushort)1, AckReasons.Paused), ((ushort)400, AckReasons.PausedThrough) }),
+                "the hold's run, with the first frame after it");
             Assert.That(frames.SelectMany(f => f.Selves).Last().LastSeq, Is.EqualTo(500), "lastSeq settles every seq");
         });
     }

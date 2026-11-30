@@ -1,0 +1,25 @@
+{
+  "description": "A PAUSED run across the seq wrap: (65530, 6 PAUSED) then (3, 7 PAUSED_THROUGH) \u2014 every Reject command from 65530 to 3 was not applied.",
+  "catalog": "catalog-kitchen-sink",
+  "log": [
+    {
+      "call": "beginTick",
+      "tick": 70000,
+      "flags": 0,
+      "periodUs": 0
+    },
+    {
+      "call": "ack",
+      "seq": 65530,
+      "reason": 6
+    },
+    {
+      "call": "ack",
+      "seq": 3,
+      "reason": 7
+    },
+    {
+      "call": "endTick"
+    }
+  ]
+}
