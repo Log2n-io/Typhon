@@ -356,7 +356,14 @@ public sealed partial class DagScheduler
     }
 
     /// <summary>Runs <paramref name="ticks"/> ticks, then holds. See <see cref="TyphonRuntime.Step(int)"/>.</summary>
-    internal Task<StepResult> StepTicks(int ticks, ControlSource source)
+    internal Task<StepResult> StepTicks(int ticks, ControlSource source) => StepTicks(ticks, source, out _);
+
+    /// <summary>
+    /// <see cref="StepTicks(int, ControlSource)"/>, also returning the control generation the step was set up under — captured in the same critical
+    /// section, so a lease recording it after a remote Step while running holds exactly the generation the resulting hold will carry (the boundary that
+    /// applies the hold does not bump it), and no other control call can slip between the two (TC-06).
+    /// </summary>
+    internal Task<StepResult> StepTicks(int ticks, ControlSource source, out int generation)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(ticks, 1);
 
@@ -365,6 +372,7 @@ public sealed partial class DagScheduler
         {
             if (IsTerminalState)
             {
+                generation = Volatile.Read(ref _controlGen);
                 return Task.FromException<StepResult>(new InvalidOperationException(
                     "The runtime is stopped or faulted: it runs no more ticks, so it cannot step."));
             }
@@ -406,7 +414,7 @@ public sealed partial class DagScheduler
 
             _stepWaiters.Add(waiter);
             Volatile.Write(ref _unstampedWaiters, 1);
-            Interlocked.Increment(ref _controlGen);
+            generation = Interlocked.Increment(ref _controlGen);
         }
 
         WakeIdle();
@@ -636,7 +644,7 @@ public sealed partial class DagScheduler
         }
     }
 
-    /// <summary>Test seam: called by <see cref="StepTicks"/> after it has woken the timer thread and before it delivers its transition. Null outside
+    /// <summary>Test seam: called by <see cref="StepTicks(int, ControlSource)"/> after it has woken the timer thread and before it delivers its transition. Null outside
     /// tests.</summary>
     internal Action StepWakeProbe;
 
