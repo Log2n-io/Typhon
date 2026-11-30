@@ -948,20 +948,20 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         => BeliefOf(state, ref send) != _announcePeriodUs ? _announcePeriodUs : 0;
 
     /// <summary>
-    /// What a session's client believes the period is: its last frame's, else its <c>WELCOME</c>'s, else — admitted without one — this tick's announced period.
-    /// Never stored before a frame is published (review 1, finding 6): latched on a first look, a hold's interval read on a tick that sent nothing would
-    /// become a belief the client never held.
+    /// What a session's client believes the period is: what its last frame carrying <c>PERIOD</c> told it, else the NOMINAL period — the catalog's.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Nominal, not the WELCOME's (review 2).</b> No SDK feeds <c>WELCOME.tickPeriodUs</c> to its clock: the C++ one starts from the catalog's nominal
+    /// period, SWG's from a constant, AsteroidField's from its world's. Assuming a new session knew the WELCOME's period left a client joining in slow motion,
+    /// fast forward or overload never told it — at ×0.25 render time sat 1 s past the newest frame and froze on most frames until the next change. A session
+    /// with no published frame is therefore taken to believe the nominal period, so its first frame carries <c>PERIOD</c> whenever the wall period differs;
+    /// a resumed session is a new session, so its first frame — a <c>RESET</c> — does too. <c>WELCOME.tickPeriodUs</c> stays, informational.
+    /// </para>
+    /// <para>Never stored before a frame is published (review 1, finding 6).</para>
+    /// </remarks>
     private uint BeliefOf(SessionFrameState state, ref SessionSendState send)
-    {
-        if (state.AnnouncedPeriodUs != 0)
-        {
-            return state.AnnouncedPeriodUs;
-        }
-
-        var welcomed = send.WelcomePeriodUs;
-        return welcomed != 0 ? welcomed : _announcePeriodUs;
-    }
+        => state.AnnouncedPeriodUs != 0 ? state.AnnouncedPeriodUs : (uint)_nominalPeriodUs;
 
     /// <summary>
     /// The <c>PERIOD</c> a frame carries once it is known to be a <c>RESET</c>: never a hold's interval (review 1, finding 5). A session admitted while held

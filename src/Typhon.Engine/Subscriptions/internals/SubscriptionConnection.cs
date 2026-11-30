@@ -83,11 +83,6 @@ internal interface ISubscriptionsHost
     /// </remarks>
     void NoteCapsGranted(SessionId session, Capabilities caps);
 
-    /// <summary>Publishes the tick period a session's <c>WELCOME</c> carries, so its first frame can tell its client of a change since (#1699).</summary>
-    /// <param name="session">The session.</param>
-    /// <param name="tickPeriodUs">The period the <c>WELCOME</c> carries, in microseconds.</param>
-    void NoteWelcomePeriod(SessionId session, uint tickPeriodUs);
-
     /// <summary>
     /// Records that a session was heard from, so the tick can tell a quiet client from a gone one.
     /// </summary>
@@ -617,9 +612,6 @@ internal sealed class SubscriptionConnection : ISubscriptionConnection, IDisposa
             CatalogHash = hash,
             CatalogJson = catalog,
         };
-
-        // The period exactly as this WELCOME carries it, before it is sent: the producer reads it to decide whether the session's first frame carries PERIOD.
-        _host.NoteWelcomePeriod(_session, welcome.TickPeriodUs);
 
         var capacity = WelcomeHeaderBytes + catalog.Length;
         if (capacity > ProtocolConstants.WelcomeMaxBytes)

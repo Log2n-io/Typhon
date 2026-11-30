@@ -1131,18 +1131,6 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
     }
 
     /// <inheritdoc />
-    void ISubscriptionsHost.NoteWelcomePeriod(SessionId session, uint tickPeriodUs)
-    {
-        var frames = _frames;
-        if (frames == null || !session.IsValid || session.Slot >= Options.MaxSessions || _sessions == null || _sessions.IdAt(session.Slot) != session)
-        {
-            return;
-        }
-
-        frames.SendStateOf(session.Slot).NoteWelcomePeriod(tickPeriodUs);
-    }
-
-    /// <inheritdoc />
     void ISubscriptionsHost.NoteSessionPing(SessionId session, uint appliedTick)
     {
         var frames = _frames;
