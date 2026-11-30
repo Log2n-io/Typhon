@@ -500,6 +500,9 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     // Tick interval in Stopwatch ticks
     private readonly long _tickIntervalTicks;
 
+    // RuntimeOptions.MaxCatchUpTicks resolved: the most intervals of lateness the metronome repays with back-to-back ticks (TC-02).
+    private readonly long _maxCatchUpTicks;
+
     // ═══════════════════════════════════════════════════════════════
     // Overload management
     // ═══════════════════════════════════════════════════════════════
@@ -623,7 +626,21 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             return _nextTickTimestamp;
         }
 
-        _nextTickTimestamp += _tickIntervalTicks * _tickMultiplier;
+        var step = _tickIntervalTicks * _tickMultiplier;
+        _nextTickTimestamp += step;
+
+        // D2 / TC-02: a stall is repaid by back-to-back ticks, but at most _maxCatchUpTicks of them. Beyond that the metronome keeps that much debt and
+        // drops the rest in whole intervals — the phase is kept — counting them as missed. Without the cap a 2 s stall at 60 Hz replayed 120 ticks.
+        var lag = Stopwatch.GetTimestamp() - _nextTickTimestamp;
+        if (lag > _maxCatchUpTicks * step)
+        {
+            var dropped = lag / step - _maxCatchUpTicks;
+            if (dropped > 0)
+            {
+                _nextTickTimestamp += dropped * step;
+                AddMissedTicks(dropped);
+            }
+        }
 
         // Phase 4: Scheduler:Overload:TickMultiplier instant — emitted per tick (Tier-2-gated, leaf default OFF).
         var mult = (byte)Math.Min(_tickMultiplier, byte.MaxValue);
@@ -838,6 +855,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
 
         // Tick interval
         _tickIntervalTicks = Stopwatch.Frequency / options.BaseTickRate;
+        _maxCatchUpTicks = options.ResolveMaxCatchUpTicks();
 
         // Build per-track dispatch state. Track order is the execution sequence: each track is dispatched as its own
         // wake/barrier cycle (DispatchTrack), tracks [deferredTrackStartIndex, count) on demand from the runtime.

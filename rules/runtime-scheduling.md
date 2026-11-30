@@ -1247,11 +1247,18 @@ early until the metronome is caught up. That is the right answer to jitter and t
   invariant the metronome is anchored at the first tick, never at the scheduler's construction: DagScheduler's constructor leaves a rebase pending
             (`_rebasePending`), which the first GetNextTick consumes by anchoring at its own `now`. Nothing is written at Start, so the timer thread stays
             the single writer of `_nextTickTimestamp`
-  scope: DagScheduler.GetNextTick, DagScheduler constructor (_rebasePending)
-  on_violation: a burst of back-to-back ticks — (Start − construction) / interval of them for a late Start (D1) — which a client sees as the world
-                fast-forwarding and the overload detector reads as a run of short ticks
+  invariant a stall (a tick or a pause in the timer thread longer than an interval) is repaid by at most RuntimeOptions.MaxCatchUpTicks back-to-back
+            ticks: when the advanced target is more than MaxCatchUpTicks intervals behind now, the metronome keeps that much debt and drops the rest in
+            whole intervals (the phase is kept), adding them to HighResolutionTimerServiceBase.MissedTicks. MaxCatchUpTicks -1 = BaseTickRate / 4;
+            0 = never catch up
+  scope: DagScheduler.GetNextTick, DagScheduler constructor (_rebasePending, _maxCatchUpTicks), RuntimeOptions.MaxCatchUpTicks,
+         RuntimeOptions.ResolveMaxCatchUpTicks, HighResolutionTimerServiceBase.AddMissedTicks
+  on_violation: a burst of back-to-back ticks — (Start − construction) / interval of them for a late Start (D1), one per interval a stall lasted (D2) —
+                which a client sees as the world fast-forwarding and the overload detector reads as a run of short ticks
   verified: DagSchedulerTests.AStartLongAfterConstruction_DoesNotBurstTheTicksItMissed [VerifiesRule] (red before the D1 fix: tick 2 began 0.01 ms
-            after tick 1 when Start came 300 ms after construction at 100 Hz)
+            after tick 1 when Start came 300 ms after construction at 100 Hz);
+            DagSchedulerTests.AStallInsideATick_IsRepaidAtMostMaxCatchUpTicks_AndTheRestIsCountedMissed [VerifiesRule] (red before the D2 fix: a
+            500 ms stall at 100 Hz with a cap of 5 was repaid with 50 back-to-back ticks and 0 missed)
 
 ## Module: Deferred Entity Commands
 
