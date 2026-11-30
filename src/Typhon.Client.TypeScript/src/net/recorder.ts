@@ -1,9 +1,9 @@
 import { MessageType } from '../protocol/constants.js';
 import { malformed } from '../protocol/errors.js';
 
-/** What a replay needs of a store's applier: {@link FrameApplier.apply}. */
+/** What a replay needs of a store's applier: {@link FrameApplier.apply}, which says `false` for a keepalive. */
 export interface FrameConsumer {
-  apply(message: Uint8Array, recvMs?: number): void;
+  apply(message: Uint8Array, recvMs?: number): boolean;
 }
 
 /**
@@ -90,7 +90,7 @@ export function forEachMessage(stream: Uint8Array, visit: (message: Uint8Array, 
 }
 
 /**
- * Applies a recorded stream's `TICK` messages to a store, in order, and returns how many it applied. Other messages —
+ * Applies a recorded stream's `TICK` messages to a store, in order, and returns how many frames it applied (a keepalive is none). Other messages —
  * `WELCOME`, `PONG`, `KICK` — go to `onOther`, which a replay of a whole session uses to rebuild its catalog.
  *
  * `timeline` supplies each message's receive time, so a clock sees the timing the session had; without it frames are
@@ -109,13 +109,11 @@ export function replayStream(
   forEachMessage(stream, (message, index) => {
     if (message[0] === MessageType.Tick) {
       const recvMs = timeline === undefined ? undefined : timeline[index];
-      if (recvMs === undefined) {
-        consumer.apply(message);
-      } else {
-        consumer.apply(message, recvMs);
+      const framed = recvMs === undefined ? consumer.apply(message) : consumer.apply(message, recvMs);
+      if (framed) {
+        applied++;
       }
 
-      applied++;
       return;
     }
 

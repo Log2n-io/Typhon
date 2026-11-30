@@ -147,6 +147,11 @@ public static class CommandRefused
     /// compared with serial arithmetic (03 § 8), which breaks at 2¹⁵ outstanding; a held server's <c>lastSeq</c> is frozen while a client keeps sending
     /// (17-tick-control), so the client stops well short of it. The command is not queued and spends no rate; retry once frames settle the window.
     /// </summary>
+    /// <remarks>
+    /// −3 here, −2 in the TypeScript and native SDKs: −2 is <see cref="NotConnected"/> in this one. The name-keyed
+    /// <see cref="TyphonClient.SendCommandAsync(string, RecordValues, CancellationToken)"/> returns 0 instead, as it does with no session — and 0 is also an
+    /// ordinary seq once the <c>u16</c> space wraps, so a caller that must tell them apart uses the typed path.
+    /// </remarks>
     public const int Unsettled = -3;
 
     /// <summary>The most commands a client keeps unsettled: 2¹⁴, half of what serial arithmetic on a <c>u16</c> seq allows.</summary>

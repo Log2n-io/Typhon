@@ -153,7 +153,9 @@ export class Clock {
   /**
    * The server's time scale as the tick period shows it: the period the clock was created with (`tickPeriodMs`, the
    * catalog's nominal one) over the current one. 0.25 is slow motion, 4 fast forward, 0.5 an overload dilation ×2. Not 0
-   * while paused: {@link isPaused} says that, and this is the rate the server resumes at.
+   * while paused: {@link isPaused} says that, and this is the rate the server ran at before the hold. A scale changed
+   * during the hold shows on the second frame after resume: the resumed frame's `PERIOD` is the held span, which is no
+   * rate, and the next one carries the new period.
    */
   get timeScale(): number {
     return this.initialPeriodMs / this.tickPeriodMs;
@@ -354,7 +356,8 @@ export class Clock {
 
   /**
    * Paused: render time runs at local speed up to the newest frame and holds there — or jumps there from a snap away (a
-   * long step). The offset is the hold's, so the target is not used.
+   * long step). It never moves back: a pause that finds it past the newest frame (slow motion, a late frame) holds it
+   * where it is. The offset is the hold's, so the target is not used.
    */
   private updatePaused(nowMs: number): void {
     const limit = this.serverMsOf(this.newestTick);
@@ -363,7 +366,7 @@ export class Clock {
       this.started = true;
     } else {
       const predicted = this.renderMs + Math.max(0, nowMs - this.lastUpdateMs);
-      this.renderMs = limit - predicted >= this.snapMs ? limit : Math.min(predicted, limit);
+      this.renderMs = Math.max(this.renderMs, limit - predicted >= this.snapMs ? limit : Math.min(predicted, limit));
     }
 
     this.lastUpdateMs = nowMs;

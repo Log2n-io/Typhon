@@ -80,7 +80,7 @@ std::int32_t CommandQueue::Enqueue(const MessagePlan& type, std::span<const Name
         throw std::invalid_argument("command '" + type.name + "' does not belong to this catalog");
     }
 
-    if (UnsettledCount() >= MaxUnsettledCommands)
+    if (fed_ && UnsettledCount() >= MaxUnsettledCommands)
     {
         return CommandUnsettled;
     }

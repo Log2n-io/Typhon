@@ -97,6 +97,14 @@ export class WorldStore {
     }
 
     this.tick = tick;
+    this.clearFrame();
+  }
+
+  /**
+   * Clears the per-frame state — the change lists, slots left last frame — without beginning a frame: what a keepalive
+   * does, so a caller re-reading the lists sees nothing new.
+   */
+  clearFrame(): void {
     this.resetThisFrame = false;
     const archetypes = this.archetypes;
     for (let i = 0; i < archetypes.length; i++) {
