@@ -22,6 +22,10 @@ namespace Typhon.Engine.Tests.Runtime;
 /// <remarks>
 /// Regenerated only under <c>TYPHON_UPDATE_GOLDEN=1</c>, like <c>stream-engine</c>. <c>Typhon.Client.Tests</c> and the TypeScript SDK read the same two
 /// files, so the vector pins the deep path's bytes in three places.
+/// <para>
+/// <b>Re-pinned by #1699 review 3:</b> a session's first frame always carries <c>PERIOD</c>. The only change is the first <c>TICK</c>: flags 0x03 → 0x0B
+/// and a u32 period of 100 000 µs after them (its length prefix +4); the WELCOME and the other four frames are byte-identical.
+/// </para>
 /// </remarks>
 [TestFixture]
 [NonParallelizable]

@@ -192,6 +192,10 @@ class EntitiesEncodingTests : TestBase<EntitiesEncodingTests>
     /// Regenerated only under <c>TYPHON_UPDATE_GOLDEN=1</c>, for the reason <c>Typhon.Protocol.Tests</c>' helper gives: a self-computed expectation follows
     /// the bug. The scheme is that helper's and deliberately not a reference to it — that type is internal to another test assembly, and the vector has to
     /// live in its directory because the TypeScript SDK reads the whole directory from there.
+    /// <para>
+    /// <b>Re-pinned by #1699 review 3:</b> a session's first frame always carries <c>PERIOD</c>. The only change is the first <c>TICK</c>: flags 0x03 → 0x0B
+    /// and a u32 period of 100 000 µs after them (its length prefix +4); the WELCOME and the other four frames are byte-identical.
+    /// </para>
     /// </remarks>
     [Test]
     public void TheEngineStreamMatchesItsGoldenVector()
