@@ -18,22 +18,51 @@ namespace Typhon.Engine.Internals;
 /// </remarks>
 internal sealed class AckHistory
 {
+    /// <summary>What a slot and the sort keys start at: rejections are rare, so most runtimes never grow past it.</summary>
+    internal const int InitialCapacity = 64;
+
     private readonly Slot[] _slots = new Slot[PushReplication.LogDepth];
-    private ulong[] _keys = [];
+    private readonly int _capacity;
+    private ulong[] _keys;
 
     /// <summary>
-    /// Creates the history, sized for <paramref name="capacity"/> rejections a tick — the ack log's own ceiling — so a storm allocates nothing.
+    /// Creates the history for at most <paramref name="capacity"/> rejections a tick — the ack log's own ceiling — starting small and growing on demand.
     /// </summary>
     /// <param name="capacity">The most rejections one tick can record.</param>
+    /// <remarks>
+    /// <b>Lazy (review 4).</b> At the default 8 192 sessions the ceiling is 65 536 rejections a tick: sized for it up front, every runtime held about 4 MB of
+    /// large-object arrays it would almost never touch. Each slot and the key array start at <see cref="InitialCapacity"/> and double — capped at the
+    /// ceiling — on the first tick that needs more, in the serial prologue (<see cref="Record"/>); once grown they are kept, so a storm that recurs allocates
+    /// nothing, and <see cref="Collect"/>, on the frame chunks, never allocates.
+    /// </remarks>
     public AckHistory(int capacity)
     {
+        _capacity = Math.Max(1, capacity);
+        var initial = Math.Min(InitialCapacity, _capacity);
         for (var i = 0; i < _slots.Length; i++)
         {
-            _slots[i] = new Slot { Records = new CommandAck[capacity] };
+            _slots[i] = new Slot { Records = new CommandAck[initial] };
         }
 
-        _keys = new ulong[capacity];
+        _keys = new ulong[initial];
     }
+
+    /// <summary>The records a slot can hold now, the largest of them: what it has grown to (tests).</summary>
+    internal int GrownCapacity
+    {
+        get
+        {
+            var most = 0;
+            foreach (var slot in _slots)
+            {
+                most = Math.Max(most, slot.Records.Length);
+            }
+
+            return most;
+        }
+    }
+
+    private int Grown(int current, int needed) => Math.Max(needed, Math.Min(_capacity, current * 2));
 
     /// <summary>The most records one tick has held, which bounds what a session's collection can need per tick.</summary>
     public int MaxPerTick { get; private set; }
@@ -58,14 +87,13 @@ internal sealed class AckHistory
 
         if (slot.Records.Length < acks.Length)
         {
-            // Grows to the largest tick seen, then never again: a rejection storm is bounded by the ack log's own ceiling.
-            var size = Math.Max(acks.Length, slot.Records.Length * 2);
-            slot.Records = new CommandAck[size];
+            // Doubles toward the ceiling, then is kept: a rejection storm is bounded by the ack log's own ceiling, and a recurring one allocates nothing.
+            slot.Records = new CommandAck[Grown(slot.Records.Length, acks.Length)];
         }
 
         if (_keys.Length < acks.Length)
         {
-            _keys = new ulong[Math.Max(acks.Length, _keys.Length * 2)];
+            _keys = new ulong[Grown(_keys.Length, acks.Length)];
         }
 
         // Sorted by session, stable: the key's low half is the arrival index, so a session's acknowledgements keep their order (seq order within a drain,
