@@ -43,7 +43,7 @@ internal static class CaptureSessionFactory
         ArgumentException.ThrowIfNullOrEmpty(capturePath);
 
         // A distinct bundle per call keeps fixtures that create several sessions from sharing one database — and from
-        // sharing its lock, which the second open would otherwise fail on (or, since #621, pause on).
+        // sharing its lock, which the second open would otherwise fail on (or, since #621, release on).
         var bundle = Path.Combine(rootDirectory, "capture-" + Guid.NewGuid().ToString("N")[..8] + ".typhon");
         var profilings = TraceLocation.ProfilingsDirectoryOf(bundle);
         Directory.CreateDirectory(profilings);

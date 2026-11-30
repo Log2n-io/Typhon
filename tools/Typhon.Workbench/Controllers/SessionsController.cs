@@ -17,7 +17,7 @@ public sealed partial class SessionsController : ControllerBase
     private readonly SessionManager _sessions;
     private readonly DemoDataProvider _demoData;
     private readonly OptionsStore _options;
-    private readonly DatabasePauseCoordinator _pause;
+    private readonly DatabaseReleaseCoordinator _release;
     private readonly Typhon.Workbench.Backups.BackupJobRegistry _backupJobs;
     private readonly ILogger<SessionsController> _logger;
 
@@ -27,7 +27,7 @@ public sealed partial class SessionsController : ControllerBase
         SessionManager sessions,
         DemoDataProvider demoData,
         OptionsStore options,
-        DatabasePauseCoordinator pause,
+        DatabaseReleaseCoordinator release,
         Typhon.Workbench.Backups.BackupJobRegistry backupJobs,
         LiveCacheLimits cacheLimits,
         ILogger<SessionsController> logger)
@@ -36,7 +36,7 @@ public sealed partial class SessionsController : ControllerBase
         _sessions = sessions;
         _demoData = demoData;
         _options = options;
-        _pause = pause;
+        _release = release;
         _backupJobs = backupJobs;
         _logger = logger;
     }
@@ -72,34 +72,34 @@ public sealed partial class SessionsController : ControllerBase
         }
         catch (Exception ex) when (ex is DatabaseLockedException || (ex is WorkbenchException { ErrorCode: "file_locked" }))
         {
-            // Another process holds the database (#621). Open PAUSED rather than refuse: the session still knows its bundle, so its captures list and attach
+            // Another process holds the database (#621). Open RELEASED rather than refuse: the session still knows its bundle, so its captures list and attach
             // with no engine involved, and the coordinator promotes it to a real open the moment the holder exits. That is the cold-start case — reaching for
             // the profiler *while* the application is running — which a hard failure leaves with no session at all, and therefore nothing to show.
             //
             // Only a LOCKED database earns this. Corrupt, missing and schema-incompatible databases still fail below, because waiting for a lock that was
-            // never the problem would convert a clear error into a session that silently never resumes.
+            // never the problem would convert a clear error into a session that silently never reacquires.
             // Two ways a database says "someone else has me", and they must not behave differently:
             //   • DatabaseLockedException — the advisory lock was found and names its holder.
             //   • file_locked — the OS refused the handle (ERROR_SHARING_VIOLATION). This happens when the lock file is
             //     absent or stale but a process still holds the mapping: a holder that died before writing its lock, or
             //     simply the instant before another opener finishes writing one. It is ALWAYS another process.
             // Only the first can name the holder from the exception; for the second we read db.lock if it happens to be
-            // there, and otherwise say plainly that we do not know who. Failing hard on the second while pausing on the
+            // there, and otherwise say plainly that we do not know who. Failing hard on the second while releasing on the
             // first would make the same situation behave differently depending on which race the caller lost.
             // The endpoint is read from the lock rather than taken from the refusal — see DatabaseHolder.ProfilerEndpoint
             // for why that is safe for an address and not for an identity. It is what turns "someone else has your
-            // database" into "…and you can watch them", which is the whole point of opening paused.
+            // database" into "…and you can watch them", which is the whole point of opening released.
             var endpoint = DatabaseHolder.ReadProfilerEndpoint(resolvedFile);
             var holder = ex is DatabaseLockedException locked
                 ? new DatabaseHolder(locked.OwnerPid, locked.OwnerMachine, locked.StartedAt, endpoint)
                 : DatabaseLockFile.TryReadHolder(resolvedFile, out var pid, out var machine, out var startedAt)
                     ? new DatabaseHolder(pid, machine, startedAt, endpoint)
                     : null;
-            var pausedSession = new OpenSession(Guid.NewGuid(), resolvedFile, holder, requestedSchemaDllPaths);
-            _sessions.Create(pausedSession);
-            _pause.TrackPausedSession(pausedSession, requestedSchemaDllPaths);
-            LogSessionCreatedPaused(pausedSession.Id, holder?.Describe() ?? "an unidentified process");
-            return CreatedAtAction(nameof(GetSession), new { id = pausedSession.Id }, ToDto(pausedSession));
+            var releasedSession = new OpenSession(Guid.NewGuid(), resolvedFile, holder, requestedSchemaDllPaths);
+            _sessions.Create(releasedSession);
+            _release.TrackReleasedSession(releasedSession, requestedSchemaDllPaths);
+            LogSessionCreatedReleased(releasedSession.Id, holder?.Describe() ?? "an unidentified process");
+            return CreatedAtAction(nameof(GetSession), new { id = releasedSession.Id }, ToDto(releasedSession));
         }
 
         var sessionState = engine.State switch
@@ -123,7 +123,7 @@ public sealed partial class SessionsController : ControllerBase
         _sessions.Create(session);
         // #621 — a live session is watched too, so the yieldable advertisement its lock file makes is actually honoured
         // when an application asks for the database.
-        _pause.TrackLiveSession(session, requestedSchemaDllPaths);
+        _release.TrackLiveSession(session, requestedSchemaDllPaths);
         LogSessionCreated(session.Id, "file");
         return CreatedAtAction(nameof(GetSession), new { id = session.Id }, ToDto(session));
     }
@@ -222,7 +222,7 @@ public sealed partial class SessionsController : ControllerBase
         // Observed via `typhon ui .\does-not-exist.typhon`, which left a real 565 KB `data` file behind.
         //
         // CreateFileSession already promises this a few lines below — "Corrupt, missing and schema-incompatible databases
-        // still fail" — where it explains why only a LOCKED database opens paused. This is what makes the "missing" half
+        // still fail" — where it explains why only a LOCKED database opens released. This is what makes the "missing" half
         // of that sentence true, and it must stay ahead of the lock handling: a path that is not there was never locked.
         if (!Directory.Exists(fullPath))
         {
@@ -253,7 +253,7 @@ public sealed partial class SessionsController : ControllerBase
             Capabilities = [.. s.Capabilities],
             ActiveProfileId = s.ActiveProfileId,
             // Null unless a holder is advertising a profiler port — the client's whole test for "can this be watched".
-            ProfilerEndpoint = open?.PausedBy?.ProfilerEndpoint,
+            ProfilerEndpoint = open?.ReleasedTo?.ProfilerEndpoint,
             IsWatchingLive = open?.IsWatchingLive ?? false,
         };
     }
@@ -272,10 +272,10 @@ public sealed partial class SessionsController : ControllerBase
                 SessionState.Incompatible => "Incompatible",
                 _ => "Compatible",
             };
-            // #621 — a paused session is Lifecycle "Paused" with IsPaused set and Reason naming the holder. The client must be able to tell "released, will
-            // come back" apart from both "still loading" and "failed": the first is a normal state with working profiler panels, and rendering it as an error
-            // would teach the user to close and reopen, which is precisely what pausing exists to avoid.
-            if (os.IsPaused)
+            // #621 — a released session is Lifecycle "Released" with IsReleased set and Reason naming the holder. The client must be able to tell "released,
+            // will come back" apart from both "still loading" and "failed": the first is a normal state with working profiler panels, and rendering it as an
+            // error would teach the user to close and reopen, which is precisely what releasing exists to avoid.
+            if (os.IsReleased)
             {
                 return new SessionDto(
                     os.Id,
@@ -286,10 +286,10 @@ public sealed partial class SessionsController : ControllerBase
                     os.SchemaStatus,
                     os.LoadedComponentTypes,
                     diags,
-                    Lifecycle: "Paused",
-                    IsPaused: true,
+                    Lifecycle: "Released",
+                    IsReleased: true,
                     SchemaCompatibility: schemaCompatibility,
-                    Reason: os.PausedBy is { } holder
+                    Reason: os.ReleasedTo is { } holder
                         ? $"Database released to {holder.Describe()}. Captures remain available; the Workbench reopens it automatically when that process "
                           + "exits."
                         : "Database released. The Workbench reopens it automatically when it becomes available.");
@@ -333,15 +333,15 @@ public sealed partial class SessionsController : ControllerBase
                 _ => "Compatible",
             };
             // #621 — kept in step with ToDtoCore. Two projections of the same session state is one too many, but the DTOs differ and the client reads both;
-            // what must never differ is whether they agree the session is paused.
+            // what must never differ is whether they agree the session is released.
             return new SessionStateDto(
                 os.Kind.ToString(),
-                Lifecycle: os.IsPaused ? "Paused" : "Ready",
+                Lifecycle: os.IsReleased ? "Released" : "Ready",
                 IsStreaming: false,
-                IsPaused: os.IsPaused,
+                IsReleased: os.IsReleased,
                 IsReattaching: false,
                 SchemaCompatibility: schemaCompatibility,
-                Reason: os.IsPaused && os.PausedBy is { } holder ? $"Database released to {holder.Describe()}." : null);
+                Reason: os.IsReleased && os.ReleasedTo is { } holder ? $"Database released to {holder.Describe()}." : null);
         }
         if (s is AttachSession attach)
         {
@@ -350,19 +350,19 @@ public sealed partial class SessionsController : ControllerBase
                 attach.Kind.ToString(),
                 Lifecycle: isReady ? "Ready" : "Loading",
                 IsStreaming: isReady,
-                IsPaused: false,
+                IsReleased: false,
                 IsReattaching: false,
                 SchemaCompatibility: null,
                 Reason: null);
         }
-        return new SessionStateDto(s.Kind.ToString(), Lifecycle: "Ready", IsStreaming: false, IsPaused: false,
+        return new SessionStateDto(s.Kind.ToString(), Lifecycle: "Ready", IsStreaming: false, IsReleased: false,
             IsReattaching: false, SchemaCompatibility: null, Reason: null);
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Session {SessionId} created via {Mode}")]
     private partial void LogSessionCreated(Guid sessionId, string mode);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Session {SessionId} created PAUSED — database held by {Holder}; watching for release")]
-    private partial void LogSessionCreatedPaused(Guid sessionId, string holder);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Session {SessionId} created RELEASED — database held by {Holder}; watching for release")]
+    private partial void LogSessionCreatedReleased(Guid sessionId, string holder);
 
 }

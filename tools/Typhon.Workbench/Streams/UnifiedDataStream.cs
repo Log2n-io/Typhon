@@ -318,7 +318,7 @@ public static class UnifiedDataStream
             {
                 lifecycle = ready ? "Ready" : "Loading",
                 isStreaming = ready,
-                isPaused = false,
+                isReleased = false,
                 isReattaching = false,
             };
         }
@@ -331,12 +331,12 @@ public static class UnifiedDataStream
             {
                 lifecycle,
                 isStreaming = false,
-                isPaused = false,
+                isReleased = false,
                 isReattaching = false,
                 reason = lifecycle == "Closed" ? "build-failed" : null,
             };
         }
-        return new { lifecycle = "Ready", isStreaming = false, isPaused = false, isReattaching = false };
+        return new { lifecycle = "Ready", isStreaming = false, isReleased = false, isReattaching = false };
     }
 
     /// <summary>Internal multiplexer envelope — pairs an event type with its payload.</summary>

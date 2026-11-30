@@ -24,8 +24,8 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import type { ResourceNodeDto } from '@/api/generated/model';
 import { useResourceGraphStore } from '@/stores/useResourceGraphStore';
-import { useSessionStore, useDatabasePaused } from '@/stores/useSessionStore';
-import DatabasePausedNotice from '@/shell/banners/DatabasePausedNotice';
+import { useSessionStore, useDatabaseReleased } from '@/stores/useSessionStore';
+import DatabaseReleasedNotice from '@/shell/banners/DatabaseReleasedNotice';
 import { useSelectedResourceStore } from '@/stores/useSelectedResourceStore';
 import { useRecentFilesStore } from '@/stores/useRecentFilesStore';
 import { useResourceIndex } from '@/hooks/useResourceIndex';
@@ -252,7 +252,7 @@ export default function ResourceTreePanel() {
  const queryClient = useQueryClient();
 
  const { root, isLoading, isError, refresh, isFetching } = useResourceIndex();
- const databasePaused = useDatabasePaused();
+ const databaseReleased = useDatabaseReleased();
  // Subscribe to the engine's graph-mutation SSE stream; on event the hook invalidates the
  // resource-root query and the tree + index re-fetch. Server coalesces to ≤10/sec per session.
  useResourceGraphStream();
@@ -380,8 +380,8 @@ export default function ResourceTreePanel() {
  {isLoading && (
  <p className="px-3 py-2 text-fs-sm text-muted-foreground">Loading…</p>
  )}
- {databasePaused && <DatabasePausedNotice subject="The resource tree" testId="resource-tree-paused" />}
- {!databasePaused && isError && (
+ {databaseReleased && <DatabaseReleasedNotice subject="The resource tree" testId="resource-tree-released" />}
+ {!databaseReleased && isError && (
  <p className="px-3 py-2 text-fs-sm text-destructive">Failed to load resources</p>
  )}
  {rootNode && (

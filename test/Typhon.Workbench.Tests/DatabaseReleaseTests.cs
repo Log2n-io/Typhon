@@ -11,7 +11,7 @@ using Typhon.Workbench.Sessions;
 namespace Typhon.Workbench.Tests;
 
 /// <summary>
-/// The paused-session lifecycle (#621): releasing a database to another process, staying useful while released, and coming back.
+/// The released-session lifecycle (#621): releasing a database to another process, staying useful while released, and coming back.
 ///
 /// <para><b>Why an in-process holder is a faithful stand-in for "your application is running".</b> <c>PagedMMF.AcquireLockFile</c> decides by reading
 /// <c>db.lock</c> and asking whether its recorded PID is alive — it never asks whether that PID is <i>someone else</i>. A second
@@ -20,24 +20,24 @@ namespace Typhon.Workbench.Tests;
 /// </summary>
 [TestFixture]
 [Category("Quarantine")]
-public sealed class DatabasePauseTests
+public sealed class DatabaseReleaseTests
 {
     private string _tempDir;
     private DataBrowserService _dataBrowser;
     private SessionManager _sessions;
-    private DatabasePauseCoordinator _coordinator;
+    private DatabaseReleaseCoordinator _coordinator;
     private OptionsStore _options;
 
     [SetUp]
     public void SetUp()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "typhon-wb-pause-tests", Guid.NewGuid().ToString("N"));
+        _tempDir = Path.Combine(Path.GetTempPath(), "typhon-wb-release-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempDir);
 
         _sessions = new SessionManager(NullLogger<SessionManager>.Instance);
         _dataBrowser = new DataBrowserService(_sessions);
         _options = new OptionsStore(NullLogger<OptionsStore>.Instance, Path.Combine(_tempDir, "options"));
-        _coordinator = new DatabasePauseCoordinator(_sessions, _dataBrowser, _options, NullLogger<DatabasePauseCoordinator>.Instance);
+        _coordinator = new DatabaseReleaseCoordinator(_sessions, _dataBrowser, _options, NullLogger<DatabaseReleaseCoordinator>.Instance);
         _sessions.SessionRemoved += _coordinator.Forget;
     }
 
@@ -59,7 +59,7 @@ public sealed class DatabasePauseTests
         return session;
     }
 
-    // ── AC2 · a locked database opens PAUSED rather than failing ─────────────────────────────────────────────────
+    // ── AC2 · a locked database opens RELEASED rather than failing ─────────────────────────────────────────────────
 
     [Test]
     public async Task OpenAsync_WhenDatabaseIsHeld_ThrowsDatabaseLockedCarryingTheHolder()
@@ -78,7 +78,7 @@ public sealed class DatabasePauseTests
     }
 
     [Test]
-    public async Task PausedSession_BornFromALockedDatabase_HasNoEngineAndNamesTheHolder()
+    public async Task ReleasedSession_BornFromALockedDatabase_HasNoEngineAndNamesTheHolder()
     {
         var path = Path.Combine(_tempDir, "held.typhon");
         using var holder = await EngineLifecycle.OpenAsync(path);
@@ -88,38 +88,38 @@ public sealed class DatabasePauseTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(session.IsPaused, Is.True);
-            Assert.That(session.Engine, Is.Null, "a paused session owns no engine — that is what makes the lock available to the holder");
-            Assert.That(session.PausedBy, Is.Not.Null);
-            Assert.That(session.PausedBy.Describe(), Does.Contain(Environment.ProcessId.ToString()),
+            Assert.That(session.IsReleased, Is.True);
+            Assert.That(session.Engine, Is.Null, "a released session owns no engine — that is what makes the lock available to the holder");
+            Assert.That(session.ReleasedTo, Is.Not.Null);
+            Assert.That(session.ReleasedTo.Describe(), Does.Contain(Environment.ProcessId.ToString()),
                 "the banner must name the holder — 'the database is busy' without a PID is not actionable");
         });
     }
 
-    // ── AC4 · a paused session keeps the profiler and loses the database ─────────────────────────────────────────
+    // ── AC4 · a released session keeps the profiler and loses the database ─────────────────────────────────────────
 
     [Test]
-    public async Task Pause_DropsDatabaseCapability_ButKeepsProfilerWhenAProfileIsAttached()
+    public async Task Release_DropsDatabaseCapability_ButKeepsProfilerWhenAProfileIsAttached()
     {
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
         var session = await OpenSessionAsync(fixture.TyphonFilePath);
 
         Assert.That(session.Capabilities, Does.Contain(SessionCapability.Database));
 
-        _coordinator.Pause(session, holder: null, requestedSchemaDllPaths: []);
+        _coordinator.Release(session, holder: null, requestedSchemaDllPaths: []);
 
         Assert.Multiple(() =>
         {
-            Assert.That(session.IsPaused, Is.True);
+            Assert.That(session.IsReleased, Is.True);
             Assert.That(session.Capabilities, Does.Not.Contain(SessionCapability.Database),
-                "the database is gone, so advertising the capability would make every data panel fail instead of showing a paused state");
+                "the database is gone, so advertising the capability would make every data panel fail instead of showing a released state");
         });
     }
 
     [Test]
-    public async Task PausedSession_StillListsItsCaptures()
+    public async Task ReleasedSession_StillListsItsCaptures()
     {
-        // The whole point of pausing rather than closing: captures are FILES, so the profiler keeps working while the application owns the database.
+        // The whole point of releasing rather than closing: captures are FILES, so the profiler keeps working while the application owns the database.
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
         var session = await OpenSessionAsync(fixture.TyphonFilePath);
 
@@ -130,25 +130,25 @@ public sealed class DatabasePauseTests
         WriteMinimalCapture(Path.Combine(profilings, "20260803-120000-000" + TraceLocation.TraceExtension), Guid.NewGuid());
         WriteMinimalCapture(Path.Combine(profilings, "20260803-130000-000" + TraceLocation.TraceExtension), Guid.NewGuid());
 
-        var beforePause = ProfileCatalog.List(session);
-        Assert.That(beforePause.Profiles, Has.Length.EqualTo(2), "precondition: the catalog must see both captures before the pause");
+        var beforeRelease = ProfileCatalog.List(session);
+        Assert.That(beforeRelease.Profiles, Has.Length.EqualTo(2), "precondition: the catalog must see both captures before the release");
 
-        _coordinator.Pause(session, holder: null, requestedSchemaDllPaths: []);
-        var whilePaused = ProfileCatalog.List(session);
+        _coordinator.Release(session, holder: null, requestedSchemaDllPaths: []);
+        var whileReleased = ProfileCatalog.List(session);
 
         Assert.Multiple(() =>
         {
-            Assert.That(whilePaused, Is.Not.Null, "listing captures is a filesystem walk — it must not need an engine");
-            Assert.That(whilePaused.Profiles, Has.Length.EqualTo(2), "every capture must still be listed while the database is released");
-            Assert.That(whilePaused.ProfilingsDirectory, Is.EqualTo(beforePause.ProfilingsDirectory),
-                "a paused session still knows its bundle, which is all the catalog ever needed");
+            Assert.That(whileReleased, Is.Not.Null, "listing captures is a filesystem walk — it must not need an engine");
+            Assert.That(whileReleased.Profiles, Has.Length.EqualTo(2), "every capture must still be listed while the database is released");
+            Assert.That(whileReleased.ProfilingsDirectory, Is.EqualTo(beforeRelease.ProfilingsDirectory),
+                "a released session still knows its bundle, which is all the catalog ever needed");
         });
     }
 
     [Test]
     public void BelongsToDatabase_WithUnknownSessionId_DoesNotReject()
     {
-        // A paused session passes Guid.Empty because it has no engine to ask. Comparing a real capture id against an unknown one would reject every capture
+        // A released session passes Guid.Empty because it has no engine to ask. Comparing a real capture id against an unknown one would reject every capture
         // and blame database 00000000-… — a confident wrong answer from a check that had no information.
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
         var profilings = TraceLocation.ProfilingsDirectoryOf(fixture.TyphonFilePath);
@@ -161,9 +161,9 @@ public sealed class DatabasePauseTests
     }
 
     [Test]
-    public async Task PausedSession_SchemaProvider_DoesNotTouchTheDisposedEngine()
+    public async Task ReleasedSession_SchemaProvider_DoesNotTouchTheDisposedEngine()
     {
-        // StaticSchemaProvider memoises a LiveSchemaProvider over the engine. If pause left that memo in place, this call would reach into a disposed engine
+        // StaticSchemaProvider memoises a LiveSchemaProvider over the engine. If release left that memo in place, this call would reach into a disposed engine
         // — the failure would be an NRE or, worse, an answer read from freed state. With no profile attached the honest answer is null, which controllers
         // already map to the "schema unavailable" empty state; with one attached it becomes the capture's own trace-time schema.
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
@@ -171,20 +171,20 @@ public sealed class DatabasePauseTests
 
         Assert.That(session.StaticSchemaProvider, Is.Not.Null, "precondition: a live session serves the database's schema");
 
-        _coordinator.Pause(session, holder: null, requestedSchemaDllPaths: []);
+        _coordinator.Release(session, holder: null, requestedSchemaDllPaths: []);
 
-        Assert.DoesNotThrow(() => _ = session.StaticSchemaProvider, "a paused session must not dereference the engine it just disposed");
+        Assert.DoesNotThrow(() => _ = session.StaticSchemaProvider, "a released session must not dereference the engine it just disposed");
         Assert.That(session.StaticSchemaProvider, Is.Null, "no engine and no attached profile means no schema to report");
     }
 
     // ── AC3 · the stale-cache hazard ─────────────────────────────────────────────────────────────────────────────
 
     [Test]
-    public async Task Pause_DropsCachedEntitySnapshots()
+    public async Task Release_DropsCachedEntitySnapshots()
     {
-        // DataBrowserService keys its snapshots on the OpenSession, and pausing is exactly the case where the session OUTLIVES the engine. Left in place,
-        // those entries are served after resume as though nothing happened — the pre-pause entity list at the pre-pause revision, after the application has
-        // written to the database. Wrong data that looks right is the worst thing this feature could ship.
+        // DataBrowserService keys its snapshots on the OpenSession, and releasing is exactly the case where the session OUTLIVES the engine. Left in place,
+        // those entries are served after reacquire as though nothing happened — the pre-release entity list at the pre-release revision, after the application
+        // has written to the database. Wrong data that looks right is the worst thing this feature could ship.
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
         var session = await OpenSessionAsync(fixture.TyphonFilePath);
 
@@ -194,78 +194,78 @@ public sealed class DatabasePauseTests
         _dataBrowser.GetEntityPage(session.Id, archetypeId, 0, 10);
         Assert.That(_dataBrowser.HasCachedSnapshots(session), Is.True, "precondition: browsing must populate the cache, or the test proves nothing");
 
-        _coordinator.Pause(session, holder: null, requestedSchemaDllPaths: []);
+        _coordinator.Release(session, holder: null, requestedSchemaDllPaths: []);
 
         Assert.That(_dataBrowser.HasCachedSnapshots(session), Is.False,
-            "pausing must drop the session's snapshots — they belong to an engine that no longer exists");
+            "releasing must drop the session's snapshots — they belong to an engine that no longer exists");
     }
 
     [Test]
-    public async Task PausedSession_RefusesDataBrowsing_WithARetryableConflict()
+    public async Task ReleasedSession_RefusesDataBrowsing_WithARetryableConflict()
     {
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
         var session = await OpenSessionAsync(fixture.TyphonFilePath);
         var archetypeId = FirstArchetypeIdWithEntities(session);
         Assume.That(archetypeId, Is.Not.Null);
 
-        _coordinator.Pause(session, holder: null, requestedSchemaDllPaths: []);
+        _coordinator.Release(session, holder: null, requestedSchemaDllPaths: []);
 
         // 409, not 400: this resolves itself when the holder exits, so the client should retry rather than treat it as a permanent wrong-kind error.
         var ex = Assert.Throws<WorkbenchException>(() => _dataBrowser.GetEntityPage(session.Id, archetypeId, 0, 10));
         Assert.Multiple(() =>
         {
             Assert.That(ex.StatusCode, Is.EqualTo(409));
-            Assert.That(ex.ErrorCode, Is.EqualTo("database_paused"));
+            Assert.That(ex.ErrorCode, Is.EqualTo("database_released"));
         });
     }
 
-    // ── AC6 · auto-resume ────────────────────────────────────────────────────────────────────────────────────────
+    // ── AC6 · auto-reacquire ────────────────────────────────────────────────────────────────────────────────────────
 
     [Test]
-    public async Task PausedSession_ResumesAutomatically_OnceTheHolderReleases()
+    public async Task ReleasedSession_ReacquiresAutomatically_OnceTheHolderReleases()
     {
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
         var session = await OpenSessionAsync(fixture.TyphonFilePath);
 
-        _coordinator.Pause(session, holder: null, requestedSchemaDllPaths: []);
-        Assert.That(session.IsPaused, Is.True);
+        _coordinator.Release(session, holder: null, requestedSchemaDllPaths: []);
+        Assert.That(session.IsReleased, Is.True);
 
         // Nothing holds the database now, so the next poll must reopen it. Waiting on the observable state rather than sleeping a fixed interval keeps this
         // deterministic regardless of how the poll and the watcher interleave.
-        var resumed = await WaitUntilAsync(() => !session.IsPaused, TimeSpan.FromSeconds(10));
+        var reacquired = await WaitUntilAsync(() => !session.IsReleased, TimeSpan.FromSeconds(10));
 
         Assert.Multiple(() =>
         {
-            Assert.That(resumed, Is.True, "the coordinator must reopen a database that is no longer held");
+            Assert.That(reacquired, Is.True, "the coordinator must reopen a database that is no longer held");
             Assert.That(session.Engine, Is.Not.Null);
-            Assert.That(session.PausedBy, Is.Null, "a resumed session has no holder to name");
+            Assert.That(session.ReleasedTo, Is.Null, "a reacquired session has no holder to name");
             Assert.That(session.Capabilities, Does.Contain(SessionCapability.Database));
-            Assert.That(_dataBrowser.HasCachedSnapshots(session), Is.False, "resume must not carry pre-pause snapshots back in");
+            Assert.That(_dataBrowser.HasCachedSnapshots(session), Is.False, "reacquire must not carry pre-release snapshots back in");
         });
     }
 
     [Test]
-    public async Task PausedSession_StaysPaused_WhileTheDatabaseIsStillHeld()
+    public async Task ReleasedSession_StaysReleased_WhileTheDatabaseIsStillHeld()
     {
         var path = Path.Combine(_tempDir, "contended.typhon");
         var session = await OpenSessionAsync(path);
 
-        _coordinator.Pause(session, holder: null, requestedSchemaDllPaths: []);
+        _coordinator.Release(session, holder: null, requestedSchemaDllPaths: []);
 
-        // Somebody else takes it during the paused window — the design's "third process grabs the lock" case. Resuming into that would fail the open; staying
-        // paused with profiles usable is the correct degradation.
+        // Somebody else takes it during the released window — the design's "third process grabs the lock" case. Reacquiring into that would fail the open;
+        // staying released with profiles usable is the correct degradation.
         using var interloper = await EngineLifecycle.OpenAsync(path);
 
-        var resumed = await WaitUntilAsync(() => !session.IsPaused, TimeSpan.FromSeconds(3));
-        Assert.That(resumed, Is.False, "a database held by a live process must not be resumed into");
-        Assert.That(session.IsPaused, Is.True);
+        var reacquired = await WaitUntilAsync(() => !session.IsReleased, TimeSpan.FromSeconds(3));
+        Assert.That(reacquired, Is.False, "a database held by a live process must not be reacquired into");
+        Assert.That(session.IsReleased, Is.True);
     }
 
     [Test]
-    public async Task SessionRemovedWhileResuming_DoesNotStrandAnEngineHoldingTheDatabase()
+    public async Task SessionRemovedWhileReacquiring_DoesNotStrandAnEngineHoldingTheDatabase()
     {
         // The window is real: opening a database takes hundreds of milliseconds (schema load, archetype init, WAL
-        // recovery), and closing a paused session during it is an ordinary user action. If the coordinator handed the
+        // recovery), and closing a released session during it is an ordinary user action. If the coordinator handed the
         // freshly-opened engine to a session that had already been disposed, nothing would hold a reference to that
         // engine — so nothing would ever dispose it, and its file handle plus db.lock would be held until the Workbench
         // process exited. The application this whole feature exists to unblock could then never reopen its own database.
@@ -274,8 +274,8 @@ public sealed class DatabasePauseTests
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
         var session = await OpenSessionAsync(fixture.TyphonFilePath);
 
-        _coordinator.Pause(session, holder: null, requestedSchemaDllPaths: []);
-        _sessions.Remove(session.Id); // races the poll's in-flight resume
+        _coordinator.Release(session, holder: null, requestedSchemaDllPaths: []);
+        _sessions.Remove(session.Id); // races the poll's in-flight reacquire
 
         // Give the coordinator several poll windows to do the wrong thing if it is going to.
         await Task.Delay(3000);
@@ -284,7 +284,7 @@ public sealed class DatabasePauseTests
         {
             using var reopened = await EngineLifecycle.OpenAsync(fixture.TyphonFilePath);
             Assert.That(reopened.Engine, Is.Not.Null);
-        }, "a resume that lost the race must dispose its engine — otherwise the database stays locked for the process lifetime");
+        }, "a reacquire that lost the race must dispose its engine — otherwise the database stays locked for the process lifetime");
     }
 
     // ── AC17 · the holder keeps the promise its lock file makes ──────────────────────────────────────────────────
@@ -299,15 +299,15 @@ public sealed class DatabasePauseTests
         var session = await OpenSessionAsync(fixture.TyphonFilePath);
         _coordinator.TrackLiveSession(session, []);
 
-        Assert.That(session.IsPaused, Is.False, "precondition: the session must actually hold the database");
+        Assert.That(session.IsReleased, Is.False, "precondition: the session must actually hold the database");
         Assert.That(DatabaseLockFile.TryReadLock(fixture.TyphonFilePath, out var info), Is.True);
         Assert.That(info.Yieldable, Is.True, "the Workbench must advertise that it will yield, or no claimant will ever ask");
 
         DatabaseLockFile.WriteRequest(fixture.TyphonFilePath);
 
-        var yielded = await WaitUntilAsync(() => session.IsPaused, TimeSpan.FromSeconds(30));
+        var yielded = await WaitUntilAsync(() => session.IsReleased, TimeSpan.FromSeconds(30));
 
-        // The lock is waited for, not sampled: IsPaused is set by Pause() while db.lock survives until the engine being
+        // The lock is waited for, not sampled: IsReleased is set by Release() while db.lock survives until the engine being
         // disposed releases the file. The two are effects of one yield, not one event, and reading the file off the flag's
         // timing is the race that wedged this test on the CI runner.
         var lockReleased = await WaitUntilAsync(() => !DatabaseLockFile.Exists(fixture.TyphonFilePath), TimeSpan.FromSeconds(30));
@@ -315,7 +315,7 @@ public sealed class DatabasePauseTests
         Assert.Multiple(() =>
         {
             Assert.That(yielded, Is.True, "a claim on a yieldable database must be honoured");
-            Assert.That(session.PausedBy?.Pid, Is.EqualTo(Environment.ProcessId), "the banner must name the process that asked");
+            Assert.That(session.ReleasedTo?.Pid, Is.EqualTo(Environment.ProcessId), "the banner must name the process that asked");
             Assert.That(lockReleased, Is.True, "yielding means dropping the lock, not just the engine");
         });
     }
@@ -331,16 +331,16 @@ public sealed class DatabasePauseTests
         _coordinator.TrackLiveSession(session, []);
 
         DatabaseLockFile.WriteRequest(fixture.TyphonFilePath);
-        Assert.That(await WaitUntilAsync(() => session.IsPaused, TimeSpan.FromSeconds(10)), Is.True);
+        Assert.That(await WaitUntilAsync(() => session.IsReleased, TimeSpan.FromSeconds(10)), Is.True);
 
         // The claimant has not acquired yet — no lock file, request still standing.
-        var resumedTooEarly = await WaitUntilAsync(() => !session.IsPaused, TimeSpan.FromSeconds(3));
-        Assert.That(resumedTooEarly, Is.False, "the holder must not re-take a database it has been asked to release until the claim clears");
+        var reacquiredTooEarly = await WaitUntilAsync(() => !session.IsReleased, TimeSpan.FromSeconds(3));
+        Assert.That(reacquiredTooEarly, Is.False, "the holder must not re-take a database it has been asked to release until the claim clears");
 
         // The claimant acquires and later exits: request retired, lock gone.
         DatabaseLockFile.DeleteRequest(fixture.TyphonFilePath);
 
-        Assert.That(await WaitUntilAsync(() => !session.IsPaused, TimeSpan.FromSeconds(15)), Is.True,
+        Assert.That(await WaitUntilAsync(() => !session.IsReleased, TimeSpan.FromSeconds(15)), Is.True,
             "once the claim clears and the database is free, the session must come back on its own");
     }
 
@@ -348,7 +348,7 @@ public sealed class DatabasePauseTests
     public async Task AnAbandonedClaim_DoesNotPinTheSessionOutOfItsDatabase()
     {
         // "Claimant dies after writing the request", from the design's failure table. A request that nobody will ever
-        // retire would otherwise keep the Workbench paused for as long as it ran.
+        // retire would otherwise keep the Workbench released for as long as it ran.
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
         var session = await OpenSessionAsync(fixture.TyphonFilePath);
         _coordinator.TrackLiveSession(session, []);
@@ -358,22 +358,22 @@ public sealed class DatabasePauseTests
             $"{{\"pid\":{int.MaxValue - 1},\"machineName\":\"{Environment.MachineName}\",\"requestedAt\":\"{DateTimeOffset.UtcNow:o}\"}}");
 
         // A dead claimant's request is retired on sight, so the session never even yields — and if it did, it recovers.
-        var stuck = await WaitUntilAsync(() => session.IsPaused && File.Exists(requestPath), TimeSpan.FromSeconds(3));
+        var stuck = await WaitUntilAsync(() => session.IsReleased && File.Exists(requestPath), TimeSpan.FromSeconds(3));
         Assert.That(stuck, Is.False, "an orphaned claim must not hold the session out of its own database");
         Assert.That(File.Exists(requestPath), Is.False, "the orphan must be removed — nobody else will ever clean it up");
     }
 
     [Test]
-    public async Task AResumedSession_YieldsAgain_WhenASecondClaimAppears()
+    public async Task AReacquiredSession_YieldsAgain_WhenASecondClaimAppears()
     {
         // The dev loop is a LOOP. An application closes its database and reopens it — ShardLab's "durability: close &
-        // reopen" chapter does precisely that — so the handoff has to work more than once. It did not: resuming used to
+        // reopen" chapter does precisely that — so the handoff has to work more than once. It did not: reacquiring used to
         // Forget() the watch, which left a LIVE session holding a fresh lock that still advertised `yieldable: true`
         // with nobody watching for claims. The reopen then published its request and waited out the entire
         // LockHandoffTimeout against a watcher that no longer existed, before failing exactly as it would have anyway.
         //
         // The first handoff passing is what made this invisible: every existing yield test drives a session that was
-        // tracked at creation and never resumed, so all three of them pass with the bug in place.
+        // tracked at creation and never reacquired, so all three of them pass with the bug in place.
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
         var session = await OpenSessionAsync(fixture.TyphonFilePath);
         _coordinator.TrackLiveSession(session, []);
@@ -387,36 +387,36 @@ public sealed class DatabasePauseTests
 
         // Round 1 — the application starts and asks for the database.
         DatabaseLockFile.WriteRequest(fixture.TyphonFilePath);
-        Assert.That(await WaitUntilAsync(() => session.IsPaused, deadline), Is.True,
+        Assert.That(await WaitUntilAsync(() => session.IsReleased, deadline), Is.True,
             "precondition: the first handoff must work, or this test is proving nothing about the second");
 
         // The application exits: its claim is retired and the database is free again, so the session comes back.
         DatabaseLockFile.DeleteRequest(fixture.TyphonFilePath);
-        Assert.That(await WaitUntilAsync(() => !session.IsPaused, deadline), Is.True, "the session must resume once its database is free");
-        Assert.That(DatabaseLockFile.TryReadLock(fixture.TyphonFilePath, out var info), Is.True, "a resumed session holds the lock again");
-        Assert.That(info.Yieldable, Is.True, "the resumed lock re-advertises the promise — which is why it must still be kept");
+        Assert.That(await WaitUntilAsync(() => !session.IsReleased, deadline), Is.True, "the session must reacquire once its database is free");
+        Assert.That(DatabaseLockFile.TryReadLock(fixture.TyphonFilePath, out var info), Is.True, "a reacquired session holds the lock again");
+        Assert.That(info.Yieldable, Is.True, "the reacquired lock re-advertises the promise — which is why it must still be kept");
 
         // Round 2 — the application starts again. This is the case that regressed.
         DatabaseLockFile.WriteRequest(fixture.TyphonFilePath);
 
-        var yieldedAgain = await WaitUntilAsync(() => session.IsPaused, deadline);
+        var yieldedAgain = await WaitUntilAsync(() => session.IsReleased, deadline);
 
-        // Wait for the lock too, rather than reading it the instant IsPaused flips. They are two effects of one yield and
-        // they are NOT simultaneous: Pause() sets the flag, and db.lock goes when the engine it disposes finishes letting
+        // Wait for the lock too, rather than reading it the instant IsReleased flips. They are two effects of one yield and
+        // they are NOT simultaneous: Release() sets the flag, and db.lock goes when the engine it disposes finishes letting
         // go of the file. Asserting the file state off the flag's timing is a race the test invents — it passed on Windows
         // because dispose happened to win, and failed one Linux run in three because there it sometimes does not.
         var lockReleased = await WaitUntilAsync(() => !DatabaseLockFile.Exists(fixture.TyphonFilePath), deadline);
 
         Assert.Multiple(() =>
         {
-            Assert.That(yieldedAgain, Is.True, "a resumed session must honour a second claim — the promise is re-made every time the lock is re-taken");
+            Assert.That(yieldedAgain, Is.True, "a reacquired session must honour a second claim — the promise is re-made every time the lock is re-taken");
             Assert.That(lockReleased, Is.True, "yielding means dropping the lock, not just the engine");
         });
 
-        // Leave the coordinator quiescent. Every other test here ends with its session either live or resumed, so its
-        // watch goes idle; this one deliberately ends mid-protocol — paused, with a claim still standing — which leaves
+        // Leave the coordinator quiescent. Every other test here ends with its session either live or reacquired, so its
+        // watch goes idle; this one deliberately ends mid-protocol — released, with a claim still standing — which leaves
         // the poll actively looking for its turn back while TearDown pulls the temp directory out from under it. That
-        // cost the NEXT test its resume in a full-suite Release run (and only there: the fixture passes alone, because
+        // cost the NEXT test its reacquire in a full-suite Release run (and only there: the fixture passes alone, because
         // nothing follows it). Retiring the claim and the session is the test cleaning up its own protocol state, not a
         // workaround — SessionRemoved is the same edge production uses to stop watching a session that has gone away.
         DatabaseLockFile.DeleteRequest(fixture.TyphonFilePath);

@@ -6,15 +6,15 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import type { SessionDto } from '@/api/generated/model';
 
 /**
- * Every database-backed panel's paused branch, in one place (#621, design §9.6).
+ * Every database-backed panel's released branch, in one place (#621, design §9.6).
  *
  * <p><b>Why one spec rather than a case per panel's own suite.</b> The defect these guard against is uniform: while
  * the database is released every request 409s, TanStack reports `isError`, and the panel's ordinary error branch says
  * "Failed to load …". That text is both false and actively misleading — it tells the user to close and reopen the
- * session, which is the dance pausing exists to remove. The bug is the *same* bug in fifteen places, so the
+ * session, which is the dance releasing exists to remove. The bug is the *same* bug in fifteen places, so the
  * regression net is one table of panels, and adding a panel to the family means adding a row.</p>
  *
- * <p>Each case asserts two things, because either alone is passable by accident: the paused notice appears, AND the
+ * <p>Each case asserts two things, because either alone is passable by accident: the released notice appears, AND the
  * panel's error/empty text does <b>not</b>. A panel that renders both is still lying, just more quietly.</p>
  */
 
@@ -56,12 +56,12 @@ class ResizeObserverStub {
 
 const OPEN: SessionDto = { sessionId: 's1', kind: 'Open', state: 'Ready', filePath: 'C:/db/world.typhon' };
 
-/** A session that has released its database: paused, and the `database` capability withdrawn. */
-function setPaused() {
+/** A session that has released its database: released, and the `database` capability withdrawn. */
+function setReleased() {
   useSessionStore.getState().setSession({
     ...OPEN,
-    isPaused: true,
-    lifecycle: 'Paused',
+    isReleased: true,
+    lifecycle: 'Released',
     reason: 'Database released to PID 4242.',
     capabilities: ['profiler'],
   });
@@ -69,7 +69,7 @@ function setPaused() {
 
 /** The same session with its database back — the control, so a notice that renders unconditionally fails. */
 function setLive() {
-  useSessionStore.getState().setSession({ ...OPEN, isPaused: false, capabilities: ['database'] });
+  useSessionStore.getState().setSession({ ...OPEN, isReleased: false, capabilities: ['database'] });
 }
 
 /** These panels take `IDockviewPanelProps` and ignore it; the grid takes none. One loose type covers both. */
@@ -89,16 +89,16 @@ interface PanelCase {
   name: string;
   Panel: AnyPanel;
   testId: string;
-  /** The wrong text this panel used to show while paused — must be gone once the gate is in. */
+  /** The wrong text this panel used to show while released — must be gone once the gate is in. */
   wrongText: RegExp;
 }
 
 const PANELS: PanelCase[] = [
-  { name: 'Schema Explorer', Panel: SchemaExplorerPanel, testId: 'schema-explorer-paused', wrongText: /failed to load schema|no schema registered/i },
-  { name: 'Archetype Inspector', Panel: ArchetypeInspectorPanel, testId: 'archetype-inspector-paused', wrongText: /failed to load schema/i },
-  { name: 'Component Inspector', Panel: ComponentInspectorPanel, testId: 'component-inspector-paused', wrongText: /failed to load schema/i },
-  { name: 'Storage Health', Panel: StorageHealthPanel, testId: 'storage-health-paused', wrongText: /failed to load storage health|loading storage health/i },
-  { name: 'Resource Tree', Panel: ResourceTreePanel, testId: 'resource-tree-paused', wrongText: /failed to load resources/i },
+  { name: 'Schema Explorer', Panel: SchemaExplorerPanel, testId: 'schema-explorer-released', wrongText: /failed to load schema|no schema registered/i },
+  { name: 'Archetype Inspector', Panel: ArchetypeInspectorPanel, testId: 'archetype-inspector-released', wrongText: /failed to load schema/i },
+  { name: 'Component Inspector', Panel: ComponentInspectorPanel, testId: 'component-inspector-released', wrongText: /failed to load schema/i },
+  { name: 'Storage Health', Panel: StorageHealthPanel, testId: 'storage-health-released', wrongText: /failed to load storage health|loading storage health/i },
+  { name: 'Resource Tree', Panel: ResourceTreePanel, testId: 'resource-tree-released', wrongText: /failed to load resources/i },
 ];
 
 beforeEach(() => {
@@ -110,9 +110,9 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe('database-backed panels — paused state (#621 §9.6)', () => {
-  it.each(PANELS)('$name shows the paused notice instead of an error', ({ Panel, testId, wrongText }) => {
-    setPaused();
+describe('database-backed panels — released state (#621 §9.6)', () => {
+  it.each(PANELS)('$name shows the released notice instead of an error', ({ Panel, testId, wrongText }) => {
+    setReleased();
     renderPanel(Panel);
 
     expect(screen.getByTestId(testId)).toBeTruthy();
@@ -129,30 +129,30 @@ describe('database-backed panels — paused state (#621 §9.6)', () => {
   });
 });
 
-describe('Query Console result grid — paused state', () => {
-  it('shows the paused notice rather than a red `database_paused` error code', () => {
-    setPaused();
+describe('Query Console result grid — released state', () => {
+  it('shows the released notice rather than a red `database_released` error code', () => {
+    setReleased();
     renderPanel(ResultGrid);
 
-    expect(screen.getByTestId('query-console-paused')).toBeTruthy();
-    expect(screen.queryByText(/database_paused/i)).toBeNull();
+    expect(screen.getByTestId('query-console-released')).toBeTruthy();
+    expect(screen.queryByText(/database_released/i)).toBeNull();
   });
 });
 
 describe('the notice itself', () => {
   it('names what is coming back, so the message is not interchangeable boilerplate', () => {
-    setPaused();
+    setReleased();
     renderPanel(StorageHealthPanel);
 
-    expect(screen.getByTestId('storage-health-paused').textContent).toMatch(/storage health will be available again/i);
+    expect(screen.getByTestId('storage-health-released').textContent).toMatch(/storage health will be available again/i);
   });
 
   it('does not render for an Attach session, which has no database to come back', () => {
     // `!hasDatabase` alone would be true here — the gate must require BOTH flags or an attach session
-    // would sit behind a paused notice forever.
+    // would sit behind a released notice forever.
     useSessionStore.getState().setSession({ ...OPEN, kind: 'Attach', capabilities: ['profiler'] });
     renderPanel(StorageHealthPanel);
 
-    expect(screen.queryByTestId('storage-health-paused')).toBeNull();
+    expect(screen.queryByTestId('storage-health-released')).toBeNull();
   });
 });

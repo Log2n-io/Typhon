@@ -31,19 +31,19 @@ interface SessionStoreState {
   /**
    * True while the session has released its database to another process (#621).
    *
-   * Distinct from "loading" and from "failed", and the difference matters: a paused session is a *working* session whose
+   * Distinct from "loading" and from "failed", and the difference matters: a released session is a *working* session whose
    * profiler panels are fully usable, so rendering it as an error would teach the user to close and reopen — the exact
-   * dance pausing exists to remove. Read from the server rather than inferred from the absence of the `database`
-   * capability, which is also absent on Attach sessions that were never paused at all.
+   * dance releasing exists to remove. Read from the server rather than inferred from the absence of the `database`
+   * capability, which is also absent on Attach sessions that were never released at all.
    */
-  isPaused: boolean;
-  /** Human-readable explanation for the paused banner — names the holding process. Null when not paused. */
-  pausedReason: string | null;
+  isReleased: boolean;
+  /** Human-readable explanation for the released banner — names the holding process. Null when not released. */
+  releasedReason: string | null;
   /**
    * The profiler endpoint the holding process advertises in the database's `db.lock`, or null when it advertises none.
    *
    * Non-null is the whole condition for offering *Watch live*: the process that took the database is a Typhon app with
-   * a live port open. A pause caused by an editor, a backup or an older build reports null, and offering to watch that
+   * a live port open. A release caused by an editor, a backup or an older build reports null, and offering to watch that
    * would only produce a connection refused.
    */
   profilerEndpoint: string | null;
@@ -65,8 +65,8 @@ export const useSessionStore = create<SessionStoreState>()((set) => ({
   schemaDiagnostics: null,
   capabilities: [],
   activeProfileId: null,
-  isPaused: false,
-  pausedReason: null,
+  isReleased: false,
+  releasedReason: null,
   profilerEndpoint: null,
   isWatchingLive: false,
   setSession: (dto) =>
@@ -76,8 +76,8 @@ export const useSessionStore = create<SessionStoreState>()((set) => ({
       isWatchingLive: dto.isWatchingLive === true,
       capabilities: ((dto.capabilities as string[] | null | undefined) ?? []) as SessionCapability[],
       activeProfileId: (dto.activeProfileId as string | null | undefined) ?? null,
-      isPaused: dto.isPaused === true,
-      pausedReason: dto.isPaused === true ? ((dto.reason as string | null | undefined) ?? null) : null,
+      isReleased: dto.isReleased === true,
+      releasedReason: dto.isReleased === true ? ((dto.reason as string | null | undefined) ?? null) : null,
       sessionId: dto.sessionId,
       token: dto.sessionId,
       sessionState: (dto.state as SessionState) ?? null,
@@ -101,8 +101,8 @@ export const useSessionStore = create<SessionStoreState>()((set) => ({
       schemaDiagnostics: null,
       capabilities: [],
       activeProfileId: null,
-      isPaused: false,
-      pausedReason: null,
+      isReleased: false,
+      releasedReason: null,
       profilerEndpoint: null,
       isWatchingLive: false,
     }),
@@ -138,7 +138,7 @@ export const useSessionCapability = (capability: SessionCapability): boolean =>
  * "a capture is attached" signal, so the test states the real condition instead of approximating it by kind.
  *
  * P5 removed the kind clause entirely. It read "an Open session is always file-backed", which was true only while
- * `open` implied a database and nothing live. A paused Open session watching its holder has the profiler capability
+ * `open` implied a database and nothing live. A released Open session watching its holder has the profiler capability
  * and **no file at all** — it would have been reported as trace-backed, offering Call Tree scoping (CPU sampling is
  * file-mode only) against a live socket with nothing on disk to scope. Since #613 deleted the standalone trace
  * session, every file-backed session reaches its capture as an attached profile, so `activeProfileId` alone is the
@@ -151,7 +151,7 @@ export const useTraceBackedSession = (): boolean =>
  * True when the session has a live profiler stream to subscribe to — the counterpart of
  * {@link useTraceBackedSession}, and deliberately NOT `kind === 'attach'`.
  *
- * A paused Open session watching its holder's engine is live too (P5). The stream endpoint and the SSE hook are both
+ * A released Open session watching its holder's engine is live too (P5). The stream endpoint and the SSE hook are both
  * kind-agnostic — the server gates on `ILiveProfilerHost`, which an `OpenSession` implements once it is watching — so
  * the only thing that ever made live a property of Attach was call sites asking about `kind`. That is what left the
  * Record control missing on a watching database session while the whole server side was ready for it.
@@ -165,12 +165,12 @@ export const isLiveStreamSession = (state: Pick<SessionStoreState, 'kind' | 'isW
 export const useLiveStreamSession = (): boolean => useSessionStore(isLiveStreamSession);
 
 /**
- * True when a database-backed panel should show a *paused* state rather than an error (#621).
+ * True when a database-backed panel should show a *released* state rather than an error (#621).
  *
  * The precise question is "this session has a database, but not right now", which is why it is both flags and not
  * either alone. `!hasDatabase` is also true of an Attach session, where there is no database to come back and nothing
- * to wait for; `isPaused` alone would hold panels in a paused state for the instant after resume, before the capability
+ * to wait for; `isReleased` alone would hold panels in a released state for the instant after reacquire, before the capability
  * refresh lands.
  */
-export const useDatabasePaused = (): boolean =>
-  useSessionStore((s) => s.isPaused && !s.capabilities.includes('database'));
+export const useDatabaseReleased = (): boolean =>
+  useSessionStore((s) => s.isReleased && !s.capabilities.includes('database'));

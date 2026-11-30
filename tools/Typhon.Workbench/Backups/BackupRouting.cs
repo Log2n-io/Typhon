@@ -17,7 +17,7 @@ internal sealed record BackupRoute(string Kind, string Reason, OpenSession Sessi
 /// </summary>
 internal static class BackupRouting
 {
-    /// <summary>The Workbench session (open or paused) whose bundle is <paramref name="bundle"/>, or null.</summary>
+    /// <summary>The Workbench session (open or released) whose bundle is <paramref name="bundle"/>, or null.</summary>
     public static OpenSession SessionOn(SessionManager sessions, string bundle)
     {
         if (string.IsNullOrWhiteSpace(bundle))

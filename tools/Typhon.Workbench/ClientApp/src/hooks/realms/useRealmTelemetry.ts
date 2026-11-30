@@ -19,7 +19,7 @@ import type { TickData } from '@/libs/profiler/model/traceModel';
  * | a `.typhon` file | `open` | yes | no |
  * | a live engine over TCP | `attach` | no | yes, live |
  * | a file with a **capture attached** | `open` | yes | **yes, recorded** |
- * | a file another process **holds**, opened paused and watching it | `open` | yes | **yes, live** |
+ * | a file another process **holds**, opened released and watching it | `open` | yes | **yes, live** |
  *
  * The last two are `kind === 'open'` and carry kind-67 rows, so a kind test hides the live view on exactly the sessions
  * that have both halves of a realm. `useSessionStore` warns about this in so many words — `isLiveStreamSession` is

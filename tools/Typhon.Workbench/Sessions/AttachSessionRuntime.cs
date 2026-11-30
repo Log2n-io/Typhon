@@ -420,7 +420,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
         // Init frame is processed (#WB-01). Returning the moment the socket connects meant `SessionsController` serialised the
         // DTO strictly before any frame had been read, so the created session ALWAYS advertised `profiler` alone — measured on
         // the wire as `profiler` at create and `schema, profiler` three seconds later. The SPA seeds its store from the create
-        // response and re-reads a session only on profile attach/detach and pause flips, none of which happen on a plain
+        // response and re-reads a session only on profile attach/detach and release flips, none of which happen on a plain
         // attach, so the Schema Explorer stayed hidden in exactly the remote-attach mode #WB-01 exists to serve.
         //
         // Init is the first thing the exporter writes on accept, so in practice this resolves in milliseconds. The timeout

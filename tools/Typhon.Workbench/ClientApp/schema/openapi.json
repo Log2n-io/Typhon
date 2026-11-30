@@ -13161,7 +13161,7 @@
             "type": "boolean",
             "default": false
           },
-          "isPaused": {
+          "isReleased": {
             "type": "boolean",
             "default": false
           },
@@ -13214,7 +13214,7 @@
           "kind",
           "lifecycle",
           "isStreaming",
-          "isPaused",
+          "isReleased",
           "isReattaching",
           "schemaCompatibility",
           "reason"
@@ -13236,7 +13236,7 @@
           "isStreaming": {
             "type": "boolean"
           },
-          "isPaused": {
+          "isReleased": {
             "type": "boolean"
           },
           "isReattaching": {

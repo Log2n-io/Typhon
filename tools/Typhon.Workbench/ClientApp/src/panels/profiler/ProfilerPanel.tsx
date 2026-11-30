@@ -97,7 +97,7 @@ function ProfilerPanelInner(props: IDockviewPanelProps) {
 
   const isAttach = kind === 'attach';
   const isTrace = useTraceBackedSession();
-  // P5 — a paused Open session watching its holder's engine is live too, so the subscription follows the live runtime
+  // P5 — a released Open session watching its holder's engine is live too, so the subscription follows the live runtime
   // rather than the session kind. See `isLiveStreamSession` for why that distinction is the whole bug.
   const hasLiveStream = useLiveStreamSession();
 
@@ -255,7 +255,7 @@ function ProfilerPanelInner(props: IDockviewPanelProps) {
     return { first: tickRows[first].tickNumber, last: tickRows[last].tickNumber, count: last - first + 1 };
   }, [tickRows, viewRangeForStats]);
 
-  // "Is there anything to show?", not "which kind of session is this?". A paused Open session that started watching its
+  // "Is there anything to show?", not "which kind of session is this?". A released Open session that started watching its
   // holder acquires live data WHILE THIS PANEL IS ALREADY OPEN — asking about `kind` here left it showing the cold
   // state after Watch live, with the stream connected and ticks arriving behind it.
   if (!isTrace && !hasLiveStream) {
@@ -285,7 +285,7 @@ function ProfilerPanelInner(props: IDockviewPanelProps) {
             <StatusPill status={connectionStatus} />
             {/* Disconnect stays keyed on the session KIND, and is the one thing here that genuinely is. It drops an
                 Attach session's own TCP link; a watching database session ends the same thing through "Stop watching"
-                on the paused banner, which also releases the runtime the session is hosting. */}
+                on the released banner, which also releases the runtime the session is hosting. */}
             {isAttach && connectionStatus !== 'disconnected' && (
               <Button
                 variant="outline"

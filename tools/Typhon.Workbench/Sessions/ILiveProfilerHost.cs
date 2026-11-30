@@ -7,7 +7,7 @@ namespace Typhon.Workbench.Sessions;
 /// <para>
 /// Endpoint handlers used to ask <c>session is AttachSession</c> to find the live runtime. That worked while "watching a
 /// live engine" and "being an attach session" were the same thing. They stopped being the same thing once an
-/// <see cref="OpenSession"/> — a database whose own application currently holds it, so the session opened paused — could
+/// <see cref="OpenSession"/> — a database whose own application currently holds it, so the session opened released — could
 /// watch that application. The session is still an Open session, and its kind never changes; what changes is whether it
 /// is watching. This is the same reasoning that produced <see cref="SessionCapability"/>: a capability is acquired and
 /// released during a session's life, and no kind enum can express that.
