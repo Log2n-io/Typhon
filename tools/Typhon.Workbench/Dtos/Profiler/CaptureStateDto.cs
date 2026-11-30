@@ -55,4 +55,8 @@ public record CaptureRequest(int TickCount);
 /// record is already being written to the database's own <c>profilings/</c> by the engine. Recording everything a
 /// second time, over TCP, would duplicate an artifact you are guaranteed to get anyway.
 /// </param>
-public record WatchRequest(bool CherryPick = true);
+/// <param name="ControlToken">
+/// The engine's configured control token (ADR-078), 64 hexadecimal characters — the same as on attach. Optional: omitted, a loopback engine is
+/// authenticated with the per-start token file it writes for its port, and any other stays read-only. Never echoed back or logged.
+/// </param>
+public record WatchRequest(bool CherryPick = true, string ControlToken = null);

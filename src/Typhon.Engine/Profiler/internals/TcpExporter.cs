@@ -29,7 +29,7 @@ namespace Typhon.Engine.Internals;
 /// sends treat <see cref="SocketError.WouldBlock"/> as a drop — the exporter thread never blocks on a slow client.
 /// </para>
 /// </remarks>
-internal sealed partial class TcpExporter : ResourceNode, IProfilerExporter
+internal sealed partial class TcpExporter : ResourceNode, IProfilerExporter, IMetricSource
 {
     private readonly int _port;
     private readonly IPAddress _bindAddress;
@@ -387,9 +387,10 @@ internal sealed partial class TcpExporter : ResourceNode, IProfilerExporter
 
             try
             {
+                var connection = NewControlConnection(socket);
                 lock (_sendLock)
                 {
-                    SendHandshake(socket);
+                    SendHandshake(connection);
                 }
 
                 socket.Blocking = false;
@@ -401,7 +402,7 @@ internal sealed partial class TcpExporter : ResourceNode, IProfilerExporter
                 _firstClientConnected.Set();
 
                 // The control channel (ADR-078): one receive thread per connection, dying with it.
-                StartControlThread(socket);
+                StartControlThread(connection);
             }
             catch (SocketException)
             {
@@ -418,8 +419,9 @@ internal sealed partial class TcpExporter : ResourceNode, IProfilerExporter
     /// The handshake, in blocking mode, before the socket is exposed to the exporter thread: Init, the source-location frames, a ThreadInfo catch-up, then the
     /// control state — sent right after the handshake whether or not control is allowed, so a Workbench learns what this engine offers (ADR-078).
     /// </summary>
-    private void SendHandshake(Socket socket)
+    private void SendHandshake(ControlConnection connection)
     {
+        var socket = connection.Socket;
         var initPayload = BuildInitPayload();
         var frameBuffer = new byte[LiveStreamProtocol.FrameHeaderSize + initPayload.Length];
         LiveStreamProtocol.WriteFrameHeader(frameBuffer.AsSpan(), LiveFrameType.Init, initPayload.Length);
@@ -454,7 +456,8 @@ internal sealed partial class TcpExporter : ResourceNode, IProfilerExporter
             socket.Send(catchupFrame, 0, catchupLen, SocketFlags.None);
         }
 
-        socket.Send(BuildControlStateFrame(socket));
+        var (stateFrame, stateLength) = WriteControlStateFrame(connection);
+        socket.Send(stateFrame, 0, stateLength, SocketFlags.None);
     }
 
     /// <summary>

@@ -352,8 +352,18 @@ public sealed partial class ProfilerController : WorkbenchControllerBase
             });
         }
 
+        // ADR-078: the engine's configured control token, validated like the attach request's so a typo is a clear 400, not a read-only watch.
+        var controlToken = default(Typhon.Profiler.LiveControlToken);
+        var hasControlToken = !string.IsNullOrWhiteSpace(request?.ControlToken);
+        if (hasControlToken && !AttachSessionRuntime.TryParseControlToken(request.ControlToken, out controlToken))
+        {
+            throw new WorkbenchException(400, "invalid_control_token",
+                "controlToken must be 64 hexadecimal characters (256 bits), as configured on the engine.");
+        }
+
         var mode = request?.CherryPick == false ? CaptureMode.Everything : CaptureMode.CherryPick;
-        var runtime = await AttachSessionRuntime.StartAsync(open.Id, endpoint, _logger, ct, mode, cacheLimits: _cacheLimits);
+        var runtime = await AttachSessionRuntime.StartAsync(open.Id, endpoint, _logger, ct, mode, cacheLimits: _cacheLimits,
+            controlToken: hasControlToken ? controlToken : null);
         open.StartWatching(runtime);
         return Ok(runtime.CaptureState);
     }

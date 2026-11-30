@@ -131,7 +131,7 @@ export default function AttachTab({ onAttach, isAttaching }: Props) {
           <span className="text-fs-xs" data-testid="attach-control-token-hint">
             {remote
               ? '(optional — the engine’s Typhon:Profiler:ControlToken, to pause and step it)'
-              : '(leave empty to use this machine’s token file; required through a tunnel)'}
+              : '(leave empty to use this machine’s token file, which only an engine bound to loopback writes; required through a tunnel or when the engine binds a routable address such as 0.0.0.0)'}
           </span>
         </label>
         <Input

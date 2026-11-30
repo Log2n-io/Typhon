@@ -37,6 +37,7 @@ const RUNNING: ControlState = {
   refused: false,
   remoteHold: false,
   tokenRefused: false,
+  maxTimeScale: 64,
 };
 
 beforeEach(() => {
@@ -127,6 +128,57 @@ describe('RuntimeTransport', () => {
     render(<RuntimeTransport compact />);
     expect(screen.getByTestId('profiler-runtime-transport')).toBeTruthy();
     expect(screen.queryByTestId('profiler-runtime-tick')).toBeNull();
+  });
+});
+
+describe('why there is no transport, and outcomes that are not success (review 3)', () => {
+  it('says "control unavailable" with the engine’s reason when it does not allow control', () => {
+    useSessionStore.setState({ capabilities: ['profiler'] });
+    useRuntimeControlStore.getState().apply({
+      ...RUNNING,
+      allowed: false,
+      controller: false,
+      reason: 'Runtime control is off (Typhon:Profiler:AllowControl).',
+    });
+    render(<RuntimeTransport />);
+    const chip = screen.getByTestId('runtime-control-unavailable');
+    expect(chip.textContent).toContain('control unavailable: Runtime control is off');
+    expect(chip.getAttribute('title')).toBe('Runtime control is off (Typhon:Profiler:AllowControl).');
+    expect(screen.queryByTestId('runtime-transport')).toBeNull();
+  });
+
+  it('shows a refused command from the engine’s echo', () => {
+    useRuntimeControlStore.getState().apply({ ...RUNNING, ackSeq: 3, refused: true, reason: 'Time scale 100 refused' });
+    render(<RuntimeTransport />);
+    expect(screen.getByTestId('runtime-refused').textContent).toContain('refused: Time scale 100 refused');
+  });
+
+  it('an unacknowledged command reads as "no answer", never as done', async () => {
+    api.pause.mockResolvedValueOnce({ data: { seq: 1, acknowledged: false, state: null } } as never);
+    render(<RuntimeTransport />);
+    fireEvent.click(screen.getByTestId('runtime-pause'));
+    await waitFor(() => expect(screen.getByTestId('runtime-outcome-timeout').textContent).toContain('no answer'));
+    expect(useRuntimeControlStore.getState().outcome?.message).toMatch(/no answer from the engine/);
+  });
+
+  it('a command that could not be sent reads as failed; the next success clears it', async () => {
+    api.step.mockRejectedValueOnce(new Error('connection lost'));
+    render(<RuntimeTransport />);
+    fireEvent.click(screen.getByTestId('runtime-step'));
+    await waitFor(() => expect(screen.getByTestId('runtime-outcome-failed')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('runtime-step'));
+    await waitFor(() => expect(screen.queryByTestId('runtime-outcome-failed')).toBeNull());
+  });
+
+  it('offers only the speeds inside the engine’s advertised MaxTimeScale', () => {
+    useRuntimeControlStore.getState().apply({ ...RUNNING, maxTimeScale: 4 });
+    render(<RuntimeTransport />);
+    const values = Array.from((screen.getByTestId('runtime-speed') as HTMLSelectElement).options).map((o) => o.value);
+    expect(values).toContain('4');
+    expect(values).toContain('0.25');
+    expect(values).not.toContain('10');
+    expect(values).not.toContain('0.1');
+    expect(values).toContain('unpaced');
   });
 });
 

@@ -1,6 +1,7 @@
 #if DEBUG
 using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Mvc;
+using Typhon.Profiler;
 using Typhon.Workbench.Fixtures;
 
 namespace Typhon.Workbench.Controllers;
@@ -117,6 +118,11 @@ public sealed partial class FixturesController
             WriteControlTokenFile = req?.Control == true,
         };
         server.Start();
+        if (req?.WrongControlToken == true)
+        {
+            // The token file the Workbench reads is not the one the mock now requires: what a tunnel to another machine's engine looks like.
+            server.ControlToken = System.Security.Cryptography.RandomNumberGenerator.GetBytes(LiveControlProtocol.TokenBytes);
+        }
         MockServers[server.Port] = server;
         return Ok(new StartMockProfilerResponseDto(Port: server.Port));
     }
@@ -144,7 +150,9 @@ public sealed record CreateTraceFixtureRequestDto(int? TickCount, int? InstantsP
 public sealed record CreateTraceFixtureResponseDto(string TraceFilePath, int TickCount);
 
 /// <summary>Request body for <see cref="FixturesController.StartMockProfiler"/>.</summary>
-public sealed record StartMockProfilerRequestDto(int? BlockIntervalMs, int? MaxBlocks, bool? Control = null);
+/// <param name="WrongControlToken">With <c>Control</c>: the mock requires a token other than the one it wrote to the token file, so the Workbench's hello
+/// is refused ("token refused").</param>
+public sealed record StartMockProfilerRequestDto(int? BlockIntervalMs, int? MaxBlocks, bool? Control = null, bool? WrongControlToken = null);
 
 /// <summary>Response body for <see cref="FixturesController.StartMockProfiler"/>.</summary>
 public sealed record StartMockProfilerResponseDto(int Port);

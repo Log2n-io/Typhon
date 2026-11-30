@@ -67,4 +67,45 @@ public sealed class BootstrapTokenFileModeTests
             Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", previous);
         }
     }
+
+    /// <summary>
+    /// Review 3: a stale token in the other directory must not shadow the fresh one — the default-directory gate deletes the copy in the candidate it did
+    /// not write to. POSIX only (Windows has one directory); XDG_DATA_HOME is redirected so the user's real data directory is never touched.
+    /// </summary>
+    [Test]
+    [NonParallelizable] // environment variables are process-wide
+    public void TheDefaultGate_DeletesAStaleTokenInTheOtherDirectory_OnPosix()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Ignore("POSIX only: Windows has a single token directory.");
+        }
+        var root = Path.Combine(Path.GetTempPath(), "typhon-wb-bootstrap-stale", Guid.NewGuid().ToString("N"));
+        var previousRuntime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        var previousData = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", Path.Combine(root, "run"));
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", Path.Combine(root, "data"));
+            var dataToken = Path.Combine(BootstrapTokenGate.DataTokenDirectory(), "bootstrap.token");
+            Assert.That(dataToken, Does.StartWith(root), "the data directory is redirected");
+            Directory.CreateDirectory(Path.GetDirectoryName(dataToken));
+            File.WriteAllText(dataToken, "stale");
+
+            var gate = new BootstrapTokenGate();
+            Assert.That(gate.TokenFilePath, Is.EqualTo(Path.Combine(root, "run", "typhon", "workbench", "bootstrap.token")));
+            Assert.That(File.Exists(dataToken), Is.False, "the stale data-directory token is gone");
+
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
+            var fallback = new BootstrapTokenGate();
+            Assert.That(fallback.TokenFilePath, Is.EqualTo(dataToken));
+            Assert.That(File.Exists(gate.TokenFilePath), Is.True, "without the variable the runtime directory is not a candidate, so it is left alone");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", previousRuntime);
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", previousData);
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
 }

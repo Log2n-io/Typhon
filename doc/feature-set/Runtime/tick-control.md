@@ -138,13 +138,22 @@ engine's own `Pause` / `Step` / `TimeScale`, recorded with source `Remote`, and 
 | `Typhon:Profiler:ControlToken` | — | 64 hexadecimal characters (256 bits). A malformed value disables control, with the reason shown in the Workbench |
 | `Typhon:Profiler:ControlLeaseMs` | 10 000 (min 1 500) | A hold made from the Workbench is released this long after the Workbench goes silent |
 
-- **Authentication.** On a loopback bind the engine writes a fresh token per start to a per-user file (`$XDG_RUNTIME_DIR/typhon`, else
-  `~/.local/share/Typhon/runtime`; `%LOCALAPPDATA%\Typhon\runtime` on Windows), which a Workbench on the same machine reads by itself. A configured
-  `ControlToken` is accepted as well — that is the token to paste in the attach dialog when the port is reached **through a tunnel**
-  (`scripts/attach-remote.ps1`): the port looks local, the token file is on the far machine. A non-loopback bind accepts the configured token alone.
-  A wrong token leaves the session read-only and the Workbench says *token refused*.
+- **Authentication.** On a loopback bind the engine writes a fresh token per start to a file readable only by its own OS user
+  (`$XDG_RUNTIME_DIR/typhon` when set, else `<$XDG_DATA_HOME or ~/.local/share>/Typhon/runtime`; `%LOCALAPPDATA%\Typhon\runtime` on Windows),
+  which a Workbench running as the **same user** on the same machine reads by itself. An engine running under a service account is another user:
+  give it a `ControlToken` and paste that. A configured `ControlToken` is accepted besides the file — it is also the token to paste when the port is
+  reached **through a tunnel** (`scripts/attach-remote.ps1`): the port looks local, the token file is on the far machine. A non-loopback bind accepts
+  the configured token alone. A wrong token leaves the session read-only and the Workbench says *token refused*; an engine that does not allow
+  control says why (*control unavailable: …*).
+- **The token never travels, but the channel is not encrypted.** The hello proves the token with HMAC-SHA256 over a nonce fresh per connection, so a
+  captured hello cannot be replayed. Everything else — the profiler stream, the commands — is cleartext: prefer a tunnel (SSH, SSM) over a routable
+  bind. Every accepted or refused hello is logged at Warning with the peer's address.
 - **A Workbench hold is leased.** If the Workbench dies or disconnects, its own pause is released after `ControlLeaseMs`. An application's `Pause`
   or `Step` is never released by a lease, even when a Workbench paused on top of it.
+- **A pause no one watches releases itself — by design.** The Workbench keeps its lease alive only while a tab shows the session (an open profiler
+  or runtime stream). A pause made through the Workbench's REST API by a script with no stream open, and every pause once the last tab closes,
+  resumes after `ControlLeaseMs`, even though the Workbench is still running. To hold longer, keep a runtime stream open, or pause from the
+  application.
 - **Keep `ControlToken` out of `Environment=` in a systemd unit**: `systemctl show` prints `Environment=` to any local user. Put it in an
   `EnvironmentFile=` readable by the service account alone (mode `0600`) as `TYPHON__PROFILER__CONTROLTOKEN=…`, or use `LoadCredential=` — the
   engine does not read credential files itself, so the host reads `$CREDENTIALS_DIRECTORY/<name>` and passes it as

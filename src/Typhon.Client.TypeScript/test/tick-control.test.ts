@@ -638,9 +638,30 @@ describe('review 3', () => {
 });
 
 describe('ACKS RATE_LIMITED run', () => {
-  // A RATE_LIMITED run across the seq wrap, (65534, 1) … (2, 8), holding a per-seq rejection and a PAUSED run inside it:
-  // the decoder keeps every record in wire order for the reader to apply the precedence (per-seq, then PAUSED, then
-  // RATE_LIMITED). Hand-built bytes until the golden acks-rate-limited-run lands.
+  // acks-rate-limited-run: the .NET golden of an overflowed ring acknowledged as one run across the seq wrap,
+  // (65520, RATE_LIMITED) then (17, RATE_LIMITED_THROUGH): the call log equals the reference, and the applier keeps both.
+  it('golden acks-rate-limited-run decodes to the reference log and applies as two records', () => {
+    const vector = goldenJson('acks-rate-limited-run') as { catalog: string; log: LogEntry[] };
+    const runPlan = CatalogPlan.compile(parseCatalog(goldenBin(vector.catalog)));
+    const sink = new RecordingSink();
+    new TickReader(runPlan).read(goldenBin('acks-rate-limited-run'), sink);
+    expect(sink.log).toEqual(vector.log);
+
+    const applier = new FrameApplier(runPlan, { initialRealm: KITCHEN });
+    applier.apply(goldenBin('acks-rate-limited-run'));
+    const acks = applier.acks;
+    expect([acks.count, acks.seq[0], acks.reason[0], acks.seq[1], acks.reason[1]]).toEqual([
+      2,
+      65_520,
+      AckReason.RateLimited,
+      17,
+      AckReason.RateLimitedThrough,
+    ]);
+  });
+
+  // A RATE_LIMITED run across the seq wrap, (65534, 1) … (2, 8), holding a per-seq rejection and a PAUSED run inside it,
+  // which the golden does not carry: the decoder keeps every record in wire order for the reader to apply the precedence
+  // (per-seq, then PAUSED, then RATE_LIMITED).
   it('decodes a run across the wrap in wire order, with the records it holds', () => {
     expect(AckReason.RateLimitedThrough).toBe(8);
     const message = Uint8Array.of(

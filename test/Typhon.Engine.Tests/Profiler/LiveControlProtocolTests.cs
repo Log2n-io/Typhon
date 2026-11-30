@@ -71,9 +71,9 @@ public class LiveControlProtocolTests
     }
 
     [Test]
-    public void ControlHello_round_trips_version_and_token()
+    public void ControlHello_round_trips_version_and_mac()
     {
-        var token = SampleToken();
+        var token = SampleToken(); // stands in for a MAC: the hello carries 32 opaque bytes
         var frame = new byte[LiveControlProtocol.ControlHelloFrameBytes];
         Assert.That(LiveControlProtocol.WriteControlHello(frame, token), Is.EqualTo(frame.Length));
 
@@ -84,8 +84,26 @@ public class LiveControlProtocolTests
         {
             Assert.That(cmd.Type, Is.EqualTo(LiveFrameType.ControlHello));
             Assert.That(cmd.Version, Is.EqualTo(LiveControlProtocol.Version));
-            Assert.That(cmd.Token.FixedTimeEquals(token), Is.True);
+            Assert.That(cmd.Mac.FixedTimeEquals(token), Is.True);
             Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(payload), Is.EqualTo(LiveControlProtocol.Version), "u16 version, little-endian, first");
+        });
+    }
+
+    /// <summary>Review 3: the hello proves the token without carrying it — HMAC-SHA256 keyed by the token over the connection's nonce.</summary>
+    [Test]
+    public void The_hello_mac_is_HMAC_SHA256_of_the_nonce_keyed_by_the_token_and_differs_per_nonce()
+    {
+        var token = SampleToken();
+        var nonce = LiveControlProtocol.NewNonce();
+        var mac = LiveControlProtocol.ComputeHelloMac(token, nonce);
+        var expected = System.Security.Cryptography.HMACSHA256.HashData(((ReadOnlySpan<byte>)token).ToArray(), ((ReadOnlySpan<byte>)nonce).ToArray());
+        Assert.Multiple(() =>
+        {
+            Assert.That(((ReadOnlySpan<byte>)mac).ToArray(), Is.EqualTo(expected));
+            Assert.That(mac.FixedTimeEquals(token), Is.False, "the token itself never travels");
+            Assert.That(LiveControlProtocol.ComputeHelloMac(token, LiveControlProtocol.NewNonce()).FixedTimeEquals(mac), Is.False,
+                "a hello captured on one connection is worthless on the next");
+            Assert.That(LiveControlProtocol.NewNonce().FixedTimeEquals(nonce), Is.False, "nonces are fresh");
         });
     }
 
@@ -175,7 +193,9 @@ public class LiveControlProtocolTests
             StepsPending: 3,
             LeaseMs: 10_000,
             AckSeq: 77,
-            Reason: "réduit — ok");
+            Reason: "réduit — ok",
+            MaxTimeScale: 16,
+            Nonce: LiveControlProtocol.NewNonce());
         var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(state.Reason)];
         Assert.That(LiveControlProtocol.WriteControlState(frame, state), Is.EqualTo(frame.Length));
 
@@ -185,6 +205,8 @@ public class LiveControlProtocolTests
         Assert.That(decoded, Is.EqualTo(state));
         Assert.Multiple(() =>
         {
+            Assert.That(decoded.MaxTimeScale, Is.EqualTo(16));
+            Assert.That(decoded.Nonce.FixedTimeEquals(state.Nonce), Is.True);
             Assert.That(decoded.IsAllowed, Is.True);
             Assert.That(decoded.IsController, Is.True);
             Assert.That(decoded.IsTerminal, Is.False);
@@ -336,7 +358,7 @@ public class LiveControlProtocolTests
     /// </summary>
     [Test]
     [NonParallelizable] // environment variables and DirectoryOverride are process-wide
-    public void Token_reader_checks_the_runtime_directory_then_the_data_directory_on_POSIX()
+    public void Token_reader_checks_the_runtime_directory_then_the_data_directory_and_a_writer_clears_the_other_on_POSIX()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -369,6 +391,21 @@ public class LiveControlProtocolTests
             Assert.That(fromRuntime.FixedTimeEquals(LiveControlToken.From(Convert.FromHexString(runtimeHex))), Is.True, "the runtime directory wins");
 
             Assert.That(LiveControlTokenFile.PathFor(port), Is.EqualTo(Path.Combine(runtimeDir, $"control-{port}.token")), "and is where a writer writes");
+
+            // Review 3: a stale file must not shadow a fresh one. An engine started without $XDG_RUNTIME_DIR writes to the data directory and cannot
+            // see the runtime directory's stale file — a reader that can still finds the fresh token, the newest one.
+            File.SetLastWriteTimeUtc(Path.Combine(runtimeDir, $"control-{port}.token"), DateTime.UtcNow.AddHours(-1));
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
+            var fresh = LiveControlTokenFile.WriteNew(port);
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", Path.Combine(root, "run"));
+            Assert.That(LiveControlTokenFile.TryRead(port, out var afterRestart), Is.True);
+            Assert.That(afterRestart.FixedTimeEquals(fresh), Is.True, "the newest token wins over the stale one read first");
+
+            // An engine that sees both directories deletes the other one's file for its port.
+            var again = LiveControlTokenFile.WriteNew(port);
+            Assert.That(File.Exists(Path.Combine(dataDir, $"control-{port}.token")), Is.False, "the data directory's copy is deleted");
+            Assert.That(LiveControlTokenFile.TryRead(port, out var afterSecond), Is.True);
+            Assert.That(afterSecond.FixedTimeEquals(again), Is.True);
         }
         finally
         {
