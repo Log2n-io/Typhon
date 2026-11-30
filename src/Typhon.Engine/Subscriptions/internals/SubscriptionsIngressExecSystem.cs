@@ -486,6 +486,24 @@ internal sealed class SessionIngress
     /// <summary>Tick side: forgets the deferred run once delivered.</summary>
     public void ClearDeferredRun() => _deferredRun = 0;
 
+    /// <summary>
+    /// Tick side: the first seq of the oldest run not yet delivered — the deferred run, else the ready queue's head (stamp or not), else the run in the
+    /// register — which <c>lastSeq</c> must not reach (review 3).
+    /// </summary>
+    /// <param name="first">That run's first refused seq.</param>
+    /// <returns><see langword="false"/> when every run was delivered.</returns>
+    public bool TryGetOldestUndeliveredRun(out ushort first)
+    {
+        if (TryGetDeferredRun(out first, out _) || TryPeekReadyRun(long.MaxValue, out first, out _))
+        {
+            return true;
+        }
+
+        var current = ReadPausedRun();
+        first = (ushort)current;
+        return (current & RunValid) != 0;
+    }
+
     /// <summary>The session's footprint, once it has sent a valid one. Tick owned.</summary>
     public ClientRegionCommand Region;
 
@@ -497,6 +515,15 @@ internal sealed class SessionIngress
 
     /// <summary>Whether <see cref="LastSeq"/> means anything yet. Tick owned.</summary>
     public bool HasLastSeq;
+
+    /// <summary>
+    /// The highest seq drained that <see cref="LastSeq"/> was capped below, while an undelivered PAUSED run held it back (review 3); raised again by every
+    /// drain until the run is delivered. Tick owned.
+    /// </summary>
+    public ushort HeldBackSeq;
+
+    /// <summary>Whether <see cref="HeldBackSeq"/> holds a seq. Tick owned.</summary>
+    public bool HasHeldBackSeq;
 
     /// <summary>Commands drained into a tick for this session. Tick owned.</summary>
     public long DrainedCommands;
@@ -1173,6 +1200,8 @@ internal sealed class SubscriptionsIngress : IDisposable
         // Last tick's SubscribeRequests, now that last tick's session requests — a profile bound on Opened among them — are in force (14 § 4).
         GroupRequests?.DecideParked(row.Session, _sessions.ProfileName(row.Session));
 
+        var startHasSeq = row.HasLastSeq;
+        var startSeq = row.LastSeq;
         var scratch = _scratch[segment];
         for (var pass = 0; pass < MaxDrainPassesPerTick; pass++)
         {
@@ -1217,6 +1246,42 @@ internal sealed class SubscriptionsIngress : IDisposable
                 Apply(row, segment, latest);
             }
         }
+
+        CapLastSeqBelowUndeliveredRun(row, startHasSeq, startSeq);
+    }
+
+    /// <summary>
+    /// Keeps <c>lastSeq</c> below the first seq of a PAUSED run this drain did not deliver — deferred by a full log, or waiting in the ready queue or the
+    /// register (review 3): a queued command drained in the same tick would otherwise settle the run's seqs before their ACKs, which arrive later.
+    /// </summary>
+    /// <remarks>
+    /// Safe: a drained record whose seq reaches the run's first was written after the run's first refusal, so every seq below it is drained or settled. Never
+    /// below the <c>lastSeq</c> the drain started from, which a frame may already carry.
+    /// </remarks>
+    private static void CapLastSeqBelowUndeliveredRun(SessionIngress row, bool startHasSeq, ushort startSeq)
+    {
+        // What an earlier cap held back is still drained: raised again, then held back again only if a run still stands in front of it.
+        if (row.HasHeldBackSeq)
+        {
+            NoteSeq(row, row.HeldBackSeq);
+            row.HasHeldBackSeq = false;
+        }
+
+        if (!row.HasLastSeq || !row.TryGetOldestUndeliveredRun(out var first) || (short)(row.LastSeq - first) < 0)
+        {
+            return;
+        }
+
+        row.HeldBackSeq = row.LastSeq;
+        row.HasHeldBackSeq = true;
+
+        var capped = unchecked((ushort)(first - 1));
+        if (startHasSeq && (short)(capped - startSeq) < 0)
+        {
+            capped = startSeq;
+        }
+
+        row.LastSeq = capped;
     }
 
     private void Apply(SessionIngress row, int segment, ReadOnlySpan<byte> record)

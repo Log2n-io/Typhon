@@ -1143,7 +1143,8 @@
     session's ACK side store (SessionIngress.StoreAck, AckStoreCapacity entries) and under the same share; past the store its seq settles through
     lastSeq alone and is counted (UnstoredAcks); nothing is dropped unanswered
   invariant PAUSED refusals of one hold are acknowledged as runs: (first, PAUSED) [+ (last, PAUSED_THROUGH) when first ≠ last], outside the share
-    (CommandTypeBuffers.AckCapacity holds RefusalAcksPerTick + 2 per session up to 2 048), in the frame whose lastSeq settles last; a PAUSED refusal
+    (CommandTypeBuffers.AckCapacity holds, per session up to 2 048, its RefusalAcksPerTick share plus two records for every run one drain can deliver —
+    a deferred run, ReadyRunCapacity ready runs and the open run: PerSessionAckShare), in the frame whose lastSeq settles last; a PAUSED refusal
     takes neither the ring nor the side store, so a hold of any length cannot crowd the session's queued commands out of its ring. A WhileHeld(Reject)
     command framed (applied) closes the run, as does a span of MaxPausedRunSpan seqs; a run closed before a drain took it moves to the session's
     ready-run queue (ReadyRunCapacity entries, claimed from the register with a CAS so the drain cannot take it as well, published before the run that
@@ -1152,6 +1153,11 @@
   invariant a run's ACK pair is placed whole or not at all (CommandAckLog.TryAddRun reserves its slots with one compare-exchange): a run that does not
     fit the shared log is not placed and its last is not settled; a run already taken from the transport is kept tick-side (DeferPausedRun) and
     delivered first by the next drain — never a torn pair, which would tell the client the run ended at first
+  invariant lastSeq never reaches the first seq of a run the drain did not deliver (deferred, ready or in the register): a queued command drained in
+    the same tick would settle the run's seqs before their ACKs, so lastSeq is capped below that first (never below the lastSeq the drain started
+    from) and the seq held back is raised again by every later drain until the run is delivered (SubscriptionsIngress.CapLastSeqBelowUndeliveredRun)
+  invariant a frame's acknowledgement cut (FrameAssembler.MaxAcksPerFrame) never splits a run: when a (last, PAUSED_THROUGH) does not fit after its
+    (first, PAUSED), the cut moves before first and both overflow (AckHistory.Collect)
   invariant the client contract keeps a session's unsettled window below 2¹⁴ (nextSeq − lastSeq; every SDK refuses a command locally there, since a
     hold freezes lastSeq), but the server depends on it for nothing: a misbehaving client sending past it closes runs at MaxPausedRunSpan and is
     answered as above
@@ -1183,7 +1189,8 @@
     CommandDeclaration.CompleteDeclaration, IngressCommandSink.RunOffTick, IngressCommandSink.RefusePaused, OffTickHandlerScope,
     SessionIngress.OverflowedRefusals, SessionIngress.ExtendPausedRun, SessionIngress.ClosePausedRun, SessionIngress.TryTakePausedRun,
     SessionIngress.MaxPausedRunSpan, SessionIngress.ReadyRunCapacity, SessionIngress.TryPeekReadyRun, SessionIngress.DeferPausedRun,
-    CommandAckLog.TryAddRun, SubscriptionsIngress.DeliverPausedRuns, AckReasons.PausedThrough, SubscriptionsIngress.OffTickFaults,
+    CommandAckLog.TryAddRun, SubscriptionsIngress.DeliverPausedRuns, SubscriptionsIngress.CapLastSeqBelowUndeliveredRun,
+    SessionIngress.TryGetOldestUndeliveredRun, CommandTypeBuffers.PerSessionAckShare, AckHistory.Collect, FrameAssembler.MaxAcksPerFrame, AckReasons.PausedThrough, SubscriptionsIngress.OffTickFaults,
     SubscriptionsRuntime.ValidateIngressRails, SubscriptionsOptions.IngressBytesPerSecond
   on_violation: silent. A command dropped with no answer leaves a predicting client waiting on it forever, or replaying it into a divergence; one
     session's refusals filling the shared log silently drop everyone else's; a client refused forever keeps a transport thread decoding for nothing,
@@ -1217,6 +1224,9 @@
     .ARunAndAFullShareFitOneDrainWithoutTakingANeighboursShare, IngressDrainTests.ARunWaitsUntilTheRingIsDrainedPastItsLastRefusal, IngressDrainTests
     .ARunClosedAtItsMaximumSpanIsQueuedAndTheNextRunStarts, IngressDrainTests.AHoldLongEnoughToCloseARunIsAcknowledgedAsTwoRuns (red without the
     ready queue), IngressDrainTests.ARunThatDoesNotFitTheLogIsDeliveredWholeByTheNextDrain (red when the pair is placed record by record),
+    IngressDrainTests.TheAckLogHoldsEveryRunADrainCanDeliverForEverySession (red at the share-plus-one-run sizing),
+    IngressDrainTests.LastSeqNeverOvertakesARunThatWasNotDelivered (red without the cap), IngressDrainTests.AFramesAcknowledgementCutNeverSplitsARun
+    (red without the cut move),
     IngressDrainTests.ACommandDeclaredRejectWhileHeldIsRefusedOnlyWhileHeld (one refusal: reason 6 alone), and at the
     wire SelfBlockTests.ManyRefusalsThroughOneHoldLeaveTheQueuedCommandsDeliverable; golden acks-paused-run (test/Typhon.Protocol.Tests).
 

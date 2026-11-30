@@ -1222,6 +1222,150 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     }
 
     /// <summary>
+    /// Review 3 (1): the shared log holds every PAUSED run a drain can deliver beside the refusal share. Four sessions at the table's width, each with four
+    /// ready runs, an open run and eight RATE_LIMITED overflow ACKs — 18 records each, 72 in all — are all delivered by one drain; sized for the share plus
+    /// one run (10 a session, 64 at this width) the last sessions' runs were deferred.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void TheAckLogHoldsEveryRunADrainCanDeliverForEverySession()
+    {
+        Assert.That(CommandTypeBuffers.AckCapacity(100),
+            Is.EqualTo(100 * (SubscriptionsIngress.RefusalAcksPerTick + (2 * (SessionIngress.ReadyRunCapacity + 2)))));
+
+        const int Sessions = 4;
+        using var harness = new Harness(maxSessions: Sessions, ringBytes: 256);
+        var ids = new SessionId[Sessions];
+        for (var i = 0; i < Sessions; i++)
+        {
+            ids[i] = harness.Admit();
+        }
+
+        harness.Tick();
+        foreach (var session in ids)
+        {
+            ushort seq = 1;
+            for (var run = 0; run < SessionIngress.ReadyRunCapacity; run++)
+            {
+                harness.Ingress.Held = true;
+                SendOrders(harness, session, seq, 2);
+                seq += 2;
+                harness.Ingress.Held = false;
+                SendOrders(harness, session, seq++, 1);     // framed: closes the run, which moves to the ready queue
+            }
+
+            harness.Ingress.Held = true;
+            SendOrders(harness, session, seq, 2);           // the open run
+            seq += 2;
+            for (var i = 0; i < 40; i++)
+            {
+                harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", seq++, Fire(1, (uint)i))));
+            }
+
+            harness.Ingress.Held = false;
+        }
+
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Ingress.Buffers.Acks.DroppedCount, Is.Zero);
+            foreach (var session in ids)
+            {
+                var acks = AcksOf(harness, session);
+                Assert.That(acks.Count(a => a.Reason == AckReasons.PausedThrough), Is.EqualTo(SessionIngress.ReadyRunCapacity + 1), "every run delivered");
+                Assert.That(acks.Count(a => a.Reason == AckReasons.RateLimited), Is.EqualTo(SubscriptionsIngress.RefusalAcksPerTick), "and the share");
+            }
+        });
+    }
+
+    /// <summary>
+    /// Review 3 (1): a run deferred by a full log is never settled before its ACK. A queued command drained in the same tick would have pushed
+    /// <c>lastSeq</c> past the run; it is capped below the run's first, and the next drain delivers the run and settles everything.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void LastSeqNeverOvertakesARunThatWasNotDelivered()
+    {
+        using var harness = new Harness(maxSessions: 4);
+        var session = harness.Admit();
+        var other = harness.Admit();
+        harness.Tick();
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", 0, Fire(1, 0))));
+        harness.Tick();
+
+        harness.Ingress.Held = true;
+        SendOrders(harness, session, 1, 3);
+        harness.Ingress.Held = false;
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 2, ("FireAt", 4, Fire(1, 4))));
+
+        var acks = harness.Ingress.Buffers.Acks;
+        harness.BeforeDrain = () =>
+        {
+            while (acks.Free > 1)
+            {
+                acks.Add(other, 0, AckReasons.Rejected);
+            }
+        };
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Api.Commands<FireAt>().Count, Is.EqualTo(1), "the queued command is delivered");
+            Assert.That(AcksOf(harness, session), Is.Empty, "the run did not fit");
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(0), "lastSeq stays below the undelivered run's first");
+        });
+
+        harness.BeforeDrain = null;
+        harness.Tick();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AcksOf(harness, session), Is.EqualTo(new[] { ((ushort)1, AckReasons.Paused), ((ushort)3, AckReasons.PausedThrough) }));
+            Assert.That(harness.Api.TryGetLastSeq(session, out var lastSeq) ? lastSeq : -1, Is.EqualTo(4), "with its ACK, lastSeq settles everything");
+        });
+    }
+
+    /// <summary>
+    /// Review 3 (2): a frame's acknowledgement cut never splits a PAUSED run. With 255 refusals ahead of a run, a 256-record frame keeps the 255 and moves
+    /// the cut before the run's (first, PAUSED), so both of its records overflow rather than the PAUSED_THROUGH alone.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AFramesAcknowledgementCutNeverSplitsARun()
+    {
+        var session = SessionId.FromValue(7);
+        var records = new List<CommandAck>();
+        for (var i = 0; i < FrameAssembler.MaxAcksPerFrame - 1; i++)
+        {
+            records.Add(new CommandAck { Session = session.Value, Seq = (ushort)i, Reason = AckReasons.RateLimited });
+        }
+
+        records.Add(new CommandAck { Session = session.Value, Seq = 300, Reason = AckReasons.Paused });
+        records.Add(new CommandAck { Session = session.Value, Seq = 310, Reason = AckReasons.PausedThrough });
+
+        var history = new AckHistory(records.Count);
+        history.Record(1, records.ToArray());
+        var into = new CommandAck[FrameAssembler.MaxAcksPerFrame];
+
+        history.Collect(session, 0, 1, into, out var count, out var overflowed, out _);
+        Assert.Multiple(() =>
+        {
+            Assert.That(count, Is.EqualTo(FrameAssembler.MaxAcksPerFrame - 1), "the cut moves before the run's first");
+            Assert.That(overflowed, Is.EqualTo(2), "both of the run's records overflow");
+            Assert.That(into[count - 1].Reason, Is.EqualTo(AckReasons.RateLimited));
+        });
+
+        // A pair that fits is kept whole, and an ordinary record at the cut is cut as before.
+        var roomy = new CommandAck[FrameAssembler.MaxAcksPerFrame + 1];
+        history.Collect(session, 0, 1, roomy, out count, out overflowed, out _);
+        Assert.That((count, overflowed), Is.EqualTo((FrameAssembler.MaxAcksPerFrame + 1, 0)));
+        var tight = new CommandAck[FrameAssembler.MaxAcksPerFrame - 10];
+        history.Collect(session, 0, 1, tight, out count, out overflowed, out _);
+        Assert.That((count, overflowed), Is.EqualTo((FrameAssembler.MaxAcksPerFrame - 10, 11)));
+    }
+
+    /// <summary>
     /// The triple buffer under a concurrent writer: every record the drain takes is whole (its payload matches its seq) and newer than the one before — no
     /// torn read, no stale one handed back. Staged as a writer thread racing a reading loop; repeated in one process for the race.
     /// </summary>
