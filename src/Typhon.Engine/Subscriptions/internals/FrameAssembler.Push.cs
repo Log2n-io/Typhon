@@ -234,7 +234,8 @@ internal sealed unsafe partial class FrameAssembler
                 continue;
             }
 
-            divisor = Math.Min(divisor << overload, 4);
+            // A stepped tick serves every session whatever its rate class (§ 6.5 g): the step is the frame someone is waiting for.
+            divisor = _steppedTick ? 1 : Math.Min(divisor << overload, 4);
 
             if (n == _pushSessions.Length)
             {

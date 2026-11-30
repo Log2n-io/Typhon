@@ -209,7 +209,7 @@ class ProjectionCompilerTests : TestBase<ProjectionCompilerTests>
             .Field(ProjPlayer.Wallet, w => w.ItemCount, Codec.I32, name: "items"));
 
         var thrown = Assert.Throws<InvalidOperationException>(
-            () => ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds, 1));
+            () => ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds));
 
         Assert.That(thrown.Message, Does.Contain(nameof(ProjCreature)));
         Assert.That(thrown.Message, Does.Contain(nameof(ProjWallet)));
@@ -227,7 +227,7 @@ class ProjectionCompilerTests : TestBase<ProjectionCompilerTests>
         subs.Archetype<ProjCreature>(a => a.Motion(ProjCreature.Bounds));
 
         var thrown = Assert.Throws<InvalidOperationException>(
-            () => ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds, 1));
+            () => ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds));
 
         Assert.That(thrown.Message, Does.Contain("Teleport"));
         Assert.That(thrown.Message, Does.Contain(nameof(ProjCreature)));

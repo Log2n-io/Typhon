@@ -838,6 +838,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         _periodBaselineUs = Math.Max(1u, periodUs);
         _announcePeriodUs = _periodBaselineUs;
         _tickFlags = multiplier > 1 ? TickFlags.Overload : TickFlags.None;
+        _steppedTick = false;
     }
 
     /// <summary>
@@ -871,6 +872,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         _announcePeriodUs = state.HeldBefore && state.WallDeltaUs > 0 ? (uint)Math.Clamp(state.WallDeltaUs, 1, uint.MaxValue) : _periodBaselineUs;
         _tickFlags = (multiplier > 1 ? TickFlags.Overload : TickFlags.None)
             | (state.HoldsAfter || state.Kind == TickKind.Stepped ? TickFlags.Paused : TickFlags.None);
+        _steppedTick = state.Kind == TickKind.Stepped;
     }
 
     // What this tick's frames tell their clients: the period a session is owed when its client believes another, and the flags every frame carries. Written
@@ -878,6 +880,15 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     private uint _periodBaselineUs;
     private uint _announcePeriodUs;
     private TickFlags _tickFlags;
+
+    // A stepped tick (design Runtime/17 § 6.5 g, D8) bypasses every rate gate — a profile's rate class, the overload's halving and a session's degrade
+    // level — so a step yields a frame for every session with changes: a stepped world is being looked at one tick at a time, and a gate that skipped the
+    // step would show a degraded or rate-classed session nothing until some later step happened to land on its tick. The physical bounds stay: the K frames
+    // in flight and the lag bound.
+    private bool _steppedTick;
+
+    /// <summary>Whether this tick is a stepped one, which no rate gate refuses.</summary>
+    internal bool SteppedTick => _steppedTick;
 
     /// <summary>The period clients are told this tick, outside a hold's first tick: what a <c>WELCOME</c> carries.</summary>
     internal uint AnnouncedPeriodBaselineUs => _periodBaselineUs;
@@ -2260,7 +2271,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     private FrameSkipCause Refused(SessionFrameState state, long gateTick, ref SessionSendState send)
     {
         var lagging = IsLagging(ref send);
-        if (!SkipPolicy.ProducesOnTick(state.DegradeLevel, gateTick))
+        if (!_steppedTick && !SkipPolicy.ProducesOnTick(state.DegradeLevel, gateTick))
         {
             if (!StallClockStopsWhenGatedForTest && (lagging || send.InFlightFull))
             {

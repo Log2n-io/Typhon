@@ -141,13 +141,9 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
             NominalTickPeriodSeconds = 1.0 / Math.Max(1, options.BaseTickRate);
             NominalTickPeriodUs = NominalTickPeriodUsFor(options.BaseTickRate);
 
-            // From the detector rather than from BaseTickRate / MinTickRateHz: that ratio only FILTERS the fixed ladder, so the real ceiling is the ladder's
-            // last surviving entry — at most 6 (finding F1). A vel codec derived from the ratio over-sizes every segment on a runtime whose ratio exceeds it.
-            // A second detector instance is not a second copy of that arithmetic: the ladder stays in one place, which is what the exposed property is for.
-            LargestTickMultiplier = new OverloadDetector(options.Overload, options.BaseTickRate).MaxTickMultiplier;
-
-            Plans = ProjectionCompiler.Compile(registry, engine, NominalTickPeriodSeconds, LargestTickMultiplier, Options.ReplicationCellM,
-                Options.VisibilitySlackMForTest);
+            // The codecs are sized for the simulation step, the nominal period, alone (design Runtime/17 § 5.2, T2-A): overload dilation stretches wall time,
+            // never the step, so no overload multiplier widens them (D8).
+            Plans = ProjectionCompiler.Compile(registry, engine, NominalTickPeriodSeconds, Options.ReplicationCellM, Options.VisibilitySlackMForTest);
 
             // Group sets (14 § 3.8): resolved against the schema, and each member plan's cold entry widened by its keys — before the replication state is
             // carved to that layout below.
@@ -963,9 +959,6 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
     /// connection outlived the runtime that admitted it. A client sending a well-formed, in-state message is never disconnected for it.
     /// </remarks>
     public long CommandMessagesDropped => Volatile.Read(ref _commandMessagesDropped);
-
-    /// <summary>The largest tick multiplier the runtime may fall back to, from <see cref="OverloadDetector.MaxTickMultiplier"/>.</summary>
-    public int LargestTickMultiplier { get; } = 1;
 
     /// <summary>Whether this object would hand a transport a connection: it was built with declarations, and it has not been disposed.</summary>
     public bool IsAccepting => IsActive && !Volatile.Read(ref _disposed);

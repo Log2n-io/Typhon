@@ -330,7 +330,7 @@ static class ProjectionTestSchema
     /// Four <c>varu</c> fields are the point, not decoration: each reserves its 5-byte worst case, so the state body alone is 20 B and the hot entry cannot
     /// fit one cache line however the segment is sized. It is a legal declaration the fixed 64 B shape would have silently overrun.
     /// </remarks>
-    public static CompiledProjectionPlan CompileFlyer(DatabaseEngine dbe, int largestTickMultiplier = 1)
+    public static CompiledProjectionPlan CompileFlyer(DatabaseEngine dbe)
     {
         var subs = new SubscriptionsRegistry();
         subs.Archetype<ProjFlyer>(a => a
@@ -340,17 +340,17 @@ static class ProjectionTestSchema
             .Field(ProjFlyer.Ai, x => x.Level, Codec.VarUInt, name: "ccc")
             .Field(ProjFlyer.Ai, x => x.ThinkCooldown, Codec.VarInt, name: "ddd"));
 
-        return ProjectionCompiler.Compile(subs, dbe, TickPeriodSeconds, largestTickMultiplier)[0];
+        return ProjectionCompiler.Compile(subs, dbe, TickPeriodSeconds)[0];
     }
 
     /// <summary>Declares all three and compiles them at the given tick multiplier.</summary>
-    public static CompiledProjectionPlan[] CompileAll(DatabaseEngine dbe, int largestTickMultiplier = 1)
+    public static CompiledProjectionPlan[] CompileAll(DatabaseEngine dbe)
     {
         var subs = new SubscriptionsRegistry();
         DeclareCreature(subs);
         DeclarePlayer(subs);
         DeclareRock(subs);
-        return ProjectionCompiler.Compile(subs, dbe, TickPeriodSeconds, largestTickMultiplier);
+        return ProjectionCompiler.Compile(subs, dbe, TickPeriodSeconds);
     }
 
     /// <summary>The plan for a named archetype.</summary>

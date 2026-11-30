@@ -390,4 +390,46 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
             Assert.That(resumed.Flags & TickFlags.Paused, Is.EqualTo(TickFlags.None), "running again");
         });
     }
+
+    // ── D8: a stepped tick bypasses every rate gate ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// AC 2.8: a stepped tick yields a frame for every session with changes — a degraded one (level 2: one tick in four) and an overload-rate-classed one
+    /// (multiplier 2: half the ticks) included. Running, the same sessions skip three ticks in four.
+    /// </summary>
+    [Test]
+    public void ASteppedTickYieldsAFrameForDegradedAndRateClassedSessions()
+    {
+        using var harness = Create();
+        long tick = 0;
+        var sessions = OpenQuiet(harness, 2, ref tick);
+        harness.StateOf(sessions[0]).DegradeLevel = 2;
+        harness.Assembler.SetTickState(2 * NominalUs, 2);
+
+        int Frames(bool stepped, int ticks)
+        {
+            harness.Stepped = stepped;
+            var produced = 0;
+            for (var i = 0; i < ticks; i++)
+            {
+                MoveOne(harness, tick + 1);
+                harness.RunTick(++tick);
+                foreach (var session in sessions)
+                {
+                    produced += harness.DeliverLogged(session).Count;
+                }
+            }
+
+            return produced;
+        }
+
+        var running = Frames(stepped: false, ticks: 8);
+        var steppedFrames = Frames(stepped: true, ticks: 8);
+        Assert.Multiple(() =>
+        {
+            Assert.That(running, Is.LessThan(16), "running, the rate gates skip ticks");
+            Assert.That(steppedFrames, Is.EqualTo(16), "stepped, both sessions get a frame on every tick");
+            Assert.That(harness.Assembler.SkipsBy(FrameSkipCause.Gated), Is.GreaterThan(0), "the degrade gate was live while running");
+        });
+    }
 }

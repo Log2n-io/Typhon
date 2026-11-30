@@ -555,7 +555,7 @@ sealed unsafe class WideBodyDeferralTests : TestBase<WideBodyDeferralTests>
         var engine = WideGroupTests.Engine(ServiceProvider);
         var subs = new SubscriptionsRegistry();
         WideGroupTests.Declare(subs);
-        var plan = ProjectionCompiler.Compile(subs, engine, ProjectionTestSchema.TickPeriodSeconds, 1).Single(p => p.Name == nameof(ProjLabelled));
+        var plan = ProjectionCompiler.Compile(subs, engine, ProjectionTestSchema.TickPeriodSeconds).Single(p => p.Name == nameof(ProjLabelled));
         using var registry = new ResourceRegistry(new ResourceRegistryOptions { Name = nameof(WideBodyDeferralTests) });
         using var netIds = new NetIdAllocator("NetIds", registry.Runtime);
         using var state = new ArchetypeReplicationState("Labelled", registry.Runtime, engine.MemoryAllocator, plan.BlockLayout,

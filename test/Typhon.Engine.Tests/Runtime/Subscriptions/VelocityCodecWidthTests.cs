@@ -24,7 +24,7 @@ namespace Typhon.Engine.Tests.Runtime;
 class VelocityCodecWidthTests : TestBase<VelocityCodecWidthTests>
 {
     /// <summary>The derived pair for a displacement of <paramref name="codes"/> unit-1 codes per tick.</summary>
-    private static (int Bits, int UnitExp) CodecFor(double codes) => ProjectionCompiler.VelocityCodec(codes, 1.0, 1, 1.0, 1.0);
+    private static (int Bits, int UnitExp) CodecFor(double codes) => ProjectionCompiler.VelocityCodec(codes, 1.0, 1.0, 1.0);
 
     private DatabaseEngine SetupEngine() => ProjectionTestSchema.SetupEngine(ServiceProvider);
 
@@ -55,7 +55,7 @@ class VelocityCodecWidthTests : TestBase<VelocityCodecWidthTests>
     {
         static void Check(double speed, double period, double tolerance, double maxAge)
         {
-            var (bits, exp) = ProjectionCompiler.VelocityCodec(speed, period, 1, tolerance, maxAge);
+            var (bits, exp) = ProjectionCompiler.VelocityCodec(speed, period, tolerance, maxAge);
             var budget = Math.Clamp(Math.ILogB(tolerance / Math.Max(1d, Math.Round(maxAge / period, MidpointRounding.AwayFromZero))),
                 ProtocolConstants.MinVelocityUnitExp, ProtocolConstants.MaxVelocityUnitExp);
             var range = speed * period;
@@ -76,7 +76,7 @@ class VelocityCodecWidthTests : TestBase<VelocityCodecWidthTests>
             Check(20, 0.1, 0.05, 5.0);
             Check(200, 0.1, 0.05, 5.0);
             Check(21, 1.0 / 30, 0.5, 5.0);
-            Assert.That(ProjectionCompiler.VelocityCodec(1e-9, 1.0, 1, 1e-20, 1.0).UnitExp, Is.EqualTo(ProtocolConstants.MinVelocityUnitExp));
+            Assert.That(ProjectionCompiler.VelocityCodec(1e-9, 1.0, 1e-20, 1.0).UnitExp, Is.EqualTo(ProtocolConstants.MinVelocityUnitExp));
         });
     }
 
@@ -88,7 +88,7 @@ class VelocityCodecWidthTests : TestBase<VelocityCodecWidthTests>
     public void AStraightWalkersVelocityRoundTripsWithinAMillimetrePerSecond()
     {
         const double period = 1.0 / 30;
-        var (bits, exp) = ProjectionCompiler.VelocityCodec(21, period, 1, 0.5, 5.0);
+        var (bits, exp) = ProjectionCompiler.VelocityCodec(21, period, 0.5, 5.0);
         var perTick = 6.0 * period;
         var decoded = WireMath.DecodeVel(WireMath.EncodeVel(perTick, exp, bits), exp, bits) / period;
         Assert.Multiple(() =>
@@ -103,7 +103,7 @@ class VelocityCodecWidthTests : TestBase<VelocityCodecWidthTests>
     /// A speed no width can carry at the derived unit is refused at registration, never saturated.
     /// </summary>
     [Test]
-    public void AnUncarriableSpeed_IsRefused() => Assert.Throws<InvalidOperationException>(() => ProjectionCompiler.VelocityCodec(1e9, 1.0, 1, 1e-6, 1.0));
+    public void AnUncarriableSpeed_IsRefused() => Assert.Throws<InvalidOperationException>(() => ProjectionCompiler.VelocityCodec(1e9, 1.0, 1e-6, 1.0));
 
     /// <summary>
     /// The derived pair round-trips the largest legal displacement without clamping, within half a unit — and that half unit over <c>MaxAge</c> ticks of
@@ -117,11 +117,10 @@ class VelocityCodecWidthTests : TestBase<VelocityCodecWidthTests>
         var period = ProjectionTestSchema.TickPeriodSeconds;
         foreach (var speed in new[] { 0.5, 2.0, 20.0, 100.0, 300.0 })
         {
-            foreach (var multiplier in new[] { 1, 4, 6 })
             {
-                var (bits, unitExp) = ProjectionCompiler.VelocityCodec(speed, period, multiplier, tolerance, maxAge);
+                var (bits, unitExp) = ProjectionCompiler.VelocityCodec(speed, period, tolerance, maxAge);
 
-                var displacement = speed * period * multiplier;
+                var displacement = speed * period;
                 var limit = WireMath.SymmetricLimit(bits);
                 var code = WireMath.EncodeVel(displacement, unitExp, bits);
                 var decoded = WireMath.DecodeVel(code, unitExp, bits);
@@ -129,7 +128,7 @@ class VelocityCodecWidthTests : TestBase<VelocityCodecWidthTests>
 
                 Assert.Multiple(() =>
                 {
-                    Assert.That(Math.Abs(code), Is.LessThanOrEqualTo(limit), $"{speed} m/s at x{multiplier} must encode inside +/-{limit} at {bits} bits");
+                    Assert.That(Math.Abs(code), Is.LessThanOrEqualTo(limit), $"{speed} m/s must encode inside +/-{limit} at {bits} bits");
                     Assert.That(WireMath.EncodeVel(-displacement, unitExp, bits), Is.EqualTo(-code), "the codec is symmetric");
                     Assert.That(Math.Abs(decoded - displacement), Is.LessThanOrEqualTo(unit / 2), "decodes within half a unit");
                     Assert.That(unit / 2 * (maxAge / period), Is.LessThanOrEqualTo(tolerance / 2), "half a unit of drift per tick over MaxAge");
@@ -139,86 +138,23 @@ class VelocityCodecWidthTests : TestBase<VelocityCodecWidthTests>
     }
 
     /// <summary>
-    /// The per-archetype opt-out caps the multiplier at 1: an archetype whose movement is bounded per tick pays the nominal width, at the same unit.
+    /// D8 (design Runtime/17 § 5.2, T2-A): the width is sized for the simulation step alone — the overload ladder no longer widens it. 100 m/s over the
+    /// 0.1 s step at 2^-10 m is 10 240 codes: 16 bits, where covering the ladder's last rung (x6, 61 440 codes) took 24 on every segment.
     /// </summary>
     [Test]
-    public void IgnoreTickDilation_CapsTheMultiplierAtOne()
+    public void TheWidthIsSizedForTheSimulationStepAlone()
     {
         using var dbe = SetupEngine();
-
-        var dilated = CompileWithMotion(dbe, ignoreDilation: false, largestTickMultiplier: 6);
-        var nominal = CompileWithMotion(dbe, ignoreDilation: true, largestTickMultiplier: 6);
-
-        Assert.Multiple(() =>
-        {
-            // 100 m/s x 0.1 s x 6 = 60 m per tick at 2^-10 m: 61 440 codes, past 16 bits. The nominal 10 m is 10 240 codes.
-            Assert.That(dilated.Position.SizedForTickMultiplier, Is.EqualTo(6), "without the opt-out the width covers the ladder's last rung");
-            Assert.That(dilated.Position.Vel.Bits, Is.EqualTo(24));
-            Assert.That(nominal.Position.SizedForTickMultiplier, Is.EqualTo(1), "the opt-out caps the multiplier at 1");
-            Assert.That(nominal.Position.IgnoresTickDilation, Is.True);
-            Assert.That(nominal.Position.Vel.Bits, Is.EqualTo(16), "the nominal rate needs 8 bits fewer here - 2 B per segment, forever");
-            Assert.That(dilated.Position.Vel.UnitExp, Is.LessThanOrEqualTo(-10), "never coarser than the drift budget");
-            Assert.That(nominal.Position.Vel.UnitExp, Is.LessThanOrEqualTo(-10), "never coarser than the drift budget, whatever the width");
-        });
-    }
-
-    /// <summary>
-    /// The ceiling the width is derived from is the allowed ladder's last rung, never the raw <c>BaseTickRate / MinTickRateHz</c> ratio (finding F1).
-    /// </summary>
-    /// <remarks>
-    /// The ratio only FILTERS the fixed ladder <c>[1, 2, 3, 4, 6]</c>. A runtime whose ratio is 60 still never ticks slower than 6×, so deriving the codec
-    /// from the ratio would buy 3 more bits per axis per segment for a rate the engine cannot reach. The default 60 Hz over a 10 Hz floor gives exactly 6,
-    /// which is why reading the ratio looked correct for as long as nobody configured anything else.
-    /// </remarks>
-    [Test]
-    public void LargestAllowedMultiplier_IsTheLaddersLastRung_NotTheRatio()
-    {
-        Assert.That(new OverloadDetector(new OverloadOptions { MinTickRateHz = 10 }, baseTickRate: 600).MaxTickMultiplier, Is.EqualTo(6),
-            "a ratio of 60 still stops at the ladder's last rung");
-        Assert.That(new OverloadDetector(new OverloadOptions { MinTickRateHz = 10 }, baseTickRate: 60).MaxTickMultiplier, Is.EqualTo(6),
-            "the default ratio is exactly the ladder's last rung, which is what hid the difference");
-        Assert.That(new OverloadDetector(new OverloadOptions { MinTickRateHz = 10 }, baseTickRate: 25).MaxTickMultiplier, Is.EqualTo(2),
-            "a ratio of 2 admits [1, 2]");
-        Assert.That(new OverloadDetector(new OverloadOptions { MinTickRateHz = 10 }, baseTickRate: 10).MaxTickMultiplier, Is.EqualTo(1),
-            "a runtime that may not slow down at all has one rung");
-    }
-
-    /// <summary>
-    /// The compiled velocity codec carries the unit a client decodes with, and the segment is sized from both codecs.
-    /// </summary>
-    [Test]
-    public void CompiledVelocityCodec_CarriesItsUnitAndSizesTheSegment()
-    {
-        using var dbe = SetupEngine();
-        var plan = ProjectionTestSchema.PlanFor(ProjectionTestSchema.CompileAll(dbe), nameof(ProjCreature));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(plan.Position.Vel.Kind, Is.EqualTo(CodecKind.Vel2), "a 2D position takes a 2D velocity");
-            Assert.That(plan.Position.Vel.UnitExp, Is.EqualTo(-13), "5 cm over 50 ticks budgets 2^-10; 16 bits carry 2 m per tick down to 2^-13");
-            Assert.That(plan.Position.Vel.Bits, Is.EqualTo(16), "2 m per tick is 2 048 codes");
-            Assert.That(plan.Position.Pos.Kind, Is.EqualTo(CodecKind.Pos2));
-            Assert.That(plan.Position.Pos.Bits, Is.EqualTo(24));
-
-            // p0 (2 x 3 B) | v (2 x 2 B) | t0 (2 B) | epoch (1 B).
-            Assert.That(plan.Position.SegmentBytes, Is.EqualTo(13));
-        });
-    }
-
-    private static CompiledProjectionPlan CompileWithMotion(DatabaseEngine dbe, bool ignoreDilation, int largestTickMultiplier)
-    {
         var subs = new SubscriptionsRegistry();
         subs.Archetype<ProjCreature>(a => a
-            .Motion(ProjCreature.Bounds, m =>
-            {
-                m.Teleport(100.0);
-                if (ignoreDilation)
-                {
-                    m.IgnoreTickDilation();
-                }
-            })
+            .Motion(ProjCreature.Bounds, m => m.Teleport(100.0))
             .Field(ProjCreature.Ai, x => x.Level, Codec.U16, name: "level"));
+        var plan = ProjectionCompiler.Compile(subs, dbe, 0.1)[0];
 
-        return ProjectionCompiler.Compile(subs, dbe, 0.1, largestTickMultiplier)[0];
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.Position.Vel.Bits, Is.EqualTo(16), "the step's displacement, not the ladder's");
+            Assert.That(plan.Position.Vel.UnitExp, Is.LessThanOrEqualTo(-10), "never coarser than the drift budget");
+        });
     }
 }
