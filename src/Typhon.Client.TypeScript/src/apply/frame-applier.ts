@@ -231,10 +231,13 @@ export class FrameApplier implements TickSink, EntitiesTarget {
 
   /**
    * A new session begins on this applier (a reconnect to the same catalog): until its first frame, which resets, a
-   * header-only `TICK` is a keepalive whatever its tick, as it is before an applier's first frame.
+   * header-only `TICK` is a keepalive whatever its tick, as it is before an applier's first frame. The `clock`, if any,
+   * is reset: the old session's tick map, offset and pause are not the new one's, whose first frame carries its
+   * `PERIOD`. Call it on every reconnect.
    */
   beginSession(): void {
     this.sessionFramed = false;
+    this.options.clock?.reset();
   }
 
   /**

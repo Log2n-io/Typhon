@@ -19,7 +19,8 @@
 namespace typhon::client {
 
 struct ClockOptions {
-    // Server tick period in milliseconds, from WELCOME.
+    // The server's nominal tick period in milliseconds: the catalog's tick.periodUs / 1000 - not WELCOME.tickPeriodUs, which is the wall period at the
+    // time of the handshake. TimeScale() is measured against it.
     double tickPeriodMs = 0;
     double initialDelayMs = 200;
     double minDelayMs = 150;

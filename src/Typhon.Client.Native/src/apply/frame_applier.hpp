@@ -113,8 +113,9 @@ public:
     bool Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs = std::nullopt);
 
     // A new session begins on this applier (a reconnect to the same catalog): until its first frame, which resets, a header-only TICK is a keepalive
-    // whatever its tick, as it is before an applier's first frame.
-    void BeginSession() { sessionFramed_ = false; }
+    // whatever its tick, as it is before an applier's first frame. The clock, if any, is reset: the old session's tick map, offset and pause are not the
+    // new one's, whose first frame carries its PERIOD. The Client calls it on every WELCOME.
+    void BeginSession();
 
     // TickSink: the first pass.
     void BeginTick(std::uint32_t tick, std::uint8_t flags, std::uint32_t periodUs) override;
