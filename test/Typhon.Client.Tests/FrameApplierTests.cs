@@ -806,8 +806,8 @@ public class FrameApplierTests
 
     /// <summary>
     /// A <c>RATE_LIMITED</c> run across the seq wrap, (65534, 1) … (2, 8), holding a per-seq rejection and a <c>PAUSED</c> run inside it: the decoder keeps
-    /// every record, in wire order, for the reader to apply the precedence (per-seq, then <c>PAUSED</c>, then <c>RATE_LIMITED</c>). Hand-built bytes until
-    /// the golden acks-rate-limited-run lands.
+    /// every record, in wire order, for the reader to apply the precedence (per-seq, then <c>PAUSED</c>, then <c>RATE_LIMITED</c>) — the mixed block the
+    /// golden acks-rate-limited-run (a bare run) does not carry.
     /// </summary>
     [Test]
     public void ARateLimitedRunAcrossTheWrapDecodesInWireOrder()

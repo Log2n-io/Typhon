@@ -717,8 +717,29 @@ TEST(TickControl_APausedPeriodThenTheResumeThenAReannouncedPeriodEndsAtTheRunnin
     CHECK_EQ(clock.TimeScale(), 0.5);
 }
 
-// A RATE_LIMITED run across the seq wrap, (65534, 1) ... (2, 8), holding a per-seq rejection and a PAUSED run inside it: the decoder keeps every record in
-// wire order for the reader to apply the precedence (per-seq, then PAUSED, then RATE_LIMITED). Hand-built bytes until the golden acks-rate-limited-run lands.
+// acks-rate-limited-run: the .NET golden of an overflowed ring acknowledged as one run across the seq wrap, (65520, RATE_LIMITED) then
+// (17, RATE_LIMITED_THROUGH): the decoder's call log equals the reference, and the applier keeps both records, in order.
+TEST(GoldenAcksRateLimitedRun_DecodesToTheReferenceLogAndAppliesAsTwoRecords)
+{
+    const Value vector = GoldenJson("acks-rate-limited-run");
+    const auto plan = PlanOf(vector.Find("catalog")->AsString());
+    TickReader reader(plan);
+    RecordingSink sink;
+    reader.Read(GoldenBin("acks-rate-limited-run"), sink);
+    CheckLog(sink.log, *vector.Find("log"), "acks-rate-limited-run");
+
+    FrameApplier applier(plan);
+    applier.Apply(GoldenBin("acks-rate-limited-run"));
+    const auto acks = applier.Acks();
+    CHECK_EQ(acks.size(), 2u);
+    CHECK_EQ(static_cast<int>(acks[0].seq), 65520);
+    CHECK_EQ(static_cast<int>(acks[0].reason), static_cast<int>(AckReason::RateLimited));
+    CHECK_EQ(static_cast<int>(acks[1].seq), 17);
+    CHECK_EQ(static_cast<int>(acks[1].reason), static_cast<int>(AckReason::RateLimitedThrough));
+}
+
+// A RATE_LIMITED run across the seq wrap, (65534, 1) ... (2, 8), holding a per-seq rejection and a PAUSED run inside it, which the golden does not carry:
+// the decoder keeps every record in wire order for the reader to apply the precedence (per-seq, then PAUSED, then RATE_LIMITED).
 TEST(TickControl_ARateLimitedRunAcrossTheWrapDecodesInWireOrder)
 {
     CHECK_EQ(static_cast<int>(AckReason::RateLimitedThrough), 8);
