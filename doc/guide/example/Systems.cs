@@ -77,7 +77,7 @@ internal sealed class MoveSystem : QuerySystem
             ? ctx.Accessor.GetClusterEnumerator<Character>(ctx.ClusterIds, ctx.StartClusterIndex, ctx.EndClusterIndex)
             : ctx.Accessor.GetClusterEnumerator<Character>(ctx.StartClusterIndex, ctx.EndClusterIndex);
 
-        float dt = ctx.DeltaTime;
+        float dt = ctx.DeltaTime;   // the fixed simulation step (1 / BaseTickRate), not a measurement: move by it, never by WallDeltaTime
         foreach (var cluster in clusters)
         {
             var bits = cluster.OccupancyBits;

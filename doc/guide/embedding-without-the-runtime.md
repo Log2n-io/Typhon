@@ -122,3 +122,8 @@ dependency ordering worked out for you. It also removes this page's obligation â
 work, and the transaction plumbing all become the runtime's problem.
 
 Driving the engine yourself is the right call when you already own the loop and only need Typhon to be the store.
+
+**To pause, step or slow a simulation, use the runtime, not host mode.** `RuntimeOptions.StartPaused` + `runtime.Step(n)` runs exactly N
+ticks with every one fenced, `Pause()` / `Resume()` hold the loop at a fenced boundary, and `TimeScale` slows it down or runs it unpaced
+([tick control](../feature-set/Runtime/tick-control.md)). Driving `WriteTickFence` by hand to get a pausable loop gives up the scheduler,
+parallel dispatch and replication â€” and under a running runtime you cannot fence at all: `WriteTickFence` throws while it ticks, held or not.

@@ -122,7 +122,7 @@ internal sealed class MoveSystem : QuerySystem
 }
 ```
 
-`ctx.Entities` is the system's input — the View's entities (or just the *changed* ones, when the system declares a change filter). `ctx.DeltaTime` is seconds since the last tick: multiply rates by it and your simulation runs at the same speed regardless of tick rate.
+`ctx.Entities` is the system's input — the View's entities (or just the *changed* ones, when the system declares a change filter). `ctx.DeltaTime` is the simulation step in seconds — `1 / BaseTickRate`, the same on every tick: multiply rates by it and your simulation runs at the same speed regardless of tick rate. It is a fixed step, not a measurement, so slow motion, fast forward, a pause or an overloaded server slow the whole simulation together instead of making it take bigger steps ([tick control](../feature-set/Runtime/tick-control.md)). The measured wall time since the previous tick is `ctx.WallDeltaTime` — for wall-clock logic only; never move an entity by it.
 
 > 💡 **Why a class, and why declare a View up front?** The class isn't ceremony — `Configure` is where you hand the engine the metadata it needs *before the first tick*: the input set, the access set, the ordering. With that in hand the engine builds the parallel schedule once and never re-derives it. (There's also a terser lambda form — `dag.QuerySystem("name", ctx => …, input: () => view)` — fine for a trivial system, but it can't carry `Reads`/`Writes`, so you lose automatic ordering. Prefer the class form for anything real.)
 
@@ -383,7 +383,7 @@ b.Name("IdleDrift").Phase(Phase.Simulation)
  .Writes<Transform>();
 ```
 
-The trap is in the arithmetic, not the API. If the body keeps multiplying by `ctx.DeltaTime`, your background characters now move at one sixtieth speed. Use **`ctx.AmortizedDeltaTime`**, which is `DeltaTime × N` — the time that actually elapsed since this cluster's last turn:
+The trap is in the arithmetic, not the API. If the body keeps multiplying by `ctx.DeltaTime`, your background characters now move at one sixtieth speed. Use **`ctx.AmortizedDeltaTime`**, which is `DeltaTime × N` — the simulation time that passed since this cluster's last turn:
 
 ```csharp
 t.Pos = new Point2F { X = t.Pos.X + t.Vel.X * ctx.AmortizedDeltaTime, Y = … };
