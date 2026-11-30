@@ -1,4 +1,4 @@
-using NUnit.Framework;
+﻿using NUnit.Framework;
 using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -446,6 +446,7 @@ public partial class DagSchedulerTests
         {
             var outcome = scheduler.Hold(TimeSpan.FromSeconds(10), ControlSource.Application);
             Interlocked.Exchange(ref tickAtReturn, scheduler.CurrentTickNumber);
+            evaluatedAfterConsume.Set();   // a Hold that returned early (the mutant) frees the held tick at once instead of at its probe's timeout
             return outcome;
         });
         Assert.That(SpinWait.SpinUntil(() => scheduler.ControlGeneration != gen, TimeSpan.FromSeconds(5)), Is.True, "precondition: the Pause requested");
