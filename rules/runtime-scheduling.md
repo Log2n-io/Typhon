@@ -1236,6 +1236,23 @@ what earlier sessions completed.
             live clock instead of the appended one, a fence record writing 0, no floor at the base, the staged arm dropping the clock, the clean close
             writing 0, the scheduler not seeded or seeded with WorldTickBase, the format guard removed
 
+## Module: Tick Control
+
+The tick loop's pacing — when the next tick starts, and how much lateness it repays. One `Typhon.TickDriver` thread runs a metronome
+(`DagScheduler.GetNextTick`): it advances `_nextTickTimestamp` by one interval per tick, so a tick that starts late is followed by ticks that start
+early until the metronome is caught up. That is the right answer to jitter and the wrong one to a long stall. Design: `design/Runtime/17-tick-control.md`
+(private knowledge base — named, not linked).
+
+### TC-02: No catch-up debt is created by anything but a stall, and a stall's is capped `[silent]`
+  invariant the metronome is anchored at the first tick, never at the scheduler's construction: DagScheduler's constructor leaves a rebase pending
+            (`_rebasePending`), which the first GetNextTick consumes by anchoring at its own `now`. Nothing is written at Start, so the timer thread stays
+            the single writer of `_nextTickTimestamp`
+  scope: DagScheduler.GetNextTick, DagScheduler constructor (_rebasePending)
+  on_violation: a burst of back-to-back ticks — (Start − construction) / interval of them for a late Start (D1) — which a client sees as the world
+                fast-forwarding and the overload detector reads as a run of short ticks
+  verified: DagSchedulerTests.AStartLongAfterConstruction_DoesNotBurstTheTicksItMissed [VerifiesRule] (red before the D1 fix: tick 2 began 0.01 ms
+            after tick 1 when Start came 300 ms after construction at 100 Hz)
+
 ## Module: Deferred Entity Commands
 
 `ctx.Commands` lets a system inside a parallel chunk queue a spawn or a destroy and get the entity's final id back

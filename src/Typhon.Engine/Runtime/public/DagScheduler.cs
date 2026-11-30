@@ -413,7 +413,22 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     /// </summary>
     private static readonly TimeSpan ShutdownDrainGrace = TimeSpan.FromMilliseconds(250);
     private CacheLinePaddedInt _systemsRemaining;
-    private long _nextTickTimestamp;       // Used by GetNextTick for metronome advancement
+    private long _nextTickTimestamp;       // Used by GetNextTick for metronome advancement; written by the timer thread alone
+
+    /// <summary>
+    /// A request to re-anchor the metronome on the next <see cref="GetNextTick"/> instead of advancing it (#1695, design Runtime/17 §4.2): one of the
+    /// <c>Rebase*</c> values, the strongest pending one winning. Set by the constructor (D1: the origin is the first tick, not the construction) and by the
+    /// control side; consumed by the timer thread with an exchange, so <see cref="_nextTickTimestamp"/> keeps a single writer.
+    /// </summary>
+    private int _rebasePending = RebaseToNow;
+
+    private const int RebaseNone = 0;
+
+    /// <summary>Keep the phase: the next tick one (new) interval after the last tick's start, or now if that is already past.</summary>
+    private const int RebaseKeepPhase = 1;
+
+    /// <summary>The next tick starts now.</summary>
+    private const int RebaseToNow = 2;
     private long _currentTickNumber;
 
     // Between-tick wake: one event per worker. The dispatcher Sets every worker's event after bumping _tickGeneration (WakeWorkers); each worker Resets its
@@ -598,6 +613,14 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         if (Volatile.Read(ref _workerShutdown) != 0 || Volatile.Read(ref _ticksStopped) != 0 || IsTickAborted || IsFenceFailed)
         {
             return long.MaxValue;
+        }
+
+        // D1: the first tick is anchored where it actually starts, not at construction — a scheduler started N intervals after it was built used to run
+        // N ticks back-to-back first. The exchange is the consume; nothing else writes _nextTickTimestamp.
+        if (Interlocked.Exchange(ref _rebasePending, RebaseNone) != RebaseNone)
+        {
+            _nextTickTimestamp = Stopwatch.GetTimestamp();
+            return _nextTickTimestamp;
         }
 
         _nextTickTimestamp += _tickIntervalTicks * _tickMultiplier;
@@ -923,8 +946,8 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             _workerWake = [];
         }
 
-        // Initialize next tick timestamp to now (first GetNextTick call will advance it)
-        _nextTickTimestamp = Stopwatch.GetTimestamp();
+        // No metronome origin here (D1): _rebasePending is initialised to RebaseToNow, so the first GetNextTick anchors the first tick at the moment it
+        // asks. Nothing is written at Start either, which keeps the timer thread the only writer of _nextTickTimestamp.
     }
 
     // ═══════════════════════════════════════════════════════════════
