@@ -81,6 +81,62 @@ TEST(GoldenClockTrace_ReplaysEveryEventToTheSameClockAndRoundTrip)
     CHECK(updates > 100);
 }
 
+// clock-paused-trace: the clock under tick control (17-tick-control § 6.5 f, AC 2.6), driven in a FrameApplier's call order through a held, stepped,
+// resumed and slowed stream.
+TEST(GoldenClockPausedTrace_ReplaysEveryEventToTheSameClock)
+{
+    const Value vector = GoldenJson("clock-paused-trace");
+    ClockOptions options;
+    options.tickPeriodMs = BitsOf(*vector.Find("options"), "tickPeriodMs");
+    Clock clock(options);
+    int updates = 0;
+    int pausedUpdates = 0;
+    int index = 0;
+    for (const Value& e : vector.Find("events")->Items())
+    {
+        const std::string op = e.Find("op")->AsString();
+        const std::string at = "event " + std::to_string(index++) + " (" + op + ")";
+        if (op == "frame")
+        {
+            clock.OnFrame(IntOf(e, "tick"), BitsOf(e, "recvMs"));
+        }
+        else if (op == "period")
+        {
+            clock.OnPeriodChange(IntOf(e, "tick"), BitsOf(e, "periodMs"));
+        }
+        else if (op == "pause")
+        {
+            clock.OnPause();
+        }
+        else if (op == "resume")
+        {
+            clock.OnResume();
+        }
+        else if (op == "update")
+        {
+            clock.Update(BitsOf(e, "nowMs"));
+            updates++;
+            pausedUpdates += clock.IsPaused() ? 1 : 0;
+            const Value& expect = *e.Find("expect");
+            CHECK_MSG(clock.RenderTick() == IntOf(expect, "renderTick"), at + " renderTick");
+            CHECK_MSG(Bits(clock.RenderFrac()) == expect.Find("renderFrac")->AsString(), at + " renderFrac");
+            CHECK_MSG(Bits(clock.OffsetMs()) == expect.Find("offsetMs")->AsString(), at + " offsetMs");
+            CHECK_MSG(Bits(clock.RenderDelayMs()) == expect.Find("renderDelayMs")->AsString(), at + " renderDelayMs");
+            CHECK_MSG(Bits(clock.TickPeriodMs()) == expect.Find("tickPeriodMs")->AsString(), at + " tickPeriodMs");
+            CHECK_MSG(clock.LatestTick() == IntOf(expect, "latestTick"), at + " latestTick");
+            CHECK_MSG(clock.IsPaused() == expect.Find("isPaused")->AsBool(), at + " isPaused");
+            CHECK_MSG(Bits(clock.TimeScale()) == expect.Find("timeScale")->AsString(), at + " timeScale");
+        }
+        else
+        {
+            CHECK_MSG(false, at + ": an op this replay does not know");
+        }
+    }
+
+    CHECK(updates > 500);
+    CHECK(pausedUpdates > 100);
+}
+
 TEST(GoldenInterpolation_EveryCaseLandsOnTheSameBits)
 {
     const Value vector = GoldenJson("interpolation");

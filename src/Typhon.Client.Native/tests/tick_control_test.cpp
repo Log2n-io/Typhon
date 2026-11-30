@@ -1,0 +1,406 @@
+// Tick control on the client (17-tick-control § 6.2, § 6.5 f): the PAUSED clock and the keepalive rule - case for case the .NET SDK's ClockTests and
+// FrameApplierTests, and the TypeScript SDK's tick-control.test.ts.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+#include "apply/frame_applier.hpp"
+#include "clock/clock.hpp"
+#include "golden_support.hpp"
+#include "test_framework.hpp"
+#include "wire/constants.hpp"
+#include "wire/writer.hpp"
+
+using namespace typhon::client;
+using namespace typhon::test;
+
+namespace {
+
+constexpr double Period = 100;
+double SentAt(std::int64_t tick) { return 5000 + static_cast<double>(tick) * Period; }
+double RenderTime(const Clock& clock) { return static_cast<double>(clock.RenderTick()) + clock.RenderFrac(); }
+
+constexpr double RunPeriod = 50;
+// One period at the slowest rate the clock slews at (-5 %), plus one rendered frame at 60 Hz.
+constexpr double TickBoundMs = RunPeriod / 0.95 + 1000.0 / 60;
+
+struct Arrival {
+    std::int64_t tick;
+    bool paused;
+    double periodMs;
+    double recvMs;
+    bool keepalive;
+};
+
+struct PausedRun {
+    double worstPausedLead = -std::numeric_limits<double>::infinity();
+    bool reachedNewestWhilePaused = false;
+    double worstPausedStepRate = 0;
+    double worstJumpTicks = 0;
+    double longestTickMs = 0;
+    bool wentBackwards = false;
+    double finalLagTicks = 0;
+    double finalDelayMs = 0;
+};
+
+// A server stream with a hold, driven through the clock in the order the appliers drive it (pause, period, resume, frame), rendered at 60 Hz.
+PausedRun RunPaused(double holdMs, int steps)
+{
+    constexpr std::int64_t pauseTick = 100;
+    std::vector<Arrival> arrivals;
+    double seed = 1705;
+    const auto jitter = [&seed]
+    {
+        seed = std::fmod(seed * 1103515245 + 12345, 2147483648.0);
+        return 20 + seed / 2147483648.0 * 20;
+    };
+    double last = 0;
+    const auto arrive = [&](std::int64_t tick, bool paused, double periodMs, double sentMs, bool keepalive = false)
+    {
+        last = std::max(last, sentMs + jitter());
+        arrivals.push_back({tick, paused, periodMs, last, keepalive});
+    };
+
+    for (std::int64_t t = 0; t <= pauseTick; t++)
+    {
+        arrive(t, false, 0, static_cast<double>(t) * RunPeriod);
+    }
+
+    const double pauseAt = static_cast<double>(pauseTick) * RunPeriod;
+    arrive(pauseTick, true, 0, pauseAt + 1, true);
+    std::int64_t tick = pauseTick;
+    double previousStart = pauseAt;
+    for (int i = 0; i < steps; i++)
+    {
+        const double start = pauseAt + holdMs / 2 + i;
+        arrive(++tick, true, start - previousStart, start);
+        previousStart = start;
+    }
+
+    const double resumeAt = pauseAt + RunPeriod + holdMs;
+    arrive(++tick, false, resumeAt - previousStart, resumeAt);
+    arrive(++tick, false, RunPeriod, resumeAt + RunPeriod);
+    for (std::int64_t t = tick + 1; t < tick + 200; t++)
+    {
+        arrive(t, false, 0, resumeAt + static_cast<double>(t - tick + 1) * RunPeriod);
+    }
+
+    PausedRun run;
+    ClockOptions options;
+    options.tickPeriodMs = RunPeriod;
+    Clock clock(options);
+    std::size_t next = 0;
+    double previous = std::numeric_limits<double>::quiet_NaN();
+    double previousNow = 0;
+    double tickEnteredAt = std::numeric_limits<double>::quiet_NaN();
+    double renderedTick = 0;
+    bool resumed = false;
+    for (double now = 0; now < last; now += 1000.0 / 60)
+    {
+        while (next < arrivals.size() && arrivals[next].recvMs <= now)
+        {
+            const Arrival& a = arrivals[next++];
+            if (a.paused)
+            {
+                clock.OnPause();
+            }
+
+            if (!a.keepalive)
+            {
+                if (a.periodMs != 0)
+                {
+                    clock.OnPeriodChange(a.tick - 1, a.periodMs);
+                }
+
+                if (!a.paused)
+                {
+                    resumed = resumed || clock.IsPaused();
+                    clock.OnResume();
+                }
+
+                clock.OnFrame(a.tick, a.recvMs);
+            }
+        }
+
+        clock.Update(now);
+        const double render = RenderTime(clock);
+        if (clock.IsPaused())
+        {
+            run.worstPausedLead = std::max(run.worstPausedLead, render - static_cast<double>(clock.LatestTick()));
+            run.reachedNewestWhilePaused = run.reachedNewestWhilePaused || render == static_cast<double>(clock.LatestTick());
+            if (!std::isnan(previous) && render > previous)
+            {
+                run.worstPausedStepRate = std::max(run.worstPausedStepRate, (render - previous) * RunPeriod / (now - previousNow));
+            }
+        }
+        else if (resumed && !std::isnan(previous))
+        {
+            run.worstJumpTicks = std::max(run.worstJumpTicks, render - previous);
+            run.wentBackwards = run.wentBackwards || render < previous;
+            if (std::isnan(tickEnteredAt) || std::floor(render) > renderedTick)
+            {
+                tickEnteredAt = std::isnan(tickEnteredAt) ? previousNow : now;
+                renderedTick = std::floor(render);
+            }
+
+            run.longestTickMs = std::max(run.longestTickMs, now - tickEnteredAt);
+        }
+
+        previous = render;
+        previousNow = now;
+    }
+
+    run.finalLagTicks = static_cast<double>(clock.LatestTick()) - RenderTime(clock);
+    run.finalDelayMs = clock.RenderDelayMs();
+    return run;
+}
+
+std::vector<std::uint8_t> Header(std::uint32_t tick, std::uint8_t flags, std::uint32_t periodUs = 0)
+{
+    WireWriter w;
+    w.U8(MessageType::Tick);
+    w.U32(tick);
+    w.U8(periodUs != 0 ? (flags | TickFlags::Period) : flags);
+    if (periodUs != 0)
+    {
+        w.U32(periodUs);
+    }
+
+    return {w.Written().begin(), w.Written().end()};
+}
+
+// A frame that is not header-only: one empty SOURCES block, which applies nothing.
+std::vector<std::uint8_t> Frame(std::uint32_t tick, std::uint8_t flags, std::uint32_t periodUs = 0)
+{
+    std::vector<std::uint8_t> bytes = Header(tick, flags, periodUs);
+    bytes.push_back(BlockType::Sources);
+    bytes.push_back(1);
+    bytes.push_back(0);
+    return bytes;
+}
+
+ClockOptions FiftyMs()
+{
+    ClockOptions options;
+    options.tickPeriodMs = 50;
+    return options;
+}
+
+}  // namespace
+
+// AC 2.6: under PAUSED render time never passes the newest frame; on resume it neither jumps nor holds by more than a period - a hold shorter than the
+// render delay, one the slew alone would take seconds over, one past the snap, a long one.
+TEST(TickControl_RenderTimeStopsAtTheNewestFrameWhilePausedAndResumesWithoutAJumpOrAHold)
+{
+    for (const double holdMs : {100.0, 800.0, 1500.0, 10000.0})
+    {
+        const PausedRun run = RunPaused(holdMs, 0);
+        CHECK_MSG(run.worstPausedLead <= 0, holdMs << " ms: render time passed the newest frame while paused");
+        CHECK_MSG(run.reachedNewestWhilePaused || holdMs < 300, holdMs << " ms: the held tick is shown");
+        CHECK_MSG(run.worstJumpTicks < 1, holdMs << " ms: a jump of " << run.worstJumpTicks << " ticks after resume");
+        CHECK_MSG(run.longestTickMs <= TickBoundMs, holdMs << " ms: a tick took " << run.longestTickMs << " ms after resume");
+        CHECK_MSG(!run.wentBackwards, holdMs << " ms: render time ran backwards");
+        CHECK_MSG(run.finalLagTicks >= 1 && run.finalLagTicks <= run.finalDelayMs / RunPeriod + 1, holdMs << " ms: the render delay refilled");
+    }
+}
+
+TEST(TickControl_SteppedFramesPlayUpToTheNewestAndStopOrSnapToIt)
+{
+    for (const int steps : {1, 5, 40})
+    {
+        const PausedRun run = RunPaused(2000, steps);
+        CHECK_MSG(run.worstPausedLead <= 0, steps << " steps: render time passed the newest frame while paused");
+        CHECK_MSG(run.reachedNewestWhilePaused, steps << " steps: render time reaches the stepped tick");
+        CHECK_MSG(run.worstPausedStepRate <= 1 + 1e-9 || run.worstPausedStepRate >= steps, steps << " steps: played at the running period, or snapped");
+        CHECK_MSG(run.worstJumpTicks < 1, steps << " steps: a jump after resume");
+        CHECK_MSG(run.longestTickMs <= TickBoundMs, steps << " steps: a hold after resume");
+        CHECK_MSG(!run.wentBackwards, steps << " steps: render time ran backwards");
+    }
+}
+
+TEST(TickControl_PausedFramesAreNoSamplesAndResumeFlushesTheWindow)
+{
+    ClockOptions options;
+    options.tickPeriodMs = Period;
+    Clock clock(options);
+    for (int t = 0; t < 10; t++)
+    {
+        clock.OnFrame(t, SentAt(t) + 40);
+    }
+
+    clock.OnFrame(10, SentAt(10) + 10);
+    clock.OnPause();
+    const double heldDelay = clock.RenderDelayMs();
+    CHECK_EQ(clock.OffsetMs(), 5010.0);
+    clock.OnPeriodChange(10, 4000);
+    clock.OnFrame(11, SentAt(10) + 4000);
+    CHECK_EQ(clock.OffsetMs(), 5010.0);
+    CHECK_EQ(clock.RenderDelayMs(), heldDelay);
+    CHECK_EQ(clock.TickPeriodMs(), Period);
+    CHECK_EQ(clock.LatestTick(), 11);
+    clock.OnResume();
+    clock.OnFrame(12, SentAt(10) + 9000);
+    CHECK(!clock.IsPaused());
+    CHECK_EQ(clock.OffsetMs(), SentAt(10) + 9000 - 12 * Period);
+    CHECK_EQ(clock.RenderDelayMs(), heldDelay);
+}
+
+TEST(TickControl_TimeScaleIsTheNominalOverTheCurrentPeriodAndResetForgetsAPause)
+{
+    Clock clock(FiftyMs());
+    CHECK_EQ(clock.TimeScale(), 1.0);
+    clock.OnFrame(0, 0);
+    clock.OnPeriodChange(0, 200);
+    CHECK_EQ(clock.TimeScale(), 0.25);
+    clock.OnPeriodChange(10, 12.5);
+    CHECK_EQ(clock.TimeScale(), 4.0);
+    clock.OnPause();
+    clock.OnPeriodChange(20, 10000);
+    CHECK(clock.IsPaused());
+    CHECK_EQ(clock.TimeScale(), 4.0);
+    clock.Reset();
+    CHECK(!clock.IsPaused());
+    CHECK_EQ(clock.TimeScale(), 1.0);
+}
+
+TEST(TickControl_AClockThatStartsPausedRendersTheNewestFrame)
+{
+    ClockOptions options;
+    options.tickPeriodMs = Period;
+    Clock clock(options);
+    clock.OnPause();
+    clock.OnPeriodChange(69, 30000);
+    clock.OnFrame(70, 1000);
+    clock.Update(1000);
+    CHECK_EQ(RenderTime(clock), 70.0);
+    clock.OnFrame(71, 1010);
+    for (double now = 1016; now < 1300; now += 16)
+    {
+        clock.Update(now);
+    }
+
+    CHECK_EQ(RenderTime(clock), 71.0);
+    CHECK(std::isnan(clock.SubTickPhase(1000)));
+}
+
+TEST(TickControl_APeriodChangeBehindRenderTimeKeepsItsTick)
+{
+    for (const double newPeriodMs : {400.0, 25.0})
+    {
+        ClockOptions options;
+        options.tickPeriodMs = Period;
+        options.minDelayMs = 150;
+        options.maxDelayMs = 150;
+        options.initialDelayMs = 150;
+        Clock clock(options);
+        for (int t = 0; t < 20; t++)
+        {
+            clock.OnFrame(t, SentAt(t));
+        }
+
+        clock.Update(SentAt(19));
+        const double before = RenderTime(clock);
+        clock.OnPeriodChange(17, newPeriodMs);
+        clock.Update(SentAt(19));
+        CHECK_MSG(std::abs(before - 17.5) < 1e-9, newPeriodMs << ": " << before);
+        CHECK_MSG(std::abs(RenderTime(clock) - before) < 1e-9, newPeriodMs << ": " << RenderTime(clock));
+    }
+}
+
+TEST(TickControl_AHeaderOnlyTickThatDoesNotAdvanceIsAKeepalive)
+{
+    Clock clock(FiftyMs());
+    FrameApplierOptions options;
+    options.clock = &clock;
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+    applier.Apply(Frame(1, TickFlags::Reset), 1000.0);
+    applier.Apply(Frame(2, 0), 1050.0);
+    const double offset = clock.OffsetMs();
+    applier.Apply(Header(2, 0), 1600.0);
+    applier.Apply(Header(1, TickFlags::ViewComplete), 2100.0);
+    applier.Apply(Header(2, 0, 999000), 2600.0);
+    CHECK_EQ(applier.Tick(), 2);
+    CHECK_EQ(applier.World().frames, 2u);
+    CHECK_EQ(applier.World().anomalies, 0u);
+    CHECK_EQ(clock.LatestTick(), 2);
+    CHECK_EQ(clock.OffsetMs(), offset);
+    CHECK_EQ(clock.TickPeriodMs(), 50.0);
+    CHECK_EQ(applier.Keepalives(), 3u);
+
+    // A header-only TICK that advances is an empty frame.
+    applier.Apply(Header(3, 0, 100000), 2700.0);
+    CHECK_EQ(applier.Tick(), 3);
+    CHECK_EQ(applier.World().frames, 3u);
+    CHECK_EQ(clock.LatestTick(), 3);
+    CHECK_EQ(clock.TickPeriodMs(), 100.0);
+}
+
+TEST(TickControl_AKeepaliveBeforeTheFirstFrameIsIgnoredButItsPausedIsKept)
+{
+    Clock clock(FiftyMs());
+    FrameApplierOptions options;
+    options.clock = &clock;
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+    applier.Apply(Header(70, TickFlags::Paused), 1000.0);
+    CHECK_EQ(applier.Tick(), -1);
+    CHECK_EQ(applier.World().frames, 0u);
+    CHECK_EQ(clock.LatestTick(), -1);
+    CHECK(applier.Paused());
+    CHECK(clock.IsPaused());
+    CHECK_EQ(applier.Keepalives(), 1u);
+
+    applier.Apply(Header(70, TickFlags::Reset | TickFlags::Paused), 1100.0);
+    CHECK_EQ(applier.Tick(), 70);
+    CHECK_EQ(applier.World().frames, 1u);
+    CHECK(applier.Paused());
+    CHECK_EQ(clock.LatestTick(), 70);
+}
+
+TEST(TickControl_PausedHoldsTheClockAndTheResumedFrameReleasesIt)
+{
+    Clock clock(FiftyMs());
+    FrameApplierOptions options;
+    options.clock = &clock;
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+    for (std::uint32_t t = 1; t <= 10; t++)
+    {
+        applier.Apply(Frame(t, t == 1 ? TickFlags::Reset : 0), 1000.0 + t * 50.0);
+    }
+
+    applier.Apply(Header(10, TickFlags::Paused), 1510.0);
+    CHECK(applier.Paused());
+    CHECK(clock.IsPaused());
+    CHECK_EQ(applier.World().frames, 10u);
+
+    // A flag-clear keepalive does not resume: the resumed frame does.
+    applier.Apply(Header(10, 0), 1520.0);
+    CHECK(applier.Paused());
+
+    applier.Apply(Frame(11, 0, 10050000), 11550.0);
+    CHECK(!applier.Paused());
+    CHECK(!clock.IsPaused());
+    CHECK_EQ(clock.TickPeriodMs(), 50.0);
+    CHECK_EQ(clock.OffsetMs(), 11550.0 - 10 * 50.0);
+    CHECK_EQ(clock.TimeScale(), 1.0);
+}
+
+TEST(TickControl_ASteppedFrameAppliesButIsNoClockSample)
+{
+    Clock clock(FiftyMs());
+    FrameApplierOptions options;
+    options.clock = &clock;
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+    applier.Apply(Frame(1, TickFlags::Reset), 1000.0);
+    applier.Apply(Header(1, TickFlags::Paused), 1010.0);
+    const double offset = clock.OffsetMs();
+    applier.Apply(Frame(2, TickFlags::Paused, 3000000), 4000.0);
+    CHECK_EQ(applier.Tick(), 2);
+    CHECK(applier.Paused());
+    CHECK_EQ(applier.World().anomalies, 0u);
+    CHECK_EQ(clock.LatestTick(), 2);
+    CHECK_EQ(clock.OffsetMs(), offset);
+    CHECK_EQ(clock.TickPeriodMs(), 50.0);
+}

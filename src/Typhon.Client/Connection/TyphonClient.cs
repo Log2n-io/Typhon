@@ -1095,7 +1095,14 @@ public sealed class TyphonClient : IAsyncDisposable
             case MessageTypes.Tick:
                 if (_applier != null)
                 {
+                    var frames = Store.Frames;
                     _applier.Apply(message);
+                    if (Store.Frames == frames)
+                    {
+                        // A keepalive (17-tick-control § 6.2): not a frame, so nothing to observe or announce. Store.Paused carries its PAUSED.
+                        break;
+                    }
+
                     if (live)
                     {
                         ObserveSubscriptions();

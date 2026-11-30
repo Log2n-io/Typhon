@@ -481,7 +481,9 @@ public class FrameApplierTests
         });
     }
 
-    /// <summary>D6: a <c>RESET</c> frame going back in tick is a restarted server — the clock forgets the old timeline instead of holding at its tick.</summary>
+    /// <summary>
+    /// D6: a <c>RESET</c> frame going back in tick is a restarted server — the clock forgets the old timeline instead of holding at its tick.
+    /// </summary>
     [Test]
     public void ARestartedServerResetsTheClock()
     {
@@ -502,6 +504,134 @@ public class FrameApplierTests
             Assert.That(clock.OffsetMs, Is.EqualTo(9000), "re-anchored on the restarted server's first frame");
             Assert.That(clock.RenderTick, Is.LessThan(1), "render time follows the new timeline, one render delay behind tick 1");
         });
+    }
+
+    /// <summary>
+    /// The keepalive rule (17-tick-control § 6.2): a header-only <c>TICK</c> whose tick does not advance is a no-op — no frame, no tick, no anomaly, no
+    /// arrival for the clock — and a header-only <c>TICK</c> that advances is an empty frame.
+    /// </summary>
+    [Test]
+    public void AHeaderOnlyTickThatDoesNotAdvanceIsAKeepalive()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        applier.Apply(Frame(1, TickFlags.Reset, enters: [5]), 1000);
+        applier.Apply(Frame(2, TickFlags.None, states: [5]), 1050);
+        var offset = clock.OffsetMs;
+
+        applier.Apply(Header(2, TickFlags.None), 1600);
+        applier.Apply(Header(1, TickFlags.ViewComplete), 2100);
+        applier.Apply(Header(2, TickFlags.None, periodUs: 999_000), 2600);
+        var afterKeepalives = (store.Tick, store.Frames, store.Anomalies, clock.LatestTick, clock.OffsetMs, clock.TickPeriodMs);
+
+        applier.Apply(Header(3, TickFlags.None, periodUs: 100_000), 2700);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterKeepalives, Is.EqualTo((2L, 2L, 0L, 2L, offset, 50d)), "three keepalives changed nothing");
+            Assert.That(store.Keepalives, Is.EqualTo(3));
+            Assert.That(store.Tick, Is.EqualTo(3), "a header-only TICK that advances is an empty frame");
+            Assert.That(store.Frames, Is.EqualTo(3));
+            Assert.That(clock.LatestTick, Is.EqualTo(3));
+            Assert.That(clock.TickPeriodMs, Is.EqualTo(100));
+            Assert.That(store.TryLocate(5, out _, out _), Is.True);
+        });
+    }
+
+    /// <summary>
+    /// A keepalive before the session's first frame (a session admitted while the engine is held gets <c>WELCOME</c> + a <c>PAUSED</c> keepalive) is legal and
+    /// ignored, but its <c>PAUSED</c> is kept; a header-only <c>RESET</c> is always a frame.
+    /// </summary>
+    [Test]
+    public void AKeepaliveBeforeTheFirstFrameIsIgnoredButItsPausedIsKept()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        applier.Apply(Header(70, TickFlags.Paused), 1000);
+        var before = (store.Tick, store.Frames, store.Anomalies, clock.LatestTick);
+
+        applier.Apply(Header(70, TickFlags.Reset | TickFlags.Paused), 1100);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.EqualTo((-1L, 0L, 0L, -1L)));
+            Assert.That(store.Keepalives, Is.EqualTo(1));
+            Assert.That(store.Frames, Is.EqualTo(1), "a header-only RESET resets: it is the session's first frame");
+            Assert.That(store.Tick, Is.EqualTo(70));
+            Assert.That(store.Paused, Is.True);
+            Assert.That(clock.IsPaused, Is.True);
+            Assert.That(clock.LatestTick, Is.EqualTo(70));
+        });
+    }
+
+    /// <summary>
+    /// <c>PAUSED</c> on a keepalive pauses the store and the clock; the held tick's <c>PERIOD</c> on the resumed frame does not enter the map, and that frame
+    /// clears the pause.
+    /// </summary>
+    [Test]
+    public void PausedHoldsTheClockAndTheResumedFrameReleasesIt()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        for (uint t = 1; t <= 10; t++)
+        {
+            applier.Apply(Frame(t, t == 1 ? TickFlags.Reset : TickFlags.None), 1000 + (t * 50));
+        }
+
+        applier.Apply(Header(10, TickFlags.Paused), 1510);
+        var paused = (store.Paused, clock.IsPaused, store.Frames);
+
+        // Held 10 s: the resumed frame carries PERIOD = the held span, the next one the running period again.
+        applier.Apply(Frame(11, TickFlags.None, periodUs: 10_050_000), 11_550);
+        var resumed = (store.Paused, clock.IsPaused, clock.TickPeriodMs, clock.OffsetMs);
+        applier.Apply(Frame(12, TickFlags.None, periodUs: 50_000), 11_600);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(paused, Is.EqualTo((true, true, 10L)));
+            Assert.That(resumed.Item1, Is.False);
+            Assert.That(resumed.Item2, Is.False);
+            Assert.That(resumed.TickPeriodMs, Is.EqualTo(50), "the held span is not a rate");
+            Assert.That(resumed.OffsetMs, Is.EqualTo(11_550 - (10 * 50)), "the window was flushed: the hold sits in the offset");
+            Assert.That(clock.TimeScale, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// A stepped frame (<c>PAUSED</c> + the held span as <c>PERIOD</c>) applies its records and advances the clock's newest tick, but is no sample.
+    /// </summary>
+    [Test]
+    public void ASteppedFrameAppliesButIsNoClockSample()
+    {
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var applier = new FrameApplier(store, clock: clock);
+        applier.Apply(Frame(1, TickFlags.Reset, enters: [5]), 1000);
+        applier.Apply(Header(1, TickFlags.Paused), 1010);
+        var offset = clock.OffsetMs;
+
+        applier.Apply(Frame(2, TickFlags.Paused, states: [5], periodUs: 3_000_000), 4000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(store.Tick, Is.EqualTo(2));
+            Assert.That(store.Paused, Is.True);
+            Assert.That(store.Anomalies, Is.Zero);
+            Assert.That(clock.LatestTick, Is.EqualTo(2));
+            Assert.That(clock.OffsetMs, Is.EqualTo(offset));
+            Assert.That(clock.TickPeriodMs, Is.EqualTo(50));
+        });
+    }
+
+    private static byte[] Header(uint tick, TickFlags flags, uint periodUs = 0)
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, tick, flags, periodUs);
+        return w.Written.ToArray();
     }
 
     // The tick sits right after the message type (03 § 3); rewriting it in place keeps the measured loop free of allocation.

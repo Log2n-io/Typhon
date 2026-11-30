@@ -1,0 +1,349 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CatalogPlan,
+  Clock,
+  FrameApplier,
+  parseCatalog,
+  TickFlags,
+  WireWriter,
+  writeEntitiesBlock,
+  writeTickHeader,
+  type EnterRecord,
+} from '../src/index.js';
+import { goldenBin } from './golden-support.js';
+import { KITCHEN } from './frames.js';
+
+/*
+ * Tick control on the client (17-tick-control § 6.2, § 6.5 f): the PAUSED clock and the keepalive rule — case for case
+ * the .NET SDK's ClockTests and FrameApplierTests over the same arrivals.
+ */
+
+const PERIOD = 100;
+const sentAt = (tick: number) => 5000 + tick * PERIOD;
+
+interface Arrival {
+  readonly tick: number;
+  readonly paused: boolean;
+  readonly periodMs: number;
+  readonly recvMs: number;
+  readonly keepalive: boolean;
+}
+
+interface PausedRun {
+  worstPausedLead: number;
+  reachedNewestWhilePaused: boolean;
+  worstPausedStepRate: number;
+  worstJumpTicks: number;
+  longestTickMs: number;
+  wentBackwards: boolean;
+  finalLagTicks: number;
+  finalDelayMs: number;
+}
+
+const RUN_PERIOD = 50;
+/** One period at the slowest rate the clock slews at (−5 %), plus one rendered frame at 60 Hz. */
+const TICK_BOUND_MS = RUN_PERIOD / 0.95 + 1000 / 60;
+
+/**
+ * A server stream with a hold, driven through the clock in the order the appliers drive it (pause, period, resume,
+ * frame), rendered at 60 Hz: the .NET ClockTests.PausedRun.
+ */
+function pausedRun(holdMs: number, steps: number): PausedRun {
+  const pauseTick = 100;
+  const arrivals: Arrival[] = [];
+  let seed = 1705;
+  const jitter = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return 20 + (seed / 2147483648) * 20;
+  };
+  let last = 0;
+  const arrive = (tick: number, paused: boolean, periodMs: number, sentMs: number, keepalive = false) => {
+    last = Math.max(last, sentMs + jitter());
+    arrivals.push({ tick, paused, periodMs, recvMs: last, keepalive });
+  };
+
+  for (let t = 0; t <= pauseTick; t++) {
+    arrive(t, false, 0, t * RUN_PERIOD);
+  }
+
+  const pauseAt = pauseTick * RUN_PERIOD;
+  arrive(pauseTick, true, 0, pauseAt + 1, true);
+  let tick = pauseTick;
+  let previousStart = pauseAt;
+  for (let i = 0; i < steps; i++) {
+    const start = pauseAt + holdMs / 2 + i;
+    arrive(++tick, true, start - previousStart, start);
+    previousStart = start;
+  }
+
+  const resumeAt = pauseAt + RUN_PERIOD + holdMs;
+  arrive(++tick, false, resumeAt - previousStart, resumeAt);
+  arrive(++tick, false, RUN_PERIOD, resumeAt + RUN_PERIOD);
+  for (let t = tick + 1; t < tick + 200; t++) {
+    arrive(t, false, 0, resumeAt + (t - tick + 1) * RUN_PERIOD);
+  }
+
+  const run: PausedRun = {
+    worstPausedLead: -Infinity,
+    reachedNewestWhilePaused: false,
+    worstPausedStepRate: 0,
+    worstJumpTicks: 0,
+    longestTickMs: 0,
+    wentBackwards: false,
+    finalLagTicks: 0,
+    finalDelayMs: 0,
+  };
+  const clock = new Clock({ tickPeriodMs: RUN_PERIOD });
+  let next = 0;
+  let previous = NaN;
+  let previousNow = 0;
+  let tickEnteredAt = NaN;
+  let renderedTick = 0;
+  let resumed = false;
+  for (let now = 0; now < last; now += 1000 / 60) {
+    while (next < arrivals.length && arrivals[next]!.recvMs <= now) {
+      const a = arrivals[next++]!;
+      if (a.paused) {
+        clock.onPause();
+      }
+
+      if (!a.keepalive) {
+        if (a.periodMs !== 0) {
+          clock.onPeriodChange(a.tick - 1, a.periodMs);
+        }
+
+        if (!a.paused) {
+          resumed ||= clock.isPaused;
+          clock.onResume();
+        }
+
+        clock.onFrame(a.tick, a.recvMs);
+      }
+    }
+
+    clock.update(now);
+    const render = clock.renderTime;
+    if (clock.isPaused) {
+      run.worstPausedLead = Math.max(run.worstPausedLead, render - clock.latestTick);
+      run.reachedNewestWhilePaused ||= render === clock.latestTick;
+      if (!Number.isNaN(previous) && render > previous) {
+        run.worstPausedStepRate = Math.max(
+          run.worstPausedStepRate,
+          ((render - previous) * RUN_PERIOD) / (now - previousNow),
+        );
+      }
+    } else if (resumed && !Number.isNaN(previous)) {
+      run.worstJumpTicks = Math.max(run.worstJumpTicks, render - previous);
+      run.wentBackwards ||= render < previous;
+      if (Number.isNaN(tickEnteredAt) || Math.floor(render) > renderedTick) {
+        tickEnteredAt = Number.isNaN(tickEnteredAt) ? previousNow : now;
+        renderedTick = Math.floor(render);
+      }
+
+      run.longestTickMs = Math.max(run.longestTickMs, now - tickEnteredAt);
+    }
+
+    previous = render;
+    previousNow = now;
+  }
+
+  run.finalLagTicks = clock.latestTick - clock.renderTime;
+  run.finalDelayMs = clock.renderDelayMs;
+  return run;
+}
+
+describe('Clock under tick control', () => {
+  // AC 2.6: under PAUSED render time never passes the newest frame; on resume it neither jumps nor holds by more than a
+  // period — a hold shorter than the render delay, one the slew alone would take seconds over, one past the snap, a long one.
+  for (const holdMs of [100, 800, 1500, 10_000]) {
+    it(`stops at the newest frame while paused and resumes without a jump or a hold (${holdMs} ms)`, () => {
+      const run = pausedRun(holdMs, 0);
+      expect(run.worstPausedLead).toBeLessThanOrEqual(0);
+      expect(run.reachedNewestWhilePaused || holdMs < 300).toBe(true);
+      expect(run.worstJumpTicks).toBeLessThan(1);
+      expect(run.longestTickMs).toBeLessThanOrEqual(TICK_BOUND_MS);
+      expect(run.wentBackwards).toBe(false);
+      expect(run.finalLagTicks).toBeGreaterThanOrEqual(1);
+      expect(run.finalLagTicks).toBeLessThanOrEqual(run.finalDelayMs / RUN_PERIOD + 1);
+    });
+  }
+
+  for (const steps of [1, 5, 40]) {
+    it(`plays stepped frames up to the newest and stops, or snaps to it (${steps} steps)`, () => {
+      const run = pausedRun(2000, steps);
+      expect(run.worstPausedLead).toBeLessThanOrEqual(0);
+      expect(run.reachedNewestWhilePaused).toBe(true);
+      expect(run.worstPausedStepRate <= 1 + 1e-9 || run.worstPausedStepRate >= steps).toBe(true);
+      expect(run.worstJumpTicks).toBeLessThan(1);
+      expect(run.longestTickMs).toBeLessThanOrEqual(TICK_BOUND_MS);
+      expect(run.wentBackwards).toBe(false);
+    });
+  }
+
+  it('takes no sample and no period while paused, and flushes the window on resume', () => {
+    const clock = new Clock({ tickPeriodMs: PERIOD });
+    for (let t = 0; t < 10; t++) {
+      clock.onFrame(t, sentAt(t) + 40);
+    }
+
+    clock.onFrame(10, sentAt(10) + 10);
+    clock.onPause();
+    const heldDelay = clock.renderDelayMs;
+    expect(clock.offsetMs).toBe(5010);
+    clock.onPeriodChange(10, 4000);
+    clock.onFrame(11, sentAt(10) + 4000);
+    expect([clock.offsetMs, clock.renderDelayMs, clock.tickPeriodMs, clock.latestTick]).toEqual([
+      5010,
+      heldDelay,
+      PERIOD,
+      11,
+    ]);
+    clock.onResume();
+    clock.onFrame(12, sentAt(10) + 9000);
+    expect(clock.isPaused).toBe(false);
+    expect(clock.offsetMs).toBe(sentAt(10) + 9000 - 12 * PERIOD);
+    expect(clock.renderDelayMs).toBe(heldDelay);
+  });
+
+  it('reports the time scale as the nominal over the current period, and forgets a pause on reset', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    expect(clock.timeScale).toBe(1);
+    clock.onFrame(0, 0);
+    clock.onPeriodChange(0, 200);
+    expect(clock.timeScale).toBe(0.25);
+    clock.onPeriodChange(10, 12.5);
+    expect(clock.timeScale).toBe(4);
+    clock.onPause();
+    clock.onPeriodChange(20, 10_000);
+    expect([clock.isPaused, clock.timeScale]).toEqual([true, 4]);
+    clock.reset();
+    expect([clock.isPaused, clock.timeScale]).toEqual([false, 1]);
+  });
+
+  it('renders the newest frame at once when it starts paused', () => {
+    const clock = new Clock({ tickPeriodMs: PERIOD });
+    clock.onPause();
+    clock.onPeriodChange(69, 30_000);
+    clock.onFrame(70, 1000);
+    clock.update(1000);
+    expect(clock.renderTime).toBe(70);
+    clock.onFrame(71, 1010);
+    for (let now = 1016; now < 1300; now += 16) {
+      clock.update(now);
+    }
+
+    expect(clock.renderTime).toBe(71);
+    expect(clock.subTickPhase(1000)).toBeNaN();
+  });
+
+  for (const newPeriodMs of [400, 25]) {
+    it(`keeps render time's tick across a period change behind it (${newPeriodMs} ms)`, () => {
+      const clock = new Clock({ tickPeriodMs: PERIOD, minDelayMs: 150, maxDelayMs: 150, initialDelayMs: 150 });
+      for (let t = 0; t < 20; t++) {
+        clock.onFrame(t, sentAt(t));
+      }
+
+      clock.update(sentAt(19));
+      const before = clock.renderTime;
+      clock.onPeriodChange(17, newPeriodMs);
+      clock.update(sentAt(19));
+      expect(before).toBeCloseTo(17.5, 9);
+      expect(clock.renderTime).toBeCloseTo(before, 9);
+    });
+  }
+});
+
+const plan = CatalogPlan.compile(parseCatalog(goldenBin('catalog-kitchen-sink')));
+const beacon = plan.archetypes.find((a) => a.name === 'Beacon')!;
+
+function header(tick: number, flags: number, periodUs = 0): Uint8Array {
+  const w = new WireWriter();
+  writeTickHeader(w, tick, flags, periodUs);
+  return w.toBytes();
+}
+
+function beaconFrame(tick: number, flags: number, enters: number[], periodUs = 0): Uint8Array {
+  const w = new WireWriter();
+  writeTickHeader(w, tick, flags, periodUs);
+  const records: EnterRecord[] = enters.map((netId) => ({
+    netId,
+    position: [netId % 100, -(netId % 100)],
+    values: { channel: 1, strength: 0.5, drift: -2 },
+  }));
+  writeEntitiesBlock(w, tick, beacon, records, [], [], [], KITCHEN);
+  return w.toBytes();
+}
+
+describe('FrameApplier keepalives and PAUSED', () => {
+  it('applies a header-only TICK that does not advance as a keepalive: no frame, no tick, no anomaly, no arrival', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+    applier.apply(beaconFrame(1, TickFlags.Reset, [5]), 1000);
+    applier.apply(beaconFrame(2, 0, []), 1050);
+    const offset = clock.offsetMs;
+    applier.apply(header(2, 0), 1600);
+    applier.apply(header(1, TickFlags.ViewComplete), 2100);
+    applier.apply(header(2, 0, 999_000), 2600);
+    expect([
+      applier.tick,
+      applier.world.frames,
+      applier.world.anomalies,
+      clock.latestTick,
+      clock.offsetMs,
+      clock.tickPeriodMs,
+    ]).toEqual([2, 2, 0, 2, offset, 50]);
+    expect(applier.keepalives).toBe(3);
+
+    // A header-only TICK that advances is an empty frame.
+    applier.apply(header(3, 0, 100_000), 2700);
+    expect([applier.tick, applier.world.frames, clock.latestTick, clock.tickPeriodMs]).toEqual([3, 3, 3, 100]);
+  });
+
+  it('ignores a keepalive before the first frame but keeps its PAUSED; a header-only RESET is a frame', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+    applier.apply(header(70, TickFlags.Paused), 1000);
+    expect([applier.tick, applier.world.frames, applier.world.anomalies, clock.latestTick]).toEqual([-1, 0, 0, -1]);
+    expect([applier.paused, clock.isPaused, applier.keepalives]).toEqual([true, true, 1]);
+    applier.apply(header(70, TickFlags.Reset | TickFlags.Paused), 1100);
+    expect([applier.tick, applier.world.frames, applier.paused, clock.latestTick]).toEqual([70, 1, true, 70]);
+  });
+
+  it('holds the clock on a PAUSED keepalive and releases it on the resumed frame, whose held PERIOD is no rate', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+    for (let t = 1; t <= 10; t++) {
+      applier.apply(beaconFrame(t, t === 1 ? TickFlags.Reset : 0, []), 1000 + t * 50);
+    }
+
+    applier.apply(header(10, TickFlags.Paused), 1510);
+    expect([applier.paused, clock.isPaused, applier.world.frames]).toEqual([true, true, 10]);
+    applier.apply(beaconFrame(11, 0, [], 10_050_000), 11_550);
+    expect([applier.paused, clock.isPaused, clock.tickPeriodMs, clock.offsetMs]).toEqual([
+      false,
+      false,
+      50,
+      11_550 - 10 * 50,
+    ]);
+    expect(clock.timeScale).toBe(1);
+  });
+
+  it('a flag-clear keepalive does not resume', () => {
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN });
+    applier.apply(beaconFrame(1, TickFlags.Reset, [5]));
+    applier.apply(header(1, TickFlags.Paused));
+    applier.apply(header(1, 0));
+    expect([applier.paused, applier.keepalives, applier.world.frames]).toEqual([true, 2, 1]);
+  });
+
+  it('applies a stepped frame, but takes no clock sample from it', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+    applier.apply(beaconFrame(1, TickFlags.Reset, [5]), 1000);
+    applier.apply(header(1, TickFlags.Paused), 1010);
+    const offset = clock.offsetMs;
+    applier.apply(beaconFrame(2, TickFlags.Paused, [6], 3_000_000), 4000);
+    expect([applier.tick, applier.paused, applier.world.anomalies, applier.world.entityCount]).toEqual([2, true, 0, 2]);
+    expect([clock.latestTick, clock.offsetMs, clock.tickPeriodMs]).toEqual([2, offset, 50]);
+  });
+});

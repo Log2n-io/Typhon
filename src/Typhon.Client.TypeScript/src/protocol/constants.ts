@@ -96,6 +96,12 @@ export const TickFlags = {
   Overload: 4,
   /** A `u32 periodUs` follows the flags: the duration of the interval that just elapsed, [N − 1, N]. */
   Period: 8,
+  /**
+   * The server will not advance on its own after this frame (17-tick-control § 6.2): on the last frame before a known
+   * hold, on every stepped frame, and on the header-only keepalives the server sends while held. The clock stops render
+   * time at the newest frame (`Clock.onPause`).
+   */
+  Paused: 16,
 } as const;
 
 /** The `caps` bits (W23): only server work a client may decline. Bits 2–31 are reserved, sent as 0 and ignored. */

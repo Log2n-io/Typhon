@@ -301,6 +301,10 @@ TYPHON_API typhon_status typhon_clock_render_time(const typhon_client* client, i
  * one_way_delay_ms is the downlink delay taken off the anchor - half of typhon_client_round_trip's rtt_ms is the usual estimate, 0 leaves
  * the bias in. *out is NaN before the first frame. */
 TYPHON_API typhon_status typhon_clock_sub_tick_phase(const typhon_client* client, double at_ms, double one_way_delay_ms, double* out);
+/* Tick control (17-tick-control § 6.5 f): *paused is 1 while the server said it will not advance on its own (a TICK flagged PAUSED) - render
+ * time then stops at the newest frame - else 0; *time_scale is the catalog's nominal tick period over the current one (0.25 slow motion, 4 fast
+ * forward), the rate the server resumes at while paused. */
+TYPHON_API typhon_status typhon_clock_pause_state(const typhon_client* client, int32_t* paused, double* time_scale);
 /* The round trip measured from this session's PONGs, in ms: smoothed (TCP's estimator, a new sample weighted 1/8) and latest; both 0
  * before the first PONG. */
 TYPHON_API typhon_status typhon_client_round_trip(const typhon_client* client, double* rtt_ms, double* last_rtt_ms);

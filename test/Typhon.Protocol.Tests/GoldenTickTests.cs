@@ -239,6 +239,22 @@ public class GoldenTickTests
         Golden.Assert("tick-keepalive", w.Written.ToArray(), Expectation("A header-only keepalive at the largest tick, with RESET and VIEW_COMPLETE.", log));
     }
 
+    /// <summary>
+    /// The keepalive a held engine's pump sends (17-tick-control § 6.2): header-only, flagged PAUSED (bit 4), carrying the held tick. Every decoder reads the
+    /// flag through; what a client does with it (a no-op, the pause) is its applier's.
+    /// </summary>
+    [Test]
+    public void PausedKeepalive()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.Paused);
+        var log = Record(w.Written);
+        Assert.That(w.Written.Length, Is.EqualTo(6), "type, tick and flags: no block");
+        Golden.Assert("tick-paused-keepalive", w.Written.ToArray(),
+            Expectation("A header-only keepalive flagged PAUSED (bit 4): the server will not advance on its own after the tick it carries.", log));
+    }
+
     [Test]
     public void AStateRecordWithAnUnknownGroupBitIsMalformed()
     {

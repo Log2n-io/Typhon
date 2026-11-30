@@ -98,6 +98,12 @@ public sealed class FrameApplier
     /// <exception cref="WireFormatException">The message is malformed; the store may hold part of the frame and the session must be closed.</exception>
     public void Apply(ReadOnlySpan<byte> message, double recvMs)
     {
+        if (IsKeepalive(message))
+        {
+            ApplyKeepalive((TickFlags)message[KeepaliveFlagsOffset]);
+            return;
+        }
+
         // The realm frame is the session's, carried across frames by the store: a REALM block in the first pass replaces it, and the events pass then
         // decodes its positions over the new one (12-realms § 5.2).
         var frame = _store.Realm;
@@ -107,6 +113,41 @@ public sealed class FrameApplier
         TickReader.Read(message, _store.Plan, ref frame, ref pass, TickBlocks.Events);
         ApplyLeaves();
         FeedClock(recvMs);
+    }
+
+    private const int KeepaliveFlagsOffset = 5;
+
+    /// <summary>
+    /// A header-only <c>TICK</c> — type, tick, flags and the period when flagged, no block — without <c>RESET</c>, whose tick does not advance past the last
+    /// frame or that precedes the session's first: a keepalive (17-tick-control § 6.2). The server's pump sends it while a link is idle and while the engine
+    /// is held, carrying a tick already sent, so applying it as a frame would count a repeated tick as an anomaly and feed the clock an arrival stale by the
+    /// hold. A header-only <c>TICK</c> that advances is an empty frame (a <c>PERIOD</c> on a quiet tick) and applies as one.
+    /// </summary>
+    private bool IsKeepalive(ReadOnlySpan<byte> message)
+    {
+        if (message.Length <= KeepaliveFlagsOffset || message[0] != MessageTypes.Tick)
+        {
+            return false;
+        }
+
+        var flags = (TickFlags)message[KeepaliveFlagsOffset];
+        if (message.Length != KeepaliveFlagsOffset + 1 + ((flags & TickFlags.Period) != 0 ? 4 : 0) || (flags & TickFlags.Reset) != 0)
+        {
+            return false;
+        }
+
+        return _store.Tick < 0 || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(message[1..]) <= _store.Tick;
+    }
+
+    // A keepalive changes nothing but the paused state, and only to set it: a flag-clear keepalive on resume precedes the resumed frame, which clears it.
+    private void ApplyKeepalive(TickFlags flags)
+    {
+        _store.Keepalives++;
+        if ((flags & TickFlags.Paused) != 0)
+        {
+            _store.Paused = true;
+            _clock?.OnPause();
+        }
     }
 
     // The TypeScript and native appliers' clock feed, step for step.
@@ -125,10 +166,23 @@ public sealed class FrameApplier
             clock.Reset();
         }
 
+        // A PAUSED frame pauses before its PERIOD and its arrival are read: a held or stepped tick's period is a wall length, and its arrival is stale.
+        var paused = (_store.Flags & TickFlags.Paused) != 0;
+        if (paused)
+        {
+            clock.OnPause();
+        }
+
         if (_store.PeriodUs != 0)
         {
-            // PERIOD in frame N + 1 is the duration of [N, N + 1] (03 § 3).
+            // PERIOD in frame N + 1 is the duration of [N, N + 1] (03 § 3); ignored while paused, so the hold's length on the resumed frame too.
             clock.OnPeriodChange(_store.Tick - 1, _store.PeriodUs / 1000.0);
+        }
+
+        if (!paused)
+        {
+            // The first frame after a hold: the offset window is flushed before this frame's arrival re-anchors it.
+            clock.OnResume();
         }
 
         if (!double.IsNaN(recvMs))
@@ -154,6 +208,7 @@ public sealed class FrameApplier
         _store.Tick = tick;
         _store.Flags = flags;
         _store.PeriodUs = periodUs;
+        _store.Paused = (flags & TickFlags.Paused) != 0;
         _leaveCount = 0;
         _target = Target.None;
     }
