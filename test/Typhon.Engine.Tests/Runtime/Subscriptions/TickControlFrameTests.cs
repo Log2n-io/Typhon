@@ -234,26 +234,81 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
         });
     }
 
-    /// <summary>A session whose <c>WELCOME</c> told it another period than the one its first frame is built at learns the new one from that frame.</summary>
-    [Test]
-    public void AFirstFrameCarriesAPeriodChangedSinceTheWelcome()
+    /// <summary>
+    /// Review 2: a session joining in slow motion (×0.25) is told the period on its first frame — no SDK reads the WELCOME's, so a new session is taken to
+    /// believe the nominal one — and a session joining at the nominal rate is told none.
+    /// </summary>
+    [TestCase(4u, TestName = "AJoinerInSlowMotionIsToldThePeriodOnItsFirstFrame")]
+    [TestCase(1u, TestName = "AJoinerAtTheNominalRateIsToldNoPeriod")]
+    public void AJoinersFirstFrameCarriesThePeriodWhenItIsNotNominal(uint slowdown)
     {
+        var wallPeriodUs = slowdown * NominalUs;
+        var expected = slowdown == 1 ? 0u : wallPeriodUs;
         using var harness = Create();
-        var sessions = harness.OpenSessions(2, Profile);
-        harness.Assembler.SendStateOf(sessions[0].Slot).NoteWelcomePeriod(NominalUs);
-        harness.Assembler.SendStateOf(sessions[1].Slot).NoteWelcomePeriod(NominalUs * 2);
-        foreach (var session in sessions)
+        harness.WallPeriodUs = wallPeriodUs;
+        long tick = 0;
+        for (var i = 0; i < 3; i++)
         {
-            harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d));
+            harness.RunTick(++tick);
         }
 
-        harness.RunTick(1);
-        var told = harness.DeliverLogged(sessions[0]);
-        var stale = harness.DeliverLogged(sessions[1]);
+        var joiner = harness.OpenSessions(1, Profile)[0];
+        harness.Sessions.SetViewpoint(joiner, new Vector3D(0d, 0d, 0d));
+        harness.RunTick(++tick);
+        var first = harness.DeliverLogged(joiner);
+        harness.RunTick(++tick);
+        var next = harness.DeliverLogged(joiner);
+
         Assert.Multiple(() =>
         {
-            Assert.That(told[0].PeriodUs, Is.Zero, "the WELCOME's period is the current one: nothing to announce");
-            Assert.That(stale[0].PeriodUs, Is.EqualTo(NominalUs), "the WELCOME's period went stale: the first frame announces the current one");
+            Assert.That(first, Is.Not.Empty);
+            Assert.That(first[0].Flags & TickFlags.Reset, Is.EqualTo(TickFlags.Reset), "the joiner's first frame");
+            Assert.That(first[0].PeriodUs, Is.EqualTo(expected), "carries the period only when it is not the nominal one");
+            Assert.That(next.TrueForAll(f => f.PeriodUs == 0), Is.True, "and once");
+        });
+    }
+
+    /// <summary>
+    /// Review 2: a session that takes over a slot whose last session had been told the slowed period — a resumed session is a new session like any — is
+    /// told the period again on its first frame, a RESET: the belief is the session's, never the slot's.
+    /// </summary>
+    [Test]
+    public void AResumedSessionsFirstFrameCarriesThePeriodAgain()
+    {
+        using var harness = Create();
+        harness.WallPeriodUs = 4 * NominalUs;
+        long tick = 0;
+        var before = OpenQuiet(harness, 1, ref tick)[0];
+        harness.Deliver(before);
+        harness.Sessions.Close(before, SessionCloseReason.ClientLeft, CloseCodes.Normal);
+        harness.Forget(before);
+
+        // Two advances: the first delivers the Closed event, the second recycles the row.
+        harness.Sessions.BeginTick();
+        harness.Sessions.BeginTick();
+
+        // Sessions until one lands in the slot the old one left: the case is a new session over a slot whose frame state knew the period.
+        var resumed = SessionId.None;
+        for (var i = 0; i < 8 && !resumed.IsValid; i++)
+        {
+            var opened = harness.OpenSessions(1, null)[0];
+            if (opened.Slot == before.Slot)
+            {
+                resumed = opened;
+            }
+        }
+
+        Assert.That(resumed.IsValid, Is.True, "a new session took the slot the old one left");
+        harness.Sessions.SetProfile(resumed, Profile);
+        harness.Sessions.SetViewpoint(resumed, new Vector3D(0d, 0d, 0d));
+        harness.RunTick(++tick);
+        var first = harness.DeliverLogged(resumed);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.Not.Empty);
+            Assert.That(first[0].Flags & TickFlags.Reset, Is.EqualTo(TickFlags.Reset), "its first frame is a RESET");
+            Assert.That(first[0].PeriodUs, Is.EqualTo(4 * NominalUs), "carrying the slowed period");
         });
     }
 
@@ -484,7 +539,6 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
     {
         using var harness = Create();
         var session = harness.OpenSessions(1, Profile)[0];
-        harness.Assembler.SendStateOf(session.Slot).NoteWelcomePeriod(NominalUs);
         harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d));
         harness.HoldBeforeNextUs = 5_000_000;
         harness.RunTick(1);
