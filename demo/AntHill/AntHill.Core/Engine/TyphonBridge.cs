@@ -61,13 +61,45 @@ public sealed class TyphonBridge : IDisposable
     private volatile float _camMaxX = 20_000f;
     private volatile float _camMaxY = 20_000f;
 
-    // Time control
-    private volatile float _timeScale = 1f;
-    public float TimeScale { get => _timeScale; set => _timeScale = value; }
+    // Time control (#1708): the engine's own. TimeScale stretches the wall interval between ticks — slow motion runs fewer ticks per second, fast forward
+    // more — and never the step: systems integrate by ctx.DeltaTime / AmortizedDeltaTime, which stay 1/60 s per tick. Pause is a real hold (no tick runs);
+    // scale 0 is refused by the engine. Set before the runtime exists, the scale is applied when it is created.
+    private float _pendingTimeScale = 1f;
+
+    /// <summary>The requested time scale (&gt; 0). Setting it does not resume a paused simulation.</summary>
+    public float TimeScale
+    {
+        get => _runtime != null ? (float)_runtime.TimeScale : _pendingTimeScale;
+        set
+        {
+            if (!(value > 0f))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "A time scale is > 0; pause with Pause().");
+            }
+            _pendingTimeScale = value;
+            if (_runtime != null)
+            {
+                _runtime.TimeScale = value;
+            }
+        }
+    }
+
+    /// <summary>The scale the CPU actually sustains over the last second of ticks (0 while paused): below <see cref="TimeScale"/> when fast forward is
+    /// CPU-bound.</summary>
+    public float AchievedTimeScale => _runtime != null ? (float)_runtime.AchievedTimeScale : 0f;
+
+    /// <summary>Whether the simulation is held (no tick runs).</summary>
+    public bool IsPaused => _runtime?.RunState == RunState.Paused;
+
+    /// <summary>Holds the simulation at a tick boundary. Never blocks the caller (the Godot main thread).</summary>
+    public void Pause() => _runtime?.RequestPause();
+
+    /// <summary>Releases the hold; the next tick starts at once, with no catch-up for the time paused.</summary>
+    public void Resume() => _runtime?.Resume();
 
     // Phase 6A — environment (Daisyworld luminosity + sim-time day/night cycle).
     // Plain fields, not an ECS component: this is a global tunable, not entity state. Same pattern
-    // as _timeScale / _simTimeSec. EnvironmentTickSystem writes _dayPhase + _envBrightness once per
+    // as _simTimeSec. EnvironmentTickSystem writes _dayPhase + _envBrightness once per
     // tick; renderers poll EnvironmentBrightness from the Godot side each frame.
     private const float DayCyclePeriodSec = 600f;   // 10 min sim-seconds at 1× speed
     private volatile float _luminosity = 0.5f;      // [0,1] HUD slider
@@ -441,6 +473,7 @@ public sealed class TyphonBridge : IDisposable
             // cluster-fence wall-clock. K × WorkerCount chunk oversubscription smooths preemption jitter.
             EnableParallelFence = true,
         }, serviceProvider: _serviceProvider);
+        _runtime.TimeScale = _pendingTimeScale;
 
         // Per-worker render buffers: each parallel FillRender worker writes to its own buffer
         // WorkerSlotCount, not WorkerCount: #860 widened TickContext.WorkerId to [0, WorkerCount] inclusive — slot WorkerCount is the dispatcher's,
@@ -740,7 +773,7 @@ public sealed class TyphonBridge : IDisposable
 
     // ═══════════════════════════════════════════════════════════════════
     // EnvironmentTick — Phase 6A
-    // Advances the day/night cycle in sim-time (dt × _timeScale) and computes the global
+    // Advances the day/night cycle in sim-time (ctx.AmortizedDeltaTime: the engine's fixed step, so it follows the time scale) and computes the global
     // brightness scalar = luminosity × day-curve, clamped to a 0.15 floor so the world never
     // goes pitch black. Runs sequentially in Phase.Input; ~50 ns per tick.
     // ═══════════════════════════════════════════════════════════════════
@@ -753,7 +786,7 @@ public sealed class TyphonBridge : IDisposable
         // runs in Phase.Input (single-threaded, before Simulation) so the reset is race-free.
         _soldierCount = 0;
 
-        var dt = ctx.DeltaTime * _timeScale;
+        var dt = ctx.AmortizedDeltaTime;
         if (!_pauseDayNight)
         {
             var dp = _dayPhase + dt / DayCyclePeriodSec;
@@ -779,13 +812,13 @@ public sealed class TyphonBridge : IDisposable
     // ═══════════════════════════════════════════════════════════════════
     // FireTick — Phase 6B
     // Drifts the wind vector and advances the Drossel-Schwabl CA one step. Called by
-    // FireTickSystem at 10 Hz (every 6th tick). Wind drift is sim-time-coupled so it freezes
-    // when the user pauses the sim.
+    // FireTickSystem at 10 Hz (TickDivisor 6). Wind drift is sim-time-coupled: it integrates over
+    // the system's own revisit interval (AmortizedDeltaTime = 6 steps) and stops while paused.
     // ═══════════════════════════════════════════════════════════════════
 
     internal void FireTick(TickContext ctx)
     {
-        var dt = ctx.DeltaTime * _timeScale * 6f;  // CA runs once per 6 base ticks; integrate over the period
+        var dt = ctx.AmortizedDeltaTime;  // TickDivisor 6: the engine scales the step by the divisor (DSEL-03)
         // Slow rotation of the wind direction — ~one full revolution per 60 sim-seconds. Magnitude
         // fixed at 0.7 (well below saturation given WindBias = 0.5).
         _windPhase += dt * (MathF.PI * 2f / 60f);
@@ -858,7 +891,7 @@ public sealed class TyphonBridge : IDisposable
     internal void AntUpdateTick(TickContext ctx)
     {
         var tick = ctx.TickNumber;
-        var dt = ctx.DeltaTime * _timeScale;
+        var dt = ctx.AmortizedDeltaTime;
         SimTimeSec += dt;
         var phero = _pheromones;
         var food = _foodCache;
@@ -919,12 +952,10 @@ public sealed class TyphonBridge : IDisposable
             var doMetab = (tick % AmortMetab[t]) == 0;
             var doBrain = (tick % AmortBrain[t]) == 0;
             var doPhero = (tick % AmortPhero[t]) == 0;
-            // dtScaleMetab matches today's MetabolismTick `dtScale = ctx.AmortizedDeltaTime / BaseDt * _timeScale`.
-            // dt already includes _timeScale (see assignment above); cellAmortize period × dt gives the amortized dt.
+            // The per-tier amortization is hand-rolled here (tick % AmortX), so the period × dt is the amortized step. dt is the engine's fixed step:
+            // the time scale changes how many ticks run per second, not the step, so both scales are 1 per base tick at every speed.
             var dtScaleMetab = AmortMetab[t] * dt / BaseDt;
-            // pheroAmortScale matches today's PheromoneDepositTick `amortScale = ctx.AmortizedDeltaTime / BaseDt`
-            // (no _timeScale — today's deposit code uses ctx.DeltaTime, not dt*_timeScale).
-            var pheroAmortScale = AmortPhero[t] * ctx.DeltaTime / BaseDt;
+            var pheroAmortScale = AmortPhero[t] * dt / BaseDt;
             var amortBrainTicks = AmortBrain[t];
 
             // Phase 6D — gather rocks whose center is within (cluster.SpatialBounds expanded by
@@ -1979,7 +2010,7 @@ public sealed class TyphonBridge : IDisposable
     internal void SpiderUpdateTick(TickContext ctx)
     {
         if (_spiderPositions == null) return;
-        var dt = ctx.DeltaTime * _timeScale;
+        var dt = ctx.AmortizedDeltaTime;
         if (dt <= 0f) return;
 
         _spiderTickDiagCount++;
@@ -2458,7 +2489,8 @@ public sealed class TyphonBridge : IDisposable
                 var rt = _runtime;
                 if (rt == null) return;
                 var current = rt.CurrentTickNumber;
-                if (current != lastTick)
+                // A held simulation (#1708) freezes the tick counter on purpose: not a hang.
+                if (current != lastTick || rt.RunState != RunState.Running)
                 {
                     lastTick = current;
                     stuckSince = DateTime.UtcNow;
