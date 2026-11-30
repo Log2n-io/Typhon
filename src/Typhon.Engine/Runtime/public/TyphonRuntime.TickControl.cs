@@ -20,10 +20,15 @@ public sealed partial class TyphonRuntime
     public RunState RunState => Scheduler.RunState;
 
     /// <summary>
-    /// Raised after every run-state transition — on the thread that completed it, which may be the tick driver (a running <see cref="Step(int)"/> reaching its
-    /// tick, a stepping budget running out, a pause completed at the end of the tick in flight). Never block in it, and never wait on a tick from it.
+    /// Raised after every run-state transition, in the order the transitions were decided — on whichever thread delivers it: the control thread that
+    /// decided it, another control thread delivering a backlog, or the tick driver (a running <see cref="Step(int)"/> reaching its tick, a stepping budget
+    /// running out, a pause completed at the end of the tick in flight). Never block in it, and never wait on a tick from it.
     /// </summary>
-    /// <remarks>A handler that throws is logged; the transition stands.</remarks>
+    /// <remarks>
+    /// Because the delivering thread is not chosen by the handler, a <see cref="Pause(TimeSpan)"/> made in it may return
+    /// <see cref="PauseOutcome.Requested"/> (on the tick driver) or block (on a control thread): handlers should call <see cref="RequestPause()"/>. A
+    /// handler that throws is logged; the transition stands.
+    /// </remarks>
     public event Action<TyphonRuntime, RunStateChange> OnRunStateChanged;
 
     /// <summary>
@@ -33,7 +38,8 @@ public sealed partial class TyphonRuntime
     /// <param name="timeout">How long to wait for the tick in flight. <c>default</c> (and <see cref="System.Threading.Timeout.InfiniteTimeSpan"/>) waits
     /// as long as it takes.</param>
     /// <returns>
-    /// <see cref="PauseOutcome.Held"/> once held (immediately when already held, or before <see cref="Start"/>, which then comes up paused);
+    /// <see cref="PauseOutcome.Held"/> once Paused is reached (immediately when already held, or before <see cref="Start"/>, which then comes up paused; a
+    /// <see cref="Step(int)"/> queued while it waits runs first, and it returns after);
     /// <see cref="PauseOutcome.Requested"/> when called from inside a tick — a system, <see cref="OnFirstTick"/>, <see cref="OnTickAborted"/>, in-tick work,
     /// an <see cref="OnRunStateChanged"/> handler on the tick driver — where it never blocks (rule TC-05) and the next tick simply does not start;
     /// <see cref="PauseOutcome.TimedOut"/> when the tick in flight outlasted <paramref name="timeout"/> (the hold stands);

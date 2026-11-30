@@ -1261,10 +1261,12 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
   invariant a held engine runs no tick: GetNextTick returns long.MaxValue (or `now` for a step), and the timer thread parks on its idle event with an
             infinite wait — every way out of it (a control action, a stop) sets the event, after a Reset → full fence → recheck of `_controlGen`. A wake
             that ends a Sleep-phase wait without abandoning it is reset the same way, so a stale one never turns the phase into a spin
-  invariant Pause() returns Held only once the engine has reached Paused; a Step queued while it waits makes the engine Stepping (held throughout) and
-            the Pause returns after the stepped ticks; a Resume preempts it (Requested)
-  invariant run-state transitions, time-scale changes and step completions are delivered in the order they were decided: queued under `_holdLock`,
-            drained outside it by one thread at a time (DrainEvents), never re-entrantly. The runtime's own events (the initial transition included) are
+  invariant Pause() returns Held only once the engine has reached Paused (or before Start, which then comes up Paused); a Step queued while it waits
+            makes the engine Stepping (held throughout) and the Pause returns after the stepped ticks; a Resume preempts it (Requested)
+  invariant run-state transitions and time-scale changes are delivered in the order they were decided: queued under `_holdLock`, drained outside it
+            by one thread at a time (DrainEvents), never re-entrantly — so a handler may run on any control thread or on the TickDriver, and should
+            hold with RequestPause. Step tasks are not queued: the deciding thread completes them right after its own delivery attempt, never inside
+            another thread's drain (a handler waiting on a Step would otherwise wait on itself). The runtime's own events (the initial transition included) are
             delivered only once its Start has returned, outside its lifecycle lock; replication follows the LIVE run state at delivery
   scope: DagScheduler.ExecuteCallbacks, DagScheduler.GetNextTick, DagScheduler.RequestHold, DagScheduler.Hold, DagScheduler.OnHoldBoundary,
          DagScheduler.TryReachPausedLocked, DagScheduler.IdleWaitMs, DagScheduler.DrainEvents, DagScheduler.EnableEventDelivery, DagScheduler.StepTicks,
