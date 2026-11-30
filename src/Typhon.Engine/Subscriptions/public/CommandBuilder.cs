@@ -198,7 +198,7 @@ public sealed class CommandBuilder<T> where T : unmanaged
     /// <para>
     /// <b>It requires an explicit <see cref="Roles"/></b>, refused at the end of the declaring call otherwise: a handler that can pause a whole world is not a
     /// command every role may send by default. It cannot be combined with <see cref="CommandWhileHeld.Reject"/>, which would refuse it exactly when it is
-    /// needed.
+    /// needed, nor with <see cref="CommandCoalesce.LatestPerSession"/>: it never reaches a tick, so there is nothing to coalesce.
     /// </para>
     /// <para>
     /// The adapter is captured here, where <typeparamref name="T"/> is a compile-time argument, for the same reason as <see cref="Precheck"/>'s: no
@@ -412,6 +412,13 @@ public sealed class CommandDeclaration
             throw new InvalidOperationException(
                 $"Command '{Name}' is handled off-tick, which can act on a held engine, and declares no roles. Declare who may send it with " +
                 ".Roles(...): an off-tick command is never open to every role by default.");
+        }
+
+        if (OffTick != null && Coalesce == CommandCoalesce.LatestPerSession)
+        {
+            throw new InvalidOperationException(
+                $"Command '{Name}' is handled off-tick and declared LatestPerSession. An off-tick command is handled as it arrives and never reaches a tick, " +
+                "so there is nothing to coalesce; one of the two is a mistake, and the engine cannot tell which.");
         }
 
         if (OffTick != null && WhileHeld == CommandWhileHeld.Reject)
