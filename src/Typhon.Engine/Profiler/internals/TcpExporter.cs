@@ -29,7 +29,7 @@ namespace Typhon.Engine.Internals;
 /// sends treat <see cref="SocketError.WouldBlock"/> as a drop — the exporter thread never blocks on a slow client.
 /// </para>
 /// </remarks>
-internal sealed class TcpExporter : ResourceNode, IProfilerExporter
+internal sealed partial class TcpExporter : ResourceNode, IProfilerExporter
 {
     private readonly int _port;
     private readonly IPAddress _bindAddress;
@@ -65,11 +65,13 @@ internal sealed class TcpExporter : ResourceNode, IProfilerExporter
     /// IPv4-only (<c>127.0.0.1</c>), matching the Workbench's current IPv4 attach path. Pass
     /// <paramref name="liveConnectTimeoutMs"/> &gt; 0 to make <see cref="Initialize"/> block until the first client
     /// connects (or the timeout elapses) — gives the host an attach-the-viewer-before-startup window. <c>0</c>
-    /// preserves the original async behavior: Initialize returns immediately, clients connect when they connect.
+    /// preserves the original async behavior: Initialize returns immediately, clients connect when they connect. <c>controlSettings</c> configures the
+    /// control channel (ADR-078); <c>null</c> leaves it read-only.
     /// </summary>
-    public TcpExporter(int port, IResource parent, int liveConnectTimeoutMs = 0, IPAddress bindAddress = null)
+    public TcpExporter(int port, IResource parent, int liveConnectTimeoutMs = 0, IPAddress bindAddress = null, LiveControlSettings controlSettings = null)
         : base("TcpExporter", ResourceType.Service, parent ?? throw new ArgumentNullException(nameof(parent)))
     {
+        _controlSettings = controlSettings ?? LiveControlSettings.Off;
         if (liveConnectTimeoutMs < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(liveConnectTimeoutMs), "must be ≥ 0 (0 = don't wait)");
@@ -130,6 +132,8 @@ internal sealed class TcpExporter : ResourceNode, IProfilerExporter
 
         _listener = new TcpListener(_bindAddress, _port);
         _listener.Start(1);
+        // The token is written for the BOUND port before any client can connect, so a Workbench never finds a listener without its token (ADR-078).
+        InitializeControl();
 
         _acceptThread = new Thread(AcceptLoop)
         {
@@ -201,6 +205,7 @@ internal sealed class TcpExporter : ResourceNode, IProfilerExporter
         SendShutdownFrame();
 
         _shutdown = true;
+        ShutdownControl();
         try { _listener?.Stop(); }
         catch
         {
@@ -232,15 +237,18 @@ internal sealed class TcpExporter : ResourceNode, IProfilerExporter
 
         var shutdownFrame = new byte[LiveStreamProtocol.FrameHeaderSize];
         LiveStreamProtocol.WriteFrameHeader(shutdownFrame, LiveFrameType.Shutdown, 0);
-        try
+        lock (_sendLock)
         {
-            client.Blocking = true;
-            client.SendTimeout = 500;
-            client.Send(shutdownFrame, 0, shutdownFrame.Length, SocketFlags.None);
-        }
-        catch
-        {
-            // Best-effort — peer may already be gone or the socket may be in a bad state.
+            try
+            {
+                client.Blocking = true;
+                client.SendTimeout = 500;
+                client.Send(shutdownFrame, 0, shutdownFrame.Length, SocketFlags.None);
+            }
+            catch
+            {
+                // Best-effort — peer may already be gone or the socket may be in a bad state.
+            }
         }
     }
 
@@ -263,6 +271,7 @@ internal sealed class TcpExporter : ResourceNode, IProfilerExporter
             // Belt-and-suspenders: if Flush wasn't called (e.g. owner skipped Stop and went straight to Dispose),
             // still try to deliver the Shutdown envelope before tearing down the socket.
             SendShutdownFrame();
+            ShutdownControl();
             var client = Interlocked.Exchange(ref _client, null);
             if (client != null)
             {
@@ -300,6 +309,16 @@ internal sealed class TcpExporter : ResourceNode, IProfilerExporter
     }
 
     private void TrySendAll(Socket client, byte[] buffer, int offset, int length)
+    {
+        // Two threads send on the client — the exporter thread (blocks) and the control thread (control states) — so every send is serialised. The
+        // socket is non-blocking, so the lock is held for one bounded send.
+        lock (_sendLock)
+        {
+            TrySendAllLocked(client, buffer, offset, length);
+        }
+    }
+
+    private void TrySendAllLocked(Socket client, byte[] buffer, int offset, int length)
     {
         try
         {
@@ -367,38 +386,9 @@ internal sealed class TcpExporter : ResourceNode, IProfilerExporter
 
             try
             {
-                var initPayload = BuildInitPayload();
-                var frameBuffer = new byte[LiveStreamProtocol.FrameHeaderSize + initPayload.Length];
-                LiveStreamProtocol.WriteFrameHeader(frameBuffer.AsSpan(), LiveFrameType.Init, initPayload.Length);
-                initPayload.CopyTo(frameBuffer.AsSpan(LiveStreamProtocol.FrameHeaderSize));
-
-                socket.SendTimeout = 5000;
-                socket.Send(frameBuffer);
-
-                // #302 Phase 4: send the FileTable + SourceLocationManifest frames once during the init handshake.
-                // No-op when the generated SourceLocations table is empty (zero attributed sites).
-                // Sent BEFORE the catch-up block so the client has the manifest by the time spans start arriving.
-                var (fileTableFrame, slManifestFrame) = BuildSourceLocationFrames();
-                if (fileTableFrame != null)
+                lock (_sendLock)
                 {
-                    socket.Send(fileTableFrame);
-                }
-                if (slManifestFrame != null)
-                {
-                    socket.Send(slManifestFrame);
-                }
-
-                // Before switching to non-blocking (and before exposing _client to ProcessBatch), send a catch-up Block frame
-                // carrying a synthetic ThreadInfo record for every currently-claimed slot. Without this, mid-session live
-                // connections never see the one-shot ThreadInfo records emitted when each worker claimed its slot — those
-                // were silently dropped by ProcessBatch while _client was null — and the viewer has no slot→name mapping,
-                // which leaves lanes unlabeled and the UI unable to lay out span tracks. ProcessBatch fires another catch-up
-                // every ~1 s as a backstop for any slots claimed during the window between this scan and `_client = socket`,
-                // and for any later batch drops that wipe out a slot's one-shot ThreadInfo record.
-                var (catchupFrame, catchupLen) = BuildCatchupThreadInfoFrame();
-                if (catchupFrame != null)
-                {
-                    socket.Send(catchupFrame, 0, catchupLen, SocketFlags.None);
+                    SendHandshake(socket);
                 }
 
                 socket.Blocking = false;
@@ -408,6 +398,9 @@ internal sealed class TcpExporter : ResourceNode, IProfilerExporter
                 // host that observes HasClientEverConnected and starts emitting can be sure ProcessBatch will
                 // see a non-null client. ManualResetEventSlim.Set is idempotent — second connect doesn't re-block.
                 _firstClientConnected.Set();
+
+                // The control channel (ADR-078): one receive thread per connection, dying with it.
+                StartControlThread(socket);
             }
             catch (SocketException)
             {
@@ -418,6 +411,49 @@ internal sealed class TcpExporter : ResourceNode, IProfilerExporter
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// The handshake, in blocking mode, before the socket is exposed to the exporter thread: Init, the source-location frames, a ThreadInfo catch-up, then the
+    /// control state — sent right after the handshake whether or not control is allowed, so a Workbench learns what this engine offers (ADR-078).
+    /// </summary>
+    private void SendHandshake(Socket socket)
+    {
+        var initPayload = BuildInitPayload();
+        var frameBuffer = new byte[LiveStreamProtocol.FrameHeaderSize + initPayload.Length];
+        LiveStreamProtocol.WriteFrameHeader(frameBuffer.AsSpan(), LiveFrameType.Init, initPayload.Length);
+        initPayload.CopyTo(frameBuffer.AsSpan(LiveStreamProtocol.FrameHeaderSize));
+
+        socket.SendTimeout = 5000;
+        socket.Send(frameBuffer);
+
+        // #302 Phase 4: send the FileTable + SourceLocationManifest frames once during the init handshake.
+        // No-op when the generated SourceLocations table is empty (zero attributed sites).
+        // Sent BEFORE the catch-up block so the client has the manifest by the time spans start arriving.
+        var (fileTableFrame, slManifestFrame) = BuildSourceLocationFrames();
+        if (fileTableFrame != null)
+        {
+            socket.Send(fileTableFrame);
+        }
+        if (slManifestFrame != null)
+        {
+            socket.Send(slManifestFrame);
+        }
+
+        // Before switching to non-blocking (and before exposing _client to ProcessBatch), send a catch-up Block frame
+        // carrying a synthetic ThreadInfo record for every currently-claimed slot. Without this, mid-session live
+        // connections never see the one-shot ThreadInfo records emitted when each worker claimed its slot — those
+        // were silently dropped by ProcessBatch while _client was null — and the viewer has no slot→name mapping,
+        // which leaves lanes unlabeled and the UI unable to lay out span tracks. ProcessBatch fires another catch-up
+        // every ~1 s as a backstop for any slots claimed during the window between this scan and `_client = socket`,
+        // and for any later batch drops that wipe out a slot's one-shot ThreadInfo record.
+        var (catchupFrame, catchupLen) = BuildCatchupThreadInfoFrame();
+        if (catchupFrame != null)
+        {
+            socket.Send(catchupFrame, 0, catchupLen, SocketFlags.None);
+        }
+
+        socket.Send(BuildControlStateFrame(socket));
     }
 
     /// <summary>

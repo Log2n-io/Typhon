@@ -349,8 +349,10 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
     /// five seconds proving a timeout fires.
     /// </param>
     /// <param name="cacheLimits">What the session may retain (#822). Null means <see cref="LiveCacheLimits.Default"/>; the host passes its own explicitly.</param>
+    /// <param name="controlToken">A remote engine's control token, supplied out of band (ADR-078); null reads a loopback engine's token file.</param>
     public static async Task<AttachSessionRuntime> StartAsync(Guid sessionId, string endpointAddress, ILogger logger, CancellationToken ct,
-        CaptureMode captureMode = CaptureMode.Everything, TimeSpan initHandshakeTimeout = default, LiveCacheLimits cacheLimits = null)
+        CaptureMode captureMode = CaptureMode.Everything, TimeSpan initHandshakeTimeout = default, LiveCacheLimits cacheLimits = null,
+        LiveControlToken? controlToken = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(endpointAddress);
         var (host, port) = ParseEndpoint(endpointAddress);
@@ -397,6 +399,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
         var runtime = new AttachSessionRuntime(sessionId, endpointAddress, host, port, logger, captureMode);
         runtime._cacheLimits = cacheLimits ?? LiveCacheLimits.Default;
         runtime._endpointIsLoopback = IPAddress.IsLoopback(ipv4);
+        runtime._suppliedControlToken = controlToken;
         runtime.LogStarting(host, port);
         runtime.SetConnectionStatus("connected");
         runtime.LogConnected(host, port);
@@ -1309,7 +1312,8 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
             MetronomeWaitUs: summary.MetronomeWaitUs,
             MetronomeIntentClass: summary.MetronomeIntentClass,
             ConsecutiveOverrun: summary.ConsecutiveOverrun,
-            ConsecutiveUnderrun: summary.ConsecutiveUnderrun);
+            ConsecutiveUnderrun: summary.ConsecutiveUnderrun,
+            HeldBeforeUs: summary.HeldBeforeUs);
         _tickSummaries.Add(dto);
         _metadataSnapshot = null;
         // The in-process event stays per-tick — CaptureHarness and the capture window logic count ticks, and a

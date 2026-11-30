@@ -89,7 +89,7 @@ test.describe('Runtime control — pause / step / run (Tier-0 canary)', () => {
     const port = await startMock(request, false);
     try {
       await attach(page, port);
-      await expect(page.getByText(/^connected$/i)).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText(/^connected$/i).first()).toBeVisible({ timeout: 10_000 });
       await expect(page.getByTestId('runtime-transport')).toHaveCount(0);
     } finally {
       await closeAllSessions(request);

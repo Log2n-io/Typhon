@@ -124,11 +124,13 @@ public class TcpExporterIntegrationTests
                 framesRead++;
                 // #302 Phase 4: FileTable + SourceLocationManifest frames are sent during the init handshake,
                 // before the first Block frame. Skip past them — they're optional metadata, not record blocks.
-                if (frameType == LiveFrameType.FileTable || frameType == LiveFrameType.SourceLocationManifest)
+                // ADR-078: the handshake ends with a ControlState frame (allowed=false here: no runtime, control off), and the control thread re-sends it.
+                if (frameType == LiveFrameType.FileTable || frameType == LiveFrameType.SourceLocationManifest || frameType == LiveFrameType.ControlState)
                 {
                     continue;
                 }
-                Assert.That(frameType, Is.EqualTo(LiveFrameType.Block), $"Frame {framesRead} after INIT must be a Block (or FileTable/SourceLocationManifest)");
+                Assert.That(frameType, Is.EqualTo(LiveFrameType.Block),
+                    $"Frame {framesRead} after INIT must be a Block (or FileTable/SourceLocationManifest/ControlState)");
 
                 var (uncompressedBytes, compressedBytes, recordCount) = TraceBlockEncoder.ReadBlockHeader(framePayload);
                 Assert.That(recordCount, Is.GreaterThan(0), $"Block {framesRead} should carry at least one record");

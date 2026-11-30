@@ -5,6 +5,7 @@ import type { TickSummaryDto } from '@/api/generated/model/tickSummaryDto';
 import type { TrackDto } from '@/api/generated/model/trackDto';
 import type { DerivedEdge } from '@/lib/dag/edgeDerivation';
 import type { TickRange } from '../SystemDag/useDagViewStore';
+import { decodeMetronomeIntent, type MetronomeIntent } from '@/libs/profiler/model/metronomeIntent';
 
 /**
  * Critical-path computation — client-side per `09-system-dag.md §5.2 / §9.3` ("Why client-side:
@@ -233,21 +234,14 @@ export interface TickPathBars {
   aggregate: { tickCount: number; range: { from: number; to: number } } | null;
 }
 
-export type MetronomeIntentClass = 'CatchUp' | 'Throttled' | 'Headroom';
+export type MetronomeIntentClass = MetronomeIntent;
 
 /**
- * Decode the wire `intentClass` byte. Out-of-range or missing values return `null` — the renderer
+ * Decode the wire `intentClass` byte (3 = Unpaced since tick control, #1695). Out-of-range or missing values return `null` — the renderer
  * suppresses the chip rather than guessing.
  */
 export function decodeMetronomeIntentClass(raw: unknown): MetronomeIntentClass | null {
-  const n = typeof raw === 'number' ? raw : Number(raw as string);
-  if (!Number.isFinite(n)) return null;
-  switch (n) {
-    case 0: return 'CatchUp';
-    case 1: return 'Throttled';
-    case 2: return 'Headroom';
-    default: return null;
-  }
+  return decodeMetronomeIntent(raw);
 }
 
 /**
