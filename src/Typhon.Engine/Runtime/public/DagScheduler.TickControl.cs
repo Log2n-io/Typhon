@@ -151,7 +151,7 @@ public sealed partial class DagScheduler
     }
 
     /// <summary>Raised after every time-scale change, on the calling thread, with the new scale. Set by the runtime (telemetry).</summary>
-    internal Action<double> TimeScaleChangedCallback;
+    internal Action<double, ControlSource> TimeScaleChangedCallback;
 
     /// <summary>Whether ticks run back-to-back (time scale +∞).</summary>
     internal bool IsUnpaced => Volatile.Read(ref _scaledIntervalTicks) == 0;
@@ -356,7 +356,14 @@ public sealed partial class DagScheduler
     }
 
     /// <summary>Runs <paramref name="ticks"/> ticks, then holds. See <see cref="TyphonRuntime.Step(int)"/>.</summary>
-    internal Task<StepResult> StepTicks(int ticks, ControlSource source)
+    internal Task<StepResult> StepTicks(int ticks, ControlSource source) => StepTicks(ticks, source, out _);
+
+    /// <summary>
+    /// <see cref="StepTicks(int, ControlSource)"/>, also returning the control generation the step was set up under — captured in the same critical
+    /// section, so a lease recording it after a remote Step while running holds exactly the generation the resulting hold will carry (the boundary that
+    /// applies the hold does not bump it), and no other control call can slip between the two (TC-06).
+    /// </summary>
+    internal Task<StepResult> StepTicks(int ticks, ControlSource source, out int generation)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(ticks, 1);
 
@@ -365,6 +372,7 @@ public sealed partial class DagScheduler
         {
             if (IsTerminalState)
             {
+                generation = Volatile.Read(ref _controlGen);
                 return Task.FromException<StepResult>(new InvalidOperationException(
                     "The runtime is stopped or faulted: it runs no more ticks, so it cannot step."));
             }
@@ -406,7 +414,7 @@ public sealed partial class DagScheduler
 
             _stepWaiters.Add(waiter);
             Volatile.Write(ref _unstampedWaiters, 1);
-            Interlocked.Increment(ref _controlGen);
+            generation = Interlocked.Increment(ref _controlGen);
         }
 
         WakeIdle();
@@ -420,7 +428,14 @@ public sealed partial class DagScheduler
     /// for the old target is abandoned and the metronome is rebased keeping its phase, so no debt crosses the change (TC-02). While held it is stored and
     /// applies on resume. Accepted and inert once terminal. The runtime validates the value; the interval is clamped here so no value can overflow it.
     /// </summary>
-    internal void SetTimeScale(double scale)
+    internal void SetTimeScale(double scale) => SetTimeScale(scale, ControlSource.Application, out _);
+
+    /// <summary>
+    /// <see cref="SetTimeScale(double)"/> on behalf of <paramref name="source"/>, returning the control generation the change was made under — captured
+    /// with its own bump, under the same lock: a remote controller holding the engine re-records it for its lease, since the change moved the generation
+    /// its hold was created under (TC-06). Reported with <paramref name="source"/>.
+    /// </summary>
+    internal void SetTimeScale(double scale, ControlSource source, out int generation)
     {
         var interval = double.IsPositiveInfinity(scale) ? 0L : (long)Math.Clamp(Math.Round(_tickIntervalTicks / scale), 1d, _tickIntervalTicks * MaxIntervalFactor);
         lock (_holdLock)
@@ -428,8 +443,8 @@ public sealed partial class DagScheduler
             Volatile.Write(ref _scaledIntervalTicks, interval);
             Volatile.Write(ref _timeScaleBits, BitConverter.DoubleToInt64Bits(scale));
             RaiseRebase(RebaseKeepPhase);
-            Interlocked.Increment(ref _controlGen);
-            _events.Enqueue(new PendingEvent { Kind = PendingEventKind.Scale, Scale = scale });
+            generation = Interlocked.Increment(ref _controlGen);
+            _events.Enqueue(new PendingEvent { Kind = PendingEventKind.Scale, Scale = scale, Source = source });
         }
 
         WakeIdle();
@@ -505,6 +520,7 @@ public sealed partial class DagScheduler
         public PendingEventKind Kind;
         public RunStateChange Change;
         public double Scale;
+        public ControlSource Source;
         public List<StepWaiter> Steps;
         public long Last;
     }
@@ -573,7 +589,7 @@ public sealed partial class DagScheduler
                     RunStateChangedCallback?.Invoke(e.Change);
                     break;
                 case PendingEventKind.Scale:
-                    TimeScaleChangedCallback?.Invoke(e.Scale);
+                    TimeScaleChangedCallback?.Invoke(e.Scale, e.Source);
                     break;
                 case PendingEventKind.Steps:
                     Complete(e.Steps, e.Last);
@@ -636,7 +652,7 @@ public sealed partial class DagScheduler
         }
     }
 
-    /// <summary>Test seam: called by <see cref="StepTicks"/> after it has woken the timer thread and before it delivers its transition. Null outside
+    /// <summary>Test seam: called by <see cref="StepTicks(int, ControlSource)"/> after it has woken the timer thread and before it delivers its transition. Null outside
     /// tests.</summary>
     internal Action StepWakeProbe;
 
