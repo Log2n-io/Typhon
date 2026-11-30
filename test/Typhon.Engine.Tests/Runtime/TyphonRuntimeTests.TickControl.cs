@@ -583,4 +583,45 @@ partial class TyphonRuntimeTests
             "the stepped tick's Paused overtook the Stepping that preceded it");
         runtime.Shutdown();
     }
+
+    /// <summary>
+    /// TC-06 support: a remote Step while running returns the generation it was set up under, atomically. The hold it reaches carries that generation, so
+    /// the lease releases it; an application call after the step changes the generation, and the same lease then releases nothing.
+    /// </summary>
+    [Test]
+    public void ARemoteStepWhileRunningReturnsItsGeneration_AndTheLeaseReleasesOnlyItsHold()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000 });
+        runtime.Start();
+        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        var step = runtime.Step(3, ControlSource.Remote, out var generation);
+        Assert.That(step.Wait(StepTimeoutMs), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused), "precondition: the running step reached its hold");
+            Assert.That(runtime.ControlGeneration, Is.EqualTo(generation), "reaching the step's hold must not change the generation the step returned");
+        });
+        Assert.That(runtime.ReleaseRemoteLease(generation), Is.True, "the lease releases the hold its own step created");
+        Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
+
+        // A second remote step, then an application call before the lease expires: the lease must not release the hold any more.
+        var second = runtime.Step(2, ControlSource.Remote, out var secondGeneration);
+        Assert.That(second.Wait(StepTimeoutMs), Is.True);
+        runtime.TimeScale = 2;   // any control call moves the generation
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.ReleaseRemoteLease(secondGeneration), Is.False, "a lease released a hold another call has changed since");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+        });
+
+        // Out of a hold an application created, a remote step does not hand the remote that hold.
+        Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
+        var third = runtime.Step(1, ControlSource.Remote, out var thirdGeneration);
+        Assert.That(third.Wait(StepTimeoutMs), Is.True);
+        Assert.That(runtime.ReleaseRemoteLease(thirdGeneration), Is.False, "a remote step out of an application's pause made the hold the remote's");
+        runtime.Shutdown();
+    }
 }

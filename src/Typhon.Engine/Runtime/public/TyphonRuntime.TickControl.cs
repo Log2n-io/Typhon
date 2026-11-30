@@ -103,6 +103,13 @@ public sealed partial class TyphonRuntime
     internal Task<StepResult> Step(int ticks, ControlSource source) => Scheduler.StepTicks(ticks, source);
 
     /// <summary>
+    /// <see cref="Step(int)"/> on behalf of <paramref name="source"/>, returning the control generation the step was set up under — captured under the
+    /// same lock, so a remote controller's lease can hand it to <see cref="ReleaseRemoteLease"/> once the step's hold is reached (rule TC-06). Reading
+    /// <see cref="ControlGeneration"/> after the call instead races every other control call.
+    /// </summary>
+    internal Task<StepResult> Step(int ticks, ControlSource source, out int generation) => Scheduler.StepTicks(ticks, source, out generation);
+
+    /// <summary>
     /// How fast simulation time runs against wall time (#1695): <c>1</c> at the configured pace, below 1 slow motion, above 1 fast forward,
     /// <see cref="double.PositiveInfinity"/> unpaced (ticks back-to-back). It stretches the WALL interval between ticks — <c>base × overload multiplier /
     /// scale</c> — and never the simulation step: <see cref="TickContext.DeltaTime"/> stays <c>1 / BaseTickRate</c>, so tick-count logic and
