@@ -5,6 +5,7 @@ import checker from 'vite-plugin-checker';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
+import { bootstrapTokenPaths } from './src/devserver/bootstrapTokenPath';
 
 // Dev-proxy forwards every path that the back end owns — both REST (`/api`, `/health`) and documentation surfaces (`/openapi.json`,
 // `/swagger`) — from Vite (:5173) to Kestrel (:5200). Without this, a client `fetch('/health')` during dev would hit Vite's own 404
@@ -21,23 +22,8 @@ const BACKEND_URL = 'http://127.0.0.1:5200';
 // attaches X-Workbench-Token, so the SPA never sees the token — defense against a malicious page doing
 // fetch('http://localhost:5173/api/...') is the same-origin policy (no cross-origin read) + the fact that
 // the token only lives on disk (local filesystem, not reachable from the browser sandbox).
-function bootstrapTokenPaths(): string[] {
-  if (process.platform === 'win32') {
-    const base = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
-    return [path.join(base, 'Typhon', 'Workbench', 'bootstrap.token')];
-  }
-  const paths: string[] = [];
-  const runtimeDir = process.env.XDG_RUNTIME_DIR;
-  if (runtimeDir) {
-    paths.push(path.join(runtimeDir, 'typhon', 'workbench', 'bootstrap.token'));
-  }
-  const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
-  paths.push(path.join(dataHome, 'Typhon', 'Workbench', 'bootstrap.token'));
-  return paths;
-}
-
 function readBootstrapToken(): string | null {
-  for (const candidate of bootstrapTokenPaths()) {
+  for (const candidate of bootstrapTokenPaths(process.platform, process.env, os.homedir())) {
     try {
       return fs.readFileSync(candidate, 'utf8').trim();
     } catch {
