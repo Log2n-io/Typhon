@@ -1337,6 +1337,23 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
   verified: StrictTickAbortRuntimeTests.APauseFromInsideATick_NeverBlocks_AndTheNextTickDoesNotStart [VerifiesRule] (system body at 1 and 2 workers, in-tick
             item); StrictTickAbortRuntimeTests.APauseFromOnTickAborted_ReturnsAtOnce [VerifiesRule]
 
+### TC-06: A lease releases only the hold its remote source created `[fatal]`
+  invariant a hold made over the live-attach channel (ADR-078) is leased: the exporter records the runtime's control generation when its controller
+            pauses or steps, and when that controller has been silent for the lease (no LeasePing, hello or command for
+            ProfilerLaunchConfig.ControlLeaseMs, default 10 s; a connection close restarts the window, a valid hello on a new connection reclaims
+            it), it calls TyphonRuntime.ReleaseRemoteLease with that generation
+  invariant the release resumes only when, under `_holdLock`, the hold in place was created by ControlSource.Remote AND `_controlGen` still equals the
+            recorded generation; otherwise it does nothing. An application's Pause, StartPaused, a step the application made, or any control action
+            since the remote's own (other than its own scale change, which re-records) leaves the hold alone. The transition it makes is raised with
+            ControlSource.Lease and logged at Warning
+  scope: TyphonRuntime.ReleaseRemoteLease, TyphonRuntime.ControlGeneration, DagScheduler.ReleaseIfHoldUnchanged, DagScheduler.Release,
+         TcpExporter.ExecuteLocked, TcpExporter.OnLeaseTimer, TcpExporter.OnControlConnectionEnded, ProfilerLaunchConfig.ControlLeaseMs
+  on_violation: a Workbench that dies or reconnects resumes a world the application deliberately held (a game paused for its players, a test driving
+                StartPaused + Step), or a lease that never expires leaves the engine held forever by a closed tab
+  verified: TcpExporterControlTests.ARemoteHold_IsReleasedByTheLease_WhenTheWorkbenchDies [VerifiesRule] (resumed within lease ± 1 s of the kill);
+            TcpExporterControlTests.AnApplicationPause_IsNeverReleasedByALease [VerifiesRule] (an application hold, and one taken over from a remote,
+            survive three leases)
+
 ### TC-07: A hold holds nothing `[fatal][silent]`
   invariant a held engine holds no epoch scope, no unit of work and no transaction: the hold is a flag on the gate, entered between ticks, after the
             tick's UoW was flushed and disposed. DatabaseEngine.RuntimeTicking stays true while held — TickWriteGuard stays armed, public WriteTickFence

@@ -80,6 +80,35 @@ public sealed record ProfilerLaunchConfig
     /// </summary>
     public int LiveWaitMs { get; init; }
 
+    /// <summary>
+    /// The remote-hold lease used when <see cref="ControlLeaseMs"/> is 0: a hold the Workbench created resumes this long after it goes silent.
+    /// </summary>
+    public const int DefaultControlLeaseMs = 10_000;
+
+    /// <summary>
+    /// <c>Typhon:Profiler:AllowControl</c> (ADR-078): the live-attach channel accepts control frames — pause, resume, step, time scale. Off by default; live
+    /// attach alone stays read-only. A loopback bind authenticates the Workbench with a per-start token written to the per-user runtime directory.
+    /// </summary>
+    /// <remarks>
+    /// Not <c>Typhon:Profiler:Live:AllowControl</c>: <c>Live</c> is a scalar (the port), and a JSON key cannot be both a value and a section.
+    /// </remarks>
+    public bool AllowControl { get; init; }
+
+    /// <summary>
+    /// <c>Typhon:Profiler:AllowNonLoopbackControl</c>: allows control on a routable bind. Requires <see cref="ControlToken"/>, because a remote Workbench
+    /// cannot read the engine's local token file.
+    /// </summary>
+    public bool AllowNonLoopbackControl { get; init; }
+
+    /// <summary>
+    /// <c>Typhon:Profiler:ControlToken</c>: the control token for a non-loopback bind, 64 hexadecimal characters (256 bits). The Workbench is given the same
+    /// value out of band. Ignored on loopback, where a fresh token is drawn at every start.
+    /// </summary>
+    public string ControlToken { get; init; }
+
+    /// <summary><c>Typhon:Profiler:ControlLeaseMs</c>: the remote-hold lease in milliseconds; 0 means <see cref="DefaultControlLeaseMs"/>.</summary>
+    public int ControlLeaseMs { get; init; }
+
     /// <summary>True if any output channel is requested (trace file OR live port).</summary>
     public bool IsActive => TraceFilePath != null || LivePort >= 0;
 
@@ -156,6 +185,8 @@ public sealed record ProfilerLaunchConfig
     ///   <item><c>Typhon:Profiler:Live</c> — TCP port (or any non-numeric value to use <see cref="DefaultLivePort"/>)</item>
     ///   <item><c>Typhon:Profiler:BindAddress</c> — explicit listener bind address (default <see cref="IPAddress.Loopback"/>)</item>
     ///   <item><c>Typhon:Profiler:LiveWaitMs</c> — wait timeout in milliseconds</item>
+    ///   <item><c>Typhon:Profiler:AllowControl</c>, <c>AllowNonLoopbackControl</c>, <c>ControlToken</c>, <c>ControlLeaseMs</c> — the live-attach control
+    ///     channel (ADR-078)</item>
     /// </list>
     /// The configuration is built once by <see cref="TelemetryConfig"/> from <c>typhon.telemetry.json</c> (probed in the current directory then next to the
     /// engine assembly) overlaid with <c>TYPHON__PROFILER__*</c> environment variables.
@@ -202,12 +233,24 @@ public sealed record ProfilerLaunchConfig
             liveWaitMs = ms;
         }
 
+        var leaseMs = 0;
+        var leaseValue = config["Typhon:Profiler:ControlLeaseMs"];
+        if (!string.IsNullOrWhiteSpace(leaseValue) && int.TryParse(leaseValue, out var lease) && lease > 0)
+        {
+            leaseMs = lease;
+        }
+
+        var controlToken = config["Typhon:Profiler:ControlToken"];
         var result = new ProfilerLaunchConfig
         {
             TraceFilePath = traceFile,
             LivePort = livePort,
             LiveWaitMs = liveWaitMs,
             SuppressCapture = suppressCapture,
+            AllowControl = ParseBool(config["Typhon:Profiler:AllowControl"]),
+            AllowNonLoopbackControl = ParseBool(config["Typhon:Profiler:AllowNonLoopbackControl"]),
+            ControlToken = string.IsNullOrWhiteSpace(controlToken) ? null : controlToken.Trim(),
+            ControlLeaseMs = leaseMs,
         };
         return bindAddress == null ? result : result with { BindAddress = bindAddress };
     }
@@ -231,10 +274,17 @@ public sealed record ProfilerLaunchConfig
             LiveWaitMs = overrideWith.LiveWaitMs > 0 ? overrideWith.LiveWaitMs : LiveWaitMs,
             // Suppression is sticky: `false` is this field's sentinel, so an override that does not mention it cannot silently re-enable capture writing.
             SuppressCapture = overrideWith.SuppressCapture || SuppressCapture,
+            // The control opt-ins are sticky the same way: `false` is their sentinel.
+            AllowControl = overrideWith.AllowControl || AllowControl,
+            AllowNonLoopbackControl = overrideWith.AllowNonLoopbackControl || AllowNonLoopbackControl,
+            ControlToken = overrideWith.ControlToken ?? ControlToken,
+            ControlLeaseMs = overrideWith.ControlLeaseMs > 0 ? overrideWith.ControlLeaseMs : ControlLeaseMs,
         };
         // Keep the backing null as the "not explicitly supplied" sentinel. The public getter still resolves it to
         // loopback, but an args layer that did not mention --bind-address must not erase a file/env bind address.
         merged._bindAddress = overrideWith._bindAddress ?? _bindAddress;
         return merged;
     }
+
+    private static bool ParseBool(string value) => !string.IsNullOrWhiteSpace(value) && bool.TryParse(value.Trim(), out var b) && b;
 }

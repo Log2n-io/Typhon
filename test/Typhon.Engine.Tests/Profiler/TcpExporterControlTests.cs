@@ -1,0 +1,658 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using NUnit.Framework;
+using Typhon.Engine.Internals;
+using Typhon.Profiler;
+
+namespace Typhon.Engine.Tests.Profiler;
+
+/// <summary>
+/// The engine side of the live-attach control channel (ADR-078, design Runtime/17 §7.2–7.4) on a real <see cref="TyphonRuntime"/> and a real
+/// <see cref="TcpExporter"/>, driven over a raw socket with <see cref="LiveControlProtocol"/>: the opt-in gates, the token, commands, the pushed state,
+/// close detection, and the lease (rule TC-06).
+/// </summary>
+[TestFixture]
+[NonParallelizable] // LiveControlTokenFile.DirectoryOverride is process-wide
+[Category("Sensitive")] // close-detection and lease timings
+class TcpExporterControlTests : TestBase<TcpExporterControlTests>
+{
+    private const int LeaseMs = 600;
+
+    /// <summary>The TC-06 verifier's rejection message: the positive evidence its mutant looks for.</summary>
+    private const string LeaseMarker = "TC-06: a lease resumed a hold it did not create";
+
+    private ResourceRegistry _registry;
+    private string _tokenDirectory;
+    private string _previousTokenDirectory;
+
+    [SetUp]
+    public void SetUpControl()
+    {
+        _registry = new ResourceRegistry(new ResourceRegistryOptions { Name = $"TcpExporterControl-{Guid.NewGuid():N}" });
+        _tokenDirectory = Path.Combine(Path.GetTempPath(), "typhon-engine-control-tokens", Guid.NewGuid().ToString("N"));
+        _previousTokenDirectory = LiveControlTokenFile.DirectoryOverride;
+        LiveControlTokenFile.DirectoryOverride = _tokenDirectory;
+    }
+
+    [TearDown]
+    public void TearDownControl()
+    {
+        LiveControlTokenFile.DirectoryOverride = _previousTokenDirectory;
+        try { Directory.Delete(_tokenDirectory, recursive: true); } catch { /* best effort */ }
+    }
+
+    // ── Harness ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    private static readonly LiveControlSettings Allowed = new(true, false, null, LeaseMs);
+
+    private DatabaseEngine SetupEngine()
+    {
+        var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
+        dbe.InitializeArchetypes();
+        return dbe;
+    }
+
+    private static TyphonRuntime NewRuntime(DatabaseEngine dbe, bool startPaused = false) =>
+        TyphonRuntime.Create(dbe, schedule => schedule.PublicTrack.DeclareDag("Test").CallbackSystem("Noop", _ => { }),
+            new RuntimeOptions { WorkerCount = 1, BaseTickRate = 100, StartPaused = startPaused });
+
+    private TcpExporter StartExporter(LiveControlSettings settings, TyphonRuntime runtime, IPAddress bind = null)
+    {
+        var exporter = new TcpExporter(0, _registry.Profiler, bindAddress: bind, controlSettings: settings);
+        if (runtime != null)
+        {
+            exporter.BindControl(runtime);
+        }
+        exporter.Initialize(new ProfilerSessionMetadata(
+            systems: [], archetypes: [], componentTypes: [], workerCount: 0, baseTickRate: 100f,
+            startTimestamp: Stopwatch.GetTimestamp(), stopwatchFrequency: Stopwatch.Frequency, startedUtc: DateTime.UtcNow, samplingSessionStartQpc: 0));
+        return exporter;
+    }
+
+    private static void Stop(TcpExporter exporter)
+    {
+        exporter.Flush();
+        ((IDisposable)exporter).Dispose();
+    }
+
+    /// <summary>A Workbench stand-in on a raw socket.</summary>
+    private sealed class Peer : IDisposable
+    {
+        private readonly TcpClient _client = new();
+        private NetworkStream _stream;
+
+        public Peer(int port)
+        {
+            var deadline = Environment.TickCount64 + 2000;
+            while (true)
+            {
+                try
+                {
+                    _client.Connect(IPAddress.Loopback, port);
+                    break;
+                }
+                catch (SocketException) when (Environment.TickCount64 < deadline)
+                {
+                    Thread.Sleep(10);
+                }
+            }
+            _stream = _client.GetStream();
+            _stream.ReadTimeout = 5000;
+        }
+
+        /// <summary>Reads until a ControlState matching <paramref name="predicate"/> arrives, skipping the handshake and blocks.</summary>
+        public LiveControlState ReadState(Func<LiveControlState, bool> predicate = null)
+        {
+            var header = new byte[LiveStreamProtocol.FrameHeaderSize];
+            while (true)
+            {
+                _stream.ReadExactly(header);
+                var (type, length) = LiveStreamProtocol.ReadFrameHeader(header);
+                var payload = new byte[length];
+                _stream.ReadExactly(payload);
+                if (type != LiveFrameType.ControlState)
+                {
+                    continue;
+                }
+                Assert.That(LiveControlProtocol.TryReadControlState(payload, out var state), Is.True);
+                if (predicate == null || predicate(state))
+                {
+                    return state;
+                }
+            }
+        }
+
+        public void Send(byte[] frame) => _stream.Write(frame);
+
+        public void Hello(LiveControlToken token)
+        {
+            var frame = new byte[LiveControlProtocol.ControlHelloFrameBytes];
+            LiveControlProtocol.WriteControlHello(frame, token);
+            Send(frame);
+        }
+
+        public void Pause(uint seq) => SendSeq(seq, LiveControlProtocol.WritePause);
+
+        public void Resume(uint seq) => SendSeq(seq, LiveControlProtocol.WriteResume);
+
+        public void Step(uint seq, uint n)
+        {
+            var frame = new byte[LiveControlProtocol.StepFrameBytes];
+            LiveControlProtocol.WriteStep(frame, seq, n);
+            Send(frame);
+        }
+
+        public void Ping()
+        {
+            var frame = new byte[LiveControlProtocol.LeasePingFrameBytes];
+            LiveControlProtocol.WriteLeasePing(frame);
+            Send(frame);
+        }
+
+        /// <summary>True when the exporter closed the connection (a 0-byte read).</summary>
+        public bool ClosedByEngine()
+        {
+            var buffer = new byte[4096];
+            try
+            {
+                while (true)
+                {
+                    if (_stream.Read(buffer, 0, buffer.Length) == 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                return true;
+            }
+        }
+
+        private void SendSeq(uint seq, Func<Span<byte>, uint, int> write)
+        {
+            var frame = new byte[LiveControlProtocol.SeqFrameBytes];
+            write(frame, seq);
+            Send(frame);
+        }
+
+        public void Dispose() => _client.Dispose();
+    }
+
+    private static LiveControlToken TokenFor(TcpExporter exporter)
+    {
+        Assert.That(LiveControlTokenFile.TryRead(exporter.BoundPort, out var token), Is.True, "the engine wrote its token for the bound port");
+        return token;
+    }
+
+    private static Peer ControllerOf(TcpExporter exporter)
+    {
+        var peer = new Peer(exporter.BoundPort);
+        peer.Hello(TokenFor(exporter));
+        peer.ReadState(s => s.IsController);
+        return peer;
+    }
+
+    private static void WaitFor(Func<bool> condition, string what, int timeoutMs = 5000)
+    {
+        var deadline = Stopwatch.GetTimestamp() + timeoutMs * Stopwatch.Frequency / 1000;
+        while (!condition())
+        {
+            Assert.That(Stopwatch.GetTimestamp() < deadline, Is.True, $"timed out waiting for: {what}");
+            Thread.Yield();
+        }
+    }
+
+    /// <summary>True when <paramref name="condition"/> stays true for <paramref name="ms"/>: the negative assertions of the lease.</summary>
+    private static bool HoldsFor(Func<bool> condition, int ms)
+    {
+        var deadline = Stopwatch.GetTimestamp() + ms * Stopwatch.Frequency / 1000;
+        while (Stopwatch.GetTimestamp() < deadline)
+        {
+            if (!condition())
+            {
+                return false;
+            }
+            Thread.Sleep(5);
+        }
+        return condition();
+    }
+
+    private static double MsSince(long start) => (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+
+    // ── Gates (AC 3.1, 3.2, 3.3, 3.11) ───────────────────────────────────────────────────────────────────────────────────
+
+    [Test]
+    public void ControlOff_AdvertisesWhy_AndIgnoresEveryFrame()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(LiveControlSettings.Off, runtime);
+        try
+        {
+            using var peer = new Peer(exporter.BoundPort);
+            var state = peer.ReadState();
+            Assert.Multiple(() =>
+            {
+                Assert.That(state.IsAllowed, Is.False);
+                Assert.That(state.Reason, Does.Contain("AllowControl"), "AC 3.1: allowed=false with a reason");
+                Assert.That(File.Exists(LiveControlTokenFile.PathFor(exporter.BoundPort)), Is.False, "no token without the opt-in");
+            });
+
+            peer.Hello(default);
+            peer.Pause(1);
+            WaitFor(() => exporter.IgnoredControlFrames >= 2, "both frames counted as ignored");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Running), "engine behaviour unchanged");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
+    public void ANonLoopbackBind_RefusesControl_UntilBothKeysAreSet()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+
+        void Expect(LiveControlSettings settings, bool allowed, string reasonPart)
+        {
+            var exporter = StartExporter(settings, runtime, IPAddress.Any);
+            try
+            {
+                using var peer = new Peer(exporter.BoundPort);
+                var state = peer.ReadState();
+                Assert.That(state.IsAllowed, Is.EqualTo(allowed), state.Reason);
+                if (reasonPart != null)
+                {
+                    Assert.That(state.Reason, Does.Contain(reasonPart));
+                }
+                Assert.That(File.Exists(LiveControlTokenFile.PathFor(exporter.BoundPort)), Is.False, "a routable bind never writes the local token file");
+            }
+            finally
+            {
+                Stop(exporter);
+            }
+        }
+
+        var hex = Convert.ToHexString(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
+        Expect(new LiveControlSettings(true, false, hex, LeaseMs), false, "AllowNonLoopbackControl");
+        Expect(new LiveControlSettings(true, true, null, LeaseMs), false, "ControlToken");
+        Expect(new LiveControlSettings(true, true, "not-a-token", LeaseMs), false, "ControlToken");
+        Expect(new LiveControlSettings(true, true, hex, LeaseMs), true, null);
+
+        // With both keys, the configured token is the one that authenticates.
+        var remote = StartExporter(new LiveControlSettings(true, true, hex, LeaseMs), runtime, IPAddress.Any);
+        try
+        {
+            using var peer = new Peer(remote.BoundPort);
+            peer.Hello(LiveControlToken.From(Convert.FromHexString(hex)));
+            Assert.That(peer.ReadState(s => s.IsController).IsController, Is.True);
+        }
+        finally
+        {
+            Stop(remote);
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
+    public void WithoutAValidToken_TheConnectionStaysReadOnly()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using var peer = new Peer(exporter.BoundPort);
+            var first = peer.ReadState();
+            Assert.That(first.IsAllowed && !first.IsController, Is.True, "allowed, not yet a controller");
+
+            peer.Pause(1); // no hello at all
+            var wrong = new byte[LiveControlProtocol.TokenBytes];
+            peer.Hello(LiveControlToken.From(wrong));
+            peer.Pause(2);
+            WaitFor(() => exporter.IgnoredControlFrames >= 3, "three ignored frames");
+            Assert.Multiple(() =>
+            {
+                Assert.That(runtime.RunState, Is.EqualTo(RunState.Running), "AC 3.3: missing or wrong token ⇒ read-only");
+                Assert.That(peer.ReadState().IsController, Is.False);
+            });
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
+    public void WithoutARuntime_OrWithASecondOne_ControlIsRefusedWithAReason()
+    {
+        var unbound = StartExporter(Allowed, runtime: null);
+        try
+        {
+            using var peer = new Peer(unbound.BoundPort);
+            var state = peer.ReadState();
+            Assert.Multiple(() =>
+            {
+                Assert.That(state.IsAllowed, Is.False);
+                Assert.That(state.Reason, Does.Contain("No runtime"), "AC 3.11: a runtime-less profiler");
+            });
+        }
+        finally
+        {
+            Stop(unbound);
+        }
+
+        using var dbe = SetupEngine();
+        using var first = NewRuntime(dbe, startPaused: true);
+        using var second = NewRuntime(dbe, startPaused: true);
+        var exporter = StartExporter(Allowed, first);
+        try
+        {
+            exporter.BindControl(second);
+            using var peer = new Peer(exporter.BoundPort);
+            var state = peer.ReadState();
+            Assert.Multiple(() =>
+            {
+                Assert.That(state.IsAllowed, Is.False);
+                Assert.That(state.Reason, Does.Contain("More than one runtime"), "AC 3.11: a second runtime");
+            });
+        }
+        finally
+        {
+            Stop(exporter);
+        }
+    }
+
+    [Test]
+    public void TheTokenIsWrittenForTheBoundPort_AndDeletedAtShutdown()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe, startPaused: true);
+        var exporter = StartExporter(Allowed, runtime);
+        var path = LiveControlTokenFile.PathFor(exporter.BoundPort);
+        Assert.That(File.Exists(path), Is.True, "written at bind, before any client can connect");
+        Stop(exporter);
+        Assert.That(File.Exists(path), Is.False, "deleted at shutdown");
+    }
+
+    // ── Commands and the pushed state (AC 3.4, engine side) ──────────────────────────────────────────────────────────────
+
+    [Test]
+    public void PauseStepResume_DriveTheRuntime_AndEchoTheirSequence()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using var peer = ControllerOf(exporter);
+
+            var sent = Stopwatch.GetTimestamp();
+            peer.Pause(1);
+            var paused = peer.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);
+            var pauseEchoMs = MsSince(sent);
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+            TestContext.Out.WriteLine($"pause → echoed Paused: {pauseEchoMs:F1} ms");
+            Assert.That(pauseEchoMs, Is.LessThan(100), "AC 3.4: the echoed state within 100 ms on loopback");
+
+            var before = runtime.CurrentTickNumber;
+            peer.Step(2, 1);
+            var stepped = peer.ReadState(s => s.AckSeq == 2 && s.RunState == LiveRunState.Paused && s.TickNumber == before + 1);
+            Assert.Multiple(() =>
+            {
+                Assert.That(runtime.CurrentTickNumber, Is.EqualTo(before + 1), "Step → exactly one tick");
+                Assert.That(stepped.IsController, Is.True);
+            });
+
+            peer.Resume(3);
+            peer.ReadState(s => s.AckSeq == 3 && s.RunState == LiveRunState.Running);
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
+    public void ARunStateChangeMadeByTheApplication_IsPushedAtOnce()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using var peer = ControllerOf(exporter);
+            var start = Stopwatch.GetTimestamp();
+            Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
+            peer.ReadState(s => s.RunState == LiveRunState.Paused);
+            var pushMs = MsSince(start);
+            TestContext.Out.WriteLine($"application pause → pushed: {pushMs:F1} ms");
+            Assert.That(pushMs, Is.LessThan(500), "pushed on the change, not on the 1 s resend");
+            runtime.Resume();
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    // ── The connection (AC 3.6, oversize) ────────────────────────────────────────────────────────────────────────────────
+
+    [Test]
+    public void ACloseIsDetected_WithinOnePoll()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe, startPaused: true);
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            var peer = new Peer(exporter.BoundPort);
+            peer.ReadState();
+            WaitFor(() => exporter.HasClient, "the connection is held");
+
+            var closed = Stopwatch.GetTimestamp();
+            peer.Dispose();
+            WaitFor(() => !exporter.HasClient, "the close is noticed", 2000);
+            var detectMs = MsSince(closed);
+            TestContext.Out.WriteLine($"socket close → detected: {detectMs:F1} ms");
+            Assert.That(detectMs, Is.LessThan(100), "AC 3.6: a 0-byte read is noticed in < 100 ms, without waiting for a failed send");
+        }
+        finally
+        {
+            Stop(exporter);
+        }
+    }
+
+    [Test]
+    public void AnOversizedInboundFrame_ClosesTheConnection()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe, startPaused: true);
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using var peer = new Peer(exporter.BoundPort);
+            peer.ReadState();
+            var header = new byte[LiveStreamProtocol.FrameHeaderSize];
+            LiveStreamProtocol.WriteFrameHeader(header, LiveFrameType.Pause, LiveControlProtocol.MaxInboundFrameBytes);
+            peer.Send(header);
+            Assert.That(peer.ClosedByEngine(), Is.True, "65+ bytes is not a control frame: the peer never chooses an allocation");
+        }
+        finally
+        {
+            Stop(exporter);
+        }
+    }
+
+    // ── The lease (TC-06, AC 3.5, AC 3.10) ───────────────────────────────────────────────────────────────────────────────
+
+    [Test]
+    [VerifiesRule("TC-06")]
+    public void ARemoteHold_IsReleasedByTheLease_WhenTheWorkbenchDies()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            peer.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);
+
+            var killed = Stopwatch.GetTimestamp();
+            peer.Dispose(); // the Workbench is killed while it holds the engine
+            WaitFor(() => runtime.RunState == RunState.Running, "the lease resumes the engine", LeaseMs + 3000);
+            var resumedMs = MsSince(killed);
+            TestContext.Out.WriteLine($"Workbench killed → resumed by the lease: {resumedMs:F0} ms (lease {LeaseMs} ms)");
+            Assert.That(resumedMs, Is.InRange(LeaseMs - 50, LeaseMs + 1000), "AC 3.5: resumed within lease ± 1 s");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
+    [VerifiesRule("TC-06")]
+    public void AnApplicationPause_IsNeverReleasedByALease()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            // The application holds; a Workbench connects, authenticates, and dies.
+            Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
+            ControllerOf(exporter).Dispose();
+            Assert.That(HoldsFor(() => runtime.RunState == RunState.Paused, LeaseMs * 3), Is.True, LeaseMarker + " (the application's pause)");
+            Assert.That(runtime.Resume(), Is.True);
+            WaitFor(() => runtime.RunState == RunState.Running, "running again");
+
+            // The remote holds, then the application takes the hold over: the lease must leave it alone too.
+            var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            peer.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);
+            Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held), "the application pauses on top of the remote hold");
+            peer.Dispose();
+            Assert.That(HoldsFor(() => runtime.RunState == RunState.Paused, LeaseMs * 3), Is.True,
+                LeaseMarker + " (the hold changed hands: Source is no longer Remote and the generation moved)");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>The verifier can fail: a lease that resumes whatever hold is in place — the violation TC-06 forbids — is rejected by its assertion.</summary>
+    [Test]
+    [RuleMutant("TC-06")]
+    public void Mutant_ALeaseThatIgnoresTheHoldsSource_IsDetected()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        try
+        {
+            Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
+            RuleMutants.AssertDetects("TC-06", LeaseMarker, () =>
+            {
+                runtime.Resume(ControlSource.Lease); // the mutant lease: no source check, no generation check
+                Assert.That(HoldsFor(() => runtime.RunState == RunState.Paused, 100), Is.True, LeaseMarker + " (the application's pause)");
+            });
+        }
+        finally
+        {
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
+    public void LeasePings_KeepARemoteHold_AndItLapsesWhenTheyStop()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            peer.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);
+
+            var pinged = Stopwatch.GetTimestamp();
+            var lastPing = pinged;
+            while (MsSince(pinged) < LeaseMs * 3)
+            {
+                Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused), "pinged ⇒ held");
+                peer.Ping();
+                lastPing = Stopwatch.GetTimestamp();
+                Thread.Sleep(LeaseMs / 4);
+            }
+
+            WaitFor(() => runtime.RunState == RunState.Running, "the lease lapses once the pings stop", LeaseMs + 3000);
+            var lapseMs = MsSince(lastPing);
+            TestContext.Out.WriteLine($"last lease ping → resumed: {lapseMs:F0} ms (lease {LeaseMs} ms)");
+            Assert.That(lapseMs, Is.InRange(LeaseMs - 50, LeaseMs + 1000), "silent for the lease ⇒ released, measured from the last ping");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
+    public void ADropAndReconnectWithinTheLease_KeepsTheHold()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            var first = ControllerOf(exporter);
+            first.Pause(1);
+            first.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);
+            first.Dispose();
+            WaitFor(() => !exporter.HasClient, "the drop is noticed");
+
+            // The Workbench's reconnect loop lands within the lease and re-sends its hello: that reclaims the lease (AC 3.10).
+            using var second = ControllerOf(exporter);
+            var reclaimed = Stopwatch.GetTimestamp();
+            while (MsSince(reclaimed) < LeaseMs * 2)
+            {
+                second.Ping();
+                Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused), "the remote hold survived the drop");
+                Thread.Sleep(LeaseMs / 4);
+            }
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+}
