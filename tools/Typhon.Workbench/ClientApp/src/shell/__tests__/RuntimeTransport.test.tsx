@@ -36,6 +36,7 @@ const RUNNING: ControlState = {
   reason: '',
   refused: false,
   remoteHold: false,
+  tokenRefused: false,
 };
 
 beforeEach(() => {
@@ -54,6 +55,22 @@ describe('RuntimeTransport', () => {
   it('is absent without the control capability (AC 3.8)', () => {
     useSessionStore.setState({ capabilities: ['profiler'] });
     render(<RuntimeTransport />);
+    expect(screen.queryByTestId('runtime-transport')).toBeNull();
+  });
+
+  it('says "token refused" when the engine allows control but refused the hello', () => {
+    useSessionStore.setState({ capabilities: ['profiler'] });
+    useRuntimeControlStore.getState().apply({ ...RUNNING, controller: false, refused: true, tokenRefused: true });
+    render(<RuntimeTransport />);
+    expect(screen.queryByTestId('runtime-transport')).toBeNull();
+    expect(screen.getByTestId('runtime-token-refused').textContent).toContain('token refused');
+  });
+
+  it('says nothing while allowed but not yet answered (no "token refused" before the hello is answered)', () => {
+    useSessionStore.setState({ capabilities: ['profiler'] });
+    useRuntimeControlStore.getState().apply({ ...RUNNING, controller: false });
+    render(<RuntimeTransport />);
+    expect(screen.queryByTestId('runtime-token-refused')).toBeNull();
     expect(screen.queryByTestId('runtime-transport')).toBeNull();
   });
 

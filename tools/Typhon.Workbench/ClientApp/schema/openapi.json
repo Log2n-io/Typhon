@@ -9236,6 +9236,10 @@
           "remoteHold": {
             "type": "boolean",
             "default": false
+          },
+          "tokenRefused": {
+            "type": "boolean",
+            "default": false
           }
         }
       },

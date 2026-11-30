@@ -57,7 +57,28 @@ public sealed class BootstrapTokenGate
         Typhon.Profiler.LiveControlTokenFile.WriteOwnerOnly(TokenFilePath, Token);
     }
 
-    public static string DefaultTokenDirectory() => Path.Combine(
+    /// <summary>
+    /// Where the per-start token is written: on POSIX <c>$XDG_RUNTIME_DIR/typhon/workbench</c> when the variable is set (per-user, 0700, tmpfs, cleared at
+    /// logout), otherwise <see cref="DataTokenDirectory"/>. The Vite dev proxy reads the same two places in the same order (<c>vite.config.ts</c>).
+    /// </summary>
+    public static string DefaultTokenDirectory()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+            if (!string.IsNullOrWhiteSpace(runtimeDir))
+            {
+                return Path.Combine(runtimeDir, "typhon", "workbench");
+            }
+        }
+        return DataTokenDirectory();
+    }
+
+    /// <summary>
+    /// <c>&lt;LocalApplicationData&gt;/Typhon/Workbench</c> — <c>%LOCALAPPDATA%</c> on Windows, <c>$XDG_DATA_HOME</c> or <c>~/.local/share</c> on POSIX.
+    /// Persistent: the personal access tokens live here, never in the runtime directory a logout clears.
+    /// </summary>
+    public static string DataTokenDirectory() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Typhon",
         "Workbench");

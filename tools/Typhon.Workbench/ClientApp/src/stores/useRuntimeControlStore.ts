@@ -29,6 +29,8 @@ export interface ControlState {
   refused: boolean;
   /** The engine is held by this Workbench's own, unchanged hold — the one its lease releases. False for an application's pause. */
   remoteHold: boolean;
+  /** Control is allowed but the engine answered this Workbench's hello Refused: the control token is wrong, the session is read-only. */
+  tokenRefused: boolean;
 }
 
 /** Normalises a server DTO (from SSE or a command response). Null/undefined in, null out. */
@@ -49,6 +51,7 @@ export function toControlState(dto: ControlStateDto | null | undefined): Control
     reason: dto.reason ?? '',
     refused: dto.refused ?? false,
     remoteHold: dto.remoteHold ?? false,
+    tokenRefused: dto.tokenRefused ?? false,
   };
 }
 

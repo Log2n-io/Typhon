@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { isLoopbackEndpoint, useAttachEndpointsStore } from '@/stores/useAttachEndpointsStore';
 
 interface Props {
-  /** `controlToken` is passed only when one was entered (a remote engine's runtime-control token, ADR-078). */
+  /** `controlToken` is passed only when one was entered (the engine's configured runtime-control token, ADR-078). */
   onAttach: (endpoint: string, cherryPick: boolean, controlToken?: string) => void;
   isAttaching?: boolean;
 }
@@ -54,7 +54,7 @@ export default function AttachTab({ onAttach, isAttaching }: Props) {
   const portValid = portPart === undefined || (Number(portPart) >= 1 && Number(portPart) <= 65535);
   // Only asked of an endpoint that is shaped like one: `hostOf` on half-typed input would badge a prefix.
   const remote = shapeValid && portValid && trimmed !== '' && !isLoopbackEndpoint(trimmed);
-  const token = remote ? controlToken.trim() : '';
+  const token = controlToken.trim();
   const tokenValid = token === '' || CONTROL_TOKEN_REGEX.test(token);
   const canAttach = shapeValid && portValid && tokenValid && !isAttaching;
 
@@ -121,34 +121,36 @@ export default function AttachTab({ onAttach, isAttaching }: Props) {
         </p>
       )}
 
-      {/* Runtime control of a remote engine (ADR-078): a loopback engine is authenticated with the token it writes locally; a remote one is
-          configured with Typhon:Profiler:ControlToken, which the operator pastes here. Optional — without it the session is read-only. */}
-      {remote && (
-        <div className="flex shrink-0 flex-col gap-1">
-          <label className="text-fs-sm text-muted-foreground" htmlFor="attach-control-token">
-            Control token{' '}
-            <span className="text-fs-xs">
-              (optional — the engine&apos;s Typhon:Profiler:ControlToken, to pause and step it)
-            </span>
-          </label>
-          <Input
-            id="attach-control-token"
-            type="password"
-            placeholder="64 hexadecimal characters"
-            value={controlToken}
-            onChange={(e) => setControlToken(e.target.value)}
-            spellCheck={false}
-            autoComplete="off"
-            className="font-mono text-fs-base"
-            data-testid="attach-control-token"
-          />
-          {!tokenValid && (
-            <p className="text-fs-sm text-destructive" data-testid="attach-control-token-invalid">
-              A control token is 64 hexadecimal characters.
-            </p>
-          )}
-        </div>
-      )}
+      {/* Runtime control (ADR-078), offered for every endpoint. A loopback engine on this machine is authenticated with the token file it writes
+          locally, so the field may stay empty; through a tunnel the port looks loopback but the file is on the far machine, so the operator pastes the
+          engine's Typhon:Profiler:ControlToken — which a loopback engine also accepts. A remote engine accepts the configured token alone. Optional:
+          without a token the session is read-only. */}
+      <div className="flex shrink-0 flex-col gap-1">
+        <label className="text-fs-sm text-muted-foreground" htmlFor="attach-control-token">
+          Control token{' '}
+          <span className="text-fs-xs" data-testid="attach-control-token-hint">
+            {remote
+              ? '(optional — the engine’s Typhon:Profiler:ControlToken, to pause and step it)'
+              : '(leave empty to use this machine’s token file; required through a tunnel)'}
+          </span>
+        </label>
+        <Input
+          id="attach-control-token"
+          type="password"
+          placeholder="64 hexadecimal characters"
+          value={controlToken}
+          onChange={(e) => setControlToken(e.target.value)}
+          spellCheck={false}
+          autoComplete="off"
+          className="font-mono text-fs-base"
+          data-testid="attach-control-token"
+        />
+        {!tokenValid && (
+          <p className="text-fs-sm text-destructive" data-testid="attach-control-token-invalid">
+            A control token is 64 hexadecimal characters.
+          </p>
+        )}
+      </div>
 
       {trimmed && !shapeValid && (
         <p className="shrink-0 rounded border border-destructive/50 bg-destructive/10 px-2 py-1 text-fs-sm text-destructive">

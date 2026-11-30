@@ -47,6 +47,8 @@ public sealed partial class AttachSessionRuntime
     private NetworkStream _controlStream;
     private volatile ControlStateDto _controlState;
     private volatile bool _controlHelloSent;
+    /// <summary>The engine answered this connection's hello Refused: the token was wrong. Per connection; cleared once a hello succeeds.</summary>
+    private volatile bool _controlTokenRefused;
     private volatile bool _endpointIsLoopback;
 
     /// <summary>A token supplied with the attach (a remote engine's, given out of band); null when the loopback token file is the source. Write-once.</summary>
@@ -215,6 +217,7 @@ public sealed partial class AttachSessionRuntime
     private void OnControlStreamOpened(NetworkStream stream)
     {
         _controlHelloSent = false;
+        _controlTokenRefused = false;
         Volatile.Write(ref _controlStream, stream);
     }
 
@@ -232,7 +235,17 @@ public sealed partial class AttachSessionRuntime
             return;
         }
 
-        SetControlState(Project(state));
+        // A hello is always answered: Controller when the token was accepted, Refused (ack 0, not a controller) when it was not — the "token refused"
+        // the UI shows, distinct from "no token" (no hello sent) and from the moment before the answer.
+        if (state.IsController)
+        {
+            _controlTokenRefused = false;
+        }
+        else if (_controlHelloSent && state.IsAllowed && state.IsRefused)
+        {
+            _controlTokenRefused = true;
+        }
+        SetControlState(Project(state, _controlTokenRefused));
         CompleteAckWaiters(state.AckSeq);
         AdjustLeasePingInterval(state.LeaseMs);
 
@@ -398,7 +411,7 @@ public sealed partial class AttachSessionRuntime
         _controlSubscribers.Clear();
     }
 
-    private static ControlStateDto Project(in LiveControlState s)
+    private static ControlStateDto Project(in LiveControlState s, bool tokenRefused)
     {
         var unpaced = double.IsPositiveInfinity(s.Scale);
         return new ControlStateDto(
@@ -415,7 +428,8 @@ public sealed partial class AttachSessionRuntime
             s.AckSeq,
             s.Reason ?? string.Empty,
             s.IsRefused,
-            s.IsRemoteHold);
+            s.IsRemoteHold,
+            tokenRefused && s.IsAllowed && !s.IsController);
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Attach: runtime control {Command} sent (seq {Seq})")]

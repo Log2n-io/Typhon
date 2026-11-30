@@ -121,11 +121,32 @@ describe('AttachTab control token (ADR-078)', () => {
   afterEach(cleanup);
   const TOKEN = 'ab'.repeat(32);
 
-  it('is offered only for a non-loopback endpoint', () => {
+  it('is offered for every endpoint, with a loopback hint about the token file and the tunnel', () => {
     render(<AttachTab onAttach={vi.fn()} />);
-    expect(screen.queryByTestId('attach-control-token')).toBeNull();
+    expect(screen.getByTestId('attach-control-token')).toBeTruthy();
+    expect(screen.getByTestId('attach-control-token-hint').textContent).toContain(
+      'leave empty to use this machine’s token file',
+    );
+    expect(screen.getByTestId('attach-control-token-hint').textContent).toContain('required through a tunnel');
     fireEvent.change(screen.getByPlaceholderText('localhost:9100'), { target: { value: 'tatooine.example:9100' } });
     expect(screen.getByTestId('attach-control-token')).toBeTruthy();
+    expect(screen.getByTestId('attach-control-token-hint').textContent).toContain('Typhon:Profiler:ControlToken');
+  });
+
+  it('sends a token supplied for a loopback endpoint (the tunnel case)', () => {
+    const onAttach = vi.fn();
+    render(<AttachTab onAttach={onAttach} />);
+    fireEvent.change(screen.getByPlaceholderText('localhost:9100'), { target: { value: '127.0.0.1:9100' } });
+    fireEvent.change(screen.getByTestId('attach-control-token'), { target: { value: TOKEN } });
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }));
+    expect(onAttach).toHaveBeenCalledWith('127.0.0.1:9100', false, TOKEN);
+  });
+
+  it('a loopback attach without a token passes none (the engine’s token file is used)', () => {
+    const onAttach = vi.fn();
+    render(<AttachTab onAttach={onAttach} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }));
+    expect(onAttach).toHaveBeenCalledWith('localhost:9100', false);
   });
 
   it('passes a well-formed token, and blocks a malformed one', () => {

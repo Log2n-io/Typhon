@@ -19,6 +19,8 @@ namespace Typhon.Workbench.Dtos.Profiler;
 /// <param name="Refused">The command <paramref name="AckSeq"/> answers was refused by the engine; <paramref name="Reason"/> says why.</param>
 /// <param name="RemoteHold">The engine is held by this Workbench's own, unchanged hold — the one its lease releases if the Workbench goes silent. False
 /// for an application's pause: "disconnect resumes the engine" is true only when this is.</param>
+/// <param name="TokenRefused">The engine allows control and answered this Workbench's hello Refused: the control token is wrong, so the session is read-only.
+/// False before the answer and when no token was available (no hello sent).</param>
 public sealed record ControlStateDto(
     string RunState,
     bool Allowed,
@@ -33,7 +35,8 @@ public sealed record ControlStateDto(
     long AckSeq,
     string Reason,
     bool Refused = false,
-    bool RemoteHold = false);
+    bool RemoteHold = false,
+    bool TokenRefused = false);
 
 /// <summary>Body of <c>POST /api/sessions/{id}/runtime/step</c>.</summary>
 /// <param name="Count">Ticks to execute, 1 or more. Defaults to 1.</param>

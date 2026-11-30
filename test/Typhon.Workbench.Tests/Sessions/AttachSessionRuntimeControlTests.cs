@@ -69,6 +69,42 @@ public sealed class AttachSessionRuntimeControlTests
         });
     }
 
+    /// <summary>
+    /// A wrong supplied token (an operator pasting the wrong one through a tunnel) is reported as "token refused" once the engine answers the hello —
+    /// not left looking like a session still authenticating, nor like one with no token at all.
+    /// </summary>
+    [Test]
+    public async Task A_wrong_token_is_reported_as_refused_after_the_hello()
+    {
+        await using var server = StartServer();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var wrong = LiveControlToken.From(Enumerable.Repeat((byte)0x5A, LiveControlProtocol.TokenBytes).ToArray());
+        using var runtime = await AttachSessionRuntime.StartAsync(Guid.NewGuid(), $"127.0.0.1:{server.Port}", NullLogger.Instance, cts.Token,
+            controlToken: wrong);
+
+        await WaitUntilAsync(() => runtime.ControlState is { TokenRefused: true }, "token refused");
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.ControlState.Allowed, Is.True);
+            Assert.That(runtime.ControlState.Controller, Is.False);
+            Assert.That(runtime.IsControlAvailable, Is.False, "read-only");
+            Assert.That(server.ControlHelloCount, Is.Zero, "the mock never accepted it");
+        });
+    }
+
+    [Test]
+    public async Task No_token_file_is_not_reported_as_refused()
+    {
+        await using var server = StartServer(writeToken: false);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        server.ControlToken = Enumerable.Repeat((byte)0x11, LiveControlProtocol.TokenBytes).ToArray();
+        using var runtime = await AttachAsync(server, cts.Token);
+
+        await WaitUntilAsync(() => runtime.ControlState != null, "a control state");
+        await Task.Delay(200, cts.Token); // no hello is sent, so no answer can come: TokenRefused must stay false
+        Assert.That(runtime.ControlState.TokenRefused, Is.False, "no token is not a refused token");
+    }
+
     [Test]
     public async Task Pause_step_resume_return_the_engines_echo()
     {

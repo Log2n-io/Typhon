@@ -39,4 +39,32 @@ public sealed class BootstrapTokenFileModeTests
             try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
         }
     }
+
+    /// <summary>
+    /// On POSIX the per-start token prefers $XDG_RUNTIME_DIR (cleared at logout), falling back to the data directory; the personal access tokens stay in
+    /// the persistent data directory either way. The Vite dev proxy reads the same two places in the same order.
+    /// </summary>
+    [Test]
+    [NonParallelizable] // environment variables are process-wide
+    public void TheTokenDirectory_PrefersTheXdgRuntimeDirectory_OnPosix()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Ignore("POSIX only: Windows has a single token directory.");
+        }
+        var previous = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", "/run/user/4242");
+            Assert.That(BootstrapTokenGate.DefaultTokenDirectory(), Is.EqualTo("/run/user/4242/typhon/workbench"));
+            Assert.That(PersonalAccessTokenStore.DefaultTokenDirectory(), Is.EqualTo(BootstrapTokenGate.DataTokenDirectory()), "PATs persist");
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
+            Assert.That(BootstrapTokenGate.DefaultTokenDirectory(), Is.EqualTo(BootstrapTokenGate.DataTokenDirectory()));
+            Assert.That(BootstrapTokenGate.DataTokenDirectory(), Does.EndWith(Path.Combine("Typhon", "Workbench")));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", previous);
+        }
+    }
 }

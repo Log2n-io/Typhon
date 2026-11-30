@@ -126,6 +126,31 @@ An off-tick handler may call `RequestPause`, `Resume`, `Step` (without awaiting 
 | `RuntimeOptions.MaxCatchUpTicks` | -1 (`BaseTickRate / 4`) | Ticks of lateness repaid back-to-back after a stall (a GC pause, a debugger break); the rest is dropped and counted in `ReadStats().MissedTicks`. `0` never catches up |
 | `RuntimeOptions.InTickMaxItemsPerTick` | 256 | In-tick work items one tick — stepped or not — runs |
 
+### Controlling from the Workbench
+
+A Workbench attached to the live profiler port can pause, step and change the speed of the engine — opt-in, off by default. Each command is the
+engine's own `Pause` / `Step` / `TimeScale`, recorded with source `Remote`, and the UI shows only what the engine echoes.
+
+| Key (`typhon.telemetry.json` or `TYPHON__PROFILER__*`) | Default | Effect |
+|---|---|---|
+| `Typhon:Profiler:AllowControl` | `false` | Accept control frames on the live port |
+| `Typhon:Profiler:AllowNonLoopbackControl` | `false` | Also when the port is bound to a routable address (needs `ControlToken`) |
+| `Typhon:Profiler:ControlToken` | — | 64 hexadecimal characters (256 bits). A malformed value disables control, with the reason shown in the Workbench |
+| `Typhon:Profiler:ControlLeaseMs` | 10 000 (min 1 500) | A hold made from the Workbench is released this long after the Workbench goes silent |
+
+- **Authentication.** On a loopback bind the engine writes a fresh token per start to a per-user file (`$XDG_RUNTIME_DIR/typhon`, else
+  `~/.local/share/Typhon/runtime`; `%LOCALAPPDATA%\Typhon\runtime` on Windows), which a Workbench on the same machine reads by itself. A configured
+  `ControlToken` is accepted as well — that is the token to paste in the attach dialog when the port is reached **through a tunnel**
+  (`scripts/attach-remote.ps1`): the port looks local, the token file is on the far machine. A non-loopback bind accepts the configured token alone.
+  A wrong token leaves the session read-only and the Workbench says *token refused*.
+- **A Workbench hold is leased.** If the Workbench dies or disconnects, its own pause is released after `ControlLeaseMs`. An application's `Pause`
+  or `Step` is never released by a lease, even when a Workbench paused on top of it.
+- **Keep `ControlToken` out of `Environment=` in a systemd unit**: `systemctl show` prints `Environment=` to any local user. Put it in an
+  `EnvironmentFile=` readable by the service account alone (mode `0600`) as `TYPHON__PROFILER__CONTROLTOKEN=…`, or use `LoadCredential=` — the
+  engine does not read credential files itself, so the host reads `$CREDENTIALS_DIRECTORY/<name>` and passes it as
+  [`ProfilerLaunchConfig.ControlToken`](xref:Typhon.Engine.ProfilerLaunchConfig.ControlToken). The same holds for any process manager that exposes
+  a unit's inline environment.
+
 ## ⚠️ Guarantees & limits
 
 - **A hold never splits a tick**: `Pause()` returns after the tick in flight's fence and flush. Writes made by that tick are fenced and durable like

@@ -118,6 +118,9 @@ Write-Host "  tunnel  $InstanceId`:$Port  ($Region)  ->  127.0.0.1:$LocalPort" -
 if ($Port -eq 9100)
 {
     Write-Host "  attach the Workbench to  127.0.0.1:$LocalPort  — the near end of this tunnel, not a local server" -ForegroundColor Green
+    # The engine's per-start token file is on the instance, not here: through the tunnel only its configured token authenticates (ADR-078).
+    Write-Host '  runtime control (pause / step / speed) needs the engine''s Typhon:Profiler:ControlToken — paste it in the attach dialog''s' -ForegroundColor Yellow
+    Write-Host '  Control token field; without it the session is read-only' -ForegroundColor Yellow
 }
 elseif ($Port -eq 8090)
 {
