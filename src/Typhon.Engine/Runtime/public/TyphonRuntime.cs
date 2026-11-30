@@ -445,6 +445,7 @@ public sealed partial class TyphonRuntime : IDisposable
 
         Scheduler.OnCriticalOverloadCallback = () => OnCriticalOverload?.Invoke(this);
         Scheduler.RunStateChangedCallback = OnSchedulerRunStateChanged;
+        Scheduler.HoldDecidedCallback = OnHoldDecided;
         Scheduler.DeferEventDelivery = true;   // delivered once Start has returned, outside _lifecycleLock (see Start)
         Scheduler.TimeScaleChangedCallback = OnSchedulerTimeScaleChanged;
         _nominalTickPeriodUs = SubscriptionsRuntime.NominalTickPeriodUsFor(options.BaseTickRate);
@@ -3586,7 +3587,8 @@ public sealed partial class TyphonRuntime : IDisposable
         return Math.Max(1L, (long)Math.Round(_nominalTickPeriodUs * (double)multiplier / scheduler.TimeScale));
     }
 
-    /// <summary>The unpaced period average after one more measured interval: seeded by the first, each later one capped at twice the average, alpha 1/8.</summary>
+    /// <summary>The unpaced period average after one more measured interval: seeded by the first, each later one capped at twice the average, alpha
+    /// 1/8.</summary>
     /// <param name="emaUs">The average so far, 0 for none.</param>
     /// <param name="sampleUs">The measured interval.</param>
     /// <returns>The new average.</returns>

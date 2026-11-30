@@ -95,7 +95,8 @@ partial class StrictTickAbortRuntimeTests
         Assert.Multiple(() =>
         {
             Assert.That(outcome, Is.EqualTo(PauseOutcome.Requested), "from a system body");
-            Assert.That(blockedMs, Is.LessThan(50), "the call blocked");
+            // Blocking here would wait for the caller's own tick — forever — so any bound proves it; a generous one survives a loaded CI box.
+            Assert.That(blockedMs, Is.LessThan(2_000), "the call blocked");
             Assert.That(runtime.CurrentTickNumber, Is.EqualTo(tick + 1), "the tick it was called in finished, and no tick started after it");
         });
 

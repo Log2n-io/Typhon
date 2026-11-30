@@ -147,6 +147,7 @@ public partial class HighResolutionTimerServiceBaseTests
 
     /// <summary>A target one second away is abandoned from the Sleep phase as soon as the schedule changes.</summary>
     [Test]
+    [Category("Sensitive")]   // a wall-clock bound
     public void ShouldAbandonWait_AbandonsTheSleepPhase()
     {
         using var timer = new ProbeTimer(_registry.TimerDedicated, Timeout.Infinite);

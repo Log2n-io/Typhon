@@ -67,7 +67,8 @@ partial class TyphonRuntimeTests
         runtime.Shutdown();
     }
 
-    /// <summary>AC 1.5: from Paused, Step(n) runs exactly n ticks back-to-back; the task completes at the boundary after the n-th, and the state is Paused.</summary>
+    /// <summary>AC 1.5: from Paused, Step(n) runs exactly n ticks back-to-back; the task completes at the boundary after the n-th, and the state is
+    /// Paused.</summary>
     [TestCase(1)]
     [TestCase(7)]
     [TestCase(100)]
@@ -198,11 +199,22 @@ partial class TyphonRuntimeTests
     /// </summary>
     [Test]
     [VerifiesRule("TC-07")]
-    public void AHold_HoldsNoEpochNoUnitOfWorkAndNoTransaction()
+    public void AHold_HoldsNoEpochNoUnitOfWorkAndNoTransaction() => AssertAHoldHoldsNothing(mutant: false);
+
+    /// <summary>TC-07's mutant: a hold that disarms the off-tick guard (UnnoteTicking on Paused) must turn the verifier red.</summary>
+    [Test]
+    [RuleMutant("TC-07")]
+    public void AHoldThatDisarmsTheOffTickGuard_IsDetected() =>
+        RuleMutants.AssertDetects("TC-07", HoldGuardMarker, () => AssertAHoldHoldsNothing(mutant: true));
+
+    private const string HoldGuardMarker = "a hold must not disarm the off-tick guard";
+
+    private void AssertAHoldHoldsNothing(bool mutant)
     {
         using var dbe = SetupEngine();
         var runs = new StrongBox<int>();
         using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000 });
+        runtime.MutantUnnoteTickingWhileHeldForTest = mutant;
         runtime.Start();
         Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 5, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
         Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
@@ -226,7 +238,9 @@ partial class TyphonRuntimeTests
         Assert.Multiple(() =>
         {
             Assert.That(samples, Is.GreaterThan(5));
-            Assert.That(dbe.RuntimeTicking, Is.True, "a hold must not disarm the off-tick guard");
+            Assert.That(dbe.RuntimeTicking, Is.True, HoldGuardMarker);
+            // Public WriteTickFence keeps refusing while held: no host may fence a runtime's world between two of its ticks.
+            Assert.That(() => dbe.WriteTickFence(long.MaxValue / 2), Throws.InvalidOperationException, HoldGuardMarker + " (WriteTickFence)");
         });
         runtime.Shutdown();
     }
@@ -458,7 +472,8 @@ partial class TyphonRuntimeTests
         runtime.Shutdown();
     }
 
-    /// <summary>TC-05 (review 1, finding 9): Pause() from an off-tick command handler returns Requested at once instead of draining on the receive thread.</summary>
+    /// <summary>TC-05 (review 1, finding 9): Pause() from an off-tick command handler returns Requested at once instead of draining on the receive
+    /// thread.</summary>
     [Test]
     [VerifiesRule("TC-05")]
     public void APauseFromAnOffTickHandler_NeverBlocks()
@@ -736,7 +751,8 @@ partial class TyphonRuntimeTests
         runtime.Shutdown();
     }
 
-    /// <summary>TC-06: remote Pause, then an application scale change: the lease still releases the remote's hold (the scale never moves the hold generation).</summary>
+    /// <summary>TC-06: remote Pause, then an application scale change: the lease still releases the remote's hold (the scale never moves the hold
+    /// generation).</summary>
     [Test]
     public void ARemotePause_ThenAnApplicationScaleChange_IsStillReleasedByTheLease()
     {
@@ -752,7 +768,8 @@ partial class TyphonRuntimeTests
         {
             Assert.That(runtime.ControlGeneration, Is.Not.EqualTo(control), "a scale change moves the control generation (waits are abandoned)");
             Assert.That(runtime.HoldGeneration, Is.EqualTo(generation), "and never the hold generation");
-            Assert.That(() => runtime.SetTimeScale(1e-9, ControlSource.Remote), Throws.InstanceOf<ArgumentOutOfRangeException>(), "the source overload validates");
+            Assert.That(() => runtime.SetTimeScale(1e-9, ControlSource.Remote), Throws.InstanceOf<ArgumentOutOfRangeException>(),
+                "the source overload validates");
         });
         Assert.That(runtime.ReleaseRemoteLease(generation), Is.True);
         Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
@@ -802,6 +819,31 @@ partial class TyphonRuntimeTests
         });
         Assert.That(appStep.Wait(StepTimeoutMs), Is.True);
         Assert.That(SpinWait.SpinUntil(() => runtime.RunState == RunState.Paused, TimeSpan.FromSeconds(5)), Is.True);
+        runtime.Shutdown();
+    }
+
+    /// <summary>
+    /// TC-06 (review 3): the StartPaused hold is the application's, whatever came before Start — a remote pause made before Start used to leave it
+    /// Remote-owned, and a lease could then release the application's StartPaused hold.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-06")]
+    public void TheStartPausedHold_IsApplicationOwned_EvenAfterARemotePauseBeforeStart()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000, StartPaused = true });
+        runtime.RequestPause(ControlSource.Remote, out var beforeStart);
+        runtime.Start();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+            Assert.That(runtime.HoldGeneration, Is.Not.EqualTo(beforeStart), "Start's StartPaused hold is a new hold");
+            Assert.That(runtime.ReleaseRemoteLease(beforeStart), Is.False, "a lease released the StartPaused hold");
+            Assert.That(runtime.ReleaseRemoteLease(runtime.HoldGeneration), Is.False, "even with the current generation: the hold is the application's");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+        });
         runtime.Shutdown();
     }
 }

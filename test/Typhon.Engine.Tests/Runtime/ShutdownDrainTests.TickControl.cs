@@ -90,6 +90,7 @@ partial class ShutdownDrainTests
 
     /// <summary>AC 1.11: a Shutdown of a held runtime has no tick to wait for — it returns at once and runs OnShutdown; a pending step is cancelled.</summary>
     [Test]
+    [Category("Sensitive")]   // the 50 ms bound is wall clock
     public void AShutdownWhileHeld_ReturnsAtOnce_RunsOnShutdown_AndCancelsAPendingStep()
     {
         var dbe = SpatialEngine(out _);

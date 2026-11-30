@@ -11,7 +11,8 @@ namespace Typhon.Engine;
 /// </summary>
 public sealed partial class TyphonRuntime
 {
-    /// <summary>Where the tick loop is: running, held, stepping out of a hold, or stopped for good. The pull surface; see <see cref="OnRunStateChanged"/>.</summary>
+    /// <summary>Where the tick loop is: running, held, stepping out of a hold, or stopped for good. The pull surface; see <see
+    /// cref="OnRunStateChanged"/>.</summary>
     /// <remarks>
     /// <see cref="RunState.Stopped"/> and <see cref="RunState.Faulted"/> are derived from the engine's own latches, never stored, so no call can undo them;
     /// <see cref="RunState.Faulted"/> wins over <see cref="RunState.Stopped"/>. <see cref="RunState.Paused"/> means held at a fenced boundary: the last tick
@@ -40,8 +41,9 @@ public sealed partial class TyphonRuntime
     /// <returns>
     /// <see cref="PauseOutcome.Held"/> once Paused is reached (immediately when already held, or before <see cref="Start"/>, which then comes up paused; a
     /// <see cref="Step(int)"/> queued while it waits runs first, and it returns after);
-    /// <see cref="PauseOutcome.Requested"/> when called from inside a tick — a system, <see cref="OnFirstTick"/>, <see cref="OnTickAborted"/>, in-tick work,
-    /// an <see cref="OnRunStateChanged"/> handler on the tick driver — where it never blocks (rule TC-05) and the next tick simply does not start;
+    /// <see cref="PauseOutcome.Requested"/> when called from inside a tick — a system, <see cref="OnFirstTick"/>, <see cref="OnTickAborted"/>, in-tick
+    /// work, an <see cref="OnRunStateChanged"/> handler on the tick driver — or from an off-tick command handler, where it never blocks (rule TC-05) and
+    /// the next tick simply does not start; and also when a <see cref="Resume()"/> preempted the hold before Paused was reached;
     /// <see cref="PauseOutcome.TimedOut"/> when the tick in flight outlasted <paramref name="timeout"/> (the hold stands);
     /// <see cref="PauseOutcome.Terminal"/> when the runtime is stopped or faulted.
     /// </returns>
@@ -49,12 +51,14 @@ public sealed partial class TyphonRuntime
     /// <para>A pause while <see cref="RunState.Stepping"/> drops the remaining step budget; the pending <see cref="Step(int)"/> tasks complete
     /// <see cref="StepResult.Preempted"/> at the boundary. Checkpoints, the WAL, deadlines and epochs keep running on wall time while held.</para>
     /// <para><b>Edits while held</b> go through <see cref="WriteInTick"/> / <see cref="InTick{T}"/>, unchanged: they run on the next tick that runs — a
-    /// <see cref="Step(int)"/> or after <see cref="Resume()"/> — at most <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> per tick. Rule EW-02 still holds off the
+    /// <see cref="Step(int)"/> or after <see cref="Resume()"/> — at most <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> per tick. Rule EW-02 still
+    /// holds off the
     /// tick: SingleVersion, Transient and spatial writes throw there.</para>
     /// </remarks>
     public PauseOutcome Pause(TimeSpan timeout = default) => Pause(timeout, ControlSource.Application);
 
-    /// <summary><see cref="Pause(TimeSpan)"/> on behalf of <paramref name="source"/> (the live-attach channel calls it as <see cref="ControlSource.Remote"/>).</summary>
+    /// <summary><see cref="Pause(TimeSpan)"/> on behalf of <paramref name="source"/> (the live-attach channel calls it as <see
+    /// cref="ControlSource.Remote"/>).</summary>
     internal PauseOutcome Pause(TimeSpan timeout, ControlSource source) => Scheduler.Hold(timeout, source);
 
     /// <summary>
@@ -67,7 +71,7 @@ public sealed partial class TyphonRuntime
     internal void RequestPause(ControlSource source) => Scheduler.RequestHold(source);
 
     /// <summary>
-    /// <see cref="RequestPause()"/> on behalf of <paramref name="source"/>, returning the control generation the hold was created under — captured under
+    /// <see cref="RequestPause()"/> on behalf of <paramref name="source"/>, returning the hold generation the hold was created under — captured under
     /// the same lock as the hold, so it is exactly the one <see cref="ReleaseRemoteLease"/> must be handed (rule TC-06). Reading
     /// <see cref="ControlGeneration"/> after the call instead races every other control call.
     /// </summary>
@@ -79,7 +83,8 @@ public sealed partial class TyphonRuntime
 
     /// <summary>
     /// Releases a hold: the next tick starts at once — no catch-up for the time held (rule TC-02) — and the runtime runs at its pace again. Pending
-    /// <see cref="Step(int)"/> tasks complete <see cref="StepResult.Preempted"/>; a running step's hold is cancelled, even if it is reached in the same instant.
+    /// <see cref="Step(int)"/> tasks complete <see cref="StepResult.Preempted"/>; a running step's hold is cancelled, even if it is reached in the same
+    /// instant.
     /// </summary>
     /// <returns><c>false</c> when the runtime is stopped or faulted (rule TC-03); <c>true</c> otherwise, including when it was not held.</returns>
     public bool Resume() => Resume(ControlSource.Application);
@@ -109,7 +114,7 @@ public sealed partial class TyphonRuntime
     internal Task<StepResult> Step(int ticks, ControlSource source) => Scheduler.StepTicks(ticks, source);
 
     /// <summary>
-    /// <see cref="Step(int)"/> on behalf of <paramref name="source"/>, returning the control generation the step was set up under — captured under the
+    /// <see cref="Step(int)"/> on behalf of <paramref name="source"/>, returning the hold generation the step was set up under — captured under the
     /// same lock, so a remote controller's lease can hand it to <see cref="ReleaseRemoteLease"/> once the step's hold is reached (rule TC-06). Reading
     /// <see cref="ControlGeneration"/> after the call instead races every other control call.
     /// </summary>
@@ -217,7 +222,8 @@ public sealed partial class TyphonRuntime
     /// </summary>
     internal bool IsRemoteLeaseHold(int generation) => Scheduler.IsHoldOwnedBy(ControlSource.Remote, generation);
 
-    /// <summary>The scheduler's transition: logged, traced (one <see cref="TraceEventKind.RuntimeControl"/> record), then forwarded to the application.</summary>
+    /// <summary>The scheduler's transition: logged, traced (one <see cref="TraceEventKind.RuntimeControl"/> record), then forwarded to the
+    /// application.</summary>
     private void OnSchedulerRunStateChanged(RunStateChange change)
     {
         if (change.Source == ControlSource.Lease)
@@ -230,14 +236,55 @@ public sealed partial class TyphonRuntime
         }
 
         TyphonEvent.EmitRuntimeControl((byte)ActionOf(change), (byte)change.Current, (byte)change.Source, Scheduler.StepsPending, Scheduler.TimeScale);
-        TellReplication(change);
-        OnRunStateChanged?.Invoke(this, change);
+
+        // Two failures, two meanings, and one must not cost the other: an engine fault telling replication is not the application's handler throwing,
+        // and the handler still runs when replication failed.
+        try
+        {
+            TellReplication(change);
+        }
+        catch (Exception ex)
+        {
+            LogReplicationNotifyFailed(change.Current, ex);
+        }
+
+        // TC-07 mutant (test only): a hold that disarms the off-tick guard.
+        if (MutantUnnoteTickingWhileHeldForTest && change.Current == RunState.Paused)
+        {
+            UnnoteTicking();
+        }
+
+        try
+        {
+            OnRunStateChanged?.Invoke(this, change);
+        }
+        catch (Exception ex)
+        {
+            LogRunStateHandlerFailed(ex);
+        }
+    }
+
+    /// <summary>TC-07's mutant: a hold that calls UnnoteTicking (disarming TickWriteGuard and public WriteTickFence's refusal). Tests only.</summary>
+    internal bool MutantUnnoteTickingWhileHeldForTest { get; set; }
+
+    /// <summary>
+    /// The hold as just decided, under the scheduler's lock (review 3): the ingress refuses <see cref="CommandWhileHeld.Reject"/> commands from that
+    /// instant, not from the asynchronous event delivery — a command arriving in between used to be queued, then refused PAUSED by a running engine after
+    /// a Resume. One volatile store.
+    /// </summary>
+    private void OnHoldDecided(bool held)
+    {
+        var ingress = _subscriptionsRuntime?.Ingress;
+        if (ingress != null)
+        {
+            ingress.Held = held;
+        }
     }
 
     /// <summary>
-    /// Tells replication of a hold or a resume (#1695, design Runtime/17 §6.2, §6.4). Raised after the held tick's frames are published, so a link's
-    /// <c>PAUSED</c> keepalive never overtakes the tick it names. The ingress flag makes a <see cref="CommandWhileHeld.Reject"/> command refused on
-    /// arrival while the engine is held, between steps included; the pumps tell every link once per transition.
+    /// Tells replication's send pumps of a hold or a resume (#1695, design Runtime/17 §6.2). Raised after the held tick's frames are published, so a link's
+    /// <c>PAUSED</c> keepalive never overtakes the tick it names; the pumps tell every link once per transition. (The ingress flag is set at decision
+    /// time, by <see cref="OnHoldDecided"/>.)
     /// </summary>
     private void TellReplication(RunStateChange change)
     {
@@ -255,33 +302,13 @@ public sealed partial class TyphonRuntime
             return;
         }
 
-        // Null when the subscription server built no ingress: nothing arrives to refuse.
-        var ingress = subscriptions.Ingress;
-
         switch (change.Current)
         {
             case RunState.Paused:
                 // RunStateChange.TickNumber is the next tick to run: the held tick, the last one published, is one less.
-                if (ingress != null)
-                {
-                    ingress.Held = true;
-                }
-
                 subscriptions.NotifyHoldChanged(true, change.TickNumber - 1);
                 break;
-            case RunState.Stepping:
-                if (ingress != null)
-                {
-                    ingress.Held = true;
-                }
-
-                break;
             case RunState.Running:
-                if (ingress != null)
-                {
-                    ingress.Held = false;
-                }
-
                 subscriptions.NotifyHoldChanged(false, change.TickNumber);
                 break;
         }

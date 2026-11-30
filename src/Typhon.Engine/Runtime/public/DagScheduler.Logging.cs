@@ -49,9 +49,10 @@ public sealed partial class DagScheduler
                   + "are counted in DagScheduler.LostWakeCount and TickTelemetry.LostWakes, not logged")]
     private partial void LogLostWake(int workerId, int generation, double backstopMs);
 
-    // A run-state handler is application code raised on whichever thread completed the transition — the timer thread included — so its throw is
-    // logged here rather than allowed to reach the tick loop.
+    // A run-state or scale event is delivered on whichever thread drains the queue — the timer thread included — so a throw the owner's callback did not
+    // guard is logged here rather than allowed to reach the tick loop.
+
     [LoggerMessage(Level = LogLevel.Error,
-        Message = "An OnRunStateChanged handler threw; the transition stands")]
-    private partial void LogRunStateHandlerFailed(Exception exception);
+        Message = "Delivering a run-state or time-scale event failed; the transition stands")]
+    private partial void LogRunStateDeliveryFailed(Exception exception);
 }
