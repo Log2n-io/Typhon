@@ -19,6 +19,7 @@ import type { SpanColorMode, SpanPalette } from '@/stores/useProfilerViewStore';
 import { drawGaugeSummaryStrip, GROUP_RENDERERS, type GaugeData } from './gauges/renderers';
 import { GAUGE_TRACK_ID_SET, getGaugeGroupSpec } from './gauges/region';
 import type { StudioTheme } from './theme';
+import { formatHeldSpan, type HeldSpan } from '@/libs/profiler/model/heldSpans';
 import {
     LABEL_ROW_HEIGHT,
     MINI_ROW_HEIGHT,
@@ -451,6 +452,11 @@ export interface TimeAreaInputs {
   hoveredFlowSegment?: number;
   /** Time of the lifecycle step whose diamond is under the pointer, drawn in the selection colour; null for none. */
   hoveredStepUs?: number | null;
+  /**
+   * Spans the engine was held (tick control, #1695), in time order. Drawn as read-only bands across every lane — in a replay as in a live session —
+   * so a gap between two ticks reads as "paused", not as an engine that stalled. Absent or empty → nothing drawn.
+   */
+  heldSpans?: readonly HeldSpan[];
 }
 
 /** What {@link TimeAreaInputs.causal} highlights. */
@@ -728,6 +734,14 @@ export function drawTimeArea(
   // Restore clip before overlays (crosshair + drag selection span full height)
   ctx.restore();
 
+  // ─── Held bands (tick control, #1695) ────────────────────────────────────────────────────────
+  // The time the engine was paused, between the RuntimeControl record that reported Paused and the next TickStart. A neutral slate tint across
+  // every lane (not the GC red: a hold is deliberate, not a problem) with a "held N s" label at the top when it fits. Read-only: the band is a
+  // record of what happened, in a replay and in a live session alike — the transport, not the timeline, is where control lives.
+  if (inputs.heldSpans && inputs.heldSpans.length > 0) {
+    drawHeldBands(ctx, inputs.heldSpans, { visStartUs, visEndUs, gutterWidth, width, height, top: rulerStickyBottom, pxOfUs }, theme);
+  }
+
   // ─── GC pause bands ──────────────────────────────────────────────────────────────────────────
   // Faint full-height red tint over every `GcSuspension` window inside the viewport. Renders
   // ACROSS ALL LANES (slot, system, ops, gauges) so a 2 ms pause buried in the middle of a 3 ms
@@ -773,6 +787,44 @@ export function drawTimeArea(
 // ═════════════════════════════════════════════════════════════════════════════════════════════════
 // Sub-draws
 // ═════════════════════════════════════════════════════════════════════════════════════════════════
+
+/** Where {@link drawHeldBands} may paint: the visible time range and the content rectangle below the pinned ruler. */
+export interface HeldBandCtx {
+  visStartUs: number;
+  visEndUs: number;
+  gutterWidth: number;
+  width: number;
+  height: number;
+  top: number;
+  pxOfUs: (us: number) => number;
+}
+
+/** Paints the held bands that intersect the view. Returns how many were drawn (for tests). */
+export function drawHeldBands(ctx: CanvasRenderingContext2D, spans: readonly HeldSpan[], b: HeldBandCtx, theme: StudioTheme): number {
+  let drawn = 0;
+  const bandHeight = b.height - b.top;
+  for (const span of spans) {
+    if (span.endUs <= b.visStartUs || span.startUs >= b.visEndUs) continue;
+    const x1 = Math.max(b.pxOfUs(span.startUs), b.gutterWidth);
+    const x2 = Math.min(b.pxOfUs(span.endUs), b.width);
+    const w = x2 - x1;
+    if (w < 1) continue;
+    ctx.fillStyle = 'rgba(100, 116, 139, 0.16)'; // slate-500 @ ~16 %: deliberate, not alarming
+    ctx.fillRect(x1, b.top, w, bandHeight);
+    ctx.fillStyle = 'rgba(100, 116, 139, 0.6)';
+    ctx.fillRect(x1, b.top, Math.min(w, 2), bandHeight); // a crisp left edge: where the hold began
+    const label = formatHeldSpan(span);
+    ctx.font = '10px monospace';
+    if (ctx.measureText(label).width + 8 <= w) {
+      ctx.fillStyle = theme.mutedForeground;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(label, x1 + 4, b.top + 2);
+    }
+    drawn++;
+  }
+  return drawn;
+}
 
 interface RulerCtx {
   visStartUs: number;

@@ -81,6 +81,11 @@ public sealed partial class FixturesController
             // #376 Stage-3 4A — query definitions + executions + phases; drives the Query Analyzer (4B–4D).
             path = TraceFixtureBuilder.BuildTraceWithQueries(outDir);
         }
+        else if (string.Equals(req?.Variant, "with-holds", StringComparison.OrdinalIgnoreCase))
+        {
+            // #1695 tick control — two engine holds; drives the replay's read-only held bands.
+            path = TraceFixtureBuilder.BuildTraceWithHolds(outDir);
+        }
         else if (string.Equals(req?.Variant, "with-anomalies", StringComparison.OrdinalIgnoreCase))
         {
             // #377 Stage-4 Phase 3 — deterministic tick-duration outliers + GC-pause spikes at known
