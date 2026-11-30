@@ -28,9 +28,10 @@ public sealed partial class DagScheduler
         var multiplierClamped = Math.Max(1, _tickMultiplier);
         var effectiveRatio = actualMs / (targetMs * multiplierClamped);
 
-        // Tick-to-tick interval: the real period seen by the simulation
+        // Tick-to-tick interval: the real period seen by the simulation. 0 on the first tick after a hold (#1695): the interval includes the time held, which
+        // is not a slow tick — WallDeltaMs carries the raw value, HeldBefore says why this one is 0.
         var tickIntervalMs = 0f;
-        if (_previousTickStart > 0)
+        if (_previousTickStart > 0 && !_tickHeldBefore)
         {
             tickIntervalMs = (float)((tickStart - _previousTickStart) * 1000.0 / Stopwatch.Frequency);
         }
@@ -156,6 +157,9 @@ public sealed partial class DagScheduler
             // Written by TyphonRuntime's flush phase, which runs inside TickEndCallback — before this method. Consumed
             // and cleared here, so a tick that did not flush reports 0 rather than the previous tick's wait (#CLI-04).
             UowFlushMs = ConsumeUowFlushMs(),
+            HeldBefore = _tickHeldBefore,
+            TimeScale = (float)TimeScale,
+            WallDeltaMs = (float)(_tickWallDeltaTicks * 1000.0 / Stopwatch.Frequency),
         };
 
         // Enrich with subscription metrics (Output phase duration, deltas pushed, overflows)
@@ -169,7 +173,8 @@ public sealed partial class DagScheduler
             LogTickOverrun(_currentTickNumber, actualMs, targetMs, overrunRatio);
         }
 
-        _currentTickNumber++;
+        // Release: the tick's end, published to a control call or a stats read on another thread (paired with CurrentTickNumber's acquire).
+        Volatile.Write(ref _currentTickNumber, _currentTickNumber + 1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

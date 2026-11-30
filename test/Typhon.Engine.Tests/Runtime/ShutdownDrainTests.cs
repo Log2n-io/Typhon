@@ -36,7 +36,7 @@ partial class ShutdownDrainUnit : Archetype<ShutdownDrainUnit>
 /// </remarks>
 [TestFixture]
 [NonParallelizable]
-class ShutdownDrainTests : TestBase<ShutdownDrainTests>
+partial class ShutdownDrainTests : TestBase<ShutdownDrainTests>
 {
     private const float World = 1_000f;
 

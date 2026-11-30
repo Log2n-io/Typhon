@@ -36,7 +36,8 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
     private volatile bool _shutdown;
     private readonly object _lifecycleLock = new();
 
-    // The idle wait's wake-up: set by StopTimerThread, so a stop does not wait out the idle period (an aborted runtime's timer idles until it is stopped).
+    // The idle wait's wake-up: set by StopTimerThread, so a stop does not wait out the idle period (an aborted runtime's timer idles until it is stopped), and
+    // by WakeIdle, so a derived class whose GetNextTick stops idling can say so at once (#1695 D3: a control action used to wait up to the idle period).
     private readonly ManualResetEventSlim _idleWake = new(false);
 
     // ═══════════════════════════════════════════════════════════════
@@ -93,6 +94,37 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
     /// kernel sleeps emit no events.
     /// </remarks>
     protected virtual void OnWaitComplete(long scheduledTimestamp, long startTimestamp, long endTimestamp, byte phaseFlags) { }
+
+    /// <summary>
+    /// Asked by the timer loop on every iteration of the Sleep and the Yield phases of a wait, and once more before the idle wait: <c>true</c> abandons the
+    /// wait and asks <see cref="GetNextTick"/> again. Default <c>false</c>. Called on the timer thread; keep it to a volatile read or two (#1695).
+    /// </summary>
+    /// <remarks>
+    /// <para>Without it the target <see cref="GetNextTick"/> returned is final: a derived class whose schedule changes — a rate change, a hold, a resume —
+    /// waits out the old target, and the Yield phase alone lasts up to the calibrated sleep threshold (15 ms or more at the default timer resolution).</para>
+    /// <para><b>The idle recheck.</b> Before the idle wait the loop Resets the wake event, issues a full fence, and asks this method: a waker that writes
+    /// its state and then calls <see cref="WakeIdle"/> is either seen here or its Set lands after the Reset and ends the wait. So a derived class that
+    /// calls <see cref="WakeIdle"/> must make this method report every change it signals, or a wake that lands between <see cref="GetNextTick"/> and the
+    /// Reset is lost until <see cref="IdleWaitMs"/> runs out.</para>
+    /// </remarks>
+    protected virtual bool ShouldAbandonWait() => false;
+
+    /// <summary>
+    /// How long one idle wait (<see cref="GetNextTick"/> returned <see cref="long.MaxValue"/>) lasts before the loop asks again, in milliseconds. Default
+    /// 100. <see cref="Timeout.Infinite"/> for a derived class every reason to leave idle of which calls <see cref="WakeIdle"/> — a stop always does.
+    /// </summary>
+    protected virtual int IdleWaitMs => 100;
+
+    /// <summary>
+    /// Ends the timer thread's idle wait now, instead of at the end of <see cref="IdleWaitMs"/>. Call it after writing the state that makes
+    /// <see cref="GetNextTick"/> stop idling — see <see cref="ShouldAbandonWait"/> for the ordering it relies on. Any thread; never blocks.
+    /// </summary>
+    protected void WakeIdle() => _idleWake.Set();
+
+    /// <summary>Tests only: how many idle waits the timer thread has entered.</summary>
+    internal long IdleWaitCount => Interlocked.Read(ref _idleWaitCount);
+
+    private long _idleWaitCount;
 
     // ═══════════════════════════════════════════════════════════════
     // Public properties
@@ -303,10 +335,19 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
             // Ask derived class: when is the next tick?
             var nextTick = GetNextTick();
 
-            // long.MaxValue = idle signal (no registrations)
+            // long.MaxValue = idle signal (no registrations, a hold, a terminal state)
             if (nextTick == long.MaxValue)
             {
-                _idleWake.Wait(100);   // a stop wakes it at once
+                // Reset -> full fence -> recheck. A waker writes its state, then Sets. Resetting BEFORE the recheck means a Set that lands after the Reset
+                // ends the Wait, and one that landed before it was preceded by the state write the recheck now sees. The fence is not optional: without it
+                // the Reset's store can sink below the recheck's loads on arm64, and a wake that falls between them is lost for the whole idle period.
+                _idleWake.Reset();
+                Interlocked.MemoryBarrier();
+                if (!_shutdown && !ShouldAbandonWait())
+                {
+                    Interlocked.Increment(ref _idleWaitCount);
+                    _idleWake.Wait(IdleWaitMs);   // a stop and WakeIdle end it at once
+                }
                 continue;
             }
 
@@ -318,6 +359,17 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
             var waitStart = Stopwatch.GetTimestamp();
             byte phaseFlags = 0;
 
+            // Both coarse phases ask ShouldAbandonWait on every iteration (#1695): a schedule change must not wait out a target it made stale, and the Yield
+            // phase alone can last the whole sleep threshold.
+            var abandoned = false;
+
+            // The Sleep phase sleeps on the wake event rather than in Thread.Sleep(1): one Sleep(1) lasts up to the timer resolution — 15.6 ms at the
+            // Windows default — and a wake that could only be noticed after it would arrive that late. A WakeIdle now ends the sleep at once. Reset ->
+            // full fence -> recheck, exactly as before the idle wait: a waker writes its state, then Sets, so a Set before this Reset is seen by the first
+            // ShouldAbandonWait below and one after it ends the Wait. A stop Sets too, and is checked here, so it no longer waits for the target either.
+            _idleWake.Reset();
+            Interlocked.MemoryBarrier();
+
             // ── Phase 1: Sleep (CPU-friendly, coarse) ────────────────
             while (true)
             {
@@ -327,12 +379,18 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
                     break;
                 }
 
+                if (_shutdown || ShouldAbandonWait())
+                {
+                    abandoned = true;
+                    break;
+                }
+
                 phaseFlags |= 0x1;
-                Thread.Sleep(1);
+                _idleWake.Wait(1);
             }
 
             // ── Phase 2: Yield (low CPU, medium precision) ───────────
-            while (true)
+            while (!abandoned)
             {
                 var remaining = nextTick - Stopwatch.GetTimestamp();
                 if (remaining <= _spinThreshold)
@@ -340,8 +398,19 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
                     break;
                 }
 
+                if (_shutdown || ShouldAbandonWait())
+                {
+                    abandoned = true;
+                    break;
+                }
+
                 phaseFlags |= 0x2;
                 Thread.Yield();
+            }
+
+            if (abandoned)
+            {
+                continue;   // ask GetNextTick again
             }
 
             // ── Phase 3: Spin (precise, burns CPU briefly) ───────────

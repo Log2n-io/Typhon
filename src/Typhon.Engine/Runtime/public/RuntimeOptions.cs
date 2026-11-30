@@ -84,6 +84,38 @@ public class RuntimeOptions
     public int InTickMaxItemsPerTick { get; set; } = 256;
 
     /// <summary>
+    /// How many ticks of lateness the metronome repays with back-to-back ticks after a stall (#1695, rule TC-02). <c>-1</c> (the default) means
+    /// <c>BaseTickRate / 4</c>, about 250 ms of debt; <c>0</c> never catches up.
+    /// </summary>
+    /// <remarks>
+    /// <para>A tick that starts late — a GC pause, a debugger break, a slow fsync — leaves the metronome behind, and it catches up by starting the next
+    /// ticks early. That is right for jitter and wrong for a long stall: a 2 s stall at 60 Hz used to be repaid by 120 back-to-back ticks, which every
+    /// client sees as the world fast-forwarding and the overload detector reads as a run of short ticks.</para>
+    /// <para>Beyond this many intervals of lateness the metronome keeps this much debt, drops the rest and counts it in
+    /// <see cref="HighResolutionTimerServiceBase.MissedTicks"/>. 250 ms matches the clients' render delay (clamped to 150–300 ms by every SDK clock): debt
+    /// beyond it is visible to every client anyway.</para>
+    /// </remarks>
+    public int MaxCatchUpTicks { get; set; } = -1;
+
+    /// <summary>
+    /// <see cref="TyphonRuntime.Start"/> starts the threads and holds before tick 0: <see cref="TyphonRuntime.RunState"/> is
+    /// <see cref="RunState.Paused"/> and nothing ticks until <see cref="TyphonRuntime.Step(int)"/> or <see cref="TyphonRuntime.Resume()"/> (#1695).
+    /// </summary>
+    /// <remarks>
+    /// With <see cref="TyphonRuntime.Step(int)"/> this is a deterministic driver for tests and tools: exactly N ticks, no wall-clock wait. It is also the debug
+    /// flow for a profiler attached before the first tick — the profiler starts in <see cref="TyphonRuntime.Create"/>, before <c>Start</c>.
+    /// <c>OnFirstTick</c> runs on the first tick that actually runs.
+    /// </remarks>
+    public bool StartPaused { get; set; }
+
+    /// <summary>The largest finite <see cref="TyphonRuntime.TimeScale"/> accepted (#1695). Default 64. <see cref="double.PositiveInfinity"/> (unpaced) is
+    /// always accepted.</summary>
+    public double MaxTimeScale { get; set; } = 64;
+
+    /// <summary><see cref="MaxCatchUpTicks"/> resolved: <c>-1</c> → <c>BaseTickRate / 4</c>; a negative value other than -1 is treated as -1.</summary>
+    internal int ResolveMaxCatchUpTicks() => MaxCatchUpTicks >= 0 ? MaxCatchUpTicks : Math.Max(0, BaseTickRate / 4);
+
+    /// <summary>
     /// Capacity of the telemetry ring buffer (number of ticks retained). Must be a power of 2.
     /// Default: 1024 (~17 seconds at 60Hz, ~200KB).
     /// </summary>

@@ -66,6 +66,20 @@ public enum TraceEventKind : byte
     /// <summary>Scheduler chunk executed on a worker. Payload: <c>systemIdx: u16</c>, <c>chunkIdx: u16</c>, <c>totalChunks: u16</c>, <c>entitiesProcessed: i32</c>.</summary>
     SchedulerChunk = 10,
 
+    /// <summary>
+    /// A run-state transition of the tick loop, or a time-scale change (#1695, design Runtime/17 §8) — one record each, emitted while the profiler is
+    /// active, on the thread that completed it (between a <see cref="TickEnd"/> and the next <see cref="TickStart"/> when it is a hold or a resume).
+    /// Payload: <c>action: u8</c> (<see cref="RuntimeControlAction"/>), <c>newState: u8</c> (the engine's <c>RunState</c>: 0 NotStarted, 1 Running,
+    /// 2 Paused, 3 Stepping, 4 Stopped, 5 Faulted), <c>source: u8</c> (the engine's <c>ControlSource</c>: 0 Application, 1 Remote, 2 Lease, 3 Engine),
+    /// <c>steps: i32</c> (ticks still to run for a step, 0 otherwise), <c>scale: f64</c> (the time scale; +∞ unpaced). Wire size 12 + 15 = 27 B.
+    /// </summary>
+    /// <remarks>
+    /// <b>An instant despite its number</b>, like <see cref="EcsSpawnBatch"/>: every instant below 10 is taken, so it needs its explicit carve-out in
+    /// <see cref="TraceEventKindExtensions.IsSpan"/>. Held spans are keyed by timestamp between ticks; the cache builder counts <see cref="TickStart"/>s, so
+    /// tick numbering is unaffected.
+    /// </remarks>
+    RuntimeControl = 11,
+
     // ── Transaction (span) ──
 
     /// <summary>Transaction commit. Required: <c>tsn: i64</c>. Optional: <c>componentCount: i32</c>, <c>conflictDetected: bool</c>.</summary>
@@ -1382,6 +1396,36 @@ public enum TraceEventKind : byte
 }
 
 /// <summary>
+/// What a <see cref="TraceEventKind.RuntimeControl"/> record reports (#1695). Wire values: never renumber.
+/// </summary>
+public enum RuntimeControlAction : byte
+{
+    /// <summary>The runtime started, running or held (StartPaused).</summary>
+    Start = 0,
+
+    /// <summary>A pause reached the hold.</summary>
+    Pause = 1,
+
+    /// <summary>A resume released it.</summary>
+    Resume = 2,
+
+    /// <summary>A step out of the hold began.</summary>
+    Step = 3,
+
+    /// <summary>The engine reached the hold by itself: a step's ticks ran out, or a running step reached its tick.</summary>
+    HoldReached = 4,
+
+    /// <summary>The runtime stopped.</summary>
+    Stop = 5,
+
+    /// <summary>A tick aborted or a fence failed.</summary>
+    Fault = 6,
+
+    /// <summary>The time scale changed; <c>newState</c> is the unchanged run state.</summary>
+    SetScale = 7,
+}
+
+/// <summary>
 /// Helpers for <see cref="TraceEventKind"/> range classification. Used by readers and the consumer drain loop to decide which header shape to parse.
 /// </summary>
 public static class TraceEventKindExtensions
@@ -1416,6 +1460,11 @@ public static class TraceEventKindExtensions
         // consumed 25 payload bytes as a span header — fabricated duration and parent links — and the Workbench rendered it on a
         // thread lane as a phantom span named `Kind[36]`.
         if (kind == TraceEventKind.EcsSpawnBatch)
+        {
+            return false;
+        }
+        // RuntimeControl (11, #1695) — an instant above 9 for the same reason: every instant below 10 is taken. Its neighbour SchedulerChunk (10) is a span.
+        if (kind == TraceEventKind.RuntimeControl)
         {
             return false;
         }
