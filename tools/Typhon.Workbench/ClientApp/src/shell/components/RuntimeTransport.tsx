@@ -1,0 +1,185 @@
+import { useState, type ReactNode } from 'react';
+import { Pause, Play, StepForward, TriangleAlert } from 'lucide-react';
+import { useSessionCapability } from '@/stores/useSessionStore';
+import {
+  formatScale,
+  isHeld,
+  useRuntimeControlStore,
+  type ControlState,
+  type RunState,
+} from '@/stores/useRuntimeControlStore';
+import {
+  pauseEngine,
+  resumeEngine,
+  RUNTIME_SPEEDS,
+  setEngineSpeed,
+  stepEngine,
+} from '@/shell/commands/runtimeCommands';
+
+/** The warning ADR-078 / design §7.4 asks the UI to state: a remote hold is leased, and the lease ends with the connection. */
+export const DISCONNECT_RESUMES_WARNING =
+  'Disconnect resumes the engine: a hold made from the Workbench is leased, and it is released when this session disconnects or every tab closes.';
+
+const STATE_TONE: Record<RunState, string> = {
+  NotStarted: 'text-muted-foreground',
+  Running: 'text-green-600 dark:text-green-400',
+  Paused: 'text-amber-600 dark:text-amber-400',
+  Stepping: 'text-sky-600 dark:text-sky-400',
+  Stopped: 'text-muted-foreground',
+  Faulted: 'text-destructive',
+};
+
+interface Props {
+  /** The profiler-header mirror: no tick readout, no warning text (the icon carries it). */
+  compact?: boolean;
+}
+
+/**
+ * Runtime transport (ADR-078, design Runtime/17 §7.5): pause / resume, step, speed — for a session that can control its live engine.
+ *
+ * <p><b>Renders only what the engine echoed.</b> Every value shown comes from {@link useRuntimeControlStore}, fed by the runtime SSE stream; a click
+ * sends a command and changes nothing locally. The Pause/Resume button therefore flips when the engine says it is held, not when the user clicks.</p>
+ *
+ * <p>Absent without the `control` capability (AC 3.8) — an engine that predates control, one that does not allow it, or a session whose token was
+ * refused all look like plain live attach, with no dead buttons.</p>
+ */
+export default function RuntimeTransport({ compact = false }: Props) {
+  const hasControl = useSessionCapability('control');
+  const state = useRuntimeControlStore((s) => s.state);
+  const [busy, setBusy] = useState(false);
+
+  if (!hasControl || state === null) {
+    return null;
+  }
+
+  const prefix = compact ? 'profiler-runtime' : 'runtime';
+  const held = isHeld(state);
+  const disabled = busy || state.terminal;
+
+  const send = async (action: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await action();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <span className="flex items-center gap-1" data-testid={`${prefix}-transport`}>
+      <span
+        className={`font-medium ${STATE_TONE[state.runState] ?? 'text-muted-foreground'}`}
+        title={stateTitle(state)}
+        data-testid={`${prefix}-state`}
+      >
+        {state.runState}
+      </span>
+
+      {held ? (
+        <TransportButton
+          label="Resume engine"
+          testId={`${prefix}-resume`}
+          disabled={disabled}
+          onClick={() => void send(resumeEngine)}
+        >
+          <Play className="h-3.5 w-3.5" />
+        </TransportButton>
+      ) : (
+        <TransportButton
+          label="Pause engine"
+          testId={`${prefix}-pause`}
+          disabled={disabled}
+          onClick={() => void send(pauseEngine)}
+        >
+          <Pause className="h-3.5 w-3.5" />
+        </TransportButton>
+      )}
+      <TransportButton
+        label="Step 1 tick"
+        testId={`${prefix}-step`}
+        disabled={disabled}
+        onClick={() => void send(() => stepEngine(1))}
+      >
+        <StepForward className="h-3.5 w-3.5" />
+      </TransportButton>
+
+      <select
+        aria-label="Engine speed"
+        title={`Requested ${formatScale(state)}; achieved ×${state.achievedScale.toFixed(2)}`}
+        value={state.unpaced ? 'unpaced' : String(state.scale)}
+        disabled={disabled}
+        onChange={(e) => {
+          const v = e.target.value;
+          void send(() => setEngineSpeed(v === 'unpaced' ? 'unpaced' : Number(v)));
+        }}
+        className="h-5 rounded border border-border bg-card px-1 text-fs-xs text-foreground disabled:opacity-50"
+        data-testid={`${prefix}-speed`}
+      >
+        {/* The echoed scale may be one the menu does not list (set by the application): show it rather than lie with the nearest entry. */}
+        {!state.unpaced && !RUNTIME_SPEEDS.includes(state.scale) && (
+          <option value={String(state.scale)}>{formatScale(state)}</option>
+        )}
+        {RUNTIME_SPEEDS.map((s) => (
+          <option key={String(s)} value={String(s)}>
+            {s === 'unpaced' ? 'unpaced' : `×${s}`}
+          </option>
+        ))}
+      </select>
+
+      {!compact && (
+        <span
+          className="font-mono tabular-nums"
+          title="Engine tick, as the engine last reported it"
+          data-testid={`${prefix}-tick`}
+        >
+          #{state.tickNumber.toLocaleString()}
+        </span>
+      )}
+
+      {held && (
+        <span
+          className="flex items-center gap-1 text-amber-600 dark:text-amber-400"
+          title={DISCONNECT_RESUMES_WARNING}
+          data-testid={`${prefix}-lease-warning`}
+        >
+          <TriangleAlert className="h-3.5 w-3.5" aria-hidden="true" />
+          {!compact && <span className="text-fs-xs">disconnect resumes</span>}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function TransportButton({
+  label,
+  testId,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string;
+  testId: string;
+  disabled: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-foreground hover:bg-muted/60 disabled:opacity-40"
+      data-testid={testId}
+    >
+      {children}
+    </button>
+  );
+}
+
+function stateTitle(state: ControlState): string {
+  if (state.terminal) return `The engine is ${state.runState.toLowerCase()}: no command can change it.`;
+  if (state.stepsPending > 0) return `${state.stepsPending} step(s) pending`;
+  return `Engine ${state.runState.toLowerCase()} at ${formatScale(state)}`;
+}

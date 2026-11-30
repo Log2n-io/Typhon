@@ -466,6 +466,7 @@ public sealed partial class MockTcpProfilerServer : IAsyncDisposable
             try { await _acceptTask.ConfigureAwait(false); }
             catch { /* already observed */ }
         }
+        DeleteControlTokenFile();
         _sendLock.Dispose();
         _cts.Dispose();
     }

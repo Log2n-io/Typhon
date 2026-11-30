@@ -293,4 +293,22 @@ public sealed class MockTcpProfilerServerControlTests
             await Task.Delay(10);
         }
     }
+
+    [Test]
+    public async Task WriteControlTokenFile_writes_the_token_an_engine_would_and_deletes_it_on_dispose()
+    {
+        var server = new MockTcpProfilerServer { MaxBlocks = 0, ControlResponder = true, WriteControlTokenFile = true };
+        server.Start();
+        var path = LiveControlTokenFile.PathFor(server.Port);
+        try
+        {
+            Assert.That(LiveControlTokenFile.TryRead(server.Port, out var token), Is.True, "the file is written at Start, for the bound port");
+            Assert.That(token.FixedTimeEquals(LiveControlToken.From(server.ControlToken)), Is.True, "and it is the token the mock requires");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+        Assert.That(File.Exists(path), Is.False, "deleted at shutdown, as the engine does");
+    }
 }

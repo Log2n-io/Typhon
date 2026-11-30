@@ -396,6 +396,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
 
         var runtime = new AttachSessionRuntime(sessionId, endpointAddress, host, port, logger, captureMode);
         runtime._cacheLimits = cacheLimits ?? LiveCacheLimits.Default;
+        runtime._endpointIsLoopback = IPAddress.IsLoopback(ipv4);
         runtime.LogStarting(host, port);
         runtime.SetConnectionStatus("connected");
         runtime.LogConnected(host, port);
@@ -405,6 +406,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
         runtime._trailingTickTimer = new Timer(runtime.OnTrailingTickTimer, null, TrailingTickTimerMs, TrailingTickTimerMs);
         runtime._globalMetricsTimer = new Timer(runtime.OnGlobalMetricsTimer, null, GlobalMetricsTimerMs, GlobalMetricsTimerMs);
         runtime._tickSummaryFlushTimer = new Timer(runtime.OnTickSummaryFlushTimer, null, TickSummaryFlushMs, TickSummaryFlushMs);
+        runtime.StartLeasePingTimer();
 
         _ = Task.Run(() => runtime.ReadLoopAsync(tcp))
             .ContinueWith(
@@ -759,7 +761,17 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
             {
                 using (socket)
                 {
-                    streamEnd = await ProcessStreamAsync(socket.GetStream(), ct);
+                    // The control channel writes to the CURRENT stream, which a reconnect replaces (ADR-078).
+                    var stream = socket.GetStream();
+                    OnControlStreamOpened(stream);
+                    try
+                    {
+                        streamEnd = await ProcessStreamAsync(stream, ct);
+                    }
+                    finally
+                    {
+                        OnControlStreamClosed(stream);
+                    }
                 }
             }
             catch (SocketException) when (!ct.IsCancellationRequested)
@@ -800,6 +812,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
                     var next = new TcpClient();
                     await next.ConnectAsync(ipv4, _port, ct);
                     next.NoDelay = true;
+                    _endpointIsLoopback = IPAddress.IsLoopback(ipv4);
                     socket = next;
                     SetConnectionStatus("connected");
                     LogConnected(_host, _port);
@@ -866,6 +879,11 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
 
                     case LiveFrameType.SourceLocationManifest:
                         HandleSourceLocationManifest(payload, length);
+                        break;
+
+                    case LiveFrameType.ControlState:
+                        // ADR-078: the engine's control state. An engine that predates control never sends it.
+                        await HandleControlStateAsync(payload, length, ct);
                         break;
 
                     case LiveFrameType.Shutdown:
@@ -1707,6 +1725,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
         try { _trailingTickTimer?.Dispose(); } catch { }
         try { _globalMetricsTimer?.Dispose(); } catch { }
         try { _tickSummaryFlushTimer?.Dispose(); } catch { }
+        try { DisposeControl(); } catch { }
         try { _cts.Cancel(); } catch { }
 
         // Drain AFTER the read loop has been told to stop, not before. Draining first left a window — the loop was still live across the flush, the

@@ -5,6 +5,9 @@ import { useSessionStore, useSessionCapability } from '@/stores/useSessionStore'
 import { useHeartbeat } from '@/hooks/streams/useHeartbeat';
 import { useProfilerViewStore } from '@/stores/useProfilerViewStore';
 import RealmScopeChip from './components/RealmScopeChip';
+import RuntimeTransport from './components/RuntimeTransport';
+import { useRuntimeControlStream } from '@/hooks/runtime/useRuntimeControlStream';
+import { useRuntimeControlStore } from '@/stores/useRuntimeControlStore';
 import { useSelectionStore } from '@/stores/useSelectionStore';
 import { resolveChain, selectionRefLabel, type SelectionRef } from '@/stores/selectionChain';
 import { useEnvTagStore, ENV_TAG_STYLE, type EnvTag } from '@/stores/useEnvTagStore';
@@ -65,6 +68,10 @@ export default function ContextBar() {
   // Telemetry populates the realm scope picker on a session with no readable catalog — an attach — which is exactly
   // where the two panels it scopes live.
   const { hasTelemetry } = useTelemetrySession();
+  // Runtime control (ADR-078): the engine's echoed state, for the transport below. Mounted here because the bar is always on screen.
+  useRuntimeControlStream();
+  const hasControl = useSessionCapability('control');
+  const controlKnown = useRuntimeControlStore((s) => s.state !== null);
 
   // The drift readout. Only an open database with a capture attached has both coordinates to compare — a standalone
   // trace has no database to be behind, and a bare database has no capture. The hook no-ops without a database.
@@ -180,6 +187,15 @@ export default function ContextBar() {
           >
             {scopeLinked ? <Link2 className="h-3.5 w-3.5" /> : <Unlink2 className="h-3.5 w-3.5" />}
           </button>
+        </span>
+      )}
+
+      {/* Runtime transport — pause / step / speed of the live engine, beside the capture's coordinate it moves. Renders itself away
+          without the `control` capability (ADR-078, design Runtime/17 §7.5). */}
+      {hasControl && controlKnown && (
+        <span className="flex items-center gap-1.5">
+          <span aria-hidden="true">·</span>
+          <RuntimeTransport />
         </span>
       )}
 

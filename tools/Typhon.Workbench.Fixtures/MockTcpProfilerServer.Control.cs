@@ -58,6 +58,13 @@ public sealed partial class MockTcpProfilerServer
     /// <summary>The token a <see cref="LiveFrameType.ControlHello"/> must carry (32 bytes); <c>null</c> accepts any token.</summary>
     public byte[] ControlToken { get; set; }
 
+    /// <summary>
+    /// When set with <see cref="ControlResponder"/>, <see cref="Start"/> does what an engine does when it binds: writes a fresh token for the bound port
+    /// through <see cref="LiveControlTokenFile"/> (and requires it), and disposal deletes the file. For the DEBUG fixture endpoint, whose Workbench reads the
+    /// real per-user runtime directory.
+    /// </summary>
+    public bool WriteControlTokenFile { get; set; }
+
     /// <summary>The lease advertised and enforced, in milliseconds. Default 10 000, the engine's default.</summary>
     public uint LeaseMs { get; set; } = 10_000;
 
@@ -146,9 +153,23 @@ public sealed partial class MockTcpProfilerServer
     /// </summary>
     private void StartControlTimer()
     {
-        if (ControlResponder)
+        if (!ControlResponder)
         {
-            _ = Task.Run(ControlTimerLoopAsync);
+            return;
+        }
+        if (WriteControlTokenFile)
+        {
+            var token = LiveControlTokenFile.WriteNew(Port);
+            ControlToken = ((ReadOnlySpan<byte>)token).ToArray();
+        }
+        _ = Task.Run(ControlTimerLoopAsync);
+    }
+
+    private void DeleteControlTokenFile()
+    {
+        if (ControlResponder && WriteControlTokenFile)
+        {
+            LiveControlTokenFile.Delete(Port);
         }
     }
 

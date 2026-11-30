@@ -54,4 +54,14 @@ public static class SessionCapability
     /// </para>
     /// </remarks>
     public const string Realms = "realms";
+
+    /// <summary>
+    /// The session can serve <c>/api/sessions/{id}/runtime/*</c> — pause, resume, step and scale the live engine it watches (ADR-078).
+    /// </summary>
+    /// <remarks>
+    /// Granted while a live runtime is connected, the engine advertises <c>allowed</c> and it accepted this Workbench's token
+    /// (<see cref="AttachSessionRuntime.IsControlAvailable"/>). That is true of an Attach session and of an Open session watching the application that
+    /// holds its database alike, which is why it is a capability and not a kind: it comes and goes with the connection and with the engine's opt-in.
+    /// </remarks>
+    public const string Control = "control";
 }
