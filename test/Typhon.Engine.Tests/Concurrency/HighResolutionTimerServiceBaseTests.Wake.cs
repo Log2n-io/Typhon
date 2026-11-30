@@ -51,6 +51,9 @@ public partial class HighResolutionTimerServiceBaseTests
 
         public void Stop() => StopTimerThread();
 
+        /// <summary>A wake whose change the loop already acted on, landing late: the event is set, nothing for this wait changed.</summary>
+        public void StaleWake() => WakeIdle();
+
         protected override string ThreadName => "ProbeTimer";
 
         protected override int IdleWaitMs => _idleMs;
@@ -182,6 +185,30 @@ public partial class HighResolutionTimerServiceBaseTests
             Assert.That(timer.Executed.IsSet, Is.False, "the Yield phase ran to its target without asking");
             Assert.That(timer.AbandonedByRemaining, Is.GreaterThanOrEqualTo(1), "the Yield phase asked ShouldAbandonWait");
         });
+        timer.Stop();
+    }
+
+    /// <summary>
+    /// Review 1, finding 4: a stale wake left the event set, so every 1 ms wait of the Sleep phase after it returned at once — a busy spin until the
+    /// target (~44 ms burned after a change to ×0.25 at 60 Hz). A wake that abandons nothing is now reset, and the phase sleeps again.
+    /// </summary>
+    [Test]
+    public void AStaleWake_DoesNotTurnTheSleepPhaseIntoASpin()
+    {
+        using var timer = new ProbeTimer(_registry.TimerDedicated, Timeout.Infinite);
+        timer.Start();
+        AwaitIdle(timer, 1);
+
+        var asks = timer.Asks;
+        timer.Schedule(Stopwatch.GetTimestamp() + Stopwatch.Frequency * 3 / 10);   // 300 ms: the Sleep phase
+        Assert.That(SpinWait.SpinUntil(() => timer.Asks > asks, TimeSpan.FromSeconds(2)), Is.True, "precondition: the target was taken");
+        var before = timer.SleepWaitCount;
+        timer.StaleWake();
+
+        Assert.That(timer.Executed.Wait(TimeSpan.FromSeconds(2)), Is.True, "the target was reached");
+        var waits = timer.SleepWaitCount - before;
+        TestContext.Out.WriteLine($"Sleep-phase waits over ~300 ms after a stale wake: {waits} (resets: {timer.SleepWakeResetCount})");
+        Assert.That(waits, Is.LessThan(1_000), "the Sleep phase spun: its waits returned at once after the stale wake");
         timer.Stop();
     }
 }

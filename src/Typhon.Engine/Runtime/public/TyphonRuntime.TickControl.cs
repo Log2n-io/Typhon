@@ -61,6 +61,17 @@ public sealed partial class TyphonRuntime
     internal void RequestPause(ControlSource source) => Scheduler.RequestHold(source);
 
     /// <summary>
+    /// <see cref="RequestPause()"/> on behalf of <paramref name="source"/>, returning the control generation the hold was created under — captured under
+    /// the same lock as the hold, so it is exactly the one <see cref="ReleaseRemoteLease"/> must be handed (rule TC-06). Reading
+    /// <see cref="ControlGeneration"/> after the call instead races every other control call.
+    /// </summary>
+    internal PauseOutcome RequestPause(ControlSource source, out int generation) => Scheduler.RequestHold(source, out generation);
+
+    /// <summary><see cref="Pause(TimeSpan)"/> on behalf of <paramref name="source"/>, returning the generation its hold was created under (see the
+    /// RequestPause overload).</summary>
+    internal PauseOutcome Pause(TimeSpan timeout, ControlSource source, out int generation) => Scheduler.Hold(timeout, source, out generation);
+
+    /// <summary>
     /// Releases a hold: the next tick starts at once — no catch-up for the time held (rule TC-02) — and the runtime runs at its pace again. Pending
     /// <see cref="Step(int)"/> tasks complete <see cref="StepResult.Preempted"/>; a running step's hold is cancelled, even if it is reached in the same instant.
     /// </summary>
@@ -97,8 +108,9 @@ public sealed partial class TyphonRuntime
     /// scale</c> — and never the simulation step: <see cref="TickContext.DeltaTime"/> stays <c>1 / BaseTickRate</c>, so tick-count logic and
     /// <c>dt</c>-based logic slow down or speed up together (rule TC-04).
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">Zero, negative, NaN, or a finite value above <see cref="RuntimeOptions.MaxTimeScale"/>. Zero is
-    /// refused rather than read as a pause: there is one way to hold, <see cref="Pause(TimeSpan)"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Zero, negative, NaN, a finite value above <see cref="RuntimeOptions.MaxTimeScale"/>, or below its
+    /// inverse (the range is symmetric: 64 allows ×64 fast forward and 1/64 slow motion). Zero is refused rather than read as a pause: there is one way to
+    /// hold, <see cref="Pause(TimeSpan)"/>.</exception>
     /// <remarks>
     /// <para>Effective at the next tick: the wait for the old interval is abandoned and the schedule is rebased keeping its phase, so a change carries no
     /// debt. Set while paused, it is stored and applies on <see cref="Resume()"/>. Accepted and inert once the runtime is stopped or faulted.</para>
@@ -111,11 +123,12 @@ public sealed partial class TyphonRuntime
         get => Scheduler.TimeScale;
         set
         {
-            if (double.IsNaN(value) || value <= 0 || (!double.IsPositiveInfinity(value) && value > Options.MaxTimeScale))
+            var max = Options.MaxTimeScale;
+            if (double.IsNaN(value) || value <= 0 || (!double.IsPositiveInfinity(value) && (value > max || value < 1 / max)))
             {
                 throw new ArgumentOutOfRangeException(nameof(value), value,
-                    $"A time scale is in (0, {Options.MaxTimeScale}] (RuntimeOptions.MaxTimeScale), or double.PositiveInfinity for unpaced. To hold the " +
-                    "runtime, call Pause.");
+                    $"A time scale is in [1/{max}, {max}] (RuntimeOptions.MaxTimeScale), or double.PositiveInfinity for unpaced. To hold the runtime, " +
+                    "call Pause.");
             }
             Scheduler.SetTimeScale(value);
         }
@@ -194,6 +207,14 @@ public sealed partial class TyphonRuntime
     {
         var subscriptions = _subscriptionsRuntime;
         if (subscriptions == null)
+        {
+            return;
+        }
+
+        // Transitions are delivered in the order they were decided, but after it: a delivered Paused may already have been followed by a Resume that is
+        // still queued. Replication follows the LIVE state — a transition the engine has since left is skipped, and the one that left it, delivered next,
+        // settles it — so a link is never told "held" while the engine runs, nor the reverse.
+        if (Scheduler.RunState != change.Current)
         {
             return;
         }

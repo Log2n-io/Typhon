@@ -175,7 +175,14 @@ class DeltaTimeTests : TestBase<DeltaTimeTests>
             Assert.That(() => runtime.TimeScale = double.NaN, Throws.InstanceOf<ArgumentOutOfRangeException>());
             Assert.That(() => runtime.TimeScale = 16.5, Throws.InstanceOf<ArgumentOutOfRangeException>());
             Assert.That(() => runtime.TimeScale = double.NegativeInfinity, Throws.InstanceOf<ArgumentOutOfRangeException>());
+            // Symmetric (review 1, finding 8): below 1 / MaxTimeScale the interval would grow without bound — at ~1e-14 it overflowed and ticks ran
+            // back to back.
+            Assert.That(() => runtime.TimeScale = 1.0 / 16.5, Throws.InstanceOf<ArgumentOutOfRangeException>());
+            Assert.That(() => runtime.TimeScale = 1e-15, Throws.InstanceOf<ArgumentOutOfRangeException>());
+            Assert.That(() => runtime.TimeScale = double.Epsilon, Throws.InstanceOf<ArgumentOutOfRangeException>());
         });
+        runtime.TimeScale = 1.0 / 16;
+        Assert.That(runtime.TimeScale, Is.EqualTo(1.0 / 16));
         runtime.TimeScale = 16;
         Assert.That(runtime.TimeScale, Is.EqualTo(16));
         runtime.TimeScale = double.PositiveInfinity;

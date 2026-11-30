@@ -108,8 +108,8 @@ public class RuntimeOptions
     /// </remarks>
     public bool StartPaused { get; set; }
 
-    /// <summary>The largest finite <see cref="TyphonRuntime.TimeScale"/> accepted (#1695). Default 64. <see cref="double.PositiveInfinity"/> (unpaced) is
-    /// always accepted.</summary>
+    /// <summary>The largest finite <see cref="TyphonRuntime.TimeScale"/> accepted, and the inverse of the smallest (#1695). Default 64: ×64 fast forward
+    /// down to 1/64 slow motion. <see cref="double.PositiveInfinity"/> (unpaced) is always accepted.</summary>
     public double MaxTimeScale { get; set; } = 64;
 
     /// <summary><see cref="MaxCatchUpTicks"/> resolved: <c>-1</c> → <c>BaseTickRate / 4</c>; a negative value other than -1 is treated as -1.</summary>

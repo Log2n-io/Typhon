@@ -73,7 +73,7 @@ runtime.TimeScale = double.PositiveInfinity;    // unpaced: as fast as the ticks
 var achieved = runtime.AchievedTimeScale;       // what the CPU actually sustains (0 while held)
 ```
 
-Scale `0` is refused — there is one way to hold, `Pause()`. Fast forward beyond what the CPU sustains runs ticks back-to-back and never escalates the
+Scale `0` is refused — there is one way to hold, `Pause()` — and so is anything outside `[1/MaxTimeScale, MaxTimeScale]`. Fast forward beyond what the CPU sustains runs ticks back-to-back and never escalates the
 overload response (each tick is still measured against the base budget); `AchievedTimeScale` reports the truth.
 
 ### Editing a held world
@@ -122,7 +122,7 @@ An off-tick handler may call `RequestPause`, `Resume`, `Step` (without awaiting 
 | Option | Default | Effect |
 |---|---|---|
 | `RuntimeOptions.StartPaused` | `false` | `Start()` holds before tick 0; nothing ticks until `Step` or `Resume` |
-| `RuntimeOptions.MaxTimeScale` | 64 | Largest finite `TimeScale` accepted (`+∞` is always accepted) |
+| `RuntimeOptions.MaxTimeScale` | 64 | Largest finite `TimeScale` accepted, and the inverse of the smallest: 64 allows ×64 fast forward down to 1/64 slow motion (`+∞` is always accepted) |
 | `RuntimeOptions.MaxCatchUpTicks` | -1 (`BaseTickRate / 4`) | Ticks of lateness repaid back-to-back after a stall (a GC pause, a debugger break); the rest is dropped and counted in `ReadStats().MissedTicks`. `0` never catches up |
 | `RuntimeOptions.InTickMaxItemsPerTick` | 256 | In-tick work items one tick — stepped or not — runs |
 
