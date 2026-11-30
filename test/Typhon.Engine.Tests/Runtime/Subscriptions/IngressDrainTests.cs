@@ -1662,6 +1662,79 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     }
 
     /// <summary>
+    /// Review 4 (1): deferred refusals are not deferred in seq order — ring ACK records are drained before side-store entries, and a side-store entry
+    /// exists because the ring was full BEFORE the ring records after it were written. lastSeq must stay below the oldest deferred seq, not the FIFO's
+    /// head: staged with a side-store refusal (5), then ring refusals above it (6..15) using up the share, then a queued command (16).
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void LastSeqStaysBelowTheOldestDeferredRefusalNotTheFifoHead()
+    {
+        using var harness = new Harness();
+        var session = harness.Admit();
+        harness.Tick();
+        for (ushort seq = 0; seq < 5; seq++)
+        {
+            harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", seq, Fire(1, seq))));
+        }
+
+        harness.Tick();
+        var row = harness.Ingress.RowOf(session);
+        row.StoreAck(5, AckReasons.Forbidden);
+        for (ushort seq = 6; seq < 16; seq++)
+        {
+            SubscriptionsIngress.Publish(row, SubscriptionsIngress.AckRecordMarker, seq, 1, [AckReasons.Forbidden]);
+        }
+
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", 16, Fire(1, 16))));
+
+        var acked = new HashSet<ushort>();
+        var lastSeqs = new List<int>();
+        for (var t = 0; t < 4; t++)
+        {
+            harness.Tick();
+            foreach (var (seq, _) in AcksOf(harness, session))
+            {
+                acked.Add(seq);
+            }
+
+            var lastSeq = harness.Api.TryGetLastSeq(session, out var l) ? l : -1;
+            lastSeqs.Add(lastSeq);
+            for (ushort seq = 5; seq < 16; seq++)
+            {
+                Assert.That(lastSeq < seq || acked.Contains(seq), Is.True, $"tick {t}: lastSeq {lastSeq} settled refusal {seq} before its ACK");
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(acked, Is.EquivalentTo(Enumerable.Range(5, 11).Select(i => (ushort)i)), "every refusal acknowledged");
+            Assert.That(lastSeqs[^1], Is.EqualTo(16));
+        });
+    }
+
+    /// <summary>
+    /// Review 4 (2): a drain that cannot take a run yet (its last refusal was added after the ring drain) freezes it, so the next refusal starts a new run
+    /// instead of extending one the drain would keep failing to take.
+    /// </summary>
+    [Test]
+    public void ARunTheDrainCannotTakeYetIsFrozenAndTheNextRefusalStartsANewRun()
+    {
+        var runs = new AckRunRegister();
+        Assert.That(runs.Extend(1, stamp: 10), Is.True);
+        Assert.That(runs.TryTake(runs.Read(), drainedPosition: 5, out _, out _), Is.False, "added after the drain: not taken this tick");
+
+        Assert.That(runs.Extend(2, stamp: 11), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runs.TryPeekReady(long.MaxValue, out var first, out var last), Is.True, "the frozen run was queued");
+            Assert.That((first, last), Is.EqualTo(((ushort)1, (ushort)1)), "and not extended");
+            Assert.That(runs.TryTake(long.MaxValue, out first, out last), Is.True);
+            Assert.That((first, last), Is.EqualTo(((ushort)2, (ushort)2)), "the next refusal started its own run");
+        });
+    }
+
+    /// <summary>
     /// The triple buffer under a concurrent writer: every record the drain takes is whole (its payload matches its seq) and newer than the one before — no
     /// torn read, no stale one handed back. Staged as a writer thread racing a reading loop; repeated in one process for the race.
     /// </summary>

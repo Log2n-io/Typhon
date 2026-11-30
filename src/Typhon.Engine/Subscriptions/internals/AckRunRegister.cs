@@ -149,7 +149,9 @@ internal sealed class AckRunRegister
         return HandOff.Done;
     }
 
-    /// <summary>Tick side: the register, read once BEFORE the ready queue, so a run installed after a hand-off is never taken ahead of the queued one.</summary>
+    /// <summary>
+    /// Tick side: the register, read once BEFORE the ready queue, so a run installed after a hand-off is never taken ahead of the queued one.
+    /// </summary>
     public long Read() => Volatile.Read(ref _run);
 
     /// <summary>Tick side: the oldest ready run, once the ring has been drained past its stamp. Removed with <see cref="TakeReady"/>.</summary>
@@ -179,18 +181,43 @@ internal sealed class AckRunRegister
     /// <summary>Tick side: takes the register's run, once the ring has been drained past the point its last refusal was added at.</summary>
     public bool TryTake(long drainedPosition, out ushort first, out ushort last) => TryTake(Read(), drainedPosition, out first, out last);
 
-    /// <summary>Tick side: takes the run read as <paramref name="snapshot"/>, if the register still holds it and the ring has been drained past its stamp.</summary>
+    /// <summary>
+    /// Tick side: takes the run read as <paramref name="snapshot"/>, once the ring has been drained past its stamp. The run is frozen first (review 4):
+    /// marked closed with a CAS, so no refusal extends it any more — a later one hands it to the ready queue and starts a new run. A run that cannot be
+    /// taken yet (its last refusal was added after the ring drain) stays frozen, and is taken at a coming drain from the register or the ready queue,
+    /// instead of being extended for as long as refusals keep arriving.
+    /// </summary>
     public bool TryTake(long snapshot, long drainedPosition, out ushort first, out ushort last)
     {
-        first = (ushort)snapshot;
-        last = (ushort)(snapshot >> 16);
-        if ((snapshot & RunValid) == 0 || (snapshot & RunHandoff) != 0 || Volatile.Read(ref _stamp) > drainedPosition)
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            return false;
+            first = (ushort)snapshot;
+            last = (ushort)(snapshot >> 16);
+            if ((snapshot & RunValid) == 0 || (snapshot & RunHandoff) != 0)
+            {
+                return false;
+            }
+
+            var frozen = snapshot | RunClosed;
+            if (frozen != snapshot && Interlocked.CompareExchange(ref _run, frozen, snapshot) != snapshot)
+            {
+                // Extended or handed off in between: once more against the new value.
+                snapshot = Read();
+                continue;
+            }
+
+            // Frozen: the stamp now belongs to `last` (or is newer, from an extension that lost to the freeze — only ever conservative).
+            if (Volatile.Read(ref _stamp) > drainedPosition)
+            {
+                return false;
+            }
+
+            // A transport handing the frozen run off in between makes the exchange fail; it is then in the ready queue for a coming drain.
+            return Interlocked.CompareExchange(ref _run, 0, frozen) == frozen;
         }
 
-        // A transport extending or handing it off in between makes the exchange fail; it is taken at a coming drain.
-        return Interlocked.CompareExchange(ref _run, 0, snapshot) == snapshot;
+        first = last = 0;
+        return false;
     }
 
     /// <summary>Tick side: keeps a taken run whose ACK pair did not fit the log, for the next drain.</summary>

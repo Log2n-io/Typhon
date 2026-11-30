@@ -362,9 +362,13 @@ internal sealed class SessionIngress
     {
         var found = false;
         oldest = 0;
-        if (TryPeekDeferredRefusal(out var seq, out _))
+
+        // The whole FIFO, not its head (review 4): it is not in seq order — ring ACK records are drained before side-store entries, and a side-store
+        // refusal exists because the ring was full before the ring records after it were written. At most DeferredRefusalCapacity entries, and only for a
+        // session with refusals waiting.
+        for (var i = 0; i < _deferredRefusalCount; i++)
         {
-            Consider(seq, lastSeq, ref found, ref oldest);
+            Consider((ushort)_deferredRefusals[(_deferredRefusalHead + i) % DeferredRefusalCapacity], lastSeq, ref found, ref oldest);
         }
 
         if (PausedRun.TryGetOldestUndelivered(out var first))
