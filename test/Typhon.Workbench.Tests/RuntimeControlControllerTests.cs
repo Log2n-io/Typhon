@@ -7,6 +7,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Typhon.Profiler;
@@ -177,6 +178,29 @@ public sealed class RuntimeControlControllerTests
         });
     }
 
+    /// <summary>Review 3: the REST scale range is the one the engine advertises (its MaxTimeScale), not the default 64.</summary>
+    [Test]
+    public async Task The_scale_range_is_the_one_the_engine_advertises()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var server = StartServer();
+        server.MaxTimeScale = 4;
+        var session = await AttachAsync(server, cts.Token);
+        await WaitForCapabilityAsync(session.SessionId, SessionCapability.Control, cts.Token);
+
+        var tooFast = Request(HttpMethod.Post, session.SessionId, "runtime/scale");
+        tooFast.Content = new StringContent("{\"scale\":10}", System.Text.Encoding.UTF8, "application/json");
+        var rejected = await _client.SendAsync(tooFast, cts.Token);
+        var body = await rejected.Content.ReadAsStringAsync(cts.Token);
+        Assert.Multiple(() =>
+        {
+            Assert.That(rejected.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), body);
+            Assert.That(body, Does.Contain("[1/4, 4]"));
+        });
+        var ok = await PostAsync(session.SessionId, "scale", new RuntimeScaleRequest(4), cts.Token);
+        Assert.That(ok.State.Scale, Is.EqualTo(4));
+    }
+
     /// <summary>Review 2: a command the engine answers as refused is a 409 with the engine's reason, never a 200 that reads as success.</summary>
     [Test]
     public async Task A_refused_command_is_a_conflict_with_the_engines_reason()
@@ -242,6 +266,35 @@ public sealed class RuntimeControlControllerTests
             Assert.That(ControlOf(control).Allowed, Is.True);
             Assert.That(seen, Contains.Item("capabilitiesChanged"), "the control capability is replayed to a late subscriber");
         });
+    }
+
+    /// <summary>
+    /// Review 3: watch-live takes the same optional control token as attach — validated up front (a typo is a 400), then presented to the engine, so an
+    /// engine reached through a tunnel can be controlled from a database session too.
+    /// </summary>
+    [Test]
+    public async Task Watch_live_accepts_a_control_token_and_validates_it()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var server = StartServer(writeToken: false);
+        var token = System.Security.Cryptography.RandomNumberGenerator.GetBytes(LiveControlProtocol.TokenBytes);
+        server.ControlToken = token; // no token file: only the supplied token can authenticate
+        var session = new OpenSession(Guid.NewGuid(), @"C:\nowhere\world.typhon",
+            new DatabaseHolder(4242, Environment.MachineName, DateTimeOffset.UtcNow, $"127.0.0.1:{server.Port}"), []);
+        _factory.Services.GetRequiredService<SessionManager>().Create(session);
+
+        var malformed = await _client.SendAsync(Request(HttpMethod.Post, session.Id, "profiler/watch", new WatchRequest(ControlToken: "abc")), cts.Token);
+        Assert.Multiple(async () =>
+        {
+            Assert.That(malformed.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That(await malformed.Content.ReadAsStringAsync(cts.Token), Does.Contain("invalid_control_token"));
+        });
+
+        var watch = await _client.SendAsync(
+            Request(HttpMethod.Post, session.Id, "profiler/watch", new WatchRequest(ControlToken: Convert.ToHexString(token))), cts.Token);
+        Assert.That(watch.IsSuccessStatusCode, Is.True, await watch.Content.ReadAsStringAsync(cts.Token));
+        await WaitForCapabilityAsync(session.Id, SessionCapability.Control, cts.Token);
+        Assert.That(server.ControlHelloCount, Is.EqualTo(1));
     }
 
     [Test]

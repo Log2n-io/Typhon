@@ -24,9 +24,9 @@ async function closeAllSessions(request: APIRequestContext): Promise<void> {
   }
 }
 
-async function startMock(request: APIRequestContext, control: boolean): Promise<number> {
+async function startMock(request: APIRequestContext, control: boolean, wrongControlToken = false): Promise<number> {
   const start = await request.post('http://localhost:5173/api/fixtures/mock-profiler', {
-    data: { blockIntervalMs: 50, maxBlocks: 200, control },
+    data: { blockIntervalMs: 50, maxBlocks: 200, control, wrongControlToken },
   });
   expect(start.ok(), 'fixture endpoint should respond 200').toBeTruthy();
   const { port } = (await start.json()) as { port: number };
@@ -78,6 +78,20 @@ test.describe('Runtime control — pause / step / run (Tier-0 canary)', () => {
       await page.getByTestId('runtime-resume').click();
       await expect(state).toHaveText('Running', { timeout: 2_000 });
       await expect(page.getByTestId('runtime-lease-warning')).toHaveCount(0);
+    } finally {
+      await closeAllSessions(request);
+      await request.delete(`http://localhost:5173/api/fixtures/mock-profiler/${port}`);
+    }
+  });
+
+  test('an engine that refuses the token shows "token refused", no transport', async ({ page, request }) => {
+    await closeAllSessions(request);
+    const port = await startMock(request, true, true);
+    try {
+      await attach(page, port);
+      await expect(page.getByTestId('runtime-token-refused')).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByTestId('runtime-token-refused')).toContainText('token refused');
+      await expect(page.getByTestId('runtime-transport')).toHaveCount(0);
     } finally {
       await closeAllSessions(request);
       await request.delete(`http://localhost:5173/api/fixtures/mock-profiler/${port}`);

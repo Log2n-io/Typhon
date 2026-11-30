@@ -20,8 +20,10 @@ namespace Typhon.Workbench.Fixtures;
 /// <para>
 /// When on, it sends a <see cref="LiveFrameType.ControlState"/> right after Init, parses every inbound frame with <see cref="LiveControlProtocol"/>,
 /// keeps a fake run state and echoes the state after each executed command (with its sequence as <c>ackSeq</c>) and every
-/// <see cref="ControlStateInterval"/>. A connection is the controller once it presents a valid <see cref="LiveFrameType.ControlHello"/>; commands
-/// before that, or while <see cref="ControlAllowed"/> is false, are ignored and counted. A remote hold is leased like the engine's: with no
+/// <see cref="ControlStateInterval"/>. Like the engine, every state carries a nonce fresh per connection, and a connection is the controller once its
+/// <see cref="LiveFrameType.ControlHello"/> carries HMAC-SHA256(<see cref="ControlToken"/>, nonce) under the current protocol version; the first hello
+/// is answered (Controller or Refused), a second after a refusal closes the connection. Commands before that, or while <see cref="ControlAllowed"/> is
+/// false, are ignored and counted. A remote hold is leased like the engine's: with no
 /// <see cref="LiveFrameType.LeasePing"/>, hello or command for <see cref="LeaseMs"/>, the mock resumes — but only a hold a remote created.
 /// </para>
 /// <para>
@@ -46,6 +48,13 @@ public sealed partial class MockTcpProfilerServer
     private int _ignoredControlFrames;
     private int _executedCommands;
     private int _controlStatesSent;
+    private int _refusedHellos;
+
+    // The current connection's challenge and hello count, like the engine's ControlConnection. Under _controlLock.
+    private TcpClient _nonceClient;
+    private LiveControlToken _nonce;
+    private int _connectionHellos;
+    private bool _connectionHelloRefused;
 
     /// <summary>Turns the control responder on. Must be set before <see cref="Start"/>.</summary>
     public bool ControlResponder { get; set; }
@@ -56,8 +65,17 @@ public sealed partial class MockTcpProfilerServer
     /// <summary>The <c>reason</c> a ControlState carries while <see cref="ControlAllowed"/> is false.</summary>
     public string ControlDisallowedReason { get; set; } = "control disabled (Typhon:Profiler:AllowControl)";
 
-    /// <summary>The token a <see cref="LiveFrameType.ControlHello"/> must carry (32 bytes); <c>null</c> accepts any token.</summary>
+    /// <summary>
+    /// The token a <see cref="LiveFrameType.ControlHello"/> must prove (32 bytes): its MAC must be HMAC-SHA256(token, this connection's nonce).
+    /// <c>null</c> accepts any proof.
+    /// </summary>
     public byte[] ControlToken { get; set; }
+
+    /// <summary>The engine's <c>RuntimeOptions.MaxTimeScale</c> the mock advertises and enforces. Default 64, the engine's default.</summary>
+    public double MaxTimeScale { get; set; } = LiveControlProtocol.DefaultMaxTimeScale;
+
+    /// <summary>Hellos refused: a wrong proof, an unknown version, or a second hello after a refusal.</summary>
+    public int RefusedHellos => Volatile.Read(ref _refusedHellos);
 
     /// <summary>
     /// When set with <see cref="ControlResponder"/>, <see cref="Start"/> does what an engine does when it binds: writes a fresh token for the bound port
@@ -145,6 +163,13 @@ public sealed partial class MockTcpProfilerServer
             return;
         }
 
+        lock (_controlLock)
+        {
+            _nonceClient = client;
+            _nonce = LiveControlProtocol.NewNonce();
+            _connectionHellos = 0;
+            _connectionHelloRefused = false;
+        }
         _ = SendControlStateAsync(client, stream);
         _ = Task.Run(() => ControlReadLoopAsync(client, stream));
     }
@@ -209,7 +234,13 @@ public sealed partial class MockTcpProfilerServer
                     continue;
                 }
 
-                if (Execute(client, command, out var helloRefusal))
+                var echo = Execute(client, command, out var helloRefusal, out var close);
+                if (close)
+                {
+                    CloseClient(client);
+                    return;
+                }
+                if (echo)
                 {
                     await SendControlStateAsync(client, stream, helloRefusal).ConfigureAwait(false);
                 }
@@ -233,11 +264,12 @@ public sealed partial class MockTcpProfilerServer
 
     /// <summary>
     /// Applies one command. Returns whether the state must be echoed; <paramref name="helloRefusal"/> is the reason a refused hello is answered with
-    /// (like the engine: flagged Refused, ack 0, this frame only).
+    /// (like the engine: flagged Refused, ack 0, this frame only); <paramref name="close"/> is a second hello after a refused one.
     /// </summary>
-    private bool Execute(TcpClient client, in LiveControlCommand command, out string helloRefusal)
+    private bool Execute(TcpClient client, in LiveControlCommand command, out string helloRefusal, out bool close)
     {
         helloRefusal = null;
+        close = false;
         lock (_controlLock)
         {
             if (!ControlAllowed)
@@ -248,10 +280,31 @@ public sealed partial class MockTcpProfilerServer
 
             if (command.Type == LiveFrameType.ControlHello)
             {
-                if (ControlToken != null && !command.Token.FixedTimeEquals(LiveControlToken.From(ControlToken)))
+                var current = ReferenceEquals(_nonceClient, client);
+                if (current && ++_connectionHellos > 1)
                 {
                     Interlocked.Increment(ref _ignoredControlFrames);
+                    if (_connectionHelloRefused)
+                    {
+                        Interlocked.Increment(ref _refusedHellos);
+                        close = true;
+                    }
+                    return false;
+                }
+                if (command.Version != LiveControlProtocol.Version)
+                {
+                    helloRefusal = $"Unsupported control protocol version {command.Version}: this engine speaks version {LiveControlProtocol.Version}.";
+                }
+                else if (ControlToken != null
+                    && !command.Mac.FixedTimeEquals(LiveControlProtocol.ComputeHelloMac(LiveControlToken.From(ControlToken), current ? _nonce : default)))
+                {
                     helloRefusal = HelloRefusal;
+                }
+                if (helloRefusal != null)
+                {
+                    _connectionHelloRefused = true;
+                    Interlocked.Increment(ref _ignoredControlFrames);
+                    Interlocked.Increment(ref _refusedHellos);
                     return true;
                 }
                 _controller = client;
@@ -283,9 +336,9 @@ public sealed partial class MockTcpProfilerServer
             {
                 _lastRefusal = "The runtime is stopped or faulted: no command can change it.";
             }
-            else if (command.Type == LiveFrameType.SetScale && !LiveControlProtocol.IsInEngineRange(command.Scale))
+            else if (command.Type == LiveFrameType.SetScale && !LiveControlProtocol.IsInEngineRange(command.Scale, MaxTimeScale))
             {
-                var max = LiveControlProtocol.DefaultMaxTimeScale;
+                var max = MaxTimeScale;
                 _lastRefusal = $"Time scale {command.Scale} refused: outside [1/{max}, {max}].";
             }
             switch (_lastRefusal == null ? command.Type : LiveFrameType.LeasePing)
@@ -391,7 +444,7 @@ public sealed partial class MockTcpProfilerServer
             }
             var reason = !ControlAllowed ? ControlDisallowedReason : refusal ?? string.Empty;
             state = new LiveControlState(_runState, flags, _controlTick, _timeScale, double.IsPositiveInfinity(_timeScale) ? 100 : _timeScale, 0, LeaseMs,
-                controller ? _lastAckSeq : 0, reason);
+                controller ? _lastAckSeq : 0, reason, MaxTimeScale, ReferenceEquals(_nonceClient, client) ? _nonce : default);
         }
 
         var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(state.Reason)];

@@ -21,6 +21,8 @@ public sealed class MockTcpProfilerServerControlTests
         private readonly TcpClient _client = new();
         private NetworkStream _stream;
         private readonly CancellationTokenSource _cts = new(TimeSpan.FromSeconds(10));
+        private LiveControlToken _nonce;
+        private bool _hasNonce;
 
         public async Task ConnectAsync(int port)
         {
@@ -49,6 +51,8 @@ public sealed class MockTcpProfilerServerControlTests
                     continue;
                 }
                 Assert.That(LiveControlProtocol.TryReadControlState(payload, out var state), Is.True, "the mock writes a valid ControlState");
+                _nonce = state.Nonce;
+                _hasNonce = true;
                 if (predicate == null || predicate(state))
                 {
                     return state;
@@ -80,19 +84,24 @@ public sealed class MockTcpProfilerServerControlTests
             }
         }
 
+        /// <summary>Proves <paramref name="token"/> like a Workbench: HMAC over this connection's nonce, read from its first state when not yet seen.</summary>
+        public async Task HelloAsync(byte[] token)
+        {
+            if (!_hasNonce)
+            {
+                await ReadStateAsync();
+            }
+            var frame = new byte[LiveControlProtocol.ControlHelloFrameBytes];
+            LiveControlProtocol.WriteControlHello(frame, LiveControlProtocol.ComputeHelloMac(LiveControlToken.From(token), _nonce));
+            await SendAsync(frame);
+        }
+
         public async ValueTask DisposeAsync()
         {
             _client.Dispose();
             _cts.Dispose();
             await Task.CompletedTask;
         }
-    }
-
-    private static byte[] Hello(byte[] token)
-    {
-        var frame = new byte[LiveControlProtocol.ControlHelloFrameBytes];
-        LiveControlProtocol.WriteControlHello(frame, LiveControlToken.From(token));
-        return frame;
     }
 
     private static byte[] Pause(uint seq)
@@ -165,7 +174,7 @@ public sealed class MockTcpProfilerServerControlTests
             Assert.That(initial.RunState, Is.EqualTo(LiveRunState.Running));
         });
 
-        await peer.SendAsync(Hello(Token));
+        await peer.HelloAsync(Token);
         var afterHello = await peer.ReadStateAsync(s => s.IsController);
         Assert.That(afterHello.IsController, Is.True);
         Assert.That(server.ControlHelloCount, Is.EqualTo(1));
@@ -177,7 +186,7 @@ public sealed class MockTcpProfilerServerControlTests
         await using var server = NewServer();
         await using var peer = new RawPeer();
         await peer.ConnectAsync(server.Port);
-        await peer.SendAsync(Hello(Token));
+        await peer.HelloAsync(Token);
         await peer.ReadStateAsync(s => s.IsController);
 
         await peer.SendAsync(Pause(1));
@@ -209,7 +218,7 @@ public sealed class MockTcpProfilerServerControlTests
 
         var wrong = (byte[])Token.Clone();
         wrong[0] ^= 0xFF;
-        await peer.SendAsync(Hello(wrong));
+        await peer.HelloAsync(wrong);
         await peer.SendAsync(Pause(1));
 
         await WaitUntilAsync(() => server.IgnoredControlFrames >= 2);
@@ -235,7 +244,7 @@ public sealed class MockTcpProfilerServerControlTests
             Assert.That(state.Reason, Is.Not.Empty);
         });
 
-        await peer.SendAsync(Hello(Token));
+        await peer.HelloAsync(Token);
         await peer.SendAsync(Pause(1));
         await WaitUntilAsync(() => server.IgnoredControlFrames >= 2);
         Assert.That(server.RunState, Is.EqualTo(LiveRunState.Running));
@@ -267,7 +276,7 @@ public sealed class MockTcpProfilerServerControlTests
         await using (var peer = new RawPeer())
         {
             await peer.ConnectAsync(server.Port);
-            await peer.SendAsync(Hello(Token));
+            await peer.HelloAsync(Token);
             await peer.ReadStateAsync(s => s.IsController);
             await peer.SendAsync(Pause(1));
             await peer.ReadStateAsync(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);

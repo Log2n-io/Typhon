@@ -31,7 +31,22 @@ export interface ControlState {
   remoteHold: boolean;
   /** Control is allowed but the engine answered this Workbench's hello Refused: the control token is wrong, the session is read-only. */
   tokenRefused: boolean;
+  /** The engine's `RuntimeOptions.MaxTimeScale`: it accepts a time scale in [1/max, max], or unpaced. */
+  maxTimeScale: number;
 }
+
+/**
+ * What became of this tab's last command when the engine did not simply execute it: no answer within the server's wait (`timeout` — the state is
+ * unknown until the engine echoes one), or a failure to reach it (`failed`). A refusal is not recorded here: the engine's echo carries it
+ * (`refused` + `reason`) to every tab.
+ */
+export interface CommandOutcome {
+  kind: 'timeout' | 'failed';
+  message: string;
+}
+
+/** The engine's default `RuntimeOptions.MaxTimeScale`, for a state that does not carry one. */
+export const DEFAULT_MAX_TIME_SCALE = 64;
 
 /** Normalises a server DTO (from SSE or a command response). Null/undefined in, null out. */
 export function toControlState(dto: ControlStateDto | null | undefined): ControlState | null {
@@ -52,6 +67,7 @@ export function toControlState(dto: ControlStateDto | null | undefined): Control
     refused: dto.refused ?? false,
     remoteHold: dto.remoteHold ?? false,
     tokenRefused: dto.tokenRefused ?? false,
+    maxTimeScale: Number(dto.maxTimeScale ?? 0) > 0 ? Number(dto.maxTimeScale) : DEFAULT_MAX_TIME_SCALE,
   };
 }
 
@@ -66,18 +82,27 @@ interface RuntimeControlStoreState {
    * and a single ordered source cannot roll the display back the way two racing ones could. Null means the engine is gone.
    */
   apply: (next: ControlState | null) => void;
+  /** This tab's last command outcome when it was not a plain success; null after one that was. Written by `runtimeCommands` only. */
+  outcome: CommandOutcome | null;
+  setOutcome: (outcome: CommandOutcome | null) => void;
   reset: () => void;
 }
 
 export const useRuntimeControlStore = create<RuntimeControlStoreState>((set) => ({
   state: null,
+  outcome: null,
   apply: (next) => set({ state: next }),
-  reset: () => set({ state: null }),
+  setOutcome: (outcome) => set({ outcome }),
+  reset: () => set({ state: null, outcome: null }),
 }));
 
 /** True while the engine is held (paused or finishing a step budget). */
 export const isHeld = (state: ControlState | null): boolean =>
   state !== null && (state.runState === 'Paused' || state.runState === 'Stepping');
+
+/** Whether `speed` is inside the engine's accepted range [1/max, max] (unpaced always is). */
+export const isSpeedInRange = (speed: number | 'unpaced', maxTimeScale: number): boolean =>
+  speed === 'unpaced' || (speed >= 1 / maxTimeScale && speed <= maxTimeScale);
 
 /** The speed label the transport shows: `×0.25`, `×1`, `unpaced`. */
 export function formatScale(state: Pick<ControlState, 'scale' | 'unpaced'>): string {

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Pause, Play, StepForward, TriangleAlert } from 'lucide-react';
+import { Ban, Pause, Play, StepForward, TriangleAlert } from 'lucide-react';
 import { useSessionCapability } from '@/stores/useSessionStore';
 import {
   formatScale,
@@ -9,9 +9,9 @@ import {
   type RunState,
 } from '@/stores/useRuntimeControlStore';
 import {
+  availableSpeeds,
   pauseEngine,
   resumeEngine,
-  RUNTIME_SPEEDS,
   setEngineSpeed,
   stepEngine,
 } from '@/shell/commands/runtimeCommands';
@@ -45,13 +45,17 @@ interface Props {
  * <p><b>Renders only what the engine echoed.</b> Every value shown comes from {@link useRuntimeControlStore}, fed by the runtime SSE stream; a click
  * sends a command and changes nothing locally. The Pause/Resume button therefore flips when the engine says it is held, not when the user clicks.</p>
  *
- * <p>Absent without the `control` capability (AC 3.8) — an engine that predates control, or one that does not allow it, looks like plain live
- * attach, with no dead buttons. One exception: an engine that allows control but refused this session's token shows "token refused", because the
- * operator can fix that one (the wrong token, typically through a tunnel).</p>
+ * <p>Without the `control` capability (AC 3.8) there are no buttons — never dead ones. What shows instead says why: "token refused" when the
+ * engine allows control but refused this session's token (the operator can fix that one, typically the wrong token through a tunnel), "control
+ * unavailable" with the engine's reason when it does not allow control, nothing for an engine that predates control (no state at all).</p>
+ *
+ * <p>Command outcomes the engine did not simply execute are shown too: a refusal, from the engine's echo (every tab), and this tab's command that got
+ * no answer in time or could not be sent — never read as success.</p>
  */
 export default function RuntimeTransport({ compact = false }: Props) {
   const hasControl = useSessionCapability('control');
   const state = useRuntimeControlStore((s) => s.state);
+  const outcome = useRuntimeControlStore((s) => s.outcome);
   const [busy, setBusy] = useState(false);
 
   const prefix = compact ? 'profiler-runtime' : 'runtime';
@@ -67,9 +71,22 @@ export default function RuntimeTransport({ compact = false }: Props) {
       </span>
     );
   }
+  if (!hasControl && state !== null && !state.allowed && state.reason) {
+    return (
+      <span
+        className="flex max-w-[28rem] items-center gap-1 text-muted-foreground"
+        title={state.reason}
+        data-testid={`${prefix}-control-unavailable`}
+      >
+        <Ban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        {!compact && <span className="truncate text-fs-xs">control unavailable: {state.reason}</span>}
+      </span>
+    );
+  }
   if (!hasControl || state === null) {
     return null;
   }
+  const speeds = availableSpeeds(state.maxTimeScale);
 
   const held = isHeld(state);
   const disabled = busy || state.terminal;
@@ -134,10 +151,10 @@ export default function RuntimeTransport({ compact = false }: Props) {
         data-testid={`${prefix}-speed`}
       >
         {/* The echoed scale may be one the menu does not list (set by the application): show it rather than lie with the nearest entry. */}
-        {!state.unpaced && !RUNTIME_SPEEDS.includes(state.scale) && (
+        {!state.unpaced && !speeds.includes(state.scale) && (
           <option value={String(state.scale)}>{formatScale(state)}</option>
         )}
-        {RUNTIME_SPEEDS.map((s) => (
+        {speeds.map((s) => (
           <option key={String(s)} value={String(s)}>
             {s === 'unpaced' ? 'unpaced' : `×${s}`}
           </option>
@@ -162,6 +179,30 @@ export default function RuntimeTransport({ compact = false }: Props) {
         >
           <TriangleAlert className="h-3.5 w-3.5" aria-hidden="true" />
           {!compact && <span className="text-fs-xs">disconnect resumes</span>}
+        </span>
+      )}
+
+      {state.refused && state.reason && (
+        <span
+          className="flex max-w-[24rem] items-center gap-1 text-destructive"
+          title={state.reason}
+          data-testid={`${prefix}-refused`}
+        >
+          <Ban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {!compact && <span className="truncate text-fs-xs">refused: {state.reason}</span>}
+        </span>
+      )}
+
+      {outcome && (
+        <span
+          className={`flex max-w-[24rem] items-center gap-1 ${outcome.kind === 'failed' ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'}`}
+          title={outcome.message}
+          data-testid={`${prefix}-outcome-${outcome.kind}`}
+        >
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {!compact && (
+            <span className="truncate text-fs-xs">{outcome.kind === 'timeout' ? 'no answer' : 'command failed'}</span>
+          )}
         </span>
       )}
     </span>

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -86,6 +87,11 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
     {
         private readonly TcpClient _client = new();
         private NetworkStream _stream;
+        private LiveControlToken _nonce;
+        private bool _hasNonce;
+
+        /// <summary>This connection's challenge, from the first state read.</summary>
+        public LiveControlToken Nonce => _nonce;
 
         public Peer(int port)
         {
@@ -121,6 +127,8 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
                     continue;
                 }
                 Assert.That(LiveControlProtocol.TryReadControlState(payload, out var state), Is.True);
+                _nonce = state.Nonce;
+                _hasNonce = true;
                 if (predicate == null || predicate(state))
                 {
                     return state;
@@ -130,10 +138,21 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
 
         public void Send(byte[] frame) => _stream.Write(frame);
 
+        /// <summary>Proves <paramref name="token"/> the way a Workbench does: HMAC over this connection's nonce, read from its first state.</summary>
         public void Hello(LiveControlToken token)
         {
+            if (!_hasNonce)
+            {
+                ReadState();
+            }
+            HelloRaw(LiveControlProtocol.ComputeHelloMac(token, _nonce));
+        }
+
+        /// <summary>A hello carrying exactly <paramref name="mac"/> — a replayed one, or one of another version.</summary>
+        public void HelloRaw(LiveControlToken mac, ushort version = LiveControlProtocol.Version)
+        {
             var frame = new byte[LiveControlProtocol.ControlHelloFrameBytes];
-            LiveControlProtocol.WriteControlHello(frame, token);
+            LiveControlProtocol.WriteControlHello(frame, mac, version);
             Send(frame);
         }
 
@@ -403,6 +422,146 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
         {
             Stop(exporter);
             runtime.Shutdown();
+        }
+    }
+
+    /// <summary>
+    /// Review 3: the token never travels. The hello carries HMAC(token, nonce) over a nonce fresh per connection, so a hello captured on one connection —
+    /// cleartext on a routable bind — is refused on the next.
+    /// </summary>
+    [Test]
+    public void AHelloCapturedOnOneConnection_IsRefusedOnTheNext()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            LiveControlToken captured;
+            LiveControlToken firstNonce;
+            using (var first = new Peer(exporter.BoundPort))
+            {
+                first.ReadState();
+                firstNonce = first.Nonce;
+                captured = LiveControlProtocol.ComputeHelloMac(TokenFor(exporter), firstNonce);
+                first.HelloRaw(captured);
+                Assert.That(first.ReadState(s => s.IsController).IsController, Is.True, "the proof is valid on its own connection");
+            }
+            WaitFor(() => !exporter.HasClient, "the first connection is gone");
+
+            using var replay = new Peer(exporter.BoundPort);
+            var state = replay.ReadState();
+            Assert.That(replay.Nonce.FixedTimeEquals(firstNonce), Is.False, "a fresh nonce per connection");
+            replay.HelloRaw(captured);
+            var answer = replay.ReadState(s => s.IsRefused);
+            Assert.That(answer.IsController, Is.False);
+            Assert.That(answer.Reason, Is.EqualTo(TcpExporter.HelloRefusal));
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
+    public void AnUnknownHelloVersion_IsRefusedWithAReason()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using var peer = new Peer(exporter.BoundPort);
+            peer.ReadState();
+            peer.HelloRaw(LiveControlProtocol.ComputeHelloMac(TokenFor(exporter), peer.Nonce), version: 1);
+            var answer = peer.ReadState(s => s.IsRefused);
+            Assert.Multiple(() =>
+            {
+                Assert.That(answer.IsController, Is.False, "a valid proof under an unknown version is still refused");
+                Assert.That(answer.Reason, Does.Contain("version 1").And.Contain($"version {LiveControlProtocol.Version}"));
+            });
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>
+    /// Review 3: hello spam costs the engine nothing per frame. The first hello is answered; a repeat after an accepted one is ignored; a second hello
+    /// after a refused one closes the connection. The counters are exported as resource metrics.
+    /// </summary>
+    [Test]
+    public void OneHelloIsAnsweredPerConnection_AndASecondAfterARefusalCloses()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using (var good = new Peer(exporter.BoundPort))
+            {
+                good.Hello(TokenFor(exporter));
+                good.ReadState(s => s.IsController);
+                var ignored = exporter.IgnoredControlFrames;
+                good.Hello(TokenFor(exporter));
+                WaitFor(() => exporter.IgnoredControlFrames > ignored, "the repeat is ignored");
+                good.Pause(1);
+                Assert.That(good.ReadState(s => s.AckSeq == 1).IsController, Is.True, "still the controller");
+                good.Resume(2);
+                good.ReadState(s => s.AckSeq == 2);
+            }
+            WaitFor(() => !exporter.HasClient, "the first connection is gone");
+
+            using var bad = new Peer(exporter.BoundPort);
+            var wrong = LiveControlToken.From(Enumerable.Repeat((byte)0x33, LiveControlProtocol.TokenBytes).ToArray());
+            bad.Hello(wrong);
+            bad.ReadState(s => s.IsRefused);
+            bad.Hello(wrong);
+            Assert.That(bad.ClosedByEngine(), Is.True, "a second hello after a refusal closes the connection");
+
+            var metrics = new CapturingWriter();
+            exporter.ReadMetrics(metrics);
+            Assert.Multiple(() =>
+            {
+                Assert.That(exporter.RefusedHellos, Is.EqualTo(2));
+                Assert.That(metrics.Throughput["RefusedHellos"], Is.EqualTo(2));
+                Assert.That(metrics.Throughput["IgnoredControlFrames"], Is.EqualTo(exporter.IgnoredControlFrames));
+                Assert.That(metrics.Throughput, Does.ContainKey("DroppedFrames"));
+            });
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    private sealed class CapturingWriter : IMetricWriter
+    {
+        public Dictionary<string, long> Throughput { get; } = [];
+
+        public void WriteMemory(long allocatedBytes, long peakBytes)
+        {
+        }
+
+        public void WriteCapacity(long current, long maximum)
+        {
+        }
+
+        public void WriteDiskIO(long readOps, long writeOps, long readBytes, long writeBytes)
+        {
+        }
+
+        public void WriteThroughput(string name, long count) => Throughput[name] = count;
+
+        public void WriteDuration(string name, long lastUs, long avgUs, long maxUs)
+        {
         }
     }
 
