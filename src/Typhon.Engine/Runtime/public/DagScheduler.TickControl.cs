@@ -53,9 +53,13 @@ public sealed partial class DagScheduler
     // Spin count 0: a waiter is woken at most once per transition.
     private readonly ManualResetEventSlim _holdSignal = new(false, 0);
 
-    // 1 while a tick that DECIDED to run is executing (set after the step was consumed, cleared at its end) — unlike _tickExecuting, which a tick that
-    // bails out at its entry also sets. Timer thread writes, Release reads it under _holdLock to count the tick in flight (review 3).
-    private int _tickRunning;
+    // The number of the last tick that DECIDED to run (written at its entry, after its step was consumed), -1 before any. Unlike _tickExecuting, a tick
+    // that bails out at its entry never sets it; unlike a running flag cleared at the tick's end, it has no window where the counter is already
+    // incremented and the tick still reads as in flight (review 4). Timer thread writes; Release reads it under _holdLock.
+    private long _lastRunTick = -1;
+
+    /// <summary>Test seam (review 4): on the timer thread right after a tick incremented the tick counter, before its end. Null outside tests.</summary>
+    internal Action TickCountedProbe;
 
     /// <summary>
     /// Called under <c>_holdLock</c> with the hold as just decided (held, stepping, or released), so a consumer that must act on the decision itself — the
@@ -441,12 +445,11 @@ public sealed partial class DagScheduler
             Interlocked.Exchange(ref _stepBudget, 0);
             _pauseRequested = false;
 
-            // A stepped tick still in flight finishes and counts: its number has not been incremented yet (that happens at its end), so the last tick a
-            // preempted step ran, and the next one the resumed engine runs, are one further than the counter says.
-            // _tickRunning, not _tickExecuting: a tick that bails out at its entry (held, no step left) also sets the latter, and must not be counted.
-            // Bound: a tick that decides to run right after this read still runs, uncounted in the preempted steps' results.
-            var current = Volatile.Read(ref _currentTickNumber);
-            var last = Volatile.Read(ref _tickRunning) != 0 ? current : current - 1;
+            // The last tick a preempted step ran is the last tick that decided to run — a stepped tick still in flight finishes and counts. Read from
+            // the number recorded at its entry, not from the counter, which the tick increments before it ends (review 4); a tick that bails out at its
+            // entry (held, no step left) records nothing. Bound: a tick that decides to run right after this read still runs, uncounted in the preempted
+            // steps' results.
+            var last = Volatile.Read(ref _lastRunTick);
             if (_stepWaiters.Count > 0)
             {
                 foreach (var w in _stepWaiters)
