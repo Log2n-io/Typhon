@@ -13,27 +13,38 @@ import os from 'node:os';
 // Kestrel binds to 127.0.0.1 only — no IPv6 or non-loopback — to keep the API off the network.
 const BACKEND_URL = 'http://127.0.0.1:5200';
 
-// The Kestrel host generates a random bootstrap token at startup and writes it under
-// %LOCALAPPDATA%\Typhon\Workbench\bootstrap.token (or $XDG_DATA_HOME/typhon/workbench on POSIX).
-// The dev proxy reads it at each request and attaches X-Workbench-Token, so the SPA never sees
-// the token — defense against a malicious page doing fetch('http://localhost:5173/api/...') is
-// the same-origin policy (no cross-origin read) + the fact that the token only lives on disk
-// (local filesystem, not reachable from the browser sandbox).
-function bootstrapTokenPath(): string {
+// The Kestrel host generates a random bootstrap token at startup and writes it to
+// %LOCALAPPDATA%\Typhon\Workbench\bootstrap.token on Windows; on POSIX to
+// $XDG_RUNTIME_DIR/typhon/workbench/bootstrap.token when that variable is set, else to
+// <$XDG_DATA_HOME or ~/.local/share>/Typhon/Workbench/bootstrap.token (BootstrapTokenGate.DefaultTokenDirectory).
+// The dev proxy reads it at each request — runtime directory first, then the data directory — and
+// attaches X-Workbench-Token, so the SPA never sees the token — defense against a malicious page doing
+// fetch('http://localhost:5173/api/...') is the same-origin policy (no cross-origin read) + the fact that
+// the token only lives on disk (local filesystem, not reachable from the browser sandbox).
+function bootstrapTokenPaths(): string[] {
   if (process.platform === 'win32') {
     const base = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
-    return path.join(base, 'Typhon', 'Workbench', 'bootstrap.token');
+    return [path.join(base, 'Typhon', 'Workbench', 'bootstrap.token')];
   }
-  const xdg = process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local', 'share');
-  return path.join(xdg, 'typhon', 'workbench', 'bootstrap.token');
+  const paths: string[] = [];
+  const runtimeDir = process.env.XDG_RUNTIME_DIR;
+  if (runtimeDir) {
+    paths.push(path.join(runtimeDir, 'typhon', 'workbench', 'bootstrap.token'));
+  }
+  const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+  paths.push(path.join(dataHome, 'Typhon', 'Workbench', 'bootstrap.token'));
+  return paths;
 }
 
 function readBootstrapToken(): string | null {
-  try {
-    return fs.readFileSync(bootstrapTokenPath(), 'utf8').trim();
-  } catch {
-    return null;
+  for (const candidate of bootstrapTokenPaths()) {
+    try {
+      return fs.readFileSync(candidate, 'utf8').trim();
+    } catch {
+      // try the next location
+    }
   }
+  return null;
 }
 
 export default defineConfig({

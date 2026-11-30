@@ -211,6 +211,12 @@ public sealed partial class TyphonRuntime
     /// </summary>
     internal bool ReleaseRemoteLease(int generation) => Scheduler.ReleaseIfHoldUnchanged(ControlSource.Remote, generation);
 
+    /// <summary>
+    /// Whether <see cref="ReleaseRemoteLease"/> would release now: the hold (or pending running step's hold) is Remote-owned under
+    /// <paramref name="generation"/>. Advisory — what a Workbench shows as "disconnecting resumes"; the release re-checks under the lock.
+    /// </summary>
+    internal bool IsRemoteLeaseHold(int generation) => Scheduler.IsHoldOwnedBy(ControlSource.Remote, generation);
+
     /// <summary>The scheduler's transition: logged, traced (one <see cref="TraceEventKind.RuntimeControl"/> record), then forwarded to the application.</summary>
     private void OnSchedulerRunStateChanged(RunStateChange change)
     {

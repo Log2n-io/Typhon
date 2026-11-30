@@ -1363,21 +1363,30 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
             TyphonRuntimeTests.APauseFromAnOffTickHandler_NeverBlocks [VerifiesRule] (red without the OffTickHandlerScope check)
 
 ### TC-06: A lease releases only the hold its remote source created `[fatal]`
-  invariant a hold made over the live-attach channel (ADR-078) is leased: the exporter records the runtime's control generation when its controller
+  invariant a hold made over the live-attach channel (ADR-078) is leased: the exporter records the runtime's hold generation when its controller
             pauses or steps, and when that controller has been silent for the lease (no LeasePing, hello or command for
-            ProfilerLaunchConfig.ControlLeaseMs, default 10 s; a connection close restarts the window, a valid hello on a new connection reclaims
-            it), it calls TyphonRuntime.ReleaseRemoteLease with that generation
-  invariant the release resumes only when, under `_holdLock`, the hold in place was created by ControlSource.Remote AND `_controlGen` still equals the
-            recorded generation; otherwise it does nothing. An application's Pause, StartPaused, a step the application made, or any control action
-            since the remote's own (other than its own scale change, which re-records) leaves the hold alone. The transition it makes is raised with
-            ControlSource.Lease and logged at Warning
-  scope: TyphonRuntime.ReleaseRemoteLease, TyphonRuntime.ControlGeneration, DagScheduler.ReleaseIfHoldUnchanged, DagScheduler.Release,
-         TcpExporter.ExecuteLocked, TcpExporter.OnLeaseTimer, TcpExporter.OnControlConnectionEnded, ProfilerLaunchConfig.ControlLeaseMs
+            ProfilerLaunchConfig.ControlLeaseMs, default 10 s, at least MinControlLeaseMs; a connection close restarts the window, a valid hello on a
+            new connection reclaims it), it calls TyphonRuntime.ReleaseRemoteLease with that generation
+  invariant the release resumes only when, under _holdLock, the hold in place is owned by ControlSource.Remote AND the hold generation still equals the
+            recorded one. The hold generation is bumped by every action that creates, steps or ends a hold (Pause/RequestHold, Step, Resume/Release,
+            StartPaused), never by a time-scale change. An application Pause or Step makes the hold Application-owned; no Remote action converts an
+            Application-owned hold, or a pending application step-hold, into a Remote one.
+  invariant every generation the lease records is the hold generation the remote's command captured with itself under `_holdLock` (RequestPause and
+            Step with `out generation`), never a generation read after the call; a remote scale change records nothing. A remote Step made while
+            Running holds nothing until its last paced tick: a lease expiring before then cancels that pending Remote step-hold (the engine keeps
+            running). A release that fails while the recorded generation is still TyphonRuntime.HoldGeneration is retried at the next lease check,
+            and the lease lets go once the hold generation has moved on. The transition a release makes is raised with ControlSource.Lease and
+            logged at Warning
+  scope: TyphonRuntime.ReleaseRemoteLease, TyphonRuntime.HoldGeneration, DagScheduler._holdGen, DagScheduler.ReleaseIfHoldUnchanged, DagScheduler.Release,
+         TcpExporter.ExecuteFrame, TcpExporter.Execute, TcpExporter.OnLeaseTimer, TcpExporter.OnControlConnectionEnded, ProfilerLaunchConfig.ControlLeaseMs
   on_violation: a Workbench that dies or reconnects resumes a world the application deliberately held (a game paused for its players, a test driving
                 StartPaused + Step), or a lease that never expires leaves the engine held forever by a closed tab
   verified: TcpExporterControlTests.ARemoteHold_IsReleasedByTheLease_WhenTheWorkbenchDies [VerifiesRule] (resumed within lease ± 1 s of the kill);
+            TcpExporterControlTests.ALeaseThatExpiresDuringARunningRemoteStep_NeverLeavesTheEngineHeld [VerifiesRule] (red with the retry removed);
             TcpExporterControlTests.AnApplicationPause_IsNeverReleasedByALease [VerifiesRule] (an application hold, and one taken over from a remote,
-            survive three leases)
+            survive three leases);
+            TcpExporterControlTests.ARemotePause_ThenAnApplicationScaleChange_IsStillReleasedByTheLease [VerifiesRule];
+            TcpExporterControlTests.AnApplicationPause_ThenARemotePause_IsNeverReleasedByTheLease [VerifiesRule] (still held after three leases)
 
 ### TC-07: A hold holds nothing `[fatal][silent]`
   invariant a held engine holds no epoch scope, no unit of work and no transaction: the hold is a flag on the gate, entered between ticks, after the

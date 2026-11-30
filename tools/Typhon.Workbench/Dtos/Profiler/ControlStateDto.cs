@@ -15,7 +15,12 @@ namespace Typhon.Workbench.Dtos.Profiler;
 /// <param name="StepsPending">Steps still to execute.</param>
 /// <param name="LeaseMs">The remote-hold lease: a hold this Workbench created resumes this long after it stops pinging.</param>
 /// <param name="AckSeq">The sequence number of the last command this state answers; correlates a click with its result.</param>
-/// <param name="Reason">Why control is not allowed, or empty.</param>
+/// <param name="Reason">Why control is not allowed, or why the acknowledged command was refused (<paramref name="Refused"/>), or empty.</param>
+/// <param name="Refused">The command <paramref name="AckSeq"/> answers was refused by the engine; <paramref name="Reason"/> says why.</param>
+/// <param name="RemoteHold">The engine is held by this Workbench's own, unchanged hold — the one its lease releases if the Workbench goes silent. False
+/// for an application's pause: "disconnect resumes the engine" is true only when this is.</param>
+/// <param name="TokenRefused">The engine allows control and answered this Workbench's hello Refused: the control token is wrong, so the session is read-only.
+/// False before the answer and when no token was available (no hello sent).</param>
 public sealed record ControlStateDto(
     string RunState,
     bool Allowed,
@@ -28,7 +33,10 @@ public sealed record ControlStateDto(
     long StepsPending,
     long LeaseMs,
     long AckSeq,
-    string Reason);
+    string Reason,
+    bool Refused = false,
+    bool RemoteHold = false,
+    bool TokenRefused = false);
 
 /// <summary>Body of <c>POST /api/sessions/{id}/runtime/step</c>.</summary>
 /// <param name="Count">Ticks to execute, 1 or more. Defaults to 1.</param>
@@ -41,6 +49,7 @@ public sealed record RuntimeScaleRequest(double Scale = 1.0, bool Unpaced = fals
 
 /// <summary>Result of a runtime control command.</summary>
 /// <param name="Seq">The sequence number the command was sent with.</param>
-/// <param name="Acknowledged">The engine echoed a state answering it before the request returned.</param>
+/// <param name="Acknowledged">The engine echoed a state answering it, and executed it, before the request returned. False when it was refused
+/// (<see cref="ControlStateDto.Refused"/>) or not answered in time.</param>
 /// <param name="State">The latest echoed state: the answer when <paramref name="Acknowledged"/>, otherwise the state before the command landed.</param>
 public sealed record RuntimeCommandResultDto(long Seq, bool Acknowledged, ControlStateDto State);

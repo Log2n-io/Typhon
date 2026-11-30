@@ -16,6 +16,11 @@ import {
   stepEngine,
 } from '@/shell/commands/runtimeCommands';
 
+/** Why the transport is absent although the engine allows control: it answered the hello Refused. */
+export const TOKEN_REFUSED_HINT =
+  'The engine allows runtime control but refused this session’s control token, so the session is read-only. Re-attach with the engine’s ' +
+  'Typhon:Profiler:ControlToken (through a tunnel the local token file is not the engine’s).';
+
 /** The warning ADR-078 / design §7.4 asks the UI to state: a remote hold is leased, and the lease ends with the connection. */
 export const DISCONNECT_RESUMES_WARNING =
   'Disconnect resumes the engine: a hold made from the Workbench is leased, and it is released when this session disconnects or every tab closes.';
@@ -40,19 +45,32 @@ interface Props {
  * <p><b>Renders only what the engine echoed.</b> Every value shown comes from {@link useRuntimeControlStore}, fed by the runtime SSE stream; a click
  * sends a command and changes nothing locally. The Pause/Resume button therefore flips when the engine says it is held, not when the user clicks.</p>
  *
- * <p>Absent without the `control` capability (AC 3.8) — an engine that predates control, one that does not allow it, or a session whose token was
- * refused all look like plain live attach, with no dead buttons.</p>
+ * <p>Absent without the `control` capability (AC 3.8) — an engine that predates control, or one that does not allow it, looks like plain live
+ * attach, with no dead buttons. One exception: an engine that allows control but refused this session's token shows "token refused", because the
+ * operator can fix that one (the wrong token, typically through a tunnel).</p>
  */
 export default function RuntimeTransport({ compact = false }: Props) {
   const hasControl = useSessionCapability('control');
   const state = useRuntimeControlStore((s) => s.state);
   const [busy, setBusy] = useState(false);
 
+  const prefix = compact ? 'profiler-runtime' : 'runtime';
+  if (!hasControl && state?.tokenRefused) {
+    return (
+      <span
+        className="flex items-center gap-1 text-destructive"
+        title={TOKEN_REFUSED_HINT}
+        data-testid={`${prefix}-token-refused`}
+      >
+        <TriangleAlert className="h-3.5 w-3.5" aria-hidden="true" />
+        {!compact && <span className="text-fs-xs">token refused</span>}
+      </span>
+    );
+  }
   if (!hasControl || state === null) {
     return null;
   }
 
-  const prefix = compact ? 'profiler-runtime' : 'runtime';
   const held = isHeld(state);
   const disabled = busy || state.terminal;
 
@@ -136,7 +154,7 @@ export default function RuntimeTransport({ compact = false }: Props) {
         </span>
       )}
 
-      {held && (
+      {state.remoteHold && (
         <span
           className="flex items-center gap-1 text-amber-600 dark:text-amber-400"
           title={DISCONNECT_RESUMES_WARNING}

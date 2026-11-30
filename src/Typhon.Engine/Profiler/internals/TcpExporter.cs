@@ -342,7 +342,8 @@ internal sealed partial class TcpExporter : ResourceNode, IProfilerExporter
         }
         catch (ObjectDisposedException)
         {
-            _client = null;
+            // CAS, not a plain store: a new client may already have replaced this one, and must not be clobbered by a stale send's failure (review 2).
+            DisposeClient(client);
         }
     }
 

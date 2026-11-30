@@ -69,6 +69,42 @@ public sealed class AttachSessionRuntimeControlTests
         });
     }
 
+    /// <summary>
+    /// A wrong supplied token (an operator pasting the wrong one through a tunnel) is reported as "token refused" once the engine answers the hello —
+    /// not left looking like a session still authenticating, nor like one with no token at all.
+    /// </summary>
+    [Test]
+    public async Task A_wrong_token_is_reported_as_refused_after_the_hello()
+    {
+        await using var server = StartServer();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var wrong = LiveControlToken.From(Enumerable.Repeat((byte)0x5A, LiveControlProtocol.TokenBytes).ToArray());
+        using var runtime = await AttachSessionRuntime.StartAsync(Guid.NewGuid(), $"127.0.0.1:{server.Port}", NullLogger.Instance, cts.Token,
+            controlToken: wrong);
+
+        await WaitUntilAsync(() => runtime.ControlState is { TokenRefused: true }, "token refused");
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.ControlState.Allowed, Is.True);
+            Assert.That(runtime.ControlState.Controller, Is.False);
+            Assert.That(runtime.IsControlAvailable, Is.False, "read-only");
+            Assert.That(server.ControlHelloCount, Is.Zero, "the mock never accepted it");
+        });
+    }
+
+    [Test]
+    public async Task No_token_file_is_not_reported_as_refused()
+    {
+        await using var server = StartServer(writeToken: false);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        server.ControlToken = Enumerable.Repeat((byte)0x11, LiveControlProtocol.TokenBytes).ToArray();
+        using var runtime = await AttachAsync(server, cts.Token);
+
+        await WaitUntilAsync(() => runtime.ControlState != null, "a control state");
+        await Task.Delay(200, cts.Token); // no hello is sent, so no answer can come: TokenRefused must stay false
+        Assert.That(runtime.ControlState.TokenRefused, Is.False, "no token is not a refused token");
+    }
+
     [Test]
     public async Task Pause_step_resume_return_the_engines_echo()
     {
@@ -178,6 +214,48 @@ public sealed class AttachSessionRuntimeControlTests
         var settled = server.LeasePingCount;
         await Task.Delay(150, cts.Token);
         Assert.That(server.LeasePingCount, Is.EqualTo(settled), "pings stop with the last subscriber");
+    }
+
+    /// <summary>Review 2: the ping cadence follows the engine's lease — min(2 s, lease / 3) — so a short lease never expires between two pings.</summary>
+    [Test]
+    public async Task Lease_pings_follow_the_engines_lease_not_a_fixed_two_seconds()
+    {
+        await using var server = StartServer(configure: s => s.LeaseMs = 300); // ⇒ a ping every 100 ms
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var runtime = await AttachAsync(server, cts.Token);
+        await WaitUntilAsync(() => runtime.IsControlAvailable, "control available");
+
+        var (id, _) = runtime.SubscribeControl();
+        try
+        {
+            var start = server.LeasePingCount;
+            await Task.Delay(1_000, cts.Token);
+            Assert.That(server.LeasePingCount - start, Is.GreaterThanOrEqualTo(5), "at 2 s there would be none in this second");
+        }
+        finally
+        {
+            runtime.UnsubscribeControl(id);
+        }
+    }
+
+    /// <summary>Review 2: a command the engine refuses comes back unacknowledged, with the reason.</summary>
+    [Test]
+    public async Task A_refused_command_is_not_acknowledged()
+    {
+        await using var server = StartServer();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var runtime = await AttachAsync(server, cts.Token);
+        await WaitUntilAsync(() => runtime.IsControlAvailable, "control available");
+        server.SetRunState(LiveRunState.Faulted);
+        await WaitUntilAsync(() => runtime.ControlState?.Terminal == true, "the fault is seen");
+
+        var result = await runtime.SendControlAsync(LiveFrameType.Resume, 0, 0, TimeSpan.FromSeconds(2), cts.Token);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Acknowledged, Is.False, "a refusal is an answer, not an acknowledgement");
+            Assert.That(result.State.Refused, Is.True);
+            Assert.That(result.State.Reason, Does.Contain("stopped or faulted"));
+        });
     }
 
     [Test]

@@ -9228,6 +9228,18 @@
               "null",
               "string"
             ]
+          },
+          "refused": {
+            "type": "boolean",
+            "default": false
+          },
+          "remoteHold": {
+            "type": "boolean",
+            "default": false
+          },
+          "tokenRefused": {
+            "type": "boolean",
+            "default": false
           }
         }
       },

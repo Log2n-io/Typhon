@@ -15,8 +15,12 @@ vi.mock('@/hooks/streams/useEventSource', () => ({
   },
 }));
 
+const api = vi.hoisted(() => ({
+  getApiSessionsId: vi.fn(async (_id: string) => ({ data: {} as unknown })),
+}));
+
 vi.mock('@/api/generated/sessions/sessions', () => ({
-  getApiSessionsId: vi.fn(async () => ({ data: {} })),
+  getApiSessionsId: api.getApiSessionsId,
 }));
 
 import { useRuntimeControlStream } from '@/hooks/runtime/useRuntimeControlStream';
@@ -65,5 +69,28 @@ describe('useRuntimeControlStream', () => {
 
     act(() => sse.listeners.control({}));
     expect(useRuntimeControlStore.getState().state).toBeNull();
+  });
+});
+
+describe('useRuntimeControlStream — capabilitiesChanged (review 2)', () => {
+  it('never writes a re-read that lands after a session switch, and swallows a failed one', async () => {
+    let resolveStale: (v: { data: unknown }) => void = () => {};
+    api.getApiSessionsId.mockImplementationOnce(() => new Promise((r) => (resolveStale = r)));
+    const setSession = vi.spyOn(useSessionStore.getState(), 'setSession');
+    useSessionStore.setState({ kind: 'attach', sessionId: 'sid-A', capabilities: ['profiler'] });
+    renderHook(() => useRuntimeControlStream());
+
+    act(() => sse.listeners.capabilitiesChanged({}));
+    useSessionStore.setState({ sessionId: 'sid-B' }); // the user switched sessions while the re-read was in flight
+    await act(async () => resolveStale({ data: { sessionId: 'sid-A' } }));
+    expect(setSession).not.toHaveBeenCalled();
+
+    api.getApiSessionsId.mockImplementationOnce(async () => {
+      throw new Error('network down');
+    });
+    useSessionStore.setState({ sessionId: 'sid-A' });
+    await act(async () => sse.listeners.capabilitiesChanged({}));
+    expect(setSession).not.toHaveBeenCalled(); // and no unhandled rejection
+    setSession.mockRestore();
   });
 });

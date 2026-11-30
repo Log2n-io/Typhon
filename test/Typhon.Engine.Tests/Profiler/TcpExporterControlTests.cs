@@ -306,6 +306,71 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
         }
     }
 
+    /// <summary>
+    /// The tunnel workflow: on loopback a configured token is accepted besides the file token — a Workbench reaching the port through an SSH tunnel cannot
+    /// read this machine's token file. A wrong token is still ignored.
+    /// </summary>
+    [Test]
+    public void ALoopbackBind_WithAConfiguredToken_AcceptsBothTokens_AndIgnoresAWrongOne()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var configured = Convert.ToHexString(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray());
+        var exporter = StartExporter(new LiveControlSettings(true, false, configured, LeaseMs), runtime);
+        try
+        {
+            Assert.That(exporter.IsControlAllowed(out var reason), Is.True, reason);
+            using (var viaFile = new Peer(exporter.BoundPort))
+            {
+                viaFile.Hello(TokenFor(exporter));
+                Assert.That(viaFile.ReadState(s => s.IsController).IsController, Is.True, "the file token");
+            }
+
+            using (var viaTunnel = new Peer(exporter.BoundPort))
+            {
+                viaTunnel.Hello(LiveControlToken.From(Convert.FromHexString(configured)));
+                Assert.That(viaTunnel.ReadState(s => s.IsController).IsController, Is.True, "the configured token");
+            }
+
+            using var wrong = new Peer(exporter.BoundPort);
+            var ignoredBefore = exporter.IgnoredControlFrames;
+            wrong.Hello(LiveControlToken.From(Enumerable.Repeat((byte)0xAB, 32).ToArray()));
+            WaitFor(() => exporter.IgnoredControlFrames > ignoredBefore, "the wrong hello is ignored");
+            wrong.Pause(1);
+            WaitFor(() => exporter.IgnoredControlFrames > ignoredBefore + 1, "and so is its pause");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>A malformed configured token disables control with a reason — on loopback too, where the file token alone would have worked.</summary>
+    [Test]
+    public void AMalformedConfiguredToken_DisablesControl_WithAReason()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(new LiveControlSettings(true, false, "deadbeef", LeaseMs), runtime);
+        try
+        {
+            using var peer = new Peer(exporter.BoundPort);
+            var state = peer.ReadState();
+            Assert.That(state.IsAllowed, Is.False);
+            Assert.That(state.Reason, Does.Contain("ControlToken").And.Contain("malformed"));
+            Assert.That(File.Exists(LiveControlTokenFile.PathFor(exporter.BoundPort)), Is.False, "no token file for a disabled channel");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
     [Test]
     public void WithoutAValidToken_TheConnectionStaysReadOnly()
     {
@@ -324,10 +389,14 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
             peer.Hello(LiveControlToken.From(wrong));
             peer.Pause(2);
             WaitFor(() => exporter.IgnoredControlFrames >= 3, "three ignored frames");
+            // The wrong hello is answered — Refused, with a reason, not a controller — so the Workbench can say "token refused" at once.
+            var answer = peer.ReadState(s => s.IsRefused);
             Assert.Multiple(() =>
             {
                 Assert.That(runtime.RunState, Is.EqualTo(RunState.Running), "AC 3.3: missing or wrong token ⇒ read-only");
-                Assert.That(peer.ReadState().IsController, Is.False);
+                Assert.That(answer.IsAllowed && !answer.IsController, Is.True);
+                Assert.That(answer.Reason, Is.EqualTo(TcpExporter.HelloRefusal));
+                Assert.That(answer.AckSeq, Is.Zero, "a non-controller never sees an ack");
             });
         }
         finally
@@ -567,8 +636,71 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
     }
 
     /// <summary>
-    /// The remote's own later commands keep the hold its: a Step out of the remote hold (generation captured with the step) and a scale change while held
-    /// both re-record, so the lease still releases the hold when the Workbench dies — a closed tab must never hold the engine for ever.
+    /// A time-scale change never bumps the hold generation (TC-06): the application rescaling while a remote holds leaves that hold the remote's, so the
+    /// lease still releases it when the Workbench dies.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-06")]
+    public void ARemotePause_ThenAnApplicationScaleChange_IsStillReleasedByTheLease()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            peer.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);
+            runtime.TimeScale = 0.5;
+            peer.ReadState(s => s.Scale == 0.5);
+
+            var killed = Stopwatch.GetTimestamp();
+            peer.Dispose();
+            WaitFor(() => runtime.RunState == RunState.Running, "the lease releases the remote hold an application scale change left alone", LeaseMs + 3000);
+            Assert.That(MsSince(killed), Is.InRange(LeaseMs - 50, LeaseMs + 1000));
+            Assert.That(runtime.TimeScale, Is.EqualTo(0.5), "the release resumes; it leaves the application's scale alone");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>
+    /// Application ownership is sticky (TC-06): a remote Pause on top of an application hold does not make it the remote's, so a Workbench that dies after
+    /// pausing an already-paused engine never resumes it.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-06")]
+    public void AnApplicationPause_ThenARemotePause_IsNeverReleasedByTheLease()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held));
+            var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            var state = peer.ReadState(s => s.AckSeq == 1);
+            Assert.That(state.RunState, Is.EqualTo(LiveRunState.Paused));
+            Assert.That(state.IsRemoteHold, Is.False, "the hold stays the application's");
+            peer.Dispose();
+            Assert.That(HoldsFor(() => runtime.RunState == RunState.Paused, LeaseMs * 3), Is.True, LeaseMarker + " (an application hold a remote paused again)");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>
+    /// The remote's own later commands keep the hold its: a Step out of the remote hold (its generation captured with the step) and a scale change while
+    /// held (which leaves the hold generation alone) — so the lease still releases the hold when the Workbench dies: a closed tab never holds for ever.
     /// </summary>
     [Test]
     public void ARemoteHold_SteppedAndRescaledByTheRemote_IsStillReleasedByTheLease()
@@ -601,6 +733,148 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
             Stop(exporter);
             runtime.Shutdown();
         }
+    }
+
+    /// <summary>
+    /// Review 2: a remote Step made while Running holds nothing until its last paced tick. A controller that dies mid-step must not leave the engine held
+    /// once that tick is reached — the lease keeps trying while its generation is current, and the engine ends running, never held.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-06")]
+    public void ALeaseThatExpiresDuringARunningRemoteStep_NeverLeavesTheEngineHeld()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            var peer = ControllerOf(exporter);
+            var before = runtime.CurrentTickNumber;
+            peer.Step(1, 150); // 150 paced ticks at 100 Hz: 1.5 s, longer than the 600 ms lease
+            peer.ReadState(s => s.AckSeq == 1);
+            Assert.That(runtime.RunState, Is.Not.EqualTo(RunState.Paused), "precondition: the step is still running, nothing is held yet");
+
+            peer.Dispose(); // the controller dies mid-step
+            // Past the step's last tick (whether the engine cancels the pending hold at expiry or the lease releases it once reached) and running.
+            WaitFor(() => runtime.CurrentTickNumber > before + 152 && runtime.RunState == RunState.Running,
+                "the engine runs on past the step's last tick", 6000);
+            Assert.That(HoldsFor(() => runtime.RunState == RunState.Running, 400), Is.True, "the engine never ends held by a remote whose lease expired");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>Review 2: a valid hello starts a new session's acks at 0, so a stale ack can never answer one of its commands.</summary>
+    [Test]
+    public void AValidHello_ResetsTheAcknowledgedSequence()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using (var first = ControllerOf(exporter))
+            {
+                first.Pause(7);
+                Assert.That(first.ReadState(s => s.AckSeq == 7).AckSeq, Is.EqualTo(7u));
+            }
+            WaitFor(() => !exporter.HasClient, "the first session is gone");
+
+            using var second = new Peer(exporter.BoundPort);
+            second.Hello(TokenFor(exporter));
+            var state = second.ReadState(s => s.IsController);
+            Assert.That(state.AckSeq, Is.Zero, "the new session must not inherit ack 7: its own command 7 would be answered before it ran");
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>Review 2: a command the engine refuses is answered with its sequence, flagged Refused with the reason — never acked as executed.</summary>
+    [Test]
+    public void ARefusedCommand_IsAnsweredAsRefused_WithItsReason()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using var peer = ControllerOf(exporter);
+            var frame = new byte[LiveControlProtocol.SetScaleFrameBytes];
+            LiveControlProtocol.WriteSetScale(frame, 4, 0.001); // below 1/MaxTimeScale (1/64)
+            peer.Send(frame);
+            var refused = peer.ReadState(s => s.AckSeq == 4);
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.IsRefused, Is.True);
+                Assert.That(refused.Reason, Does.Contain("refused"));
+                Assert.That(runtime.TimeScale, Is.EqualTo(1.0), "nothing changed");
+            });
+
+            LiveControlProtocol.WriteSetScale(frame, 5, 2.0);
+            peer.Send(frame);
+            var applied = peer.ReadState(s => s.AckSeq == 5);
+            Assert.Multiple(() =>
+            {
+                Assert.That(applied.IsRefused, Is.False, "the flag answers the last command only");
+                Assert.That(applied.Scale, Is.EqualTo(2.0));
+            });
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>Review 2 nit: the RemoteHold flag marks the remote's own unchanged hold — set for it, clear for an application's pause.</summary>
+    [Test]
+    public void TheRemoteHoldFlag_MarksOnlyTheRemotesOwnHold()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            using var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            Assert.That(peer.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused).IsRemoteHold, Is.True);
+
+            Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held)); // the application takes the hold over
+            peer.ReadState(s => !s.IsRemoteHold);
+            Assert.That(runtime.Resume(), Is.True);
+            Assert.That(peer.ReadState(s => s.RunState == LiveRunState.Running).IsRemoteHold, Is.False);
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    [Test]
+    public void AConfiguredLeaseBelowTheFloor_IsRaisedToIt_AndTheTokenNeverPrints()
+    {
+        var token = new string('c', 64);
+        var settings = LiveControlSettings.From(new ProfilerLaunchConfig { AllowControl = true, ControlLeaseMs = 200, ControlToken = token });
+        Assert.Multiple(() =>
+        {
+            Assert.That(settings.EffectiveLeaseMs, Is.EqualTo(ProfilerLaunchConfig.MinControlLeaseMs),
+                "a lease shorter than three pings would expire between them");
+            Assert.That(LiveControlSettings.From(new ProfilerLaunchConfig { ControlLeaseMs = 0 }).EffectiveLeaseMs,
+                Is.EqualTo(ProfilerLaunchConfig.DefaultControlLeaseMs));
+            Assert.That(settings.ToString(), Does.Not.Contain(token).And.Contain("<redacted>"));
+            Assert.That(new ProfilerLaunchConfig { ControlToken = token }.ToString(), Does.Not.Contain(token).And.Contain("<redacted>"));
+        });
     }
 
     /// <summary>The verifier can fail: a lease that resumes whatever hold is in place — the violation TC-06 forbids — is rejected by its assertion.</summary>

@@ -37,6 +37,7 @@ public sealed partial class MockTcpProfilerServer
     private long _controlTick;
     private double _timeScale = 1.0;
     private uint _lastAckSeq;
+    private string _lastRefusal;
     private bool _remoteHold;
     private long _lastLeaseActivityMs;
     private TcpClient _controller;
@@ -208,9 +209,9 @@ public sealed partial class MockTcpProfilerServer
                     continue;
                 }
 
-                if (Execute(client, command))
+                if (Execute(client, command, out var helloRefusal))
                 {
-                    await SendControlStateAsync(client, stream).ConfigureAwait(false);
+                    await SendControlStateAsync(client, stream, helloRefusal).ConfigureAwait(false);
                 }
             }
         }
@@ -230,9 +231,13 @@ public sealed partial class MockTcpProfilerServer
         }
     }
 
-    /// <summary>Applies one command. Returns whether the state must be echoed.</summary>
-    private bool Execute(TcpClient client, in LiveControlCommand command)
+    /// <summary>
+    /// Applies one command. Returns whether the state must be echoed; <paramref name="helloRefusal"/> is the reason a refused hello is answered with
+    /// (like the engine: flagged Refused, ack 0, this frame only).
+    /// </summary>
+    private bool Execute(TcpClient client, in LiveControlCommand command, out string helloRefusal)
     {
+        helloRefusal = null;
         lock (_controlLock)
         {
             if (!ControlAllowed)
@@ -246,10 +251,14 @@ public sealed partial class MockTcpProfilerServer
                 if (ControlToken != null && !command.Token.FixedTimeEquals(LiveControlToken.From(ControlToken)))
                 {
                     Interlocked.Increment(ref _ignoredControlFrames);
-                    return false;
+                    helloRefusal = HelloRefusal;
+                    return true;
                 }
                 _controller = client;
                 _lastLeaseActivityMs = _leaseClock.ElapsedMilliseconds;
+                // Like the engine: a new session's acks start again, so a stale one never answers a new command.
+                _lastAckSeq = 0;
+                _lastRefusal = null;
                 Interlocked.Increment(ref _helloCount);
                 return true;
             }
@@ -268,7 +277,18 @@ public sealed partial class MockTcpProfilerServer
             }
 
             var terminal = _runState is LiveRunState.Stopped or LiveRunState.Faulted;
-            switch (command.Type)
+            // Like the engine: a command it cannot apply is answered, flagged Refused, with a reason — never acknowledged as if it ran.
+            _lastRefusal = null;
+            if (terminal && command.Type != LiveFrameType.SetScale)
+            {
+                _lastRefusal = "The runtime is stopped or faulted: no command can change it.";
+            }
+            else if (command.Type == LiveFrameType.SetScale && !LiveControlProtocol.IsInEngineRange(command.Scale))
+            {
+                var max = LiveControlProtocol.DefaultMaxTimeScale;
+                _lastRefusal = $"Time scale {command.Scale} refused: outside [1/{max}, {max}].";
+            }
+            switch (_lastRefusal == null ? command.Type : LiveFrameType.LeasePing)
             {
                 case LiveFrameType.Pause when !terminal && _runState != LiveRunState.Paused:
                     _runState = LiveRunState.Paused;
@@ -338,17 +358,22 @@ public sealed partial class MockTcpProfilerServer
         catch (InvalidOperationException) { /* includes ObjectDisposedException: the client went away */ }
     }
 
-    private async Task SendControlStateAsync(TcpClient client, NetworkStream stream)
+    /// <summary>The engine's answer to a refused hello (<c>TcpExporter.HelloRefusal</c>).</summary>
+    public const string HelloRefusal = "The control token was refused: this connection stays read-only.";
+
+    private async Task SendControlStateAsync(TcpClient client, NetworkStream stream, string refusalOverride = null)
     {
         LiveControlState state;
         lock (_controlLock)
         {
+            var controller = ReferenceEquals(_controller, client);
+            var refusal = refusalOverride ?? (controller ? _lastRefusal : null);
             var flags = LiveControlFlags.None;
             if (ControlAllowed)
             {
                 flags |= LiveControlFlags.Allowed;
             }
-            if (ReferenceEquals(_controller, client))
+            if (controller)
             {
                 flags |= LiveControlFlags.Controller;
             }
@@ -356,8 +381,17 @@ public sealed partial class MockTcpProfilerServer
             {
                 flags |= LiveControlFlags.Terminal;
             }
+            if (ControlAllowed && refusal != null)
+            {
+                flags |= LiveControlFlags.Refused;
+            }
+            if (_remoteHold && _runState == LiveRunState.Paused)
+            {
+                flags |= LiveControlFlags.RemoteHold;
+            }
+            var reason = !ControlAllowed ? ControlDisallowedReason : refusal ?? string.Empty;
             state = new LiveControlState(_runState, flags, _controlTick, _timeScale, double.IsPositiveInfinity(_timeScale) ? 100 : _timeScale, 0, LeaseMs,
-                _lastAckSeq, ControlAllowed ? string.Empty : ControlDisallowedReason);
+                controller ? _lastAckSeq : 0, reason);
         }
 
         var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(state.Reason)];

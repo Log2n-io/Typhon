@@ -76,12 +76,15 @@ public sealed class RuntimeControlController : WorkbenchControllerBase
     public Task<ActionResult<RuntimeCommandResultDto>> Scale(Guid sessionId, [FromBody] RuntimeScaleRequest request, CancellationToken ct)
     {
         var scale = request is { Unpaced: true } ? double.PositiveInfinity : request?.Scale ?? 1.0;
-        if (!LiveControlProtocol.IsValidScale(scale))
+        // The range an engine with the default RuntimeOptions.MaxTimeScale accepts (review 2). An engine configured wider or narrower still has the last
+        // word: it refuses what it cannot apply, and the refusal comes back as 409 with its reason.
+        if (!LiveControlProtocol.IsValidScale(scale) || !LiveControlProtocol.IsInEngineRange(scale))
         {
             return Task.FromResult<ActionResult<RuntimeCommandResultDto>>(BadRequest(new ProblemDetails
             {
                 Title = "invalid_scale",
-                Detail = "scale must be positive and finite; use unpaced for back-to-back ticks. Scale 0 is not a pause: use pause.",
+                Detail = $"scale must be in [1/{LiveControlProtocol.DefaultMaxTimeScale}, {LiveControlProtocol.DefaultMaxTimeScale}]; use unpaced for "
+                    + "back-to-back ticks. Scale 0 is not a pause: use pause.",
                 Status = StatusCodes.Status400BadRequest,
             }));
         }
@@ -107,7 +110,13 @@ public sealed class RuntimeControlController : WorkbenchControllerBase
 
         try
         {
-            return Ok(await runtime.SendControlAsync(type, steps, scale, AckTimeout, ct));
+            var result = await runtime.SendControlAsync(type, steps, scale, AckTimeout, ct);
+            if (result.State is { Refused: true } state && state.AckSeq == result.Seq)
+            {
+                // The engine answered, and refused: say so, with its reason, rather than report a success that did not happen (review 2).
+                return Conflict(new ProblemDetails { Title = "command_refused", Detail = state.Reason, Status = StatusCodes.Status409Conflict });
+            }
+            return Ok(result);
         }
         catch (InvalidOperationException ex)
         {

@@ -106,8 +106,14 @@ public sealed record ProfilerLaunchConfig
     /// </summary>
     public string ControlToken { get; init; }
 
-    /// <summary><c>Typhon:Profiler:ControlLeaseMs</c>: the remote-hold lease in milliseconds; 0 means <see cref="DefaultControlLeaseMs"/>.</summary>
+    /// <summary>
+    /// <c>Typhon:Profiler:ControlLeaseMs</c>: the remote-hold lease in milliseconds; 0 means <see cref="DefaultControlLeaseMs"/>. A value below
+    /// <see cref="MinControlLeaseMs"/> is raised to it when the exporter is built: the Workbench pings every min(2 s, lease / 3).
+    /// </summary>
     public int ControlLeaseMs { get; init; }
+
+    /// <summary>The shortest lease the exporter applies (1.5 s): three of the Workbench's shortest pings (lease / 3, floored at 500 ms).</summary>
+    public const int MinControlLeaseMs = 1_500;
 
     /// <summary>True if any output channel is requested (trace file OR live port).</summary>
     public bool IsActive => TraceFilePath != null || LivePort >= 0;
@@ -287,4 +293,13 @@ public sealed record ProfilerLaunchConfig
     }
 
     private static bool ParseBool(string value) => !string.IsNullOrWhiteSpace(value) && bool.TryParse(value.Trim(), out var b) && b;
+
+    /// <summary>The generated ToString without the control token: a launch config that reaches a log must not carry the secret (review 2).</summary>
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append($"TraceFilePath = {TraceFilePath}, SuppressCapture = {SuppressCapture}, LivePort = {LivePort}, BindAddress = {BindAddress}, ");
+        builder.Append($"LiveWaitMs = {LiveWaitMs}, AllowControl = {AllowControl}, AllowNonLoopbackControl = {AllowNonLoopbackControl}, ");
+        builder.Append($"ControlToken = {(ControlToken == null ? "null" : "<redacted>")}, ControlLeaseMs = {ControlLeaseMs}, IsActive = {IsActive}");
+        return true;
+    }
 }

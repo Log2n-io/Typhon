@@ -32,6 +32,9 @@ namespace Typhon.Workbench.Sessions;
 public sealed partial class AttachSessionRuntime
 {
     private const int LeasePingIntervalMs = 2000;
+    private const int MinLeasePingIntervalMs = 50;
+    private int _leasePingIntervalMs = LeasePingIntervalMs;
+    private volatile bool _leasePingOverridden;
     private const int ControlSubscriberBufferSize = 16;
 
     /// <summary>Serialises every write to the engine: commands, hellos and lease pings share one stream.</summary>
@@ -44,6 +47,8 @@ public sealed partial class AttachSessionRuntime
     private NetworkStream _controlStream;
     private volatile ControlStateDto _controlState;
     private volatile bool _controlHelloSent;
+    /// <summary>The engine answered this connection's hello Refused: the token was wrong. Per connection; cleared once a hello succeeds.</summary>
+    private volatile bool _controlTokenRefused;
     private volatile bool _endpointIsLoopback;
 
     /// <summary>A token supplied with the attach (a remote engine's, given out of band); null when the loopback token file is the source. Write-once.</summary>
@@ -129,18 +134,23 @@ public sealed partial class AttachSessionRuntime
 
         try
         {
-            await WriteControlFrameAsync(stream, frame.AsMemory(0, length), ct).ConfigureAwait(false);
+            // Written with no cancellation: a write cancelled half-way leaves a partial frame on the stream, which the engine reads as the start of the next
+            // one. The request's token cancels only the wait for the echo (review 2).
+            await WriteControlFrameAsync(stream, frame.AsMemory(0, length), CancellationToken.None).ConfigureAwait(false);
             LogControlCommandSent(type.ToString(), seq);
-            bool acknowledged;
+            bool answered;
             try
             {
-                acknowledged = await done.Task.WaitAsync(ackTimeout, ct).ConfigureAwait(false);
+                answered = await done.Task.WaitAsync(ackTimeout, ct).ConfigureAwait(false);
             }
             catch (TimeoutException)
             {
-                acknowledged = false;
+                answered = false;
             }
-            return new RuntimeCommandResultDto(seq, acknowledged, _controlState);
+            var state = _controlState;
+            // An echo that answers this command but says it was refused is not an acknowledgement (review 2).
+            var refused = answered && state is { Refused: true } && state.AckSeq == seq;
+            return new RuntimeCommandResultDto(seq, answered && !refused, state);
         }
         finally
         {
@@ -181,11 +191,33 @@ public sealed partial class AttachSessionRuntime
     private void StartLeasePingTimer() => _leasePingTimer = new Timer(OnLeasePingTimer, null, LeasePingIntervalMs, LeasePingIntervalMs);
 
     /// <summary>Test hook: re-arms the lease-ping timer at <paramref name="interval"/> instead of 2 s, so a lease test waits milliseconds.</summary>
-    internal void SetLeasePingIntervalForTests(TimeSpan interval) => _leasePingTimer?.Change(interval, interval);
+    internal void SetLeasePingIntervalForTests(TimeSpan interval)
+    {
+        _leasePingOverridden = true;
+        _leasePingTimer?.Change(interval, interval);
+    }
+
+    /// <summary>
+    /// Pings at min(2 s, lease / 3) of the lease the engine advertises (review 2): a 2 s cadence against a short lease would let the lease expire between
+    /// two pings. Re-armed only when the interval changes.
+    /// </summary>
+    private void AdjustLeasePingInterval(uint leaseMs)
+    {
+        if (_leasePingOverridden || leaseMs == 0)
+        {
+            return;
+        }
+        var interval = (int)Math.Clamp(leaseMs / 3, MinLeasePingIntervalMs, LeasePingIntervalMs);
+        if (Interlocked.Exchange(ref _leasePingIntervalMs, interval) != interval)
+        {
+            _leasePingTimer?.Change(interval, interval);
+        }
+    }
 
     private void OnControlStreamOpened(NetworkStream stream)
     {
         _controlHelloSent = false;
+        _controlTokenRefused = false;
         Volatile.Write(ref _controlStream, stream);
     }
 
@@ -203,8 +235,19 @@ public sealed partial class AttachSessionRuntime
             return;
         }
 
-        SetControlState(Project(state));
+        // A hello is always answered: Controller when the token was accepted, Refused (ack 0, not a controller) when it was not — the "token refused"
+        // the UI shows, distinct from "no token" (no hello sent) and from the moment before the answer.
+        if (state.IsController)
+        {
+            _controlTokenRefused = false;
+        }
+        else if (_controlHelloSent && state.IsAllowed && state.IsRefused)
+        {
+            _controlTokenRefused = true;
+        }
+        SetControlState(Project(state, _controlTokenRefused));
         CompleteAckWaiters(state.AckSeq);
+        AdjustLeasePingInterval(state.LeaseMs);
 
         if (state.IsAllowed && !state.IsController && !_controlHelloSent)
         {
@@ -338,10 +381,11 @@ public sealed partial class AttachSessionRuntime
 
     private async Task WriteControlFrameAsync(NetworkStream stream, ReadOnlyMemory<byte> frame, CancellationToken ct)
     {
+        // The token may cancel the wait for the lock; the write itself always runs to completion, so a frame is never cut in half.
         await _controlSendLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await stream.WriteAsync(frame, ct).ConfigureAwait(false);
+            await stream.WriteAsync(frame, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -367,7 +411,7 @@ public sealed partial class AttachSessionRuntime
         _controlSubscribers.Clear();
     }
 
-    private static ControlStateDto Project(in LiveControlState s)
+    private static ControlStateDto Project(in LiveControlState s, bool tokenRefused)
     {
         var unpaced = double.IsPositiveInfinity(s.Scale);
         return new ControlStateDto(
@@ -382,7 +426,10 @@ public sealed partial class AttachSessionRuntime
             s.StepsPending,
             s.LeaseMs,
             s.AckSeq,
-            s.Reason ?? string.Empty);
+            s.Reason ?? string.Empty,
+            s.IsRefused,
+            s.IsRemoteHold,
+            tokenRefused && s.IsAllowed && !s.IsController);
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Attach: runtime control {Command} sent (seq {Seq})")]

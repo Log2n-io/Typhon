@@ -34,6 +34,9 @@ const RUNNING: ControlState = {
   leaseMs: 10000,
   ackSeq: 0,
   reason: '',
+  refused: false,
+  remoteHold: false,
+  tokenRefused: false,
 };
 
 beforeEach(() => {
@@ -52,6 +55,22 @@ describe('RuntimeTransport', () => {
   it('is absent without the control capability (AC 3.8)', () => {
     useSessionStore.setState({ capabilities: ['profiler'] });
     render(<RuntimeTransport />);
+    expect(screen.queryByTestId('runtime-transport')).toBeNull();
+  });
+
+  it('says "token refused" when the engine allows control but refused the hello', () => {
+    useSessionStore.setState({ capabilities: ['profiler'] });
+    useRuntimeControlStore.getState().apply({ ...RUNNING, controller: false, refused: true, tokenRefused: true });
+    render(<RuntimeTransport />);
+    expect(screen.queryByTestId('runtime-transport')).toBeNull();
+    expect(screen.getByTestId('runtime-token-refused').textContent).toContain('token refused');
+  });
+
+  it('says nothing while allowed but not yet answered (no "token refused" before the hello is answered)', () => {
+    useSessionStore.setState({ capabilities: ['profiler'] });
+    useRuntimeControlStore.getState().apply({ ...RUNNING, controller: false });
+    render(<RuntimeTransport />);
+    expect(screen.queryByTestId('runtime-token-refused')).toBeNull();
     expect(screen.queryByTestId('runtime-transport')).toBeNull();
   });
 
@@ -74,7 +93,7 @@ describe('RuntimeTransport', () => {
   });
 
   it('offers Resume and the lease warning once the engine reports itself held', async () => {
-    useRuntimeControlStore.getState().apply({ ...RUNNING, runState: 'Paused', ackSeq: 1 });
+    useRuntimeControlStore.getState().apply({ ...RUNNING, runState: 'Paused', ackSeq: 1, remoteHold: true });
     render(<RuntimeTransport />);
     expect(screen.getByTestId('runtime-state').textContent).toBe('Paused');
     expect(screen.queryByTestId('runtime-pause')).toBeNull();
@@ -108,6 +127,15 @@ describe('RuntimeTransport', () => {
     render(<RuntimeTransport compact />);
     expect(screen.getByTestId('profiler-runtime-transport')).toBeTruthy();
     expect(screen.queryByTestId('profiler-runtime-tick')).toBeNull();
+  });
+});
+
+describe('the disconnect warning (review 2)', () => {
+  it('is shown only while the hold is the remote one, never for an application pause', () => {
+    useRuntimeControlStore.getState().apply({ ...RUNNING, runState: 'Paused', remoteHold: false });
+    render(<RuntimeTransport />);
+    expect(screen.getByTestId('runtime-resume')).toBeTruthy();
+    expect(screen.queryByTestId('runtime-lease-warning')).toBeNull();
   });
 });
 
