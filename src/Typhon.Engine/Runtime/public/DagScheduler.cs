@@ -747,12 +747,11 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             _tickWallDeltaTicks = _lastTickStartTimestamp != 0 ? actualTick - _lastTickStartTimestamp : 0;
             _lastTickStartTimestamp = actualTick;
 
-            Volatile.Write(ref _tickRunning, 1);
+            Volatile.Write(ref _lastRunTick, tick);
             ExecuteEnteredTick(actualTick);
         }
         finally
         {
-            Volatile.Write(ref _tickRunning, 0);
             // A full fence, not a release store: the hold's Dekker pair has a second half here. The control side writes the hold and then reads this flag;
             // the timer thread clears it and then reads the hold. Either the control side sees 0 and completes the transition itself, or the reads below see
             // the hold and complete it here — never neither.

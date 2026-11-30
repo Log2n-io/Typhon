@@ -175,6 +175,7 @@ public sealed partial class DagScheduler
 
         // Release: the tick's end, published to a control call or a stats read on another thread (paired with CurrentTickNumber's acquire).
         Volatile.Write(ref _currentTickNumber, _currentTickNumber + 1);
+        TickCountedProbe?.Invoke();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

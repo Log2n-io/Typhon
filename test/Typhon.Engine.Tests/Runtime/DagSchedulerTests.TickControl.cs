@@ -555,4 +555,45 @@ public partial class DagSchedulerTests
             Assert.That(afterRelease, Is.EqualTo(new[] { true, false }), "the release was published only after it returned");
         });
     }
+
+    /// <summary>
+    /// Review 4: a Resume landing after a stepped tick incremented the tick counter but before the tick ended counts that tick once. Staged with a probe
+    /// right after the increment: the step's result and the Running transition used to come out one too high (the tick read as still in flight).
+    /// </summary>
+    [Test]
+    public void AResumeAfterTheTickCounterMoved_CountsTheTickOnce()
+    {
+        using var inWindow = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var armed = 1;
+        var events = new ConcurrentQueue<RunStateChange>();
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 1000, StartPaused = true })
+            .CallbackSystem("S", _ => { })
+            .Build(_registry.Runtime);
+        scheduler.RunStateChangedCallback = c => events.Enqueue(c);
+        scheduler.TickCountedProbe = () =>
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                inWindow.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        scheduler.Start();
+
+        var step = scheduler.StepTicks(5, ControlSource.Application);
+        Assert.That(inWindow.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: stepped tick 0 incremented the counter and has not ended");
+        Assert.That(scheduler.CurrentTickNumber, Is.EqualTo(1), "precondition: the counter moved");
+        Assert.That(scheduler.Release(ControlSource.Application), Is.True);
+        release.Set();
+
+        Assert.That(step.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        var running = System.Linq.Enumerable.First(events.ToArray(), c => c.Current == RunState.Running);
+        scheduler.Shutdown();
+        Assert.Multiple(() =>
+        {
+            Assert.That(step.Result, Is.EqualTo(new StepResult(0, 0, 1, true)), "tick 0 counted once");
+            Assert.That(running.TickNumber, Is.EqualTo(1), "the Running transition names the tick after tick 0");
+        });
+    }
 }
