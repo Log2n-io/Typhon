@@ -99,7 +99,7 @@ public sealed class TyphonBridge : IDisposable
 
     // Phase 6A — environment (Daisyworld luminosity + sim-time day/night cycle).
     // Plain fields, not an ECS component: this is a global tunable, not entity state. Same pattern
-    // as _simTimeSec. EnvironmentTickSystem writes _dayPhase + _envBrightness once per
+    // as the time-scale state. EnvironmentTickSystem writes _dayPhase + _envBrightness once per
     // tick; renderers poll EnvironmentBrightness from the Godot side each frame.
     private const float DayCyclePeriodSec = 600f;   // 10 min sim-seconds at 1× speed
     private volatile float _luminosity = 0.5f;      // [0,1] HUD slider
@@ -192,9 +192,17 @@ public sealed class TyphonBridge : IDisposable
     private (float x, float y)[] _rockPositions = new (float, float)[16];
     private int _rockCount;
 
-    // Per-tick simulation time (seconds, accumulated by tick count × baseDt × timeScale).
-    // Read by ToolCommandSystem + AntStatsAggregator when stamping LogEntry.TimeSec.
-    internal float SimTimeSec;
+    /// <summary>
+    /// Simulation time at the start of the current tick, in seconds: the tick number × the engine's fixed step (BaseDt = 1 / BaseTickRate, #1695 TC-04).
+    /// Read by ToolCommandSystem, the render stats and the event log when stamping LogEntry.TimeSec.
+    /// </summary>
+    /// <remarks>
+    /// Derived, never accumulated, so it is correct by construction: it has no writer. It used to be <c>SimTimeSec += dt</c> inside AntUpdateTick, a
+    /// parallel system — every chunk added its dt to one shared float with no synchronisation, so the clock ran several times too fast and lost updates on
+    /// top. During a tick <see cref="TyphonRuntime.CurrentTickNumber"/> is that tick's number (it advances at the tick's end, with a release store), so
+    /// every system of one tick reads the same value, from any thread.
+    /// </remarks>
+    internal float SimTimeSec => _runtime == null ? 0f : (float)(_runtime.CurrentTickNumber * (double)BaseDt);
 
     public void EnqueueToolCommand(ToolCommand cmd) => ToolCommands.Enqueue(cmd);
     public bool TryDequeueLogEntry(out LogEntry entry) => EventLog.TryDequeue(out entry);
@@ -892,7 +900,6 @@ public sealed class TyphonBridge : IDisposable
     {
         var tick = ctx.TickNumber;
         var dt = ctx.AmortizedDeltaTime;
-        SimTimeSec += dt;
         var phero = _pheromones;
         var food = _foodCache;
         var foodRemaining = _foodRemainingInt;
