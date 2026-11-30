@@ -143,10 +143,9 @@ internal sealed class AckHistory
                 }
                 else
                 {
-                    // Never split a PAUSED run at the cut (review 3): a (first, PAUSED) kept without its (last, PAUSED_THROUGH) would tell the client the run
-                    // ended at first. The pair is adjacent (recorded together, sorted stably), so the cut moves before first and both overflow.
-                    if (overflowed == 0 && records[i].Reason == Typhon.Protocol.AckReasons.PausedThrough && count > 0
-                        && into[count - 1].Reason == Typhon.Protocol.AckReasons.Paused)
+                    // Never split a run at the cut (review 3): a (first, PAUSED | RATE_LIMITED) kept without its (last, *_THROUGH) would tell the client the
+                    // run ended at first. The pair is adjacent (recorded together, sorted stably), so the cut moves before first and both overflow.
+                    if (overflowed == 0 && count > 0 && OpensRunClosedBy(into[count - 1].Reason, records[i].Reason))
                     {
                         count--;
                         overflowed++;
@@ -157,6 +156,10 @@ internal sealed class AckHistory
             }
         }
     }
+
+    private static bool OpensRunClosedBy(byte kept, byte cut) =>
+        (kept == Typhon.Protocol.AckReasons.Paused && cut == Typhon.Protocol.AckReasons.PausedThrough)
+        || (kept == Typhon.Protocol.AckReasons.RateLimited && cut == Typhon.Protocol.AckReasons.RateLimitedThrough);
 
     private sealed class Slot
     {

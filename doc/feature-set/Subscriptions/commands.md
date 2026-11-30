@@ -32,8 +32,9 @@ refused, not just that time passed.
   as last sent, or its controlled entity (SUB-26). `TryResolveAny` checks liveness only, for trusted tools.
 - **Acknowledgements.** Every refused command is answered in the session's next frame's `ACKS` block — `RATE_LIMITED` (rate or budget),
   `FORBIDDEN` (role), `REJECTED` (pre-check, or your `Reject(cmd, reason)`), `REGION_INVALID`, `PAUSED` (a `WhileHeld(Reject)` command sent while
-  the engine is held — one hold's refusals arrive as one run: `PAUSED` on the first seq, `PAUSED_THROUGH` (7) on the last), or an application reason (128–255) — and `SELF.lastSeq` settles everything the tick drained (SUB-27). A command the full
-  ring had no room for is answered `RATE_LIMITED` too.
+  the engine is held — one hold's refusals arrive as one run: `PAUSED` on the first seq, `PAUSED_THROUGH` (7) on the last), or an application reason (128–255) — and `SELF.lastSeq` settles everything the tick drained (SUB-27). When the session's
+  inbound ring is full, the command it refused and every later queued command until the next tick are answered as one run: `RATE_LIMITED` on
+  the first seq, `RATE_LIMITED_THROUGH` (8) on the last.
 
 ## 💻 Usage
 
@@ -56,7 +57,7 @@ foreach (ref readonly var cmd in ctx.Subscriptions.Commands<Attack>())
 | `SubscriptionsOptions.IngressBytesPerSecond` | **required** with commands | Each session's inbound budget (≥ `ClientMessageBytes`); a `COMMANDS` message over it is refused whole, each command `RATE_LIMITED` |
 | `SubscriptionsOptions.ClientMessageBytes` | 1 KiB | Largest client message; bigger closes with 1009 |
 | `AbuseWindow` / `AbuseRefusalsPerWindow` / `AbuseWindows` | 1 s / 64 / 3 | Refused commands (budget, rate, role) past the threshold for that many adjacent windows close the session with 1008 |
-| `IngressRingBytes` | 4 KiB | Per-session inbound ring; a full ring drops, counts and answers `RATE_LIMITED` (within the per-tick share below) |
+| `IngressRingBytes` | 4 KiB | Per-session inbound ring; once full, it refuses the rest of the tick's queued commands, counted and answered as one `RATE_LIMITED` run |
 
 **Off-tick commands** reach the application while the engine is paused — a tick drains commands, so a paused engine would never hear a
 client's "resume" otherwise:
@@ -76,8 +77,9 @@ Its seq settles `lastSeq` with the next frame; a handler that throws is answered
 - **Semantic validation is the system's** — range, cooldowns, ownership: the state it must agree with is the world's.
 - **A malformed message closes the session** (1007, or 1002 for framing) and delivers none of its commands, even the valid ones before the
   fault.
-- **A session places at most 8 transport-side refusals per tick** in the shared acknowledgement log; beyond, refusals settle through
-  `lastSeq` and are counted, so one client cannot crowd out others' acknowledgements. Frames are built by ticks, so refusals decided while the
+- **A session places at most 8 transport-side refusals per tick** in the shared acknowledgement log, so one client cannot crowd out others'
+  acknowledgements; beyond, refusals are acknowledged by the following ticks and `lastSeq` waits for them — a refused command is never read as
+  applied. Frames are built by ticks, so refusals decided while the
   engine is held reach the client with the first frame after the hold.
 - The built-in `ClientRegion` command (a `ClientRegion` profile's footprint) is rate-limited to 5 Hz and coalesced.
 - **`PING`s are capped too:** at most 4 × the declared keepalive rate (16 a second at the default 4 Hz) are answered; one past that, or over the
