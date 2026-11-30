@@ -157,6 +157,8 @@ export class FrameApplier implements TickSink, EntitiesTarget {
   keepalives = 0;
   /** Whether this session has applied a frame ({@link beginSession}). */
   private sessionFramed = false;
+  /** {@link beginSession} was called and the session has applied no frame yet: its first one resets the clock. */
+  private clockResetPending = false;
 
   private readonly options: FrameApplierOptions;
   private readonly reader: TickReader;
@@ -232,12 +234,13 @@ export class FrameApplier implements TickSink, EntitiesTarget {
   /**
    * A new session begins on this applier (a reconnect to the same catalog): until its first frame, which resets, a
    * header-only `TICK` is a keepalive whatever its tick, as it is before an applier's first frame. The `clock`, if any,
-   * is reset: the old session's tick map, offset and pause are not the new one's, whose first frame carries its
-   * `PERIOD`. Call it on every reconnect.
+   * is reset at that first frame, not here: the old session's tick map, offset and pause are not the new one's, whose
+   * first frame carries its `PERIOD`, but a session admitted while held gets only a `PAUSED` keepalive until a step or
+   * resume, and render time must stay frozen where it was meanwhile. Call it on every reconnect.
    */
   beginSession(): void {
     this.sessionFramed = false;
-    this.options.clock?.reset();
+    this.clockResetPending = this.options.clock !== undefined;
   }
 
   /**
@@ -265,6 +268,10 @@ export class FrameApplier implements TickSink, EntitiesTarget {
     this.leaveCount = 0;
     world.endFrame();
     this.sessionFramed = true;
+    if (this.clockResetPending) {
+      this.clockResetPending = false;
+      this.options.clock?.reset();
+    }
     if (this.selfState.received) {
       this.options.commandQueue?.settle(this.selfState.lastSeq);
     }

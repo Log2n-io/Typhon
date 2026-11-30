@@ -231,10 +231,7 @@ void FrameApplier::ApplyKeepalive(std::uint8_t flags)
 void FrameApplier::BeginSession()
 {
     sessionFramed_ = false;
-    if (options_.clock != nullptr)
-    {
-        options_.clock->Reset();
-    }
+    clockResetPending_ = options_.clock != nullptr;
 }
 
 bool FrameApplier::Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs)
@@ -258,6 +255,11 @@ bool FrameApplier::Apply(std::span<const std::uint8_t> message, std::optional<do
     leaveArchetypes_.clear();
     world_.EndFrame();
     sessionFramed_ = true;
+    if (clockResetPending_)
+    {
+        clockResetPending_ = false;
+        options_.clock->Reset();
+    }
 
     Clock* clock = options_.clock;
     if (clock != nullptr)

@@ -690,3 +690,33 @@ describe('ACKS RATE_LIMITED run', () => {
     ]);
   });
 });
+
+describe('review 4', () => {
+  // A reconnect while held: WELCOME + a PAUSED keepalive and no frame until a step or resume. The kept clock is not reset
+  // at beginSession(), so render time stays frozen at the old newest tick; the session's first frame maps it fresh.
+  it('keeps the frozen render across a reconnect while held, until the first frame', () => {
+    const clock = new Clock({ tickPeriodMs: 50 });
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
+    for (let t = 1; t <= 40; t++) {
+      applier.apply(beaconFrame(t, t === 1 ? TickFlags.Reset : 0, []), t * 50);
+    }
+
+    applier.apply(header(40, TickFlags.Paused), 2010);
+    for (let now = 2010; now < 3000; now += 16) {
+      clock.update(now);
+    }
+
+    expect(clock.renderTick).toBe(40);
+    applier.beginSession();
+    applier.apply(header(40, TickFlags.Paused), 5000);
+    for (let now = 5000; now < 6000; now += 16) {
+      clock.update(now);
+    }
+
+    expect([clock.renderTick, clock.latestTick, clock.isPaused]).toEqual([40, 40, true]);
+    applier.apply(beaconFrame(41, TickFlags.Reset | TickFlags.Paused, [], 50_000), 7000);
+    clock.update(7000);
+    expect([clock.latestTick, clock.renderTick]).toEqual([41, 41]);
+    expect(clock.subTickPhase(7000)).toBeNaN();
+  });
+});

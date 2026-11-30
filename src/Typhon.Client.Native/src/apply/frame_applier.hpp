@@ -115,8 +115,9 @@ public:
     bool Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs = std::nullopt);
 
     // A new session begins on this applier (a reconnect to the same catalog): until its first frame, which resets, a header-only TICK is a keepalive
-    // whatever its tick, as it is before an applier's first frame. The clock, if any, is reset: the old session's tick map, offset and pause are not the
-    // new one's, whose first frame carries its PERIOD. The Client calls it on every WELCOME.
+    // whatever its tick, as it is before an applier's first frame. The clock, if any, is reset at that first frame, not here: the old session's tick map,
+    // offset and pause are not the new one's, whose first frame carries its PERIOD, but a session admitted while held gets only a PAUSED keepalive until a
+    // step or resume, and render time must stay frozen where it was meanwhile. The Client calls it on every WELCOME.
     void BeginSession();
 
     // TickSink: the first pass.
@@ -201,6 +202,8 @@ private:
     std::uint64_t keepalives_ = 0;
     // Whether this session has applied a frame (BeginSession).
     bool sessionFramed_ = false;
+    // BeginSession was called and the session has applied no frame yet: its first one resets the clock before feeding it.
+    bool clockResetPending_ = false;
     Target target_ = Target::None;
     std::uint32_t archetype_ = 0;
     ArchetypeStore* store_ = nullptr;

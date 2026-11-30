@@ -762,3 +762,40 @@ TEST(TickControl_ARateLimitedRunAcrossTheWrapDecodesInWireOrder)
         CHECK_MSG(acks[i].reason == reasons[i], "record " << i);
     }
 }
+
+// Review 4: a reconnect while held - WELCOME + a PAUSED keepalive and no frame until a step or resume. The kept clock is not reset at BeginSession, so render
+// time stays frozen at the old newest tick; the session's first frame maps it fresh.
+TEST(TickControl_AReconnectWhileHeldKeepsTheFrozenRenderUntilTheFirstFrame)
+{
+    Clock clock(FiftyMs());
+    FrameApplierOptions options;
+    options.clock = &clock;
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"), options);
+    for (std::uint32_t t = 1; t <= 40; t++)
+    {
+        applier.Apply(Frame(t, t == 1 ? TickFlags::Reset : 0), t * 50.0);
+    }
+
+    applier.Apply(Header(40, TickFlags::Paused), 2010.0);
+    for (double now = 2010; now < 3000; now += 16)
+    {
+        clock.Update(now);
+    }
+
+    CHECK_EQ(clock.RenderTick(), 40);
+    applier.BeginSession();
+    applier.Apply(Header(40, TickFlags::Paused), 5000.0);
+    for (double now = 5000; now < 6000; now += 16)
+    {
+        clock.Update(now);
+    }
+
+    CHECK_EQ(clock.RenderTick(), 40);
+    CHECK_EQ(clock.LatestTick(), 40);
+    CHECK(clock.IsPaused());
+    applier.Apply(Frame(41, TickFlags::Reset | TickFlags::Paused, 50000), 7000.0);
+    clock.Update(7000);
+    CHECK_EQ(clock.LatestTick(), 41);
+    CHECK_EQ(clock.RenderTick(), 41);
+    CHECK(std::isnan(clock.SubTickPhase(7000)));
+}
