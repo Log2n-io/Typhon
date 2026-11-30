@@ -351,4 +351,236 @@ partial class TyphonRuntimeTests
 
         runtime.Shutdown();
     }
+
+    /// <summary>
+    /// Review 1, finding 1: run-state events arrive in the order the transitions were decided — every event's Previous is the last event's Current —
+    /// whatever thread decided them. Before ordered delivery, a Step's wake could let the stepped tick's Paused overtake the caller's Stepping.
+    /// </summary>
+    [Test]
+    public void RunStateEvents_AreDeliveredInTheOrderTheyWereDecided()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000, StartPaused = true });
+        var events = new ConcurrentQueue<RunStateChange>();
+        runtime.OnRunStateChanged += (_, c) => events.Enqueue(c);
+        runtime.Start();
+
+        for (var i = 0; i < 200; i++)
+        {
+            Assert.That(runtime.Step().Wait(StepTimeoutMs), Is.True);
+            if (i % 50 == 25)
+            {
+                // A resume and a pause decided on two threads, racing the driver's own transitions.
+                Assert.That(runtime.Resume(), Is.True);
+                var pause = Task.Run(() => runtime.Pause());
+                Assert.That(pause.Wait(StepTimeoutMs), Is.True);
+            }
+        }
+        runtime.Shutdown();
+
+        var all = events.ToArray();
+        Assert.That(all[0].Previous, Is.EqualTo(RunState.NotStarted));
+        for (var i = 1; i < all.Length; i++)
+        {
+            Assert.That(all[i].Previous, Is.EqualTo(all[i - 1].Current),
+                $"event {i} ({all[i].Previous} -> {all[i].Current}) does not follow event {i - 1} ({all[i - 1].Previous} -> {all[i - 1].Current})");
+        }
+        Assert.That(all[^1].Current, Is.EqualTo(RunState.Stopped));
+    }
+
+    /// <summary>Review 1, finding 5: a Step before Start under StartPaused steps out of the start hold instead of hanging.</summary>
+    [Test]
+    public void AStepBeforeStart_UnderStartPaused_RunsItsTicks()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000, StartPaused = true });
+        var step = runtime.Step(3);
+        runtime.Start();
+
+        Assert.That(step.Wait(StepTimeoutMs), Is.True, "the step taken before Start never completed");
+        Assert.Multiple(() =>
+        {
+            Assert.That(step.Result, Is.EqualTo(new StepResult(0, 2, 3, false)));
+            Assert.That(runtime.CurrentTickNumber, Is.EqualTo(3));
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+        });
+        runtime.Shutdown();
+    }
+
+    /// <summary>
+    /// Review 1, finding 6: a Step while a pause is still Requested (the tick in flight not finished) makes the engine Stepping — it is held throughout —
+    /// and a Pause() waiting meanwhile returns Held once the stepped ticks have run and Paused is reached, never Requested off the tick.
+    /// </summary>
+    [Test]
+    public void AStepWhileAPauseIsRequested_IsStepping_AndThePauseReturnsHeld()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var inTick = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        long blockedTick = -1;
+        var armed = 0;
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 200 }, ctx =>
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                Interlocked.Exchange(ref blockedTick, ctx.TickNumber);
+                inTick.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        });
+        runtime.Start();
+        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        Volatile.Write(ref armed, 1);
+        Assert.That(inTick.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: a tick is in flight");
+        var t = Interlocked.Read(ref blockedTick);
+        runtime.RequestPause();
+        // The waiting Pause's own request must land BEFORE the Step: a pause decided after a step preempts it (the latest intent wins).
+        var gen = runtime.ControlGeneration;
+        var pause = Task.Run(() => runtime.Pause());
+        Assert.That(SpinWait.SpinUntil(() => runtime.ControlGeneration != gen, TimeSpan.FromSeconds(5)), Is.True, "precondition: the Pause requested its hold");
+        var step = runtime.Step(2);
+        var during = runtime.RunState;
+        release.Set();
+
+        Assert.That(step.Wait(StepTimeoutMs), Is.True);
+        Assert.That(pause.Wait(StepTimeoutMs), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(during, Is.EqualTo(RunState.Stepping), "held with a step budget is Stepping, not Running");
+            Assert.That(pause.Result, Is.EqualTo(PauseOutcome.Held), "the waiting Pause returned before Paused was reached");
+            Assert.That(runtime.CurrentTickNumber, Is.EqualTo(t + 3), "the tick in flight, then the two stepped ticks");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+        });
+        runtime.Shutdown();
+    }
+
+    /// <summary>TC-05 (review 1, finding 9): Pause() from an off-tick command handler returns Requested at once instead of draining on the receive thread.</summary>
+    [Test]
+    [VerifiesRule("TC-05")]
+    public void APauseFromAnOffTickHandler_NeverBlocks()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var inTick = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var armed = 0;
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 200 }, _ =>
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                inTick.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        });
+        runtime.Start();
+        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+        Volatile.Write(ref armed, 1);
+        Assert.That(inTick.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: a tick is in flight");
+
+        PauseOutcome outcome;
+        OffTickHandlerScope.Enter();   // what the receive thread does around an off-tick handler
+        try
+        {
+            outcome = runtime.Pause();
+        }
+        finally
+        {
+            OffTickHandlerScope.Exit();
+        }
+        release.Set();
+
+        Assert.That(outcome, Is.EqualTo(PauseOutcome.Requested), "Pause drained on the receive thread instead of returning");
+        Assert.That(SpinWait.SpinUntil(() => runtime.RunState == RunState.Paused, TimeSpan.FromSeconds(5)), Is.True, "the requested hold took effect");
+        runtime.Shutdown();
+    }
+
+    /// <summary>
+    /// TC-06 support (review 1, finding 10): the generation a remote hold was created under is returned with it, atomically, so a lease releases exactly
+    /// that hold — and not one an application call has since replaced.
+    /// </summary>
+    [Test]
+    public void ARemoteHoldReturnsItsGeneration_AndTheLeaseReleasesOnlyThatHold()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000 });
+        runtime.Start();
+        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        Assert.That(runtime.Pause(TimeSpan.FromSeconds(5), ControlSource.Remote, out var generation), Is.EqualTo(PauseOutcome.Held));
+        Assert.That(runtime.ReleaseRemoteLease(generation), Is.True, "the lease releases the hold it was handed the generation of");
+        Assert.That(runtime.RunState, Is.EqualTo(RunState.Running));
+
+        Assert.That(runtime.RequestPause(ControlSource.Remote, out var second), Is.AnyOf(PauseOutcome.Held, PauseOutcome.Requested));
+        Assert.That(runtime.Pause(), Is.EqualTo(PauseOutcome.Held), "an application pause replaces the remote one");
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.ReleaseRemoteLease(second), Is.False, "a lease must not release an application's pause");
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+        });
+        runtime.Shutdown();
+    }
+
+    /// <summary>
+    /// Review 1, finding 7: the initial transition is delivered after Start has returned, outside the runtime's lifecycle lock — so a handler that hands
+    /// work to the tick gets it queued for a tick (not run inline as if the runtime had not started), and a handler that pauses does not deadlock.
+    /// </summary>
+    [Test]
+    public void TheInitialTransition_IsDeliveredToAStartedRuntime()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000 });
+        Task<long> queued = null;
+        var paused = (PauseOutcome)255;
+        runtime.OnRunStateChanged += (rt, c) =>
+        {
+            if (c.Previous == RunState.NotStarted)
+            {
+                queued = rt.WriteInTick((_, _) => { }, DurabilityMode.Deferred);
+                paused = rt.Pause();
+            }
+        };
+
+        var start = Task.Run(runtime.Start);
+        Assert.That(start.Wait(StepTimeoutMs), Is.True, "Start deadlocked against a handler that paused");
+        Assert.That(queued, Is.Not.Null, "the initial transition was delivered");
+        Assert.That(runtime.Step().Wait(StepTimeoutMs), Is.True);
+        Assert.That(queued.Wait(StepTimeoutMs), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(queued.Result, Is.GreaterThanOrEqualTo(0), "the handler's WriteInTick ran inline (tick -1): the runtime was not yet started");
+            Assert.That(paused, Is.EqualTo(PauseOutcome.Held));
+        });
+        runtime.Shutdown();
+    }
+
+    /// <summary>
+    /// Review 1, finding 1, case (c), staged: the Step's caller is held between waking the timer thread and delivering its Stepping, until the stepped
+    /// tick has run and reached Paused. Delivered as decided, Stepping still comes first; raised by whichever thread got there first, Paused overtook it.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-01")]
+    public void AStepsSteppingIsDeliveredBeforeItsPaused_EvenWhenTheTickWinsTheRace()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 1, BaseTickRate = 1000, StartPaused = true });
+        var events = new ConcurrentQueue<RunStateChange>();
+        runtime.OnRunStateChanged += (_, c) => events.Enqueue(c);
+        runtime.Start();
+        runtime.Scheduler.StepWakeProbe = () =>
+            SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 1 && runtime.RunState == RunState.Paused, TimeSpan.FromSeconds(5));
+
+        Assert.That(runtime.Step().Wait(StepTimeoutMs), Is.True);
+        runtime.Scheduler.StepWakeProbe = null;
+        Assert.That(SpinWait.SpinUntil(() => events.Count >= 3, TimeSpan.FromSeconds(5)), Is.True);
+        Assert.That(System.Linq.Enumerable.Select(events, c => c.Current), Is.EqualTo(new[] { RunState.Paused, RunState.Stepping, RunState.Paused }),
+            "the stepped tick's Paused overtook the Stepping that preceded it");
+        runtime.Shutdown();
+    }
 }

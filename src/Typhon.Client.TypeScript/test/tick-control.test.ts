@@ -1,16 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AckReason,
   CatalogPlan,
   Clock,
+  CommandQueue,
+  CommandRefused,
+  MAX_UNSETTLED_COMMANDS,
   FrameApplier,
   parseCatalog,
   TickFlags,
+  TickReader,
   WireWriter,
   writeEntitiesBlock,
   writeTickHeader,
   type EnterRecord,
 } from '../src/index.js';
-import { goldenBin } from './golden-support.js';
+import { goldenBin, goldenJson, RecordingSink, type LogEntry } from './golden-support.js';
 import { KITCHEN } from './frames.js';
 
 /*
@@ -345,5 +350,107 @@ describe('FrameApplier keepalives and PAUSED', () => {
     applier.apply(beaconFrame(2, TickFlags.Paused, [6], 3_000_000), 4000);
     expect([applier.tick, applier.paused, applier.world.anomalies, applier.world.entityCount]).toEqual([2, true, 0, 2]);
     expect([clock.latestTick, clock.offsetMs, clock.tickPeriodMs]).toEqual([2, offset, 50]);
+  });
+});
+
+describe('CommandQueue unsettled window', () => {
+  const steer = plan.commandByName('Steer')!;
+  const values = { boost: 1, stance: 1, heading: 0, note: 'go', speed: 0.5 };
+
+  // A held server's lastSeq is frozen while the client keeps sending, and u16 serial comparison breaks at 2^15
+  // outstanding: the queue refuses its 2^14 + 1-th unsettled command locally, spending no seq, until settle() moves.
+  it('refuses past 2^14 unsettled commands, across the seq wrap, until SELF.lastSeq settles some', () => {
+    const queue = new CommandQueue({ plan, now: () => 0, firstSeq: 60_000 });
+    let last = -1;
+    for (let i = 0; i < MAX_UNSETTLED_COMMANDS; i++) {
+      last = queue.enqueue(steer, values);
+      if (i % 1000 === 999) {
+        queue.flush(1, () => {}, KITCHEN);
+      }
+    }
+
+    expect(last).toBe((60_000 + MAX_UNSETTLED_COMMANDS - 1) & 0xffff);
+    expect(queue.unsettledCount).toBe(MAX_UNSETTLED_COMMANDS);
+    expect(queue.enqueue(steer, values)).toBe(CommandRefused.Unsettled);
+
+    // Ahead of the newest taken, or behind the settled one: ignored.
+    queue.settle((last + 10) & 0xffff);
+    queue.settle(59_000);
+    expect(queue.unsettledCount).toBe(MAX_UNSETTLED_COMMANDS);
+
+    // Across the wrap: 60 000 + 6 000 = seq 464.
+    queue.settle((60_000 + 5_999) & 0xffff);
+    expect(queue.unsettledCount).toBe(MAX_UNSETTLED_COMMANDS - 6_000);
+    expect(queue.enqueue(steer, values)).toBe((last + 1) & 0xffff);
+  });
+
+  it('starts an empty window after clear(), a session that ended', () => {
+    const queue = new CommandQueue({ plan, now: () => 0 });
+    queue.enqueue(steer, values);
+    queue.enqueue(steer, values);
+    expect(queue.unsettledCount).toBe(2);
+    queue.clear();
+    expect(queue.unsettledCount).toBe(0);
+    expect(queue.nextSeq).toBe(3);
+  });
+});
+
+describe('ACKS PAUSED run', () => {
+  // acks-paused-run: the .NET golden of a hold's refused WhileHeld(Reject) commands acknowledged as one run across the
+  // seq wrap, (65530, PAUSED) then (3, PAUSED_THROUGH): the call log equals the reference, and the applier keeps both.
+  it('golden acks-paused-run decodes to the reference log and applies as two records', () => {
+    const vector = goldenJson('acks-paused-run') as { catalog: string; log: LogEntry[] };
+    const runPlan = CatalogPlan.compile(parseCatalog(goldenBin(vector.catalog)));
+    const sink = new RecordingSink();
+    new TickReader(runPlan).read(goldenBin('acks-paused-run'), sink);
+    expect(sink.log).toEqual(vector.log);
+
+    const applier = new FrameApplier(runPlan, { initialRealm: KITCHEN });
+    applier.apply(goldenBin('acks-paused-run'));
+    const acks = applier.acks;
+    expect([acks.count, acks.seq[0], acks.reason[0], acks.seq[1], acks.reason[1]]).toEqual([
+      2,
+      65_530,
+      AckReason.Paused,
+      3,
+      AckReason.PausedThrough,
+    ]);
+  });
+
+  // The run beside an ordinary record in one ACKS block, which the golden does not carry: each record stays its own.
+  it('reads (first, 6) (last, 7) as two records, in order, beside an ordinary one', () => {
+    expect([AckReason.Paused, AckReason.PausedThrough]).toEqual([6, 7]);
+    const message = Uint8Array.of(
+      0x02,
+      0x05,
+      0x00,
+      0x00,
+      0x00,
+      0x02, // TICK 5, RESET
+      0x07,
+      0x0a,
+      0x03, // ACKS, 10 bytes, 3 records
+      0xfa,
+      0xff,
+      0x06, // 65 530 PAUSED
+      0x03,
+      0x00,
+      0x07, // 3 PAUSED_THROUGH
+      0x05,
+      0x00,
+      0x01, // 5 RATE_LIMITED
+    );
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN });
+    applier.apply(message);
+    const acks = applier.acks;
+    expect(acks.count).toBe(3);
+    expect([acks.seq[0], acks.reason[0], acks.seq[1], acks.reason[1], acks.seq[2], acks.reason[2]]).toEqual([
+      65_530,
+      AckReason.Paused,
+      3,
+      AckReason.PausedThrough,
+      5,
+      AckReason.RateLimited,
+    ]);
   });
 });

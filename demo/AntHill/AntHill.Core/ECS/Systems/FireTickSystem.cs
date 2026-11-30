@@ -13,14 +13,13 @@ internal sealed class FireTickSystem : CallbackSystem
     private readonly TyphonBridge _bridge;
     public FireTickSystem(TyphonBridge bridge) { _bridge = bridge; }
 
+    // A declared divisor rather than a `tick % 6` gate in Execute (#1708): the engine then scales ctx.AmortizedDeltaTime by it, and the system shows its
+    // real rate to the scheduler and the profiler.
     protected override void Configure(SystemBuilder b) => b
         .Name("FireTick")
         .Phase(AntPhases.Trail)
+        .TickDivisor(CaPeriodTicks)
         .WritesResource("FireGrid");
 
-    protected override void Execute(TickContext ctx)
-    {
-        if ((ctx.TickNumber % CaPeriodTicks) != 0) return;
-        _bridge.FireTick(ctx);
-    }
+    protected override void Execute(TickContext ctx) => _bridge.FireTick(ctx);
 }

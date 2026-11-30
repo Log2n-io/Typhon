@@ -320,7 +320,9 @@
     skipped since the release had advanced its run by one, and its identity became reissuable to a session nowhere near its close. End to end the push
     log's catch-up still reset such a session instead of sending the leave and the enter (CollectLog refuses a reuse inside the window, a gap beyond it
     resets), so no wrong frame was observed; the quarantine was nonetheless not the guarantee this rule states. The repair ages it on the run's own
-    decision rather than on a second clock, so the two cannot disagree. A hard hold runs no tick and ages nothing.
+    decision rather than on a second clock, so the two cannot disagree. A hard hold runs no tick and ages nothing. The price under fast forward: the
+    quarantine lasts closeBoundTicks + 1 credited periods — CloseStalledAfter of policy-clock time, about 3 s — whatever the rate, so the identities it
+    holds grow with the achieved scale (ten times the releases per second at ten times the rate), bounded by the release rate × CloseStalledAfter.
   note defined in the design series at design/Subscriptions/02-execution.md; it was cited by code before it was
     written down here, which neither rule gate can detect — check-rule-scopes.py validates scope symbols only, and
     audit-rule-coverage.py's UNKNOWN_RULE_ID inspects [VerifiesRule]/[RuleMutant] attributes only.
@@ -814,16 +816,24 @@
     is frozen, and the first tick after the hold (TickPublishState.HeldBefore) advances it by at most ONE wall period — the on-schedule share of the
     interval the hold interrupted — never by the held span, which the stall cap would otherwise charge as two periods to every session's silence,
     skip credit and reliable backlog
-  invariant the time scale changes no bound (#1702, design/Runtime/17-tick-control.md § 6.3): every bound that names a duration is compared with
-    policy-clock time, never with a tick count, so a fast-forwarded rate neither throttles a healthy client nor closes a stalled one sooner, and
-    a slowed one never closes it later than its at-most-one-skip-per-tick cap allows —
+  invariant fast forward changes no bound, and slow motion only lengthens them (#1702, design/Runtime/17-tick-control.md § 6.3): every bound that
+    names a duration is compared with policy-clock time, never with a tick count, so a fast-forwarded rate neither throttles a healthy client nor
+    closes a stalled one sooner. Below scale 1 two bounds stretch, and that is decided, not overlooked: the skip run advances at most once per TICK,
+    so the stall close and the degrade take CloseStalledAfter / scale of wall time (192 s for 3 s at 1/64) — a stalled client in slow motion is
+    given proportionally more wall time, as every tick-counted quantity of the simulation is, and a dead one is still found by the silence bound;
+    and the silence bound is max(three ping periods, two wall periods + one ping period) (FrameAssembler.SilenceBoundAt), because a PING is
+    stamped with a clock that moves only at a tick's start, by up to two wall periods (the stall cap), so no bound below two of them can tell a
+    pinging client from a silent one (review 1: at scale 1/15 at 20 Hz every healthy session read silent and was closed 4001). At the nominal rate
+    both are the bounds they always were —
     the stall close and the degrade (the run's credit is one NOMINAL period: counted per wall period, ten times the rate closed a stalled client
     after a tenth of CloseStalledAfter); the lag bound (the clock at the produced tick's start against the clock at the acknowledged tick's,
     against the allowance converted once at the nominal period; an acknowledged tick older than the tick-clock ring reads the ring's oldest
     clock, a lower bound); the reliable-event close (an owed event older than CloseStalledAfter in time). The reliable ring's own depth stays a
     physical backstop — the close is forced the tick before it would reuse the oldest owed slot, so a catch-up that outruns the clock still loses
-    nothing (SUB-35) — and the ring and the tick-clock ring GROW to twice the bound's ticks at the current wall period, so under fast forward the
-    duration binds first (up to FrameAssembler.MaxTickClockDepth ticks). One bound stays in ticks on purpose because it cannot close a session:
+    nothing (SUB-35) — and the ring and the tick-clock ring GROW to twice the bound's ticks at the interval the ticks run at — the wall period, or
+    on a stepped tick the burst's measured interval, so a Step(1000) does not force the close by depth — and under fast forward the duration binds
+    first (up to FrameAssembler.MaxTickClockDepth ticks). The tick-clock ring tracks the oldest tick from which it is contiguous, so the lower bound
+    of a lag is one probe, not a scan over the holes a growth left. One bound stays in ticks on purpose because it cannot close a session:
     the degrade recovery's RecoveryFrames (a catch-up only recovers a session sooner)
   invariant ∀ bound that names a DURATION — the stall close, the degrade, the lag allowance, the silence bound — the option carries the duration
     and the engine converts it ONCE, at its own tick rate: no policy reads an operator's number as a tick count
@@ -841,7 +851,8 @@
     SkipPolicy.Evaluate, SkipPolicy.CloseBoundTicks, SkipPolicy.DegradeBoundTicks, SkipPolicy.MinimumCloseTicks,
     SubscriptionsOptions.CloseStalledAfter, SubscriptionsRuntime.NominalTickPeriodUsFor, FrameAssembler.SweepSkipPolicy,
     SubscriptionsRuntime.AdvancePolicyClock, FrameAssembler.AccrueSkipCredit, SessionSendState.TryBeginFrame, SessionSendState.NoteSkipped,
-    FrameAssembler.IsLagging, FrameAssembler.StampTickClock, FrameAssembler.ReliableOwedTooLong, EventHub.EnsureReliableDepth
+    FrameAssembler.IsLagging, FrameAssembler.StampTickClock, FrameAssembler.ReliableOwedTooLong, EventHub.EnsureReliableDepth,
+    FrameAssembler.SilenceBoundAt, FrameAssembler.TryOldestClockFrom
   on_violation: every session in a world that goes quiet for fifty ticks — half a second at 100 Hz — is closed, and the reason it is given is
     1013, which tells its SDK to back off as though the server were overloaded. Measured on 2026-09-18: fifty healthy sessions, 1 637 quiet
     ticks, zero real skips, all fifty closed. Its twin is quieter still: a session whose mark reads zero is never closed for silence at all,
@@ -869,8 +880,11 @@
     wall period): PolicyClockLivenessTests.AFastForwardedRateSkipsNoHealthyClientForLag (a 300 ms round trip, thirty ticks, never lag-skipped) and its
     mutant ALagBoundCountedInTicksIsDetected; PolicyClockLivenessTests.AStalledClientIsClosedAfterTheSameDurationAtTenTimesTheRate (red with the
     credit counted per wall period: closed after 300 ms of a 3 s bound); ReliableEventTests.AtTenTimesTheRateAReliableBacklogIsClosedByTheDurationNotTheRing
-    and its mutant AReliableRingThatDoesNotFollowTheRateIsDetected. Hold: TickControlFrameTests.AHoldAdvancesThePolicyClockByAtMostOnePeriod (a 10 s
-    hold charges at most one period; no close, no skip after it).
+    and its mutant AReliableRingThatDoesNotFollowTheRateIsDetected; end to end, fifty TCP bots against a real runtime at TimeScale 10:
+    TickControlEndToEndTests.FiftyBotsAtTenTimesTheRateAreNeitherClosedNorLagSkipped. Hold: TickControlFrameTests.AHoldAdvancesThePolicyClockByAtMostOnePeriod (a 10 s
+    hold charges at most one period; no close, no skip after it). Slow motion: TickControlFrameTests.InSlowMotionAPingingClientStaysOpenAndASilentOneIsClosed
+    (2 s and 6.4 s wall periods; red at the fixed 750 ms bound). Step burst: ReliableEventTests.AStepBurstDoesNotCloseASessionFramesBehindWithReliableEventsOwed
+    (red with the ring sized for the announced period).
 
 ### SUB-41: A header-only TICK at or below the last applied tick is a keepalive — a no-op, never a frame, never a clock sample `[fatal][silent]`
   invariant ∀ header-only TICK k (no block) a session is sent with k.tick ≤ the newest tick its client has applied: the client applies it as a no-op — its
@@ -882,8 +896,8 @@
     sequence, no frame slot and no row write, so the skip run, the lag bound and the acknowledgement never see it
   invariant an idle keepalive carries the last tick the pump sent the link, and is due once no TICK has gone out for 500 ms (less half a ping period,
     since it rides the PING wake: 03 § 3, design/Runtime/17-tick-control.md § 6.2); a link sent no frame yet is sent none
-  invariant while the engine is held (SendPump.NotifyHoldChanged, published as a number with a release, then a generation with a full fence, then every
-    linked pump woken) every keepalive carries PAUSED: once on the hold transition with no PING needed, every interval after, and once to a session
+  invariant while the engine is held (SendPump.NotifyHoldChanged: the held tick and a generation published as ONE 64-bit word by a compare-exchange, so
+    two concurrent calls never pair one's tick with the other's generation, then every linked pump woken) every keepalive carries PAUSED: once on the hold transition with no PING needed, every interval after, and once to a session
     admitted while held as soon as its link is armed; the resume is told once, without PAUSED. A held keepalive carries the last tick the link was sent
     — the held tick only for a link sent none — so it is a no-op whatever frame a step publishes meanwhile; a transition owed to a pump already running
     when it was woken is caught by Claimable, which reads the generation after the pump lowers its flag
@@ -904,7 +918,9 @@
     produced tick moved, no overlapped send) with its mutant AKeepaliveCarryingTheCommittedTickIsDetected, and
     KeepaliveTests.ALinkSentNoFrameIsSentNoIdleKeepalive; the hold: KeepaliveTests.AHoldIsToldToEveryLinkOnceThenEveryIntervalAndTheResumeOnce,
     KeepaliveTests.ASessionAdmittedWhileHeldIsToldAfterItsHandshake, KeepaliveTests.FiftyHeldSessionsAreToldWithinSixHundredMillisecondsAndEverySixHundredAfter
-    (AC 2.3 at the production interval), TickControlFrameTests.PausedIsSetOnTheLastFrameBeforeAHoldAndOnSteppedFrames; the decode predicate every client applies, KeepaliveReaderTests (Typhon.Protocol); the
+    (AC 2.3 at the production interval), KeepaliveTests.ConcurrentHoldNotificationsEachPublishOneConsistentWord,
+    TickControlFrameTests.PausedIsSetOnTheLastFrameBeforeAHoldAndOnSteppedFrames; end to end, a real runtime held
+    with Pause() and fifty TCP bots: TickControlEndToEndTests.FiftyBotsHeldStayOpenAndAreToldPausedEverySixHundredMilliseconds; the decode predicate every client applies, KeepaliveReaderTests (Typhon.Protocol); the
     client-side clauses (no-op, anomaly
     exemption, no clock sample) are the SDKs' to verify (design/Runtime/17-tick-control.md § 6.2, § 6.5 f).
 
@@ -1123,16 +1139,23 @@
     session up to 2 048 (CommandTypeBuffers.AckCapacity): past its share a refusal settles through lastSeq alone and is counted (RefusalAcksCapped),
     so no session's refusals crowd out another's
   invariant a record the session's ring has no room for — a command, or a refusal, since an ACK is itself a ring record — is answered too (D7, DEC-9):
-    RATE_LIMITED for a command, its own reason for a refusal, through the session's ACK side store (SessionIngress.StoreAck, AckStoreCapacity entries)
-    and under the same share; past the store its seq settles through lastSeq alone and is counted (UnstoredAcks); nothing is dropped unanswered
+    RATE_LIMITED for a command (counted DroppedCommands), its own reason for a refusal (counted OverflowedRefusals, never as a drop), through the
+    session's ACK side store (SessionIngress.StoreAck, AckStoreCapacity entries) and under the same share; past the store its seq settles through
+    lastSeq alone and is counted (UnstoredAcks); nothing is dropped unanswered
+  invariant PAUSED refusals of one hold are acknowledged as one run: (first, PAUSED) [+ (last, PAUSED_THROUGH) when first ≠ last], outside the share
+    (at most two records per session per drain — CommandTypeBuffers.AckCapacity holds RefusalAcksPerTick + 2 per session up to 2 048), in the frame
+    whose lastSeq settles last; a PAUSED refusal takes neither the ring nor the side store, so a hold of any length cannot crowd the session's queued
+    commands out of its ring. A WhileHeld(Reject) command framed (applied) closes the run, as does a span of MaxPausedRunSpan seqs; a refusal meeting a
+    closed run not yet taken — a run interrupted before a drain — falls back to a per-command PAUSED ACK under the share
   invariant whatever the transport hands the tick OUTSIDE the ring — a side-store refusal, a seq settled with no record, a latest-wins command's slot
     (SUB-08) — is stamped with the ring position the transport had reached (IngressRing.ProducerPosition) and taken only once the drain has consumed
     the ring that far: lastSeq never covers a seq still waiting in the ring or a slot, and an ACK never arrives in a frame after the one whose lastSeq
     settled it
   invariant a command declared OffTick is handed to its handler on the transport thread after its role, rate and pre-check, in place of the ring —
     never delivered to a tick, so a held engine still hears it — and its seq settles lastSeq through the row's settled seq; a handler that throws is
-    answered REJECTED and counted (OffTickFaults), never propagated into the transport; a declaration with OffTick and no explicit Roles(...), or with
-    WhileHeld(Reject), is refused at the declaring call
+    answered REJECTED and counted (OffTickFaults), never propagated into the transport; the handler runs inside OffTickHandlerScope, which the engine's
+    hold reads to never block it (TC-05); a declaration with OffTick and no explicit Roles(...), with WhileHeld(Reject) or with LatestPerSession is
+    refused at the declaring call
   invariant the inbound budget (SubscriptionsOptions.IngressBytesPerSecond) is required whenever the catalog has commands, and at least
     ClientMessageBytes — both refused at Start; every open-session message is charged, a COMMANDS message over it is refused and acknowledged, a
     PING over it is dropped unanswered, a BYE and a protocol error are never delayed, and the bucket is exact (bytes × clock ticks, no fraction lost)
@@ -1149,7 +1172,9 @@
     SubscriptionsIngress.RefusalAcksPerTick, IngressCommandSink.Refuse, IngressCommandSink.Flush, CommandTypeBuffers.AckCapacity, IngressPolicy,
     SessionIngress.StoreAck, SessionIngress.TryTakeStoredAck, SessionIngress.NoteSettledSeq, SessionIngress.TryTakeSettledSeq,
     SessionIngress.AckStoreCapacity, IngressRing.ProducerPosition, IngressRing.ConsumerPosition, CommandOffTick, CommandBuilder.OffTick,
-    CommandDeclaration.CompleteDeclaration, IngressCommandSink.RunOffTick, SubscriptionsIngress.OffTickFaults,
+    CommandDeclaration.CompleteDeclaration, IngressCommandSink.RunOffTick, IngressCommandSink.RefusePaused, OffTickHandlerScope,
+    SessionIngress.OverflowedRefusals, SessionIngress.ExtendPausedRun, SessionIngress.ClosePausedRun, SessionIngress.TryTakePausedRun,
+    SessionIngress.MaxPausedRunSpan, AckReasons.PausedThrough, SubscriptionsIngress.OffTickFaults,
     SubscriptionsRuntime.ValidateIngressRails, SubscriptionsOptions.IngressBytesPerSecond
   on_violation: silent. A command dropped with no answer leaves a predicting client waiting on it forever, or replaying it into a divergence; one
     session's refusals filling the shared log silently drop everyone else's; a client refused forever keeps a transport thread decoding for nothing,
@@ -1175,7 +1200,14 @@
     .AHoldsRefusalsReachTheClientWithTheFirstFrameAfterIt (the PAUSED ACK and the overflow's share in the first frame after a hold, lastSeq the newest);
     off-tick: IngressDrainTests.AnOffTickCommandReachesItsHandlerOnTheReceiveThreadWithoutATick (inside OnCommands, on the receive thread, held with a
     full ring, never in a tick, lastSeq settled; red with the hook removed), IngressDrainTests.AnOffTickCommandIsCheckedAgainstItsRolesAndPrecheckFirst,
-    IngressDrainTests.AnOffTickHandlerThatThrowsIsAnsweredRejectedAndCounted, IngressDrainTests.AnOffTickDeclarationWithoutRolesIsRefusedWhereItIsWritten.
+    IngressDrainTests.AnOffTickHandlerThatThrowsIsAnsweredRejectedAndCounted, IngressDrainTests.AnOffTickDeclarationWithoutRolesIsRefusedWhereItIsWritten,
+    IngressDrainTests.AnOffTickHandlerRunsInsideTheOffTickScope; the PAUSED run: IngressDrainTests.AThousandRejectsThroughOneHoldAreAcknowledgedAsOneRun
+    (one 6 + 7 pair, the ring flat through the hold, share and store untouched; red without the run), IngressDrainTests
+    .QueuedCommandsInsideARunAreAppliedAndNotAcknowledged, IngressDrainTests.RejectCommandsFramedBeforeTheHoldAreAppliedAndTheRunStartsAfterThem,
+    IngressDrainTests.ARunNeverSpansARejectCommandAppliedBetweenTwoHolds (red without the close), IngressDrainTests
+    .ARunAndAFullShareFitOneDrainWithoutTakingANeighboursShare, IngressDrainTests.ARunWaitsUntilTheRingIsDrainedPastItsLastRefusal, IngressDrainTests
+    .ARunIsClosedAtItsMaximumSpan, IngressDrainTests.ACommandDeclaredRejectWhileHeldIsRefusedOnlyWhileHeld (one refusal: reason 6 alone), and at the
+    wire SelfBlockTests.ManyRefusalsThroughOneHoldLeaveTheQueuedCommandsDeliverable; golden acks-paused-run (test/Typhon.Protocol.Tests).
 
 
 ### SUB-28: A session holds and resolves only its own realm `[fatal][silent]`

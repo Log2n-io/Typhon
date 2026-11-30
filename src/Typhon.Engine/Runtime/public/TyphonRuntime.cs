@@ -188,8 +188,9 @@ public sealed partial class TyphonRuntime : IDisposable
     private bool _currentHeldBefore;
 
     // Unpaced (time scale +∞): the wall period announced to replication is an exponential moving average of the measured intervals (alpha 1/8), seeded
-    // with the first one. Tick driver only.
+    // with the first one after entering unpaced, each sample capped at twice the average. Tick driver only.
     private double _unpacedPeriodEmaUs;
+    private bool _wasUnpaced;
 
     // The nominal tick period in microseconds (1 / BaseTickRate): the simulation period replication is told at every tick start.
     private readonly long _nominalTickPeriodUs;
@@ -368,8 +369,8 @@ public sealed partial class TyphonRuntime : IDisposable
         // The quarantine spans the whole window a session may be stalled for, plus the tick of the release itself (D1): an identity must not be reissued
         // while any session could still owe a frame that names its previous holder. It is derived from the SAME conversion the frame assembler does, at this
         // runtime's own tick rate, so the two cannot drift: a quarantine sized from a different number than the one that closes sessions is a SUB-06 hole.
-        var closeBoundTicks = SkipPolicy.CloseBoundTicks(options.Subscriptions, SubscriptionsRuntime.NominalTickPeriodUsFor(options.BaseTickRate));
-        _netIds = new NetIdAllocator("Subscriptions.NetIds", scheduler, quarantineTicks: Math.Max(1, closeBoundTicks) + 1);
+        _netIds = new NetIdAllocator("Subscriptions.NetIds", scheduler,
+            quarantineTicks: SubscriptionsRuntime.NetIdQuarantineFor(options.Subscriptions, options.BaseTickRate));
         _subscriptions = new SubscriptionsRegistry(options.Subscriptions);
 
         // The key-block stride is derived from the worker count, which is first known here — the same moment DagScheduler binds the event queues, and for
@@ -437,6 +438,7 @@ public sealed partial class TyphonRuntime : IDisposable
 
         Scheduler.OnCriticalOverloadCallback = () => OnCriticalOverload?.Invoke(this);
         Scheduler.RunStateChangedCallback = OnSchedulerRunStateChanged;
+        Scheduler.DeferEventDelivery = true;   // delivered once Start has returned, outside _lifecycleLock (see Start)
         Scheduler.TimeScaleChangedCallback = OnSchedulerTimeScaleChanged;
         _nominalTickPeriodUs = SubscriptionsRuntime.NominalTickPeriodUsFor(options.BaseTickRate);
         _fixedDeltaTime = 1f / options.BaseTickRate;
@@ -528,6 +530,11 @@ public sealed partial class TyphonRuntime : IDisposable
         {
             StartCore();
         }
+
+        // The initial run-state transition, and any a quick first tick already queued, are delivered here: after _started is set and outside the
+        // lifecycle lock. Delivered from inside StartCore, a handler calling WriteInTick ran it inline off the tick (the runtime not yet started), and one
+        // blocking in Pause could deadlock against CloseInTick, which takes the same lock.
+        Scheduler.EnableEventDelivery();
     }
 
     private void StartCore()
@@ -3552,14 +3559,39 @@ public sealed partial class TyphonRuntime : IDisposable
     {
         if (scheduler.IsUnpaced)
         {
+            // Reseeded on entering unpaced: an average left from an earlier unpaced spell describes another load. A sample is capped at twice the average,
+            // so one stall (a GC, a slow fsync) moves the announced period by an eighth at most rather than re-anchoring every client's map on it.
+            if (!_wasUnpaced)
+            {
+                _unpacedPeriodEmaUs = 0;
+                _wasUnpaced = true;
+            }
+
             if (wallDeltaUs > 0 && !scheduler.CurrentTickHeldBefore)
             {
-                _unpacedPeriodEmaUs = _unpacedPeriodEmaUs <= 0 ? wallDeltaUs : _unpacedPeriodEmaUs + (wallDeltaUs - _unpacedPeriodEmaUs) / 8;
+                _unpacedPeriodEmaUs = NextUnpacedPeriodEma(_unpacedPeriodEmaUs, wallDeltaUs);
             }
+
             return Math.Max(1L, (long)Math.Round(_unpacedPeriodEmaUs > 0 ? _unpacedPeriodEmaUs : _nominalTickPeriodUs * (double)multiplier));
         }
 
+        _wasUnpaced = false;
         return Math.Max(1L, (long)Math.Round(_nominalTickPeriodUs * (double)multiplier / scheduler.TimeScale));
+    }
+
+    /// <summary>The unpaced period average after one more measured interval: seeded by the first, each later one capped at twice the average, alpha 1/8.</summary>
+    /// <param name="emaUs">The average so far, 0 for none.</param>
+    /// <param name="sampleUs">The measured interval.</param>
+    /// <returns>The new average.</returns>
+    internal static double NextUnpacedPeriodEma(double emaUs, long sampleUs)
+    {
+        if (emaUs <= 0)
+        {
+            return sampleUs;
+        }
+
+        var sample = Math.Min(sampleUs, 2 * emaUs);
+        return emaUs + ((sample - emaUs) / 8);
     }
 
     /// <summary>

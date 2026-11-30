@@ -156,12 +156,13 @@ class KeepaliveTests : TestBase<KeepaliveTests>
         ref var send = ref harness.Assembler.SendStateOf(sessions[0].Slot);
         var sequence = send.ReadySequence;
         var produced = send.ProducedTick;
-        pump.SetKeepaliveInterval(TimeSpan.FromMilliseconds(20), pingHz: 0);
-
-        // A PING before the interval has passed: its PONG and nothing else.
+        // A PING before the interval has passed: its PONG and nothing else. The interval is wide for this one PING, so the wall time a loaded box lets pass
+        // since the last frame cannot make it due; then it is shortened for the rounds.
+        pump.SetKeepaliveInterval(TimeSpan.FromSeconds(5), pingHz: 0);
         pump.RequestPong(sessions[0], 1);
         WaitIdle(harness);
         var early = Drain(links[0]);
+        pump.SetKeepaliveInterval(TimeSpan.FromMilliseconds(20), pingHz: 0);
 
         var keepalives = new List<(byte Type, uint Tick, TickFlags Flags, int Length)>();
         for (var i = 0; i < 4; i++)
@@ -325,7 +326,7 @@ class KeepaliveTests : TestBase<KeepaliveTests>
 
     /// <summary>
     /// AC 2.3, at the production interval: fifty sessions held for 1.5 s, pinging four times a second, each get <c>TICK(N, PAUSED)</c> within 600 ms of the
-    /// hold and at least one every 600 ms after; none is closed. (The engine half — a real runtime held 10 s, its policy clock frozen — needs the runtime's
+    /// hold and at least one every 600 ms after; none is closed by the ticks that run after the resume. (The engine half — a real runtime held 10 s, its policy clock frozen — needs the runtime's
     /// <c>Pause</c>; the clock's side is <c>TickControlFrameTests.AHoldAdvancesThePolicyClockByAtMostOnePeriod</c>.)
     /// </summary>
     [Test]
@@ -349,6 +350,7 @@ class KeepaliveTests : TestBase<KeepaliveTests>
             arrivals[i] = [];
         }
 
+        ISubscriptionsHost host = harness.Subscriptions;
         var holdAt = Stopwatch.GetTimestamp();
         harness.Subscriptions.NotifyHoldChanged(held: true, tick);
         var end = holdAt + (long)(1.5 * Stopwatch.Frequency);
@@ -357,8 +359,10 @@ class KeepaliveTests : TestBase<KeepaliveTests>
         {
             if (Stopwatch.GetTimestamp() >= nextPing)
             {
+                // A PING as the connection handles one: the heard-from mark (stamped with the frozen policy clock) and the PONG request.
                 for (var i = 0; i < Count; i++)
                 {
+                    host.NoteSessionPing(sessions[i], (uint)tick);
                     pump.RequestPong(sessions[i], 1);
                 }
 
@@ -379,6 +383,16 @@ class KeepaliveTests : TestBase<KeepaliveTests>
             Thread.Yield();
         }
 
+        // The resume, and ticks after it: the first one charged the 1.5 s hold. Neither the silence sweep nor the skip policy may close a session that kept
+        // pinging through it — the claim "none closed" is only meaningful once a tick has run to judge it.
+        harness.Subscriptions.NotifyHoldChanged(held: false, 0);
+        harness.HoldBeforeNextUs = (long)(1.5 * 1_000_000);
+        for (var i = 0; i < 3; i++)
+        {
+            Tick(harness, ref tick);
+            WaitIdle(harness);
+        }
+
         var limit = (long)(0.6 * Stopwatch.Frequency);
         Assert.Multiple(() =>
         {
@@ -397,8 +411,50 @@ class KeepaliveTests : TestBase<KeepaliveTests>
                 }
 
                 Assert.That(end - arrivals[i][^1], Is.LessThan(limit), $"session {i}: still told at the end");
-                Assert.That(harness.Sessions.Row(sessions[i]).PendingClose, Is.Zero, $"session {i} not closed");
+                Assert.That(harness.Sessions.Row(sessions[i]).PendingClose, Is.Zero, $"session {i} not closed by the ticks after the hold");
             }
+        });
+    }
+
+    /// <summary>
+    /// Review 1: concurrent hold notifications cannot pair one call's held tick with another's generation — the hold and its generation are one word, so
+    /// every call is one generation, and the word ends holding the tick of whichever call published last.
+    /// </summary>
+    [Test]
+    public void ConcurrentHoldNotificationsEachPublishOneConsistentWord()
+    {
+        using var harness = Create();
+        var pump = harness.Subscriptions.SendPump;
+        const int Threads = 4;
+        const int Calls = 2_000;
+        var before = pump.HoldForTest.Generation;
+        using var start = new ManualResetEventSlim(false);
+        var threads = new Thread[Threads];
+        for (var t = 0; t < Threads; t++)
+        {
+            var id = t;
+            threads[t] = new Thread(() =>
+            {
+                start.Wait();
+                for (var i = 0; i < Calls; i++)
+                {
+                    pump.NotifyHoldChanged(held: true, (id * 1_000_000L) + i);
+                }
+            }) { IsBackground = true };
+            threads[t].Start();
+        }
+
+        start.Set();
+        foreach (var thread in threads)
+        {
+            thread.Join();
+        }
+
+        var (generation, holdTick) = pump.HoldForTest;
+        Assert.Multiple(() =>
+        {
+            Assert.That(generation - before, Is.EqualTo(Threads * Calls), "every call is exactly one generation");
+            Assert.That((holdTick - 1) % 1_000_000, Is.EqualTo(Calls - 1), "the held tick is some thread's last one, whole");
         });
     }
 }

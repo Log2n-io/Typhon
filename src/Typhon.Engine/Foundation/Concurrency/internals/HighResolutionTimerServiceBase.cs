@@ -38,7 +38,8 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
 
     // The idle wait's wake-up: set by StopTimerThread, so a stop does not wait out the idle period (an aborted runtime's timer idles until it is stopped), and
     // by WakeIdle, so a derived class whose GetNextTick stops idling can say so at once (#1695 D3: a control action used to wait up to the idle period).
-    private readonly ManualResetEventSlim _idleWake = new(false);
+    // Spin count 0: it is waited on with a 1 ms or infinite timeout, never for a wake that is microseconds away.
+    private readonly ManualResetEventSlim _idleWake = new(false, 0);
 
     // ═══════════════════════════════════════════════════════════════
     // Timing metrics
@@ -125,6 +126,15 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
     internal long IdleWaitCount => Interlocked.Read(ref _idleWaitCount);
 
     private long _idleWaitCount;
+
+    /// <summary>Tests only: how many 1 ms waits the Sleep phase has made, and how many of them a wake cut short.</summary>
+    internal long SleepWaitCount => Interlocked.Read(ref _sleepWaits);
+
+    /// <summary>Tests only: how many Sleep-phase waits a wake cut short (each followed by a Reset).</summary>
+    internal long SleepWakeResetCount => Interlocked.Read(ref _sleepWakeResets);
+
+    private long _sleepWaits;
+    private long _sleepWakeResets;
 
     // ═══════════════════════════════════════════════════════════════
     // Public properties
@@ -386,7 +396,16 @@ public abstract class HighResolutionTimerServiceBase : ResourceNode, IMetricSour
                 }
 
                 phaseFlags |= 0x1;
-                _idleWake.Wait(1);
+                if (_idleWake.Wait(1))
+                {
+                    // Woken. When the wake is for this wait, the recheck at the top abandons it. When it is not — a WakeIdle whose change this loop had
+                    // already acted on, landing late — the event would stay set and every Wait(1) after it return at once: a busy spin for the rest of the
+                    // phase. Reset -> full fence -> recheck, as before the phase, so a genuine wake landing now is still seen.
+                    _idleWake.Reset();
+                    Interlocked.MemoryBarrier();
+                    Interlocked.Increment(ref _sleepWakeResets);
+                }
+                Interlocked.Increment(ref _sleepWaits);
             }
 
             // ── Phase 2: Yield (low CPU, medium precision) ───────────

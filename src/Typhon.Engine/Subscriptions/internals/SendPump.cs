@@ -79,9 +79,16 @@ internal sealed class SendPump : IDisposable
     private long _keepaliveDueTicks;
     private long _keepalivesSent;
 
-    // The engine's hold, from NotifyHoldChanged: the held tick plus one (0 = running), and a generation every transition bumps, so a pump tells each one once.
-    private long _holdTick;
-    private int _holdGeneration;
+    // The engine's hold, from NotifyHoldChanged, as ONE word: a generation every transition bumps (high 24 bits), so a pump tells each one once, and the
+    // held tick plus one (low 40 bits; 0 = running). One word, published by one compare-exchange, so two concurrent calls cannot pair one call's hold with
+    // the other's generation, which two separate stores allowed (review 1).
+    private long _hold;
+    private const int HoldTickBits = 40;
+    private const long HoldTickMask = (1L << HoldTickBits) - 1;
+
+    private static int GenerationOf(long hold) => (int)((ulong)hold >> HoldTickBits);
+
+    private static long HoldTickOf(long hold) => hold & HoldTickMask;
 
     private long _framesSent;
     private long _bytesSent;
@@ -739,8 +746,8 @@ internal sealed class SendPump : IDisposable
         if (state.Owner != session.Value)
         {
             // A session admitted while the engine is held is owed the hold, told once its link is armed; one admitted while it runs is owed nothing.
-            var generation = Volatile.Read(ref _holdGeneration);
-            var told = Volatile.Read(ref _holdTick) != 0 ? int.MinValue : generation;
+            var hold = Volatile.Read(ref _hold);
+            var told = HoldTickOf(hold) != 0 ? int.MinValue : GenerationOf(hold);
             state = new KeepaliveState { Owner = session.Value, LastSendStamp = Stopwatch.GetTimestamp(), ToldGeneration = told };
         }
 
@@ -757,8 +764,8 @@ internal sealed class SendPump : IDisposable
         }
 
         ref var state = ref _keepalive[slot];
-        return state.Owner == session.Value && state.Armed && state.ToldGeneration != Volatile.Read(ref _holdGeneration)
-            && (Volatile.Read(ref _holdTick) != 0 || state.LastSentTick != 0);
+        var hold = Volatile.Read(ref _hold);
+        return state.Owner == session.Value && state.Armed && state.ToldGeneration != GenerationOf(hold) && (HoldTickOf(hold) != 0 || state.LastSentTick != 0);
     }
 
     /// <summary>
@@ -768,9 +775,9 @@ internal sealed class SendPump : IDisposable
     /// <param name="held">Whether the engine is held.</param>
     /// <param name="heldTick">The last tick that ran before the hold; ignored on a resume.</param>
     /// <remarks>
-    /// The hold is a number published with a release, then the generation with a full fence, then the wake: a pump reads the generation first and the hold
-    /// after, so a new generation brings its hold; and a pump woken while already running re-checks <see cref="Claimable"/> after lowering its flag, which
-    /// reads the generation too, so the transition is never stranded. Called by the engine after the held tick's frames are published (so they precede the
+    /// The hold and its generation are one word published by a compare-exchange (a full fence), then the wake: a pump reads both in one load, so a
+    /// generation always comes with its own hold, even under two concurrent calls; and a pump woken while already running re-checks
+    /// <see cref="Claimable"/> after lowering its flag, which reads the word too, so the transition is never stranded. Called by the engine after the held tick's frames are published (so they precede the
     /// keepalive on every link) and on a resume. Wakes are per slot holding a link: no allocation, any thread.
     /// </remarks>
     public void NotifyHoldChanged(bool held, long heldTick)
@@ -780,8 +787,19 @@ internal sealed class SendPump : IDisposable
             return;
         }
 
-        Volatile.Write(ref _holdTick, held ? Math.Max(0, heldTick) + 1 : 0);
-        Interlocked.Increment(ref _holdGeneration);
+        var tick = held ? (Math.Clamp(heldTick, 0, HoldTickMask - 1) + 1) : 0;
+        var current = Volatile.Read(ref _hold);
+        while (true)
+        {
+            var next = ((long)(((ulong)GenerationOf(current) + 1) & 0xFFFFFF) << HoldTickBits) | tick;
+            var seen = Interlocked.CompareExchange(ref _hold, next, current);
+            if (seen == current)
+            {
+                break;
+            }
+
+            current = seen;
+        }
         for (var slot = 0; slot < _links.Length; slot++)
         {
             if (Volatile.Read(ref _links[slot]) == null)
@@ -798,7 +816,17 @@ internal sealed class SendPump : IDisposable
     }
 
     /// <summary>Whether the engine is held, as last published by <see cref="NotifyHoldChanged"/>.</summary>
-    public bool IsHeld => Volatile.Read(ref _holdTick) != 0;
+    public bool IsHeld => HoldTickOf(Volatile.Read(ref _hold)) != 0;
+
+    /// <summary>Tests only: the hold word's generation and held tick plus one.</summary>
+    internal (int Generation, long HoldTick) HoldForTest
+    {
+        get
+        {
+            var word = Volatile.Read(ref _hold);
+            return (GenerationOf(word), HoldTickOf(word));
+        }
+    }
 
     /// <summary>
     /// Sends the header-only <c>TICK</c> an idle link is owed (D5, 03 § 3): its last frame's tick, once no <c>TICK</c> has gone out for the keepalive
@@ -859,10 +887,10 @@ internal sealed class SendPump : IDisposable
             return false;
         }
 
-        // The generation first, then the hold: NotifyHoldChanged stores the hold before it increments the generation, so a new generation read here
-        // brings the hold that goes with it.
-        var generation = Volatile.Read(ref _holdGeneration);
-        var hold = Volatile.Read(ref _holdTick);
+        // The generation and the hold in one load: NotifyHoldChanged publishes them as one word.
+        var word = Volatile.Read(ref _hold);
+        var generation = GenerationOf(word);
+        var hold = HoldTickOf(word);
         var now = Stopwatch.GetTimestamp();
         var due = now - state.LastSendStamp >= Volatile.Read(ref _keepaliveDueTicks);
         var transition = state.ToldGeneration != generation;

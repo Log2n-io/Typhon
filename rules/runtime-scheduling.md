@@ -1259,36 +1259,51 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
   invariant at the tick's end the timer thread clears `_tickExecuting` with a full fence (Interlocked, not a release store) before it reads the hold, so
             the transition to Paused is completed by the control side (it saw 0) or by the timer thread (it saw the hold) — never by neither
   invariant a held engine runs no tick: GetNextTick returns long.MaxValue (or `now` for a step), and the timer thread parks on its idle event with an
-            infinite wait — every way out of it (a control action, a stop) sets the event, after a Reset → full fence → recheck of `_controlGen`
+            infinite wait — every way out of it (a control action, a stop) sets the event, after a Reset → full fence → recheck of `_controlGen`. A wake
+            that ends a Sleep-phase wait without abandoning it is reset the same way, so a stale one never turns the phase into a spin
+  invariant Pause() returns Held only once the engine has reached Paused; a Step queued while it waits makes the engine Stepping (held throughout) and
+            the Pause returns after the stepped ticks; a Resume preempts it (Requested)
+  invariant run-state transitions, time-scale changes and step completions are delivered in the order they were decided: queued under `_holdLock`,
+            drained outside it by one thread at a time (DrainEvents), never re-entrantly. The runtime's own events (the initial transition included) are
+            delivered only once its Start has returned, outside its lifecycle lock; replication follows the LIVE run state at delivery
   scope: DagScheduler.ExecuteCallbacks, DagScheduler.GetNextTick, DagScheduler.RequestHold, DagScheduler.Hold, DagScheduler.OnHoldBoundary,
-         DagScheduler.TryReachPausedLocked, DagScheduler.IdleWaitMs, HighResolutionTimerServiceBase.WakeIdle, HighResolutionTimerServiceBase.ShouldAbandonWait,
-         TyphonRuntime.Pause, TyphonRuntime.RequestPause
+         DagScheduler.TryReachPausedLocked, DagScheduler.IdleWaitMs, DagScheduler.DrainEvents, DagScheduler.EnableEventDelivery, DagScheduler.StepTicks,
+         HighResolutionTimerServiceBase.WakeIdle, HighResolutionTimerServiceBase.ShouldAbandonWait, TyphonRuntime.Pause, TyphonRuntime.RequestPause,
+         TyphonRuntime.Start, TyphonRuntime.TellReplication
   on_violation: a hold landing between a tick's systems and its fence leaves their writes committed and unfenced — moves the spatial index has not caught
                 up with, SingleVersion pages mutated and un-logged that a checkpoint then persists (AP-01's phantom); a lost transition leaves the engine
                 held while RunState says Running and step tasks never complete
   verified: ShutdownDrainTests.APauseDuringATick_ReturnsOnlyOnceThatTickIsFenced [VerifiesRule] (the moved entity answers where it went);
-            TyphonRuntimeTests.AHeldRuntime_RunsNoTick_AndItsTickDriverIsParked [VerifiesRule] (500 ms held: no tick, no system run, no idle re-entry)
+            TyphonRuntimeTests.AHeldRuntime_RunsNoTick_AndItsTickDriverIsParked [VerifiesRule] (500 ms held: no tick, no system run, no idle re-entry);
+            TyphonRuntimeTests.AStepsSteppingIsDeliveredBeforeItsPaused_EvenWhenTheTickWinsTheRace [VerifiesRule] (staged; red with the transition
+            raised by its own thread), TyphonRuntimeTests.RunStateEvents_AreDeliveredInTheOrderTheyWereDecided,
+            TyphonRuntimeTests.AStepWhileAPauseIsRequested_IsStepping_AndThePauseReturnsHeld, TyphonRuntimeTests.TheInitialTransition_IsDeliveredToAStartedRuntime,
+            HighResolutionTimerServiceBaseTests.AStaleWake_DoesNotTurnTheSleepPhaseIntoASpin
 
 ### TC-02: No catch-up debt crosses a hold, a step or a rate change; a stall's is capped `[silent]`
   invariant the metronome is anchored at the first tick, never at the scheduler's construction: DagScheduler's constructor leaves a rebase pending
             (`_rebasePending`), which the first GetNextTick consumes by anchoring at its own `now`. Nothing is written at Start, so the timer thread stays
             the single writer of `_nextTickTimestamp`
   invariant a resume out of a hold rebases to `now` (the first tick starts at once); a running step, a resume that was not held and a rate change
-            rebase keeping the phase: max(last tick start + interval × multiplier, now). A rebase never advances the metronome, and every `_controlGen`
-            bump is paired with one (or lands on the held branch), so a GetNextTick re-asked after an abandoned wait never advances twice
+            rebase keeping the phase: max(last tick start + interval × multiplier, now). A rebase never advances the metronome
+  invariant a GetNextTick re-asked after an abandoned wait never advances twice: a paced target stays outstanding until ExecuteCallbacks consumes it,
+            and a re-ask re-issues it (`_targetOutstanding`) — whatever order the control side's rebase and generation bump landed in relative to the
+            ask that consumed the rebase
   invariant a stall (a tick or a pause in the timer thread longer than an interval) is repaid by at most RuntimeOptions.MaxCatchUpTicks back-to-back
             ticks: when the advanced target is more than MaxCatchUpTicks intervals behind now, the metronome keeps that much debt and drops the rest in
             whole intervals (the phase is kept), adding them to HighResolutionTimerServiceBase.MissedTicks. MaxCatchUpTicks -1 = BaseTickRate / 4;
             0 = never catch up
   scope: DagScheduler.GetNextTick, DagScheduler constructor (_rebasePending, _maxCatchUpTicks), DagScheduler.RaiseRebase, DagScheduler.Release,
-         DagScheduler.StepTicks, RuntimeOptions.MaxCatchUpTicks, RuntimeOptions.ResolveMaxCatchUpTicks, HighResolutionTimerServiceBase.AddMissedTicks
+         DagScheduler.StepTicks, DagScheduler.ExecuteCallbacks, RuntimeOptions.MaxCatchUpTicks, RuntimeOptions.ResolveMaxCatchUpTicks,
+         HighResolutionTimerServiceBase.AddMissedTicks
   on_violation: a burst of back-to-back ticks — (Start − construction) / interval of them for a late Start (D1), one per interval a stall lasted (D2), one
                 per interval held — which a client sees as the world fast-forwarding and the overload detector reads as a run of short ticks
   verified: DagSchedulerTests.AStartLongAfterConstruction_DoesNotBurstTheTicksItMissed [VerifiesRule] (red before the D1 fix: tick 2 began 0.01 ms
             after tick 1 when Start came 300 ms after construction at 100 Hz);
             DagSchedulerTests.AStallInsideATick_IsRepaidAtMostMaxCatchUpTicks_AndTheRestIsCountedMissed [VerifiesRule] (red before the D2 fix: a
             500 ms stall at 100 Hz with a cap of 5 was repaid with 50 back-to-back ticks and 0 missed);
-            DagSchedulerTests.AHold_IsNotRepaidAfterTheResume [VerifiesRule] (6 ticks in the 100 ms after a 500 ms hold at 60 Hz)
+            DagSchedulerTests.AHold_IsNotRepaidAfterTheResume [VerifiesRule] (6 ticks in the 100 ms after a 500 ms hold at 60 Hz);
+            DagSchedulerTests.AReAskedGetNextTick_NeverAdvancesTwice [VerifiesRule] (red before the review-1 fix: the re-ask landed one interval late)
 
 ### TC-03: Terminal states win `[fatal]`
   invariant no tick runs after a tick abort, a fence failure, a Shutdown or a FatalStop, whatever Resume or Step is called: `_held` is separate from
@@ -1297,19 +1312,24 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
   invariant once terminal, Resume returns false, Step returns a faulted task, Pause returns Terminal; a Pause whose drain ends on a tick that aborted
             re-checks after the drain and returns Terminal; pending steps are cancelled by the stop (Shutdown, FatalStop, Dispose: StopWorkers) and
             faulted by a fault (the runtime's tick end, NoteFaulted)
+  invariant nothing follows Faulted: TryReachPausedLocked returns early once terminal, so a stepped or pause-pending tick that aborts reports Faulted
+            and no Paused after it
   scope: DagScheduler.RunState, DagScheduler.IsTerminalState, DagScheduler.ExecuteCallbacks, DagScheduler.Hold, DagScheduler.Release, DagScheduler.StepTicks,
          DagScheduler.NoteStopped, DagScheduler.NoteFaulted, DagScheduler.CancelStepWaiters, DagScheduler.FaultStepWaiters, TyphonRuntime.Resume,
          TyphonRuntime.Step, TyphonRuntime.FatalStop
   on_violation: a resume restarts a simulation whose systems only partly ran (08 D3), or layers ticks on a fence that did not finish — un-logged page
                 mutations compounding every tick
   verified: StrictTickAbortRuntimeTests.AfterAnAbort_ResumeIsRefused_StepFaults_AndNoTickRunsAgain [VerifiesRule];
-            TyphonRuntimeTests.FatalStop_WhilePaused_IsTerminal_AndCancelsAPendingStep [VerifiesRule]
+            TyphonRuntimeTests.FatalStop_WhilePaused_IsTerminal_AndCancelsAPendingStep [VerifiesRule];
+            StrictTickAbortRuntimeTests.AStepThatAborts_EndsTheEventStreamAtFaulted [VerifiesRule] (red without the terminal check)
 
 ### TC-04: DeltaTime is the fixed simulation step on every executed tick, never a measurement `[silent]`
   invariant TickContext.DeltaTime = 1 / BaseTickRate on every tick that runs — tick 0, a stepped tick, a tick after a hold included — whatever the time
             scale and the overload multiplier; 0 outside a tick (OnShutdown, the scheduler's no-runtime fallback context). The wall elapsed time is
             TickContext.WallDeltaTime (start-to-start, the held span included, 0 on tick 0), and TickContext.HeldBefore marks the first tick after a hold
   invariant the time scale and the overload response stretch the WALL interval only: wall interval = base × multiplier / scale (unpaced: 0, back-to-back).
+            The accepted range is symmetric, [1 / MaxTimeScale, MaxTimeScale] or +∞: below it the interval grows without bound (at ~1e-14 it
+            overflowed and ticks ran back to back); SetTimeScale clamps the interval too
             One rule for both (03 R7 TiDi, DEC-3): the simulation runs behind the wall clock under sustained overload, by design
   invariant the overload detector measures each tick's duration against the base budget × multiplier, never the scaled interval: fast forward and unpaced
             never escalate the overload response by themselves
@@ -1329,13 +1349,16 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
 ### TC-05: A control call made in-tick never blocks `[fatal]`
   invariant Pause called on the timer thread or inside the DAG (`IsOnTimerThread || DagThread.InDag` — a system body, OnFirstTick, OnTickAborted, an in-tick
             item, an OnRunStateChanged handler raised on the timer thread) requests the hold and returns Requested (Terminal when the runtime is already
-            faulted, as in OnTickAborted) without waiting: the tick it would wait for is its own. RequestPause, Resume and Step never block anywhere.
+            faulted, as in OnTickAborted) without waiting: the tick it would wait for is its own. The same from an off-tick command handler
+            (`OffTickHandlerScope.Active`, set by the receive thread around the handler): a drain there would stall that connection's ingress for a tick.
+            RequestPause, Resume and Step never block anywhere.
             OnRunStateChanged handlers and step completions run after `_holdLock` is released (task continuations asynchronously), never under it
-  scope: DagScheduler.Hold, DagScheduler.IsInTick, DagScheduler.Raise, DagScheduler.StepWaiter, TyphonRuntime.Pause, TyphonRuntime.RequestPause,
-         TyphonRuntime.Resume, TyphonRuntime.Step
+  scope: DagScheduler.Hold, DagScheduler.IsInTick, DagScheduler.DrainEvents, DagScheduler.StepWaiter, OffTickHandlerScope.Active, TyphonRuntime.Pause,
+         TyphonRuntime.RequestPause, TyphonRuntime.Resume, TyphonRuntime.Step
   on_violation: a self-deadlock — the tick waits for the pause, the pause waits for the tick — that stalls the runtime for the pause's timeout or forever
   verified: StrictTickAbortRuntimeTests.APauseFromInsideATick_NeverBlocks_AndTheNextTickDoesNotStart [VerifiesRule] (system body at 1 and 2 workers, in-tick
-            item); StrictTickAbortRuntimeTests.APauseFromOnTickAborted_ReturnsAtOnce [VerifiesRule]
+            item); StrictTickAbortRuntimeTests.APauseFromOnTickAborted_ReturnsAtOnce [VerifiesRule];
+            TyphonRuntimeTests.APauseFromAnOffTickHandler_NeverBlocks [VerifiesRule] (red without the OffTickHandlerScope check)
 
 ### TC-06: A lease releases only the hold its remote source created `[fatal]`
   invariant a hold made over the live-attach channel (ADR-078) is leased: the exporter records the runtime's control generation when its controller

@@ -100,6 +100,11 @@ inline constexpr std::uint8_t Rejected = 2;
 inline constexpr std::uint8_t RegionInvalid = 3;
 inline constexpr std::uint8_t Forbidden = 4;
 inline constexpr std::uint8_t RealmChanged = 5;
+// The server is held (paused) and the command type declares WhileHeld.Reject: not queued for the resume. Followed by PausedThrough, it opens a run.
+inline constexpr std::uint8_t Paused = 6;
+// Closes a run: (first, Paused) then (last, PausedThrough) - every WhileHeld.Reject command sent with a seq in [first, last] (serial) was refused while
+// the server was held. Commands of other types inside the range are not covered by it.
+inline constexpr std::uint8_t PausedThrough = 7;
 inline constexpr std::uint8_t FirstApplicationReason = 128;
 }  // namespace AckReason
 

@@ -51,6 +51,10 @@ In a `TyphonRuntime` tick (systems), the idioms agents miss — none of these fa
   test) while the runtime ticks, only Versioned components of an archetype that is neither spatial nor realm-keyed may be written, and
   only such an archetype's entities spawned, destroyed, enabled or disabled; anything else throws `InvalidOperationException` (EW-02). Hand such a write to the tick: `await runtime.WriteInTick((tx, tick) => …,
   DurabilityMode.GroupCommit)` (or `InTick` to return a value) — it runs at the next tick start, before that tick's systems.
+- **Integrate by `ctx.DeltaTime`** — the fixed simulation step `1 / BaseTickRate`, the same on every tick — or by `ctx.AmortizedDeltaTime` in a
+  divided or amortized system; never by `ctx.WallDeltaTime` (the measured wall interval: it includes the time a pause held and grows under
+  overload). To hold or step the world use `runtime.Pause()` / `Resume()` / `Step(n)` (`RuntimeOptions.StartPaused` + `Step(n)` drives tests
+  deterministically); to slow it down or speed it up set `runtime.TimeScale` — never a `paused` flag in systems or `dt × scale`.
 - **Replication is explicit**: with the default `PushDetection.Explicit`, a system that changes a replicated entity must call
   `ctx.Subscriptions.Replicate(in cluster, slot)` (or `Replicate(in entityRefMut)`); otherwise no client is ever sent the change.
 - **Never write through a span** (`ClusterRef.GetSpan`/`Get`) an `[Index]`ed SingleVersion/Transient component, a Versioned one, one with a

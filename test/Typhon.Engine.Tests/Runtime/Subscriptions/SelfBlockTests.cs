@@ -479,9 +479,55 @@ unsafe class SelfBlockTests : TestBase<SelfBlockTests>
         Assert.Multiple(() =>
         {
             Assert.That(acks, Does.Contain(((ushort)1, AckReasons.Paused)), "the command refused while held is answered with the first frame after the hold");
-            Assert.That(acks, Has.Count.EqualTo(SubscriptionsIngress.RefusalAcksPerTick), "the overflow is answered, up to the session's share");
+            Assert.That(acks, Has.Count.EqualTo(SubscriptionsIngress.RefusalAcksPerTick + 1),
+                "the overflow is answered up to the session's share, and the one-refusal run outside it");
             Assert.That(acks.Where(a => a.Seq != 1).Select(a => a.Reason), Is.All.EqualTo(AckReasons.RateLimited));
             Assert.That(frames.SelectMany(f => f.Selves).Last().LastSeq, Is.EqualTo(1000), "lastSeq settles the rest");
+        });
+    }
+
+    /// <summary>
+    /// Many refusals through one hold, at the wire: 400 commands declared <see cref="CommandWhileHeld.Reject"/> — enough to fill a 4 KiB ring as ACK records —
+    /// then 100 queued commands. The queued ones all reach the tick (no <c>RATE_LIMITED</c>), the first frame after the hold carries the hold's run —
+    /// (1, PAUSED) and (400, PAUSED_THROUGH) — and its <c>lastSeq</c> settles every seq.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void ManyRefusalsThroughOneHoldLeaveTheQueuedCommandsDeliverable()
+    {
+        var dbe = ProjectionTestSchema.SetupEngine(ServiceProvider);
+        Spawn(dbe, 10, credits: 1, items: 1);
+        using var harness = Harness(dbe, nameof(ManyRefusalsThroughOneHoldLeaveTheQueuedCommandsDeliverable));
+        harness.RunIngress = true;
+        var session = harness.OpenSessions(1, "world")[0];
+        Run(harness, 2, session);
+
+        var delivered = 0;
+        var commands = harness.Subscriptions.Commands;
+        harness.AfterIngress = _ => delivered += commands.Commands<SelfStep>().Count;
+
+        var ingress = harness.Subscriptions.Ingress;
+        ingress.Held = true;
+        for (var seq = 1; seq <= 400; seq++)
+        {
+            ingress.OnCommands(session, Commands(harness.CatalogPlan, nameof(SelfHeldStep), 1, (ushort)seq));
+        }
+
+        for (var seq = 401; seq <= 500; seq++)
+        {
+            ingress.OnCommands(session, Commands(harness.CatalogPlan, 1, (ushort)seq));
+        }
+
+        ingress.Held = false;
+        var frames = Run(harness, 1, session)[0];
+
+        var acks = frames.SelectMany(f => f.Acks).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(delivered, Is.EqualTo(100), "the queued commands sent after the refusals are delivered, none refused for a full ring");
+            Assert.That(acks, Is.EqualTo(new[] { ((ushort)1, AckReasons.Paused), ((ushort)400, AckReasons.PausedThrough) }),
+                "the hold's run, with the first frame after it");
+            Assert.That(frames.SelectMany(f => f.Selves).Last().LastSeq, Is.EqualTo(500), "lastSeq settles every seq");
         });
     }
 

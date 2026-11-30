@@ -998,6 +998,7 @@ internal sealed unsafe partial class FrameAssembler
 
         var buffer = scratch.Bytes(64 + RealmBlockBound + bytes + SelfBound(in self) + SourcesBound(scratch));
         var writer = new WireWriter(buffer);
+        period = PeriodOnReset(state, ref send, reset, period);
         EntitiesEncoder.WriteHeader(ref writer, (uint)_tick, (reset ? TickFlags.Reset : TickFlags.None) | _tickFlags, Realm != null, state.PendingFrame,
             period);
         WriteSources(ref writer, scratch);
@@ -1022,7 +1023,7 @@ internal sealed unsafe partial class FrameAssembler
         buffer[..length].CopyTo(new Span<byte>(block.Bytes, block.Capacity));
         PublishRealmView(session, state, reset);
         send.PublishFrame(sequence, block, length, _tick);
-        NotePeriodPublished(state, period);
+        NotePeriodPublished(state, ref send, period);
         events?.NoteDelivered(count, lost);
         if (reset)
         {
@@ -1562,6 +1563,7 @@ internal sealed unsafe partial class FrameAssembler
             debugWrite, debugGeometry, in self);
         var buffer = scratch.Bytes(bound);
         var writer = new WireWriter(buffer);
+        period = PeriodOnReset(state, ref send, reset, period);
         EntitiesEncoder.WriteHeader(ref writer, (uint)_tick, flags | _tickFlags, Realm != null, state.PendingFrame, period);
         for (var a = 0; a < _plans.Length; a++)
         {
@@ -1635,7 +1637,7 @@ internal sealed unsafe partial class FrameAssembler
         buffer[..length].CopyTo(new Span<byte>(block.Bytes, block.Capacity));
         PublishRealmView(session, state, reset);
         send.PublishFrame(sequence, block, length, _tick);
-        NotePeriodPublished(state, period);
+        NotePeriodPublished(state, ref send, period);
         published = length;
         if (eventCount > 0)
         {

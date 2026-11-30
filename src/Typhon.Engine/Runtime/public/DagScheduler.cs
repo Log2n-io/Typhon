@@ -639,9 +639,11 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         // consume; nothing else writes _nextTickTimestamp.
         // The wall interval at the current time scale (TC-04: the scale stretches the wall interval, never the simulation step); 0 = unpaced.
         var interval = Volatile.Read(ref _scaledIntervalTicks);
-        var rebase = Interlocked.Exchange(ref _rebasePending, RebaseNone);
+        // Only the timer thread resets _rebasePending, so a plain acquire read guards the locked exchange off the steady-state path (one per tick).
+        var rebase = Volatile.Read(ref _rebasePending) != RebaseNone ? Interlocked.Exchange(ref _rebasePending, RebaseNone) : RebaseNone;
         if (rebase != RebaseNone)
         {
+            _targetOutstanding = true;
             var now = Stopwatch.GetTimestamp();
             _nextTickTimestamp = rebase == RebaseToNow || _lastTickStartTimestamp == 0 || interval == 0
                 ? now
@@ -657,6 +659,15 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             return _nextTickTimestamp;
         }
 
+        // TC-02: a re-asked GetNextTick never advances twice. A wait abandoned before its tick ran (a control call bumped the generation) re-asks; the
+        // target it was given is still the one owed, whatever the bump — a rebase it raised was consumed by the first ask, or is pending and handled above.
+        // Advancing here again would land the tick one interval late.
+        if (_targetOutstanding)
+        {
+            return _nextTickTimestamp;
+        }
+
+        _targetOutstanding = true;
         var step = interval * _tickMultiplier;
         _nextTickTimestamp += step;
 
@@ -683,6 +694,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     /// <inheritdoc />
     protected override void ExecuteCallbacks(long scheduledTick, long actualTick)
     {
+        _targetOutstanding = false;   // the target GetNextTick issued was waited for: the next ask advances
         if (Volatile.Read(ref _workerShutdown) != 0)
         {
             return;
@@ -875,6 +887,9 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     internal static byte ClassifyMetronomeWait(long scheduledTimestamp, long startTimestamp, int multiplier, bool unpaced) =>
         unpaced ? (byte)3 : startTimestamp >= scheduledTimestamp ? (byte)0 : multiplier > 1 ? (byte)1 : (byte)2;
 
+    // A paced target GetNextTick issued has not yet been waited for (its wait was abandoned): a re-ask re-issues it rather than advancing. Timer thread.
+    private bool _targetOutstanding;
+
     // The target GetNextTick last returned is "now" by design (a step out of a hold, unpaced): the wait is classified Unpaced. Timer thread only.
     private bool _lastTargetUnpaced;
 
@@ -1056,7 +1071,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         LogStarted(AllSystemCount, _workerCount, _options.BaseTickRate);
 
         // Running, or Paused under StartPaused / a Pause made before Start: decided before any thread exists, raised once they run.
-        var initial = EnterInitialRunState();
+        EnterInitialRunState();
 
         // Start worker threads, each from the generation before the first dispatch
         _generationAtStart = Volatile.Read(ref _tickGeneration);
@@ -1068,8 +1083,18 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
 
         // Start the timer thread (HighResolutionTimerServiceBase.Start)
         base.Start();
-        Raise(initial);
+        if (!DeferEventDelivery)
+        {
+            EnableEventDelivery();
+        }
     }
+
+    /// <summary>
+    /// Set by the runtime before <see cref="Start"/>: run-state events (the initial one included) are queued, not delivered, until it calls
+    /// <see cref="EnableEventDelivery"/> — after its own Start has returned and released its lifecycle lock, so a handler's calls back into the runtime
+    /// see it started. A scheduler used on its own delivers from Start.
+    /// </summary>
+    internal bool DeferEventDelivery;
 
     private bool _started;
 
@@ -1166,6 +1191,9 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         StopWorkers();
         StopTimerThread();
     }
+
+    /// <summary>Test seam: asks the metronome for its next target, as the timer loop does. On a scheduler that has not started.</summary>
+    internal long GetNextTickForTest() => GetNextTick();
 
     /// <summary>Tests only: whether any worker thread is still alive.</summary>
     internal bool AnyWorkerAliveForTest => Array.Exists(_workers, static w => w.IsAlive);

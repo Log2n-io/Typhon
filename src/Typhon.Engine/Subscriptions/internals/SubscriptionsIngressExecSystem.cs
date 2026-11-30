@@ -145,8 +145,14 @@ internal sealed class SessionIngress
     /// </summary>
     public long RefusalAcksCapped;
 
-    /// <summary>Records — commands and refusals — the ring had no room for. Each one is answered through the side store. Transport-thread owned.</summary>
+    /// <summary>Commands the ring had no room for. Each one is answered <c>RATE_LIMITED</c> through the side store. Transport-thread owned.</summary>
     public long DroppedCommands;
+
+    /// <summary>
+    /// Refusals — already decided, so not drops — whose ACK record the ring had no room for: each one travels in the side store instead. Transport-thread
+    /// owned.
+    /// </summary>
+    public long OverflowedRefusals;
 
     /// <summary>
     /// Refusals the side store had no room for either: settled by <c>lastSeq</c> alone, never acknowledged. Transport-thread owned.
@@ -251,6 +257,113 @@ internal sealed class SessionIngress
 
         // A transport raising it in between makes the exchange fail; the newer value is taken at a coming drain.
         return Interlocked.CompareExchange(ref _settledSeq, 0, current) == current;
+    }
+
+    /// <summary>The widest a PAUSED run may span, in seqs: a run reaching it is closed, so its range stays well inside RFC 1982's half-space.</summary>
+    internal const int MaxPausedRunSpan = 1 << 14;
+
+    private const long RunValid = 1L << 32;
+    private const long RunClosed = 1L << 33;
+    private const long RunLastMask = 0xFFFF_0000L;
+
+    // The PAUSED run (design/Runtime/17 § 6.4, policy C): the WhileHeld(Reject) commands one hold refused, as first | last << 16 | RunValid [| RunClosed],
+    // 0 for none. Changed by the transport thread (start, extend, close) and the drain (take) with CAS only. _pausedRunStamp is the ring position as `last`
+    // was added, written BEFORE the CAS that publishes it: a drain that reads the run then the stamp sees a stamp at least as new as its `last`, so its
+    // wait is only ever conservative.
+    private long _pausedRun;
+    private long _pausedRunStamp;
+
+    /// <summary>
+    /// Transport side: adds a PAUSED refusal to the session's run — starting one, or extending the open one to <paramref name="seq"/>. Never the ring, never
+    /// the side store: a hold of any length costs the session one run.
+    /// </summary>
+    /// <param name="seq">The refused command's sequence number.</param>
+    /// <returns>
+    /// <see langword="false"/> when the run is closed and not yet taken — a Reject command was applied after it (hold, resume, hold with no drain between) or
+    /// it reached <see cref="MaxPausedRunSpan"/> — and the caller must acknowledge this refusal on its own.
+    /// </returns>
+    public bool ExtendPausedRun(ushort seq)
+    {
+        var stamp = ProducerStamp;
+        while (true)
+        {
+            var current = Volatile.Read(ref _pausedRun);
+            long next;
+            if ((current & RunValid) == 0)
+            {
+                next = RunValid | ((long)seq << 16) | seq;
+            }
+            else
+            {
+                if ((current & RunClosed) != 0)
+                {
+                    return false;
+                }
+
+                var first = (ushort)current;
+                if ((ushort)(seq - first) >= MaxPausedRunSpan)
+                {
+                    // Too wide — or older than its first, which also wraps past the bound: the run ends here, and this refusal is answered on its own.
+                    if (Interlocked.CompareExchange(ref _pausedRun, current | RunClosed, current) == current)
+                    {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if ((short)(seq - (ushort)(current >> 16)) <= 0)
+                {
+                    // Already inside [first, last]: the run's meaning covers it.
+                    return true;
+                }
+
+                next = (current & ~RunLastMask) | ((long)seq << 16);
+            }
+
+            Volatile.Write(ref _pausedRunStamp, stamp);
+            if (Interlocked.CompareExchange(ref _pausedRun, next, current) == current)
+            {
+                return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Transport side: closes the open run, if any — a WhileHeld(Reject) command is being framed, so it will be applied, and no later refusal may extend a
+    /// run across it.
+    /// </summary>
+    public void ClosePausedRun()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _pausedRun);
+            if ((current & RunValid) == 0 || (current & RunClosed) != 0
+                || Interlocked.CompareExchange(ref _pausedRun, current | RunClosed, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Tick side: takes the PAUSED run, once the ring has been drained past the point its last refusal was added at.</summary>
+    /// <param name="drainedPosition">The ring's <see cref="IngressRing.ConsumerPosition"/> after this tick's ring drain.</param>
+    /// <param name="first">The run's first refused seq.</param>
+    /// <param name="last">Its last.</param>
+    /// <returns><see langword="false"/> when there is none, or it waits for the next tick.</returns>
+    public bool TryTakePausedRun(long drainedPosition, out ushort first, out ushort last)
+    {
+        // One acquire load in the common case, where no hold refused anything.
+        var current = Volatile.Read(ref _pausedRun);
+        first = (ushort)current;
+        last = (ushort)(current >> 16);
+        if ((current & RunValid) == 0 || Volatile.Read(ref _pausedRunStamp) > drainedPosition)
+        {
+            return false;
+        }
+
+        // A transport extending it in between makes the exchange fail; the wider run is taken at a coming drain.
+        return Interlocked.CompareExchange(ref _pausedRun, 0, current) == current;
     }
 
     /// <summary>The session's footprint, once it has sent a valid one. Tick owned.</summary>
@@ -751,9 +864,20 @@ internal sealed class SubscriptionsIngress : IDisposable
         if (!row.Ring.TryWrite(record[..(RecordHeaderBytes + payload.Length)]))
         {
             // Never a throw and never a wait: the producer is a network thread, and the drop counter is the session's own backpressure signal (EQ-03's shape).
-            row.DroppedCommands++;
-            row.StoreAck(seq, wireIdx != AckRecordMarker ? AckReasons.RateLimited : payload.Length > 0 ? payload[0] : AckReasons.Rejected);
-            TyphonEvent.EmitIngressDropped(row.Session.Value, seq, IngressDropReason.RingFull);
+            if (wireIdx != AckRecordMarker)
+            {
+                row.DroppedCommands++;
+                row.StoreAck(seq, AckReasons.RateLimited);
+                TyphonEvent.EmitIngressDropped(row.Session.Value, seq, IngressDropReason.RingFull);
+            }
+            else
+            {
+                // A refusal, not a drop: its command was refused for its own reason, which its ACK keeps, and its trace says (#1517).
+                var reason = payload.Length > 0 ? payload[0] : AckReasons.Rejected;
+                row.OverflowedRefusals++;
+                row.StoreAck(seq, reason);
+                TyphonEvent.EmitIngressDropped(row.Session.Value, seq, DropReasonOf(reason));
+            }
         }
         else if (wireIdx != AckRecordMarker)
         {
@@ -952,6 +1076,20 @@ internal sealed class SubscriptionsIngress : IDisposable
         // far — so every ring record framed before it is in this tick too, and lastSeq, the highest seq drained, covers nothing still waiting anywhere. The
         // ring was acquired above, and every one of these was published before a ring record it precedes: having seen the record, the drain sees them.
         var drained = row.Ring.ConsumerPosition;
+
+        // A hold's PAUSED refusals, as one run (design/Runtime/17 § 6.4): (first, PAUSED), then (last, PAUSED_THROUGH) when it spans more than one seq.
+        // Outside the session's share — at most two records per drain — and in the frame whose lastSeq settles `last`.
+        if (row.TryTakePausedRun(drained, out var runFirst, out var runLast))
+        {
+            Buffers.Acks.Add(row.Session, runFirst, AckReasons.Paused);
+            if (runLast != runFirst)
+            {
+                Buffers.Acks.Add(row.Session, runLast, AckReasons.PausedThrough);
+            }
+
+            NoteSeq(row, runLast);
+        }
+
         while (row.TryTakeStoredAck(drained, out var storedSeq, out var storedReason))
         {
             AddRefusalAck(row, storedSeq, storedReason);
@@ -1383,6 +1521,22 @@ internal ref struct IngressCommandSink : ICommandSink
         }
     }
 
+    /// <summary>
+    /// Refuses the command being decoded because the engine is held: it joins the session's PAUSED run, never the ring and never the side store — a hold can
+    /// refuse without bound and must cost one run. When the run is closed and untaken (a Reject command was applied after it), this refusal is acknowledged
+    /// on its own, under the session's share.
+    /// </summary>
+    private void RefusePaused()
+    {
+        _row.RefusedCommands++;
+        if (!_row.ExtendPausedRun(_seq))
+        {
+            _row.StoreAck(_seq, AckReasons.Paused);
+        }
+
+        TyphonEvent.EmitIngressDropped(_row.Session.Value, _seq, IngressDropReason.Rejected);
+    }
+
     /// <summary>Answers the command being decoded with a refusal <c>ACK</c> and counts it.</summary>
     /// <param name="reasonCode">An <see cref="AckReasons"/> code.</param>
     private void Refuse(byte reasonCode)
@@ -1569,11 +1723,17 @@ internal ref struct IngressCommandSink : ICommandSink
             return;
         }
 
-        if (_current.WhileHeld == CommandWhileHeld.Reject && _ingress.Held)
+        if (_current.WhileHeld == CommandWhileHeld.Reject)
         {
-            // Declared stale by the time the engine resumes: refused now, so it never takes room in the ring, and answered with the first frame after the hold.
-            Refuse(AckReasons.Paused);
-            return;
+            if (_ingress.Held)
+            {
+                // Declared stale by the time the engine resumes: refused now, and answered with the first frame after the hold as part of the hold's run.
+                RefusePaused();
+                return;
+            }
+
+            // Framed, so applied: no later refusal may extend a run across it.
+            _row.ClosePausedRun();
         }
 
         SubscriptionsIngress.Frame(_row, _current, (ushort)(_current.WireIdx | (_framed ? SubscriptionsIngress.FramedRecordFlag : 0)), _seq, _clientTick,
@@ -1591,6 +1751,9 @@ internal ref struct IngressCommandSink : ICommandSink
     /// </remarks>
     private void RunOffTick()
     {
+        // The engine's hold treats a marked thread as in-tick (TC-05): a Pause from the handler answers Requested rather than blocking this thread, which holds
+        // its connection's gate.
+        OffTickHandlerScope.Enter();
         try
         {
             _current.OffTickAdapter(_current.OffTick, _row.Session, _payload[.._current.PayloadSize]);
@@ -1600,6 +1763,10 @@ internal ref struct IngressCommandSink : ICommandSink
             _ingress.NoteOffTickFault(e);
             Refuse(AckReasons.Rejected);
             return;
+        }
+        finally
+        {
+            OffTickHandlerScope.Exit();
         }
 
         _row.NoteSettledSeq(_seq);

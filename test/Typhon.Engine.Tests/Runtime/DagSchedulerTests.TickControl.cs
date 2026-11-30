@@ -3,6 +3,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Typhon.Engine.Tests.Runtime;
 
@@ -286,5 +287,73 @@ public partial class DagSchedulerTests
             Assert.That(gapMs, Is.EqualTo(100).Within(10).Percent, "the first tick after the change is one new interval after the last");
             Assert.That(nextMs, Is.EqualTo(100).Within(10).Percent);
         });
+    }
+
+    /// <summary>
+    /// TC-02 (review 1, finding 3): a re-asked GetNextTick never advances twice. A control call can raise a rebase that one ask consumes and then bump the
+    /// generation that abandons that ask's wait; the re-ask used to do <c>+= step</c> from the rebased target, landing the tick one interval late.
+    /// Asked directly, on a scheduler that has not started, so the interleaving is exact.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-02")]
+    public void AReAskedGetNextTick_NeverAdvancesTwice()
+    {
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 100 }).CallbackSystem("S", _ => { }).Build(_registry.Runtime);
+
+        var first = scheduler.GetNextTickForTest();          // consumes the pending rebase: the target is "now"
+        var reAsked = scheduler.GetNextTickForTest();        // the wait for it was abandoned before the tick ran
+        scheduler.SetTimeScale(2);                           // a rebase and a generation bump
+        var rebased = scheduler.GetNextTickForTest();
+        var reAskedAgain = scheduler.GetNextTickForTest();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reAsked, Is.EqualTo(first), "a re-ask advanced the metronome by one interval without a tick");
+            Assert.That(rebased, Is.GreaterThanOrEqualTo(first), "the rebase keeps the phase or starts now");
+            Assert.That(reAskedAgain, Is.EqualTo(rebased), "a re-ask after a consumed rebase advanced again");
+        });
+    }
+
+    /// <summary>
+    /// AC 1.17, the window itself (review 1, finding 12): the Resume is staged INSIDE the window between the decision that a running step's hold is reached
+    /// and the store of that hold. The lock makes the two one step to every other control call: the Resume cannot complete inside the window (it waits
+    /// for the lock), and when it does complete it releases the hold the boundary just stored — so the engine runs on. A lock-free decide-then-CAS would
+    /// let the Resume finish inside the window and the CAS re-hold after it.
+    /// </summary>
+    [Test]
+    [Repeat(4)]
+    public void AResumeLandingBetweenTheHoldDecisionAndItsStore_StillWins()
+    {
+        using var inWindow = new ManualResetEventSlim(false);
+        using var scheduler = NewDag(new RuntimeOptions { WorkerCount = 1, BaseTickRate = 200 }).CallbackSystem("S", _ => { }).Build(_registry.Runtime);
+        Task<bool> resume = null;
+        var resumeDoneInsideWindow = false;
+        scheduler.HoldDecisionProbe = () =>
+        {
+            scheduler.HoldDecisionProbe = null;
+            inWindow.Set();
+            // Hold the window open long enough for the Resume to arrive; correctness does not depend on this timing, only the mutant's redness does.
+            SpinWait.SpinUntil(() => resume != null && resume.IsCompleted, 100);
+            resumeDoneInsideWindow = resume is { IsCompleted: true };
+        };
+        scheduler.Start();
+        Assert.That(SpinWait.SpinUntil(() => scheduler.CurrentTickNumber >= 3, TimeSpan.FromSeconds(5)), Is.True, "precondition: it ticks");
+
+        var step = scheduler.StepTicks(1, ControlSource.Application);
+        Assert.That(inWindow.Wait(TimeSpan.FromSeconds(5)), Is.True, "precondition: the hold decision was reached");
+        resume = Task.Run(() => scheduler.Release(ControlSource.Application));
+
+        Assert.That(resume.Wait(TimeSpan.FromSeconds(5)), Is.True);
+        Assert.That(step.Wait(TimeSpan.FromSeconds(5)), Is.True);
+        var after = scheduler.CurrentTickNumber;
+        Assert.That(SpinWait.SpinUntil(() => scheduler.CurrentTickNumber >= after + 3, TimeSpan.FromSeconds(5)), Is.True,
+            "the engine stayed held after the resume returned");
+        Assert.Multiple(() =>
+        {
+            Assert.That(resumeDoneInsideWindow, Is.False, "the Resume completed between the hold decision and its store");
+            Assert.That(resume.Result, Is.True);
+            Assert.That(scheduler.RunState, Is.EqualTo(RunState.Running));
+        });
+        scheduler.Shutdown();
     }
 }
