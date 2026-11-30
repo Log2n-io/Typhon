@@ -43,6 +43,10 @@ namespace Typhon.Engine.Tests.Runtime.Subscriptions.Oracle;
 /// The engine change alone keeps every constant: with the component taken out of the two archetypes, all fourteen runs gave the values they had before.
 /// </para>
 /// <para>
+/// <b>Re-pinned by #1699 review 3</b> (every run, none of the flat/deep relationships): a session's first frame always carries <c>PERIOD</c>, whose flag
+/// the digest folds — 4 bytes and a flag bit on one frame per session, nothing else moved.
+/// </para>
+/// <para>
 /// <b>Both implementations</b> (10 § 3.5, L6): every run is also served by the deep implementation on the same flat world, and must give the flat one's
 /// digest — the deep geometry with z = 0 everywhere is the flat geometry, bit for bit (10 § 3.4). The one exception is a <c>World</c> fill the enter
 /// budget splits, whose frames follow key order, tile-major in the deep implementation.
@@ -77,7 +81,7 @@ class PushFrameDigestTests : TestBase<PushFrameDigestTests>
         using var oracle = OracleHarness.Create(ProjectionTestSchema.SetupEngine(ServiceProvider), seed: 1501, [0, 30, 60], nameof(PushFrameDigestTests),
             deterministicProjection: true, forceDeep: deep);
 
-        Assert.That(Run(oracle), Is.EqualTo(9376404375929097638UL));
+        Assert.That(Run(oracle), Is.EqualTo(5277729569615702286UL));
     }
 
     [Test]
@@ -86,7 +90,7 @@ class PushFrameDigestTests : TestBase<PushFrameDigestTests>
         using var oracle = OracleHarness.Create(ProjectionTestSchema.SetupEngine(ServiceProvider), seed: 1502, [0, 60], nameof(PushFrameDigestTests),
             worldObserver: true, deterministicProjection: true, forceDeep: deep);
 
-        Assert.That(Run(oracle), Is.EqualTo(14085645620395864849UL));
+        Assert.That(Run(oracle), Is.EqualTo(17402890755214123601UL));
     }
 
     /// <summary>
@@ -109,7 +113,7 @@ class PushFrameDigestTests : TestBase<PushFrameDigestTests>
             }
 
             // The deep implementation walks its keys in tile order, so where the enter budget splits a fill its frames differ from the flat row order's.
-            Assert.That(digest, Is.EqualTo(deep ? 16759867537228537457UL : 1755851389788424403UL));
+            Assert.That(digest, Is.EqualTo(deep ? 9187497767712763897UL : 8298691037550941307UL));
         });
     }
 
@@ -121,7 +125,7 @@ class PushFrameDigestTests : TestBase<PushFrameDigestTests>
 
         // The prototype's value. 2.4a re-pinned it to 18235304897354314830, blaming the declared band applying from tick 1: it was a flush window whose floor
         // wrapped in the first ticks and stripped their changes (AChangeInTheFirstTicksReachesAFarSession). With the floor wrap-safe, the value came back.
-        Assert.That(Run(oracle), Is.EqualTo(8419250041192655937UL));
+        Assert.That(Run(oracle), Is.EqualTo(10202702706024411313UL));
     }
 
     [Test]
@@ -130,6 +134,6 @@ class PushFrameDigestTests : TestBase<PushFrameDigestTests>
         using var oracle = OracleHarness.Create(ProjectionTestSchema.SetupEngine(ServiceProvider), seed: 1504, [0, 30], nameof(PushFrameDigestTests),
             worldObserver: world, every: 4, deterministicProjection: true, forceDeep: deep);
 
-        Assert.That(Run(oracle), Is.EqualTo(15695893241147410561UL));
+        Assert.That(Run(oracle), Is.EqualTo(17743665408240616417UL));
     }
 }

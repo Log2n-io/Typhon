@@ -722,8 +722,9 @@ internal sealed class SessionFrameState
     }
 
     /// <summary>
-    /// The tick period the session's client believes, in microseconds: what its <c>WELCOME</c> or its last frame carrying <c>PERIOD</c> told it; 0 before
-    /// the producer first looked (#1699).
+    /// The tick period the session's client believes, in microseconds: what its last plain frame carrying <c>PERIOD</c> told it; 0 for unknown — before its
+    /// first frame, and after a <c>PERIOD</c> it may have dropped (one on a <c>PAUSED</c> frame or a hold's first tick), so the next frame announces again
+    /// (#1699).
     /// </summary>
     public uint AnnouncedPeriodUs { get; set; }
 
@@ -839,6 +840,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         _announcePeriodUs = _periodBaselineUs;
         _tickFlags = multiplier > 1 ? TickFlags.Overload : TickFlags.None;
         _steppedTick = false;
+        _heldBefore = false;
         _sizingPeriodUs = _periodBaselineUs;
         _silenceBoundNowUs = SilenceBoundAt(_periodBaselineUs);
     }
@@ -872,6 +874,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         }
 
         _announcePeriodUs = state.HeldBefore && state.WallDeltaUs > 0 ? (uint)Math.Clamp(state.WallDeltaUs, 1, uint.MaxValue) : _periodBaselineUs;
+        _heldBefore = state.HeldBefore;
         _tickFlags = (multiplier > 1 ? TickFlags.Overload : TickFlags.None)
             | (state.HoldsAfter || state.Kind == TickKind.Stepped ? TickFlags.Paused : TickFlags.None);
         _steppedTick = state.Kind == TickKind.Stepped;
@@ -920,6 +923,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     private uint _periodBaselineUs;
     private uint _announcePeriodUs;
     private TickFlags _tickFlags;
+    private bool _heldBefore;
 
     // A stepped tick (design Runtime/17 § 6.5 g, D8) bypasses every rate gate — a profile's rate class, the overload's halving and a session's degrade
     // level — so a step yields a frame for every session with changes: a stepped world is being looked at one tick at a time, and a gate that skipped the
@@ -940,28 +944,26 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     /// The <c>PERIOD</c> a session's frame on this tick carries: the announced period when its client believes another, 0 when it believes this one.
     /// </summary>
     /// <remarks>
-    /// A session that has never been sent a frame believes what its <c>WELCOME</c> told it, or — admitted without one — this tick's period. The belief moves
-    /// only with a published frame (<see cref="NotePeriodPublished"/>), so a session skipped on a change carries it on its next frame; a session skipped on a
-    /// hold's first tick misses that one interval's length and keeps the error, as § 6.1 accepts.
+    /// A session whose belief is unknown — no frame yet, or a <c>PERIOD</c> its client may have dropped — is always owed one. The belief moves only with a
+    /// published frame (<see cref="NotePeriodPublished"/>), so a session skipped on a change carries it on its next frame; a session skipped on a hold's
+    /// first tick misses that one interval's length and keeps the error, as § 6.1 accepts.
     /// </remarks>
     private uint PeriodOwedBy(SessionFrameState state, ref SessionSendState send)
         => BeliefOf(state, ref send) != _announcePeriodUs ? _announcePeriodUs : 0;
 
     /// <summary>
-    /// What a session's client believes the period is: what its last frame carrying <c>PERIOD</c> told it, else the NOMINAL period — the catalog's.
+    /// What a session's client believes the period is: what its last plain frame carrying <c>PERIOD</c> told it, or 0 — unknown — so its next frame carries
+    /// one whatever the period.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Nominal, not the WELCOME's (review 2).</b> No SDK feeds <c>WELCOME.tickPeriodUs</c> to its clock: the C++ one starts from the catalog's nominal
-    /// period, SWG's from a constant, AsteroidField's from its world's. Assuming a new session knew the WELCOME's period left a client joining in slow motion,
-    /// fast forward or overload never told it — at ×0.25 render time sat 1 s past the newest frame and froze on most frames until the next change. A session
-    /// with no published frame is therefore taken to believe the nominal period, so its first frame carries <c>PERIOD</c> whenever the wall period differs;
-    /// a resumed session is a new session, so its first frame — a <c>RESET</c> — does too. <c>WELCOME.tickPeriodUs</c> stays, informational.
+    /// <b>A first frame always carries <c>PERIOD</c> (reviews 2 and 3).</b> No SDK feeds <c>WELCOME.tickPeriodUs</c> to its clock, and a client that reconnects
+    /// keeps its clock — still mapping at the old session's period — so neither the WELCOME's period nor the nominal one is what a new session's client
+    /// believes. 4 bytes on a session's first frame, and on a resumed session's RESET. <c>WELCOME.tickPeriodUs</c> stays, informational.
     /// </para>
     /// <para>Never stored before a frame is published (review 1, finding 6).</para>
     /// </remarks>
-    private uint BeliefOf(SessionFrameState state, ref SessionSendState send)
-        => state.AnnouncedPeriodUs != 0 ? state.AnnouncedPeriodUs : (uint)_nominalPeriodUs;
+    private uint BeliefOf(SessionFrameState state, ref SessionSendState send) => state.AnnouncedPeriodUs;
 
     /// <summary>
     /// The <c>PERIOD</c> a frame carries once it is known to be a <c>RESET</c>: never a hold's interval (review 1, finding 5). A session admitted while held
@@ -977,9 +979,32 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         return BeliefOf(state, ref send) != _periodBaselineUs ? _periodBaselineUs : 0;
     }
 
-    /// <summary>Records that a session's frame was published, carrying <paramref name="periodUs"/> or none: its client now believes it, or what it believed.</summary>
+    /// <summary>
+    /// Records that a session's frame was published, carrying <paramref name="periodUs"/> or none: its client now believes it, or what it believed — unless the
+    /// frame was one a client applies no <c>PERIOD</c> from (review 3).
+    /// </summary>
+    /// <remarks>
+    /// A <c>PERIOD</c> on a frame flagged <c>PAUSED</c>, or on a hold's first tick, is not taken as believed: a client paused by an earlier keepalive applies
+    /// a period only once it resumes, and every SDK drops one that arrives while it is paused — so a joiner admitted while held, whose first frame is the
+    /// resume tick's RESET, would never learn the running period, and a session skipped on the resume tick would keep the period its PAUSED frame announced.
+    /// The belief becomes unknown instead, and the next plain frame announces again.
+    /// </remarks>
     private void NotePeriodPublished(SessionFrameState state, ref SessionSendState send, uint periodUs)
-        => state.AnnouncedPeriodUs = periodUs != 0 ? periodUs : BeliefOf(state, ref send);
+    {
+        if (periodUs != 0 && ((_tickFlags & TickFlags.Paused) != 0 || _heldBefore))
+        {
+            state.AnnouncedPeriodUs = 0;
+            return;
+        }
+
+        state.AnnouncedPeriodUs = periodUs != 0 ? periodUs : BeliefOf(state, ref send);
+    }
+
+    /// <summary>
+    /// Whether an owed period alone makes a frame (a header-only TICK(N, PERIOD)): not on a PAUSED tick, whose PERIOD a client would drop — the frame waits
+    /// for the next plain tick, or rides a frame that has something else to say.
+    /// </summary>
+    private bool PeriodAloneMakesAFrame(SessionFrameState state, uint period) => period != 0 && state.FramesProduced > 0 && (_tickFlags & TickFlags.Paused) == 0;
 
     /// <summary>The runtime's policy clock at this tick's start, in microseconds (SubscriptionsRuntime.AdvancePolicyClock).</summary>
     /// <param name="clockUs">The clock.</param>
