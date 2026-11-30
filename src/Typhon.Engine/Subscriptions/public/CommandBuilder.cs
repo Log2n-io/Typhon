@@ -24,6 +24,22 @@ public enum CommandCoalesce
 }
 
 /// <summary>
+/// What happens to a command that arrives while the engine is held (paused, see <c>TyphonRuntime.Pause</c>).
+/// </summary>
+[PublicAPI]
+public enum CommandWhileHeld
+{
+    /// <summary>It waits for the next executed tick, like any command sent between two ticks. The default.</summary>
+    Queue = 0,
+
+    /// <summary>
+    /// It is refused on arrival with an <c>ACK</c> of reason <see cref="AckReasons.Paused"/>, which the client receives with the first frame after the hold.
+    /// For an intent that would be stale by the time the engine resumes.
+    /// </summary>
+    Reject = 1,
+}
+
+/// <summary>
 /// A stateless, syntactic check run on the transport thread before a command ever reaches the tick.
 /// </summary>
 /// <typeparam name="T">The command type.</typeparam>
@@ -76,6 +92,24 @@ public sealed class CommandBuilder<T> where T : unmanaged
     public CommandBuilder<T> Coalesce(CommandCoalesce mode)
     {
         _command.Coalesce = mode;
+        return this;
+    }
+
+    /// <summary>Sets what happens to this command when it arrives while the engine is held.</summary>
+    /// <param name="mode">Queued for the next executed tick (the default), or refused with a <see cref="AckReasons.Paused"/> <c>ACK</c>.</param>
+    /// <returns>This builder.</returns>
+    /// <remarks>
+    /// Decided on the transport thread when the command arrives, so a refused command never takes room in the session's inbound ring. A latest-wins type
+    /// (<see cref="CommandCoalesce.LatestPerSession"/>) needs no refusal to stay fresh across a hold — only its newest is kept — but may still declare one.
+    /// </remarks>
+    public CommandBuilder<T> WhileHeld(CommandWhileHeld mode)
+    {
+        if (mode is not (CommandWhileHeld.Queue or CommandWhileHeld.Reject))
+        {
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "A command is either queued or rejected while the engine is held.");
+        }
+
+        _command.WhileHeld = mode;
         return this;
     }
 
@@ -214,6 +248,9 @@ public sealed class CommandDeclaration
 
     /// <summary>How arrivals are delivered into a tick.</summary>
     public CommandCoalesce Coalesce { get; internal set; }
+
+    /// <summary>What happens to it when it arrives while the engine is held.</summary>
+    public CommandWhileHeld WhileHeld { get; internal set; }
 
     /// <summary>The sustained per-session rate; 0 when the declaration left it to the engine.</summary>
     public int RatePerSecond { get; internal set; }

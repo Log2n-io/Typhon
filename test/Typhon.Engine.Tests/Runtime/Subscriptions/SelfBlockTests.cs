@@ -15,6 +15,13 @@ struct SelfStep
     public uint Step;
 }
 
+/// <summary>A command the acknowledgement tests declare <see cref="CommandWhileHeld.Reject"/>: stale by the time a held engine resumes.</summary>
+[StructLayout(LayoutKind.Sequential)]
+struct SelfHeldStep
+{
+    public uint Step;
+}
+
 /// <summary>
 /// <c>SELF</c> and <c>ACKS</c> (design/Subscriptions/11 § 2): the controlled entity's owner groups reach its session and no other, every group after a
 /// <c>Control</c> change (SUB-11), the union of the groups changed while the session was skipped (SUB-03), <c>lastSeq</c> with the frame of the tick that
@@ -34,6 +41,8 @@ unsafe class SelfBlockTests : TestBase<SelfBlockTests>
             subs.Profile("world", p => p.Detection(PushDetection.Automatic).World().Of<ProjPlayer>());
             subs.Profile("world2", p => p.Detection(PushDetection.Automatic).World().Of<ProjPlayer>());
             subs.Command<SelfStep>(c => c.Roles(SessionRole.Spectator, SessionRole.Player).Field(m => m.Step, Codec.VarUInt));
+            subs.Command<SelfHeldStep>(c => c.Roles(SessionRole.Spectator, SessionRole.Player).WhileHeld(CommandWhileHeld.Reject)
+                .Field(m => m.Step, Codec.VarUInt));
         }, name, new SubscriptionsOptions
         {
             IngressBytesPerSecond = TestIngress.Budget,
@@ -93,9 +102,11 @@ unsafe class SelfBlockTests : TestBase<SelfBlockTests>
         return logs;
     }
 
-    private static byte[] Commands(CatalogPlan plan, uint clientTick, params ushort[] seqs)
+    private static byte[] Commands(CatalogPlan plan, uint clientTick, params ushort[] seqs) => Commands(plan, nameof(SelfStep), clientTick, seqs);
+
+    private static byte[] Commands(CatalogPlan plan, string command, uint clientTick, params ushort[] seqs)
     {
-        var list = seqs.Select(seq => (plan.CommandByName(nameof(SelfStep)), seq, new RecordValues { ["Step"] = FieldValue.Of(seq) })).ToList();
+        var list = seqs.Select(seq => (plan.CommandByName(command), seq, new RecordValues { ["Step"] = FieldValue.Of(seq) })).ToList();
         var buffer = new byte[4096];
         var writer = new WireWriter(buffer);
         CommandsMessage.Write(ref writer, clientTick, list);
@@ -430,6 +441,47 @@ unsafe class SelfBlockTests : TestBase<SelfBlockTests>
             Assert.That(reset.Selves, Has.Count.EqualTo(1), "the RESET frame carries the SELF");
             Assert.That(reset.Selves[0].Mask, Is.EqualTo((byte)0b11));
             Assert.That(reset.SelfNumbers["credits"], Is.EqualTo(3));
+        });
+    }
+
+    /// <summary>
+    /// AC 2.5 at the wire (design/Runtime/17 § 6.4): while the engine is held no tick runs; a command declared <see cref="CommandWhileHeld.Reject"/> is
+    /// refused and a queued flood overflows the session's ring. The first frame after the hold carries the <c>PAUSED</c> ACK, at most
+    /// <see cref="SubscriptionsIngress.RefusalAcksPerTick"/> refusals in all — the overflow's as <c>RATE_LIMITED</c> — and a <c>lastSeq</c> settling the
+    /// newest.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AHoldsRefusalsReachTheClientWithTheFirstFrameAfterIt()
+    {
+        var dbe = ProjectionTestSchema.SetupEngine(ServiceProvider);
+        Spawn(dbe, 10, credits: 1, items: 1);
+        using var harness = Harness(dbe, nameof(AHoldsRefusalsReachTheClientWithTheFirstFrameAfterIt));
+        harness.RunIngress = true;
+        var session = harness.OpenSessions(1, "world")[0];
+        Run(harness, 2, session);
+
+        var ingress = harness.Subscriptions.Ingress;
+        ingress.Held = true;
+        ingress.OnCommands(session, Commands(harness.CatalogPlan, nameof(SelfHeldStep), 1, 1));
+        for (var seq = 2; seq <= 1000; seq++)
+        {
+            ingress.OnCommands(session, Commands(harness.CatalogPlan, 1, (ushort)seq));
+        }
+
+        Assert.That(ingress.RowOf(session).DroppedCommands, Is.GreaterThan(SubscriptionsIngress.RefusalAcksPerTick), "the flood must overflow the ring");
+
+        // The runtime releases the hold, then the next tick runs.
+        ingress.Held = false;
+        var frames = Run(harness, 1, session)[0];
+
+        var acks = frames.SelectMany(f => f.Acks).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(acks, Does.Contain(((ushort)1, AckReasons.Paused)), "the command refused while held is answered with the first frame after the hold");
+            Assert.That(acks, Has.Count.EqualTo(SubscriptionsIngress.RefusalAcksPerTick), "the overflow is answered, up to the session's share");
+            Assert.That(acks.Where(a => a.Seq != 1).Select(a => a.Reason), Is.All.EqualTo(AckReasons.RateLimited));
+            Assert.That(frames.SelectMany(f => f.Selves).Last().LastSeq, Is.EqualTo(1000), "lastSeq settles the rest");
         });
     }
 
