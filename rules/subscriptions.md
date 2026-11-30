@@ -869,7 +869,8 @@
     wall period): PolicyClockLivenessTests.AFastForwardedRateSkipsNoHealthyClientForLag (a 300 ms round trip, thirty ticks, never lag-skipped) and its
     mutant ALagBoundCountedInTicksIsDetected; PolicyClockLivenessTests.AStalledClientIsClosedAfterTheSameDurationAtTenTimesTheRate (red with the
     credit counted per wall period: closed after 300 ms of a 3 s bound); ReliableEventTests.AtTenTimesTheRateAReliableBacklogIsClosedByTheDurationNotTheRing
-    and its mutant AReliableRingThatDoesNotFollowTheRateIsDetected. Hold: TickControlFrameTests.AHoldAdvancesThePolicyClockByAtMostOnePeriod (a 10 s
+    and its mutant AReliableRingThatDoesNotFollowTheRateIsDetected; end to end, fifty TCP bots against a real runtime at TimeScale 10:
+    TickControlEndToEndTests.FiftyBotsAtTenTimesTheRateAreNeitherClosedNorLagSkipped. Hold: TickControlFrameTests.AHoldAdvancesThePolicyClockByAtMostOnePeriod (a 10 s
     hold charges at most one period; no close, no skip after it).
 
 ### SUB-41: A header-only TICK at or below the last applied tick is a keepalive — a no-op, never a frame, never a clock sample `[fatal][silent]`
@@ -904,7 +905,8 @@
     produced tick moved, no overlapped send) with its mutant AKeepaliveCarryingTheCommittedTickIsDetected, and
     KeepaliveTests.ALinkSentNoFrameIsSentNoIdleKeepalive; the hold: KeepaliveTests.AHoldIsToldToEveryLinkOnceThenEveryIntervalAndTheResumeOnce,
     KeepaliveTests.ASessionAdmittedWhileHeldIsToldAfterItsHandshake, KeepaliveTests.FiftyHeldSessionsAreToldWithinSixHundredMillisecondsAndEverySixHundredAfter
-    (AC 2.3 at the production interval), TickControlFrameTests.PausedIsSetOnTheLastFrameBeforeAHoldAndOnSteppedFrames; the decode predicate every client applies, KeepaliveReaderTests (Typhon.Protocol); the
+    (AC 2.3 at the production interval), TickControlFrameTests.PausedIsSetOnTheLastFrameBeforeAHoldAndOnSteppedFrames; end to end, a real runtime held
+    with Pause() and fifty TCP bots: TickControlEndToEndTests.FiftyBotsHeldStayOpenAndAreToldPausedEverySixHundredMilliseconds; the decode predicate every client applies, KeepaliveReaderTests (Typhon.Protocol); the
     client-side clauses (no-op, anomaly
     exemption, no clock sample) are the SDKs' to verify (design/Runtime/17-tick-control.md § 6.2, § 6.5 f).
 
