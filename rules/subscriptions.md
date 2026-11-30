@@ -1163,11 +1163,15 @@
   invariant a run's ACK pair is placed whole or not at all (CommandAckLog.TryAddRun reserves its slots with one compare-exchange): a run that does not
     fit the shared log is not placed and its last is not settled; a run already taken from the transport is kept tick-side (DeferPausedRun) and
     delivered first by the next drain — never a torn pair, which would tell the client the run ended at first
+  invariant a drain takes a run by freezing it first (marked closed with a CAS): no refusal extends a run a drain has begun to take — a later one
+    hands it to the ready queue and starts a new run — so a run that cannot be taken yet (its last refusal added after the ring drain) is taken at a
+    coming drain instead of being extended for as long as refusals arrive (AckRunRegister.TryTake)
   invariant RATE_LIMITED runs follow the same rules as PAUSED runs — the per-session register (AckRunRegister, one per kind), the span close at
     MaxPausedRunSpan, the ready queue, the all-or-nothing pair, the deferred run, oldest-first delivery and the stamp cut
   invariant lastSeq never reaches a seq the drain did not acknowledge — a refusal deferred past the share, or the first seq of a run of either kind
     deferred, ready or in its register: a queued command drained in the same tick would settle those seqs before their ACKs, so lastSeq is capped
-    below the oldest (never below the lastSeq the drain started from) and the seq held back is raised again by every later drain until they are
+    below the oldest under RFC 1982 order — the deferred FIFO is scanned whole, since it is not in seq order (ring ACK records are drained before
+    side-store entries older than them) — (never below the lastSeq the drain started from) and the seq held back is raised again by every later drain until they are
     acknowledged (SubscriptionsIngress.CapLastSeqBelowUnacknowledged)
   invariant a frame's acknowledgement cut (FrameAssembler.MaxAcksPerFrame) never splits a run: when a (last, *_THROUGH) does not fit after its
     (first, PAUSED | RATE_LIMITED), the cut moves before first and both overflow (AckHistory.Collect)
@@ -1246,7 +1250,9 @@
     .ABurstOutsideAHoldIsARunAndTheNextTickUsesTheRingAgain, IngressDrainTests.ARateLimitedRunAcrossItsSpanAndAFullLogIsNeverTorn, IngressDrainTests
     .ARefusalPastTheSideStoreJoinsTheRateLimitedRun (red when the store's overflow settles silently), IngressDrainTests
     .RefusalsPastTheShareAreAcknowledgedByLaterDrainsNeverSettledSilently and IngressHardeningTests.OneSessionsRefusalsCannotCrowdOutAnothersAcknowledgements
-    (red without the deferral); golden acks-rate-limited-run,
+    (red without the deferral); golden acks-rate-limited-run; review 4: IngressDrainTests.LastSeqStaysBelowTheOldestDeferredRefusalNotTheFifoHead
+    (red when only the FIFO's head caps lastSeq), IngressDrainTests.ARunTheDrainCannotTakeYetIsFrozenAndTheNextRefusalStartsANewRun (red without the
+    freeze),
     IngressDrainTests.ACommandDeclaredRejectWhileHeldIsRefusedOnlyWhileHeld (one refusal: reason 6 alone), and at the
     wire SelfBlockTests.ManyRefusalsThroughOneHoldLeaveTheQueuedCommandsDeliverable; golden acks-paused-run (test/Typhon.Protocol.Tests).
 
