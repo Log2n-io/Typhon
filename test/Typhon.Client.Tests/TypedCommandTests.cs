@@ -187,6 +187,66 @@ namespace Typhon.Client.Tests
             });
         }
 
+        /// <summary>
+        /// The unsettled window (17-tick-control): a held server's <c>lastSeq</c> is frozen while a client keeps sending, and <c>u16</c> serial comparison
+        /// breaks at 2¹⁵ outstanding, so a client refuses its 2¹⁴ + 1-th unsettled command locally — no seq, no rate spent — until a <c>SELF</c> settles some.
+        /// A <c>lastSeq</c> outside (settled, newest] is ignored. Both paths are gated: the typed one returns <see cref="CommandRefused.Unsettled"/>, the
+        /// name-keyed one 0 and sends nothing.
+        /// </summary>
+        [Test]
+        public async Task TheUnsettledWindowIsBoundedAndASelfSettlesIt()
+        {
+            await using var session = await Session.OpenAsync();
+            var applied = 0;
+            var frame = new SemaphoreSlim(0);
+            session.Client.FrameApplied += _ =>
+            {
+                applied++;
+                frame.Release();
+            };
+
+            for (var i = 0; i < CommandRefused.MaxUnsettled; i++)
+            {
+                Assert.That(session.Client.Enqueue(new MoveCmd()), Is.EqualTo(i + 1));
+            }
+
+            await session.Client.FlushCommandsAsync();
+            var full = session.Client.UnsettledCommandCount;
+            var refused = session.Client.Enqueue(new MoveCmd());
+            session.Transport.Sent.Clear();
+            var named = await session.Client.SendCommandAsync("MoveCmd", new RecordValues());
+            var sentByNamed = session.Transport.Sent.Count;
+
+            // A lastSeq the client never sent (serially ahead of the newest) settles nothing; one inside the window settles up to it.
+            session.Transport.Deliver(SelfFrame(1, TickFlags.Reset, 60_000));
+            Assert.That(await frame.WaitAsync(Timeout), Is.True);
+            var afterStale = session.Client.UnsettledCommandCount;
+            session.Transport.Deliver(SelfFrame(2, TickFlags.None, 100));
+            Assert.That(await frame.WaitAsync(Timeout), Is.True);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(full, Is.EqualTo(CommandRefused.MaxUnsettled));
+                Assert.That(refused, Is.EqualTo(CommandRefused.Unsettled));
+                Assert.That(named, Is.Zero);
+                Assert.That(sentByNamed, Is.Zero, "the refused name-keyed command sent nothing");
+                Assert.That(afterStale, Is.EqualTo(CommandRefused.MaxUnsettled));
+                Assert.That(session.Client.UnsettledCommandCount, Is.EqualTo(CommandRefused.MaxUnsettled - 100));
+                Assert.That(session.Client.Enqueue(new MoveCmd()), Is.EqualTo(CommandRefused.MaxUnsettled + 1), "the refusals spent no seq");
+                Assert.That(applied, Is.EqualTo(2));
+            });
+        }
+
+        private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+
+        private static byte[] SelfFrame(uint tick, TickFlags flags, ushort lastSeq)
+        {
+            var w = new WireWriter(new byte[64]);
+            TickWriter.WriteHeader(ref w, tick, flags);
+            TickWriter.WriteSelfNone(ref w, lastSeq);
+            return w.Written.ToArray();
+        }
+
         /// <summary>A <c>latest</c> command replaces the pending one of its type, and the catalog's rate is pre-checked locally.</summary>
         [Test]
         public async Task ALatestCommandCoalescesAndTheRateIsPreChecked()
@@ -221,22 +281,24 @@ namespace Typhon.Client.Tests
             session.Transport.Capture = false;
             var client = session.Client;
             long enqueued = 0, flushed = 0;
-            for (var i = 0; i < 1000; i++)
+
+            // 15 000 commands in all: this transport never sends a SELF, so nothing settles, and past 2^14 unsettled the client refuses (17-tick-control).
+            for (var i = 0; i < 500; i++)
             {
                 Cycle(client, i, ref enqueued, ref flushed);
             }
 
             enqueued = flushed = 0;
-            for (var i = 0; i < 10_000; i++)
+            for (var i = 0; i < 7_000; i++)
             {
                 Cycle(client, i, ref enqueued, ref flushed);
             }
 
-            Assert.That(enqueued, Is.Zero, "bytes allocated by 20 000 enqueues");
+            Assert.That(enqueued, Is.Zero, "bytes allocated by 14 000 enqueues");
 #if !DEBUG
-            Assert.That(flushed, Is.Zero, "bytes allocated by 10 000 flushes");
+            Assert.That(flushed, Is.Zero, "bytes allocated by 7 000 flushes");
 #endif
-            Assert.That(session.Transport.Count, Is.EqualTo(11_000));
+            Assert.That(session.Transport.Count, Is.EqualTo(7_500));
 
             static void Cycle(TyphonClient client, int i, ref long enqueued, ref long flushed)
             {
@@ -328,6 +390,9 @@ namespace Typhon.Client.Tests
             public bool IsConnected { get; private set; }
 
             public ushort CloseCode { get; private set; }
+
+            /// <summary>Hands the client one inbound message, after the WELCOME.</summary>
+            public void Deliver(byte[] message) => _inbound.Writer.TryWrite(message);
 
             public string CloseDetail => null;
 

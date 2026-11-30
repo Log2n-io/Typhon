@@ -360,6 +360,13 @@ public static class AckReasons
     /// <summary>The server is held (paused) and the command type declares <c>WhileHeld.Reject</c>: the command was not queued for the resume.</summary>
     public const byte Paused = 6;
 
+    /// <summary>
+    /// Closes a run opened by <see cref="Paused"/>: the server acknowledges a hold's refused <c>WhileHeld.Reject</c> commands as one run, <c>(first, 6)</c>
+    /// then <c>(last, 7)</c>, so every Reject-declared command the session sent with a seq in [first, last] (serial) was not applied. Commands of other
+    /// types inside the range are not covered by it.
+    /// </summary>
+    public const byte PausedThrough = 7;
+
     /// <summary>The first application-defined reason code.</summary>
     public const byte FirstApplicationReason = 128;
 }

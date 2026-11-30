@@ -9,6 +9,8 @@
 
 #include "apply/frame_applier.hpp"
 #include "clock/clock.hpp"
+#include "commands/command_queue.hpp"
+#include "wire/realm_frame.hpp"
 #include "golden_support.hpp"
 #include "test_framework.hpp"
 #include "wire/constants.hpp"
@@ -403,4 +405,73 @@ TEST(TickControl_ASteppedFrameAppliesButIsNoClockSample)
     CHECK_EQ(clock.LatestTick(), 2);
     CHECK_EQ(clock.OffsetMs(), offset);
     CHECK_EQ(clock.TickPeriodMs(), 50.0);
+}
+
+// A held server's lastSeq is frozen while the client keeps sending, and u16 serial comparison breaks at 2^15 outstanding: the queue refuses its 2^14 + 1-th
+// unsettled command locally (CommandUnsettled, no seq spent; TYPHON_RATE_LIMITED through the C ABI) until Settle moves - here across the seq wrap.
+TEST(TickControl_TheUnsettledWindowIsBoundedAndSettleMovesIt)
+{
+    const auto plan = PlanOf("catalog-kitchen-sink");
+    CommandQueue queue(plan, [] { return 0.0; }, 0, 60000);
+    const MessagePlan& steer = *plan->CommandByName("Steer");
+    const double min[3] = {-8192, -8192, 0};
+    const double max[3] = {8192, 8192, 256};
+    const RealmFrame frame(0, 0, 0, 0, 24, 256.0, false, min, max);
+    const double one = 1;
+    const double half = 0.5;
+    const NamedValue values[] = {{"heading", FieldValue::OfNumbers({&half, 1})},
+                                 {"boost", FieldValue::OfNumbers({&one, 1})},
+                                 {"speed", FieldValue::OfNumbers({&half, 1})},
+                                 {"stance", FieldValue::OfNumbers({&one, 1})},
+                                 {"note", FieldValue::OfText("go")}};
+    const std::function<void(std::span<const std::uint8_t>)> send = [](std::span<const std::uint8_t>) {};
+    std::int32_t last = -1;
+    for (std::uint32_t i = 0; i < MaxUnsettledCommands; i++)
+    {
+        last = queue.Enqueue(steer, values);
+        if (i % 1000 == 999)
+        {
+            queue.Flush(1, send, &frame);
+        }
+    }
+
+    CHECK_EQ(last, static_cast<std::int32_t>((60000 + MaxUnsettledCommands - 1) & 0xFFFF));
+    CHECK_EQ(queue.UnsettledCount(), MaxUnsettledCommands);
+    CHECK_EQ(queue.Enqueue(steer, values), CommandUnsettled);
+
+    // Ahead of the newest taken, or behind the settled one: ignored.
+    queue.Settle((static_cast<std::uint32_t>(last) + 10) & 0xFFFF);
+    queue.Settle(59000);
+    CHECK_EQ(queue.UnsettledCount(), MaxUnsettledCommands);
+
+    queue.Settle((60000 + 5999) & 0xFFFF);
+    CHECK_EQ(queue.UnsettledCount(), MaxUnsettledCommands - 6000);
+    CHECK_EQ(queue.Enqueue(steer, values), static_cast<std::int32_t>((last + 1) & 0xFFFF));
+
+    // A session that ended: the window starts empty.
+    queue.Clear();
+    CHECK_EQ(queue.UnsettledCount(), 0u);
+}
+
+// A hold's refused WhileHeld(Reject) commands as one run: (first, PAUSED) then (last, PAUSED_THROUGH), across the seq wrap, beside an ordinary record. The
+// bytes are the wire's (u16 seq | u8 reason per record); the .NET golden acks-paused-run (tc-ingress) replaces them once merged.
+TEST(TickControl_AnAcksPausedRunReadsAsTwoRecordsInOrder)
+{
+    CHECK_EQ(static_cast<int>(AckReason::Paused), 6);
+    CHECK_EQ(static_cast<int>(AckReason::PausedThrough), 7);
+    const std::vector<std::uint8_t> message = {0x02, 0x05, 0x00, 0x00, 0x00, 0x02,  // TICK 5, RESET
+                                               0x07, 0x0A, 0x03,                    // ACKS, 10 bytes, 3 records
+                                               0xFA, 0xFF, 0x06,                    // 65 530 PAUSED
+                                               0x03, 0x00, 0x07,                    // 3 PAUSED_THROUGH
+                                               0x05, 0x00, 0x01};                   // 5 RATE_LIMITED
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"));
+    applier.Apply(message);
+    const auto acks = applier.Acks();
+    CHECK_EQ(acks.size(), 3u);
+    CHECK_EQ(static_cast<int>(acks[0].seq), 65530);
+    CHECK_EQ(static_cast<int>(acks[0].reason), static_cast<int>(AckReason::Paused));
+    CHECK_EQ(static_cast<int>(acks[1].seq), 3);
+    CHECK_EQ(static_cast<int>(acks[1].reason), static_cast<int>(AckReason::PausedThrough));
+    CHECK_EQ(static_cast<int>(acks[2].seq), 5);
+    CHECK_EQ(static_cast<int>(acks[2].reason), static_cast<int>(AckReason::RateLimited));
 }

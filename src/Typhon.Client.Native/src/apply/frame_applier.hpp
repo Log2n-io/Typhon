@@ -62,6 +62,9 @@ public:
     const WorldStore& World() const { return world_; }
     const std::vector<std::unique_ptr<AggregateGrid>>& Grids() const { return grids_; }
     const SelfState& Self() const { return self_; }
+    // This frame's command rejections. One record names one seq, except a run (17-tick-control): (first, AckReason::Paused) followed by
+    // (last, AckReason::PausedThrough) - every WhileHeld.Reject command sent with a seq in [first, last] (serial) was refused while held; commands of
+    // other types inside the range are not covered by it.
     std::span<const AckEntry> Acks() const { return {acks_.data(), acks_.size()}; }
     std::span<const SourceEntry> Sources() const { return {sources_.data(), sources_.size()}; }
     std::span<const GroupEntry> Groups() const { return {groups_.data(), groups_.size()}; }
