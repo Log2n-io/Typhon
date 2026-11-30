@@ -853,7 +853,8 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     /// it has moved by 10 % or more since it was last announced.
     /// </para>
     /// <para>
-    /// <b>The flags every frame of the tick carries.</b> <c>OVERLOAD</c> iff the multiplier is above one.
+    /// <b>The flags every frame of the tick carries.</b> <c>OVERLOAD</c> iff the multiplier is above one; <c>PAUSED</c> (#1700) on a stepped tick and on the
+    /// tick after which the engine holds — "the server will not advance on its own after this frame", decided at the tick's start.
     /// </para>
     /// </remarks>
     internal void SetTickPublishState(in TickPublishState state)
@@ -868,7 +869,8 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         }
 
         _announcePeriodUs = state.HeldBefore && state.WallDeltaUs > 0 ? (uint)Math.Clamp(state.WallDeltaUs, 1, uint.MaxValue) : _periodBaselineUs;
-        _tickFlags = multiplier > 1 ? TickFlags.Overload : TickFlags.None;
+        _tickFlags = (multiplier > 1 ? TickFlags.Overload : TickFlags.None)
+            | (state.HoldsAfter || state.Kind == TickKind.Stepped ? TickFlags.Paused : TickFlags.None);
     }
 
     // What this tick's frames tell their clients: the period a session is owed when its client believes another, and the flags every frame carries. Written

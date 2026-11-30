@@ -269,6 +269,21 @@ public class GoldenTickTests
             Expectation("The first frame after a 5 s hold at 10 Hz, header-only: PERIOD = 5 100 000 µs, the hold and the interval it interrupted.", log));
     }
 
+    /// <summary>
+    /// The keepalive a held engine sends (#1700, SUB-41): header-only, <c>PAUSED</c> — "the server will not advance on its own" — at a tick the client has
+    /// already applied, so it is a no-op the client reads <c>PAUSED</c> from.
+    /// </summary>
+    [Test]
+    public void PausedKeepalive()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.Paused);
+        var log = Record(w.Written);
+        Golden.Assert("tick-keepalive-paused", w.Written.ToArray(),
+            Expectation("A held engine's keepalive: header-only, PAUSED (flag bit 4), at the last tick the link was sent.", log));
+    }
+
     [Test]
     public void AStateRecordWithAnUnknownGroupBitIsMalformed()
     {

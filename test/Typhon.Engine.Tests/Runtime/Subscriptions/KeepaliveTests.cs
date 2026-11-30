@@ -211,4 +211,194 @@ class KeepaliveTests : TestBase<KeepaliveTests>
             Assert.That(messages.TrueForAll(m => m.Type == MessageTypes.Pong), Is.True, "PONGs only");
         });
     }
+
+    // ── PAUSED: the hold's keepalives ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// A hold is told to every linked session at once, with no PING needed — a header-only <c>TICK</c> carrying its last tick and <c>PAUSED</c>, after
+    /// every frame it was owed — then every interval while it lasts (on the PING wake), and the resume once, without <c>PAUSED</c>.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-41")]
+    public void AHoldIsToldToEveryLinkOnceThenEveryIntervalAndTheResumeOnce()
+    {
+        using var harness = Create();
+        long tick = 0;
+        var (sessions, links) = OpenLinked(harness, 4, ref tick);
+        var pump = harness.Subscriptions.SendPump;
+        var lastFrame = new uint[links.Length];
+        for (var i = 0; i < links.Length; i++)
+        {
+            lastFrame[i] = Drain(links[i]).FindLast(m => m.Type == MessageTypes.Tick).Tick;
+        }
+
+        pump.SetKeepaliveInterval(TimeSpan.FromMilliseconds(20), pingHz: 0);
+        harness.Subscriptions.NotifyHoldChanged(held: true, tick);
+        WaitIdle(harness);
+        var told = new List<(byte Type, uint Tick, TickFlags Flags, int Length)>[links.Length];
+        for (var i = 0; i < links.Length; i++)
+        {
+            told[i] = Drain(links[i]);
+        }
+
+        // While held: PINGs, past the interval, each answered by a PONG and a PAUSED keepalive.
+        var held = new List<(byte Type, uint Tick, TickFlags Flags, int Length)>[links.Length];
+        for (var i = 0; i < links.Length; i++)
+        {
+            held[i] = [];
+        }
+
+        for (var round = 0; round < 3; round++)
+        {
+            Elapse(25);
+            for (var i = 0; i < links.Length; i++)
+            {
+                pump.RequestPong(sessions[i], (uint)round);
+            }
+
+            WaitIdle(harness);
+            for (var i = 0; i < links.Length; i++)
+            {
+                held[i].AddRange(Drain(links[i]).FindAll(IsKeepalive));
+            }
+        }
+
+        harness.Subscriptions.NotifyHoldChanged(held: false, 0);
+        WaitIdle(harness);
+        var resumed = new List<(byte Type, uint Tick, TickFlags Flags, int Length)>[links.Length];
+        for (var i = 0; i < links.Length; i++)
+        {
+            resumed[i] = Drain(links[i]);
+        }
+
+        Assert.Multiple(() =>
+        {
+            for (var i = 0; i < links.Length; i++)
+            {
+                Assert.That(told[i], Has.Count.EqualTo(1), "one keepalive on the hold, with no PING");
+                Assert.That(IsKeepalive(told[i][0]) && told[i][0].Flags == TickFlags.Paused && told[i][0].Tick == lastFrame[i], Is.True,
+                    "header-only, PAUSED, the last tick the link was sent");
+                Assert.That(held[i], Has.Count.EqualTo(3), "one per PING wake past the interval while held");
+                Assert.That(held[i].TrueForAll(m => m.Flags == TickFlags.Paused && m.Tick == lastFrame[i]), Is.True, "each PAUSED");
+                Assert.That(resumed[i], Has.Count.EqualTo(1), "one keepalive on the resume");
+                Assert.That(IsKeepalive(resumed[i][0]) && resumed[i][0].Flags == TickFlags.None, Is.True, "without PAUSED");
+                Assert.That(links[i].OverlappedSends, Is.Zero);
+            }
+
+            Assert.That(pump.IsHeld, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// A session admitted while the engine is held is told so once its link is past the handshake — its first PING's PONG — with the held tick and
+    /// <c>PAUSED</c>, a keepalive its client ignores before its first RESET (SUB-41).
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-41")]
+    public void ASessionAdmittedWhileHeldIsToldAfterItsHandshake()
+    {
+        using var harness = Create();
+        long tick = 0;
+        OpenLinked(harness, 1, ref tick);
+        var pump = harness.Subscriptions.SendPump;
+        harness.Subscriptions.NotifyHoldChanged(held: true, tick);
+        WaitIdle(harness);
+
+        var joiner = harness.OpenSessions(1, Profile)[0];
+        var link = new InProcessLink();
+        pump.AttachLink(joiner, link);
+        WaitIdle(harness);
+        var beforePing = Drain(link);
+        pump.RequestPong(joiner, 7);
+        WaitIdle(harness);
+        var afterPing = Drain(link);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(beforePing, Is.Empty, "nothing before the handshake is known to be done");
+            Assert.That(afterPing, Has.Count.EqualTo(2));
+            Assert.That(afterPing[0].Type, Is.EqualTo(MessageTypes.Pong), "the PONG first");
+            Assert.That(IsKeepalive(afterPing[1]) && afterPing[1].Flags == TickFlags.Paused && afterPing[1].Tick == (uint)tick, Is.True,
+                "then the held tick, PAUSED");
+        });
+    }
+
+    /// <summary>
+    /// AC 2.3, at the production interval: fifty sessions held for 1.5 s, pinging four times a second, each get <c>TICK(N, PAUSED)</c> within 600 ms of the
+    /// hold and at least one every 600 ms after; none is closed. (The engine half — a real runtime held 10 s, its policy clock frozen — needs the runtime's
+    /// <c>Pause</c>; the clock's side is <c>TickControlFrameTests.AHoldAdvancesThePolicyClockByAtMostOnePeriod</c>.)
+    /// </summary>
+    [Test]
+    [Category("Sensitive")]
+    [VerifiesRule("SUB-41")]
+    public void FiftyHeldSessionsAreToldWithinSixHundredMillisecondsAndEverySixHundredAfter()
+    {
+        const int Count = 50;
+        using var harness = Create();
+        long tick = 0;
+        var (sessions, links) = OpenLinked(harness, Count, ref tick);
+        foreach (var link in links)
+        {
+            Drain(link);
+        }
+
+        var pump = harness.Subscriptions.SendPump;
+        var arrivals = new List<long>[Count];
+        for (var i = 0; i < Count; i++)
+        {
+            arrivals[i] = [];
+        }
+
+        var holdAt = Stopwatch.GetTimestamp();
+        harness.Subscriptions.NotifyHoldChanged(held: true, tick);
+        var end = holdAt + (long)(1.5 * Stopwatch.Frequency);
+        var nextPing = holdAt + (Stopwatch.Frequency / 4);
+        while (Stopwatch.GetTimestamp() < end)
+        {
+            if (Stopwatch.GetTimestamp() >= nextPing)
+            {
+                for (var i = 0; i < Count; i++)
+                {
+                    pump.RequestPong(sessions[i], 1);
+                }
+
+                nextPing += Stopwatch.Frequency / 4;
+            }
+
+            for (var i = 0; i < Count; i++)
+            {
+                while (links[i].TryTake(out var message, 0))
+                {
+                    if (message[0] == MessageTypes.Tick && message.Length == 6 && (TickFlags)message[5] == TickFlags.Paused)
+                    {
+                        arrivals[i].Add(Stopwatch.GetTimestamp());
+                    }
+                }
+            }
+
+            Thread.Yield();
+        }
+
+        var limit = (long)(0.6 * Stopwatch.Frequency);
+        Assert.Multiple(() =>
+        {
+            for (var i = 0; i < Count; i++)
+            {
+                Assert.That(arrivals[i], Is.Not.Empty, $"session {i} was told");
+                if (arrivals[i].Count == 0)
+                {
+                    continue;
+                }
+
+                Assert.That(arrivals[i][0] - holdAt, Is.LessThan(limit), $"session {i} told within 600 ms of the hold");
+                for (var k = 1; k < arrivals[i].Count; k++)
+                {
+                    Assert.That(arrivals[i][k] - arrivals[i][k - 1], Is.LessThan(limit), $"session {i}: a PAUSED keepalive every 600 ms");
+                }
+
+                Assert.That(end - arrivals[i][^1], Is.LessThan(limit), $"session {i}: still told at the end");
+                Assert.That(harness.Sessions.Row(sessions[i]).PendingClose, Is.Zero, $"session {i} not closed");
+            }
+        });
+    }
 }

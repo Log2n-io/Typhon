@@ -79,6 +79,10 @@ internal sealed class SendPump : IDisposable
     private long _keepaliveDueTicks;
     private long _keepalivesSent;
 
+    // The engine's hold, from NotifyHoldChanged: the held tick plus one (0 = running), and a generation every transition bumps, so a pump tells each one once.
+    private long _holdTick;
+    private int _holdGeneration;
+
     private long _framesSent;
     private long _bytesSent;
     private long _sendFailures;
@@ -527,7 +531,7 @@ internal sealed class SendPump : IDisposable
             return false;
         }
 
-        if (Volatile.Read(ref _pongs[slot]) != 0)
+        if (Volatile.Read(ref _pongs[slot]) != 0 || TransitionKeepaliveOwed(slot))
         {
             return true;
         }
@@ -734,11 +738,67 @@ internal sealed class SendPump : IDisposable
         ref var state = ref _keepalive[slot];
         if (state.Owner != session.Value)
         {
-            state = new KeepaliveState { Owner = session.Value, LastSendStamp = Stopwatch.GetTimestamp() };
+            // A session admitted while the engine is held is owed the hold, told once its link is armed; one admitted while it runs is owed nothing.
+            var generation = Volatile.Read(ref _holdGeneration);
+            var told = Volatile.Read(ref _holdTick) != 0 ? int.MinValue : generation;
+            state = new KeepaliveState { Owner = session.Value, LastSendStamp = Stopwatch.GetTimestamp(), ToldGeneration = told };
         }
 
         return ref state;
     }
+
+    /// <summary>Whether the slot's pump owes its link the keepalive of a hold transition, which a pump already running when it was woken could miss.</summary>
+    private bool TransitionKeepaliveOwed(int slot)
+    {
+        var session = _sessions.IdAt(slot);
+        if (!session.IsValid)
+        {
+            return false;
+        }
+
+        ref var state = ref _keepalive[slot];
+        return state.Owner == session.Value && state.Armed && state.ToldGeneration != Volatile.Read(ref _holdGeneration)
+            && (Volatile.Read(ref _holdTick) != 0 || state.LastSentTick != 0);
+    }
+
+    /// <summary>
+    /// Publishes that the engine is now held after <paramref name="heldTick"/>, or running again, and wakes every linked pump to tell its link: a
+    /// <c>TICK</c> keepalive with <c>PAUSED</c> on a hold, without it on a resume (design Runtime/17 § 6.2).
+    /// </summary>
+    /// <param name="held">Whether the engine is held.</param>
+    /// <param name="heldTick">The last tick that ran before the hold; ignored on a resume.</param>
+    /// <remarks>
+    /// The hold is a number published with a release, then the generation with a full fence, then the wake: a pump reads the generation first and the hold
+    /// after, so a new generation brings its hold; and a pump woken while already running re-checks <see cref="Claimable"/> after lowering its flag, which
+    /// reads the generation too, so the transition is never stranded. Called by the engine after the held tick's frames are published (so they precede the
+    /// keepalive on every link) and on a resume. Wakes are per slot holding a link: no allocation, any thread.
+    /// </remarks>
+    public void NotifyHoldChanged(bool held, long heldTick)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _holdTick, held ? Math.Max(0, heldTick) + 1 : 0);
+        Interlocked.Increment(ref _holdGeneration);
+        for (var slot = 0; slot < _links.Length; slot++)
+        {
+            if (Volatile.Read(ref _links[slot]) == null)
+            {
+                continue;
+            }
+
+            var session = _sessions.IdAt(slot);
+            if (session.IsValid)
+            {
+                Wake(session);
+            }
+        }
+    }
+
+    /// <summary>Whether the engine is held, as last published by <see cref="NotifyHoldChanged"/>.</summary>
+    public bool IsHeld => Volatile.Read(ref _holdTick) != 0;
 
     /// <summary>
     /// Sends the header-only <c>TICK</c> an idle link is owed (D5, 03 § 3): its last frame's tick, once no <c>TICK</c> has gone out for the keepalive
@@ -751,6 +811,10 @@ internal sealed class SendPump : IDisposable
     /// <b>Which tick (the only race-free choice).</b> The last tick this pump sent the link, which its client has applied or is about to: a header-only
     /// <c>TICK</c> at or below the last applied tick is a no-op (SUB-41). Never the committed tick read after the last claim — a frame published in between
     /// would then follow a <c>TICK</c> of its own number.
+    /// </para>
+    /// <para>
+    /// <b>While held</b> (<see cref="NotifyHoldChanged"/>), the keepalive carries <c>PAUSED</c>: once on the transition, every interval after, and once for a
+    /// session admitted while held as soon as its link is armed; on the resume, once without it.
     /// </para>
     /// <para>
     /// <b>Not before the handshake.</b> The link is armed by the first frame or <c>PONG</c> this pump sends: both follow the <c>WELCOME</c>, which the
@@ -790,16 +854,50 @@ internal sealed class SendPump : IDisposable
         }
 
         ref var state = ref KeepaliveOf(slot, session);
-        var now = Stopwatch.GetTimestamp();
-        if (!state.Armed || state.LastSentTick == 0 || now - state.LastSendStamp < Volatile.Read(ref _keepaliveDueTicks))
+        if (!state.Armed)
         {
             return false;
         }
 
+        // The generation first, then the hold: NotifyHoldChanged stores the hold before it increments the generation, so a new generation read here
+        // brings the hold that goes with it.
+        var generation = Volatile.Read(ref _holdGeneration);
+        var hold = Volatile.Read(ref _holdTick);
+        var now = Stopwatch.GetTimestamp();
+        var due = now - state.LastSendStamp >= Volatile.Read(ref _keepaliveDueTicks);
+        var transition = state.ToldGeneration != generation;
+        uint tick;
+        TickFlags flags;
+        if (hold != 0)
+        {
+            // Held: once on the transition (or for a joiner, once its link is armed), then every interval — the last tick the link was sent, or the held
+            // tick for a link sent none yet (a joiner, whose client ignores a keepalive before its first RESET). A tick the client has applied, so
+            // whatever frame a step publishes meanwhile, the keepalive is a no-op it reads PAUSED from (SUB-41).
+            if (!transition && !due)
+            {
+                return false;
+            }
+
+            tick = state.LastSentTick != 0 ? state.LastSentTick : (uint)(hold - 1);
+            flags = TickFlags.Paused;
+        }
+        else
+        {
+            // Running: once on the resume (PAUSED cleared), then the idle keepalive. Neither for a link sent no frame yet.
+            if ((!transition && !due) || state.LastSentTick == 0)
+            {
+                state.ToldGeneration = generation;
+                return false;
+            }
+
+            tick = KeepaliveCarriesCommittedTickForTest ? (uint)_frames.Gate.CommittedTick : state.LastSentTick;
+            flags = TickFlags.None;
+        }
+
         var buffer = _keepaliveBuffers[slot] ??= NativeFrameMemoryManager.Allocate(KeepaliveBytes);
-        var tick = KeepaliveCarriesCommittedTickForTest ? (uint)_frames.Gate.CommittedTick : state.LastSentTick;
-        length = EncodeKeepalive(buffer, tick, TickFlags.None);
+        length = EncodeKeepalive(buffer, tick, flags);
         state.LastSendStamp = now;
+        state.ToldGeneration = generation;
         return true;
     }
 
@@ -1001,6 +1099,9 @@ internal struct KeepaliveState
 
     /// <summary>When it was sent, a <see cref="Stopwatch"/> timestamp.</summary>
     public long LastSendStamp;
+
+    /// <summary>The hold generation the link was last told (<c>SendPump.NotifyHoldChanged</c>); <see cref="int.MinValue"/> for none yet.</summary>
+    public int ToldGeneration;
 }
 
 /// <summary>A close the tick decided, waiting for the session's own pump to send it.</summary>

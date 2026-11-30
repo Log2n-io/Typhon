@@ -349,4 +349,45 @@ unsafe class TickControlFrameTests : TestBase<TickControlFrameTests>
         // 2000 announced; 2100 (+5 %), 1850 (−7.5 %) and 2190 (+9.5 %) are not; 2200 (+10 %) is; 1980 (−10 %) is; 1979 is not (−0.05 %).
         Assert.That(announced, Is.EqualTo(new uint[] { 2_000, 2_200, 1_980 }));
     }
+
+    // ── PAUSED on frames ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// #1700: every frame of a tick after which the engine holds carries <c>PAUSED</c>, and so does every frame of a stepped tick; frames of an ordinary
+    /// running tick never do.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-41")]
+    public void PausedIsSetOnTheLastFrameBeforeAHoldAndOnSteppedFrames()
+    {
+        using var harness = Create();
+        long tick = 0;
+        var session = OpenQuiet(harness, 1, ref tick)[0];
+
+        FrameLog Next(bool holdsAfter, bool stepped)
+        {
+            harness.HoldsAfter = holdsAfter;
+            harness.Stepped = stepped;
+            MoveOne(harness, tick + 1);
+            harness.RunTick(++tick);
+            var frames = harness.DeliverLogged(session);
+            Assert.That(frames, Has.Count.EqualTo(1));
+            return frames[0];
+        }
+
+        var running = Next(holdsAfter: false, stepped: false);
+        var beforeHold = Next(holdsAfter: true, stepped: false);
+        var stepped = Next(holdsAfter: false, stepped: true);
+        var lastStep = Next(holdsAfter: true, stepped: true);
+        var resumed = Next(holdsAfter: false, stepped: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(running.Flags & TickFlags.Paused, Is.EqualTo(TickFlags.None), "running");
+            Assert.That(beforeHold.Flags & TickFlags.Paused, Is.EqualTo(TickFlags.Paused), "the last frame before a hold");
+            Assert.That(stepped.Flags & TickFlags.Paused, Is.EqualTo(TickFlags.Paused), "a stepped frame");
+            Assert.That(lastStep.Flags & TickFlags.Paused, Is.EqualTo(TickFlags.Paused), "the last stepped frame");
+            Assert.That(resumed.Flags & TickFlags.Paused, Is.EqualTo(TickFlags.None), "running again");
+        });
+    }
 }

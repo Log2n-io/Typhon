@@ -1252,6 +1252,19 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
         Events?.OnTickStart((uint)tickNumber);
     }
 
+    /// <summary>
+    /// Tells every connected client that the engine is now held after <paramref name="heldTick"/>, or running again (#1700, design Runtime/17 § 6.2): each
+    /// linked send pump sends a header-only <c>TICK</c> with <c>PAUSED</c> on a hold — then every 500 ms while it lasts, and to a session admitted during
+    /// it — and one without on the resume.
+    /// </summary>
+    /// <param name="held">Whether the engine is held.</param>
+    /// <param name="heldTick">The last tick that ran before the hold; ignored on a resume.</param>
+    /// <remarks>
+    /// Called by the runtime's tick control: on a hold, after the held tick's frames are published (<c>SendPump.PublishAndWake</c>), so every link receives
+    /// them before the keepalive; on a resume, before or after the next tick. Any thread; nothing on a runtime with no subscriptions.
+    /// </remarks>
+    internal void NotifyHoldChanged(bool held, long heldTick) => _sendPump?.NotifyHoldChanged(held, heldTick);
+
     /// <summary>SUB-15's mutant: the policy clock advances one period per tick whatever passed, which is the tick count the engine used before.</summary>
     internal bool PolicyClockCountsTicksForTest { get; set; }
 

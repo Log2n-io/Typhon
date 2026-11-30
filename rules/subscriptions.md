@@ -882,9 +882,17 @@
     sequence, no frame slot and no row write, so the skip run, the lag bound and the acknowledgement never see it
   invariant an idle keepalive carries the last tick the pump sent the link, and is due once no TICK has gone out for 500 ms (less half a ping period,
     since it rides the PING wake: 03 § 3, design/Runtime/17-tick-control.md § 6.2); a link sent no frame yet is sent none
+  invariant while the engine is held (SendPump.NotifyHoldChanged, published as a number with a release, then a generation with a full fence, then every
+    linked pump woken) every keepalive carries PAUSED: once on the hold transition with no PING needed, every interval after, and once to a session
+    admitted while held as soon as its link is armed; the resume is told once, without PAUSED. A held keepalive carries the last tick the link was sent
+    — the held tick only for a link sent none — so it is a no-op whatever frame a step publishes meanwhile; a transition owed to a pump already running
+    when it was woken is caught by Claimable, which reads the generation after the pump lowers its flag
+  invariant PAUSED on a FRAME means the server will not advance on its own after it: set at the tick's start on a stepped tick and on the tick after
+    which the engine holds (TickPublishState.Kind, .HoldsAfter)
   never a keepalive carrying the committed tick read after the pump's last claim: a frame of that tick published in between would follow a TICK of its
     own number
   scope: SendPump.TryKeepaliveAsync, SendPump.TryTakeKeepalive, SendPump.KeepaliveOf, SendPump.SetKeepaliveInterval, KeepaliveState,
+    SendPump.NotifyHoldChanged, SendPump.TransitionKeepaliveOwed, SubscriptionsRuntime.NotifyHoldChanged, FrameAssembler.SetTickPublishState,
     TickReader.IsKeepalive
   on_violation: a client that counts the keepalive as a frame acknowledges a tick it never received the frame of, and the server's lag bound reads a
     healthy client as caught up; one that samples the clock on it learns an offset stale by the idle span and snaps its render time; and with no
@@ -894,7 +902,9 @@
     reuses that shape and adds no timer.
   verified: KeepaliveTests.AnIdleLinkIsSentItsLastTickHeaderOnlyOnThePingWake (the last frame's tick, one per PING wake past the interval, no sequence or
     produced tick moved, no overlapped send) with its mutant AKeepaliveCarryingTheCommittedTickIsDetected, and
-    KeepaliveTests.ALinkSentNoFrameIsSentNoIdleKeepalive; the decode predicate every client applies, KeepaliveReaderTests (Typhon.Protocol); the
+    KeepaliveTests.ALinkSentNoFrameIsSentNoIdleKeepalive; the hold: KeepaliveTests.AHoldIsToldToEveryLinkOnceThenEveryIntervalAndTheResumeOnce,
+    KeepaliveTests.ASessionAdmittedWhileHeldIsToldAfterItsHandshake, KeepaliveTests.FiftyHeldSessionsAreToldWithinSixHundredMillisecondsAndEverySixHundredAfter
+    (AC 2.3 at the production interval), TickControlFrameTests.PausedIsSetOnTheLastFrameBeforeAHoldAndOnSteppedFrames; the decode predicate every client applies, KeepaliveReaderTests (Typhon.Protocol); the
     client-side clauses (no-op, anomaly
     exemption, no clock sample) are the SDKs' to verify (design/Runtime/17-tick-control.md § 6.2, § 6.5 f).
 

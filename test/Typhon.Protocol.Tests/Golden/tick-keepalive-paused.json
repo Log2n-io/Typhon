@@ -1,0 +1,15 @@
+{
+  "description": "A held engine\u0027s keepalive: header-only, PAUSED (flag bit 4), at the last tick the link was sent.",
+  "catalog": "catalog-kitchen-sink",
+  "log": [
+    {
+      "call": "beginTick",
+      "tick": 70000,
+      "flags": 16,
+      "periodUs": 0
+    },
+    {
+      "call": "endTick"
+    }
+  ]
+}
