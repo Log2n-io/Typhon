@@ -9,12 +9,13 @@ import {
   FrameApplier,
   parseCatalog,
   TickFlags,
+  TickReader,
   WireWriter,
   writeEntitiesBlock,
   writeTickHeader,
   type EnterRecord,
 } from '../src/index.js';
-import { goldenBin } from './golden-support.js';
+import { goldenBin, goldenJson, RecordingSink, type LogEntry } from './golden-support.js';
 import { KITCHEN } from './frames.js';
 
 /*
@@ -395,9 +396,28 @@ describe('CommandQueue unsettled window', () => {
 });
 
 describe('ACKS PAUSED run', () => {
-  // A hold's refused WhileHeld(Reject) commands acknowledged as one run: (first, PAUSED) then (last, PAUSED_THROUGH),
-  // here across the seq wrap, beside an ordinary record. The bytes are the wire's (u16 seq | u8 reason per record); the
-  // .NET golden acks-paused-run (tc-ingress) replaces them once merged.
+  // acks-paused-run: the .NET golden of a hold's refused WhileHeld(Reject) commands acknowledged as one run across the
+  // seq wrap, (65530, PAUSED) then (3, PAUSED_THROUGH): the call log equals the reference, and the applier keeps both.
+  it('golden acks-paused-run decodes to the reference log and applies as two records', () => {
+    const vector = goldenJson('acks-paused-run') as { catalog: string; log: LogEntry[] };
+    const runPlan = CatalogPlan.compile(parseCatalog(goldenBin(vector.catalog)));
+    const sink = new RecordingSink();
+    new TickReader(runPlan).read(goldenBin('acks-paused-run'), sink);
+    expect(sink.log).toEqual(vector.log);
+
+    const applier = new FrameApplier(runPlan, { initialRealm: KITCHEN });
+    applier.apply(goldenBin('acks-paused-run'));
+    const acks = applier.acks;
+    expect([acks.count, acks.seq[0], acks.reason[0], acks.seq[1], acks.reason[1]]).toEqual([
+      2,
+      65_530,
+      AckReason.Paused,
+      3,
+      AckReason.PausedThrough,
+    ]);
+  });
+
+  // The run beside an ordinary record in one ACKS block, which the golden does not carry: each record stays its own.
   it('reads (first, 6) (last, 7) as two records, in order, beside an ordinary one', () => {
     expect([AckReason.Paused, AckReason.PausedThrough]).toEqual([6, 7]);
     const message = Uint8Array.of(
