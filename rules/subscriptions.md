@@ -320,7 +320,9 @@
     skipped since the release had advanced its run by one, and its identity became reissuable to a session nowhere near its close. End to end the push
     log's catch-up still reset such a session instead of sending the leave and the enter (CollectLog refuses a reuse inside the window, a gap beyond it
     resets), so no wrong frame was observed; the quarantine was nonetheless not the guarantee this rule states. The repair ages it on the run's own
-    decision rather than on a second clock, so the two cannot disagree. A hard hold runs no tick and ages nothing.
+    decision rather than on a second clock, so the two cannot disagree. A hard hold runs no tick and ages nothing. The price under fast forward: the
+    quarantine lasts closeBoundTicks + 1 credited periods — CloseStalledAfter of policy-clock time, about 3 s — whatever the rate, so the identities it
+    holds grow with the achieved scale (ten times the releases per second at ten times the rate), bounded by the release rate × CloseStalledAfter.
   note defined in the design series at design/Subscriptions/02-execution.md; it was cited by code before it was
     written down here, which neither rule gate can detect — check-rule-scopes.py validates scope symbols only, and
     audit-rule-coverage.py's UNKNOWN_RULE_ID inspects [VerifiesRule]/[RuleMutant] attributes only.
@@ -814,16 +816,24 @@
     is frozen, and the first tick after the hold (TickPublishState.HeldBefore) advances it by at most ONE wall period — the on-schedule share of the
     interval the hold interrupted — never by the held span, which the stall cap would otherwise charge as two periods to every session's silence,
     skip credit and reliable backlog
-  invariant the time scale changes no bound (#1702, design/Runtime/17-tick-control.md § 6.3): every bound that names a duration is compared with
-    policy-clock time, never with a tick count, so a fast-forwarded rate neither throttles a healthy client nor closes a stalled one sooner, and
-    a slowed one never closes it later than its at-most-one-skip-per-tick cap allows —
+  invariant fast forward changes no bound, and slow motion only lengthens them (#1702, design/Runtime/17-tick-control.md § 6.3): every bound that
+    names a duration is compared with policy-clock time, never with a tick count, so a fast-forwarded rate neither throttles a healthy client nor
+    closes a stalled one sooner. Below scale 1 two bounds stretch, and that is decided, not overlooked: the skip run advances at most once per TICK,
+    so the stall close and the degrade take CloseStalledAfter / scale of wall time (192 s for 3 s at 1/64) — a stalled client in slow motion is
+    given proportionally more wall time, as every tick-counted quantity of the simulation is, and a dead one is still found by the silence bound;
+    and the silence bound is max(three ping periods, two wall periods + one ping period) (FrameAssembler.SilenceBoundAt), because a PING is
+    stamped with a clock that moves only at a tick's start, by up to two wall periods (the stall cap), so no bound below two of them can tell a
+    pinging client from a silent one (review 1: at scale 1/15 at 20 Hz every healthy session read silent and was closed 4001). At the nominal rate
+    both are the bounds they always were —
     the stall close and the degrade (the run's credit is one NOMINAL period: counted per wall period, ten times the rate closed a stalled client
     after a tenth of CloseStalledAfter); the lag bound (the clock at the produced tick's start against the clock at the acknowledged tick's,
     against the allowance converted once at the nominal period; an acknowledged tick older than the tick-clock ring reads the ring's oldest
     clock, a lower bound); the reliable-event close (an owed event older than CloseStalledAfter in time). The reliable ring's own depth stays a
     physical backstop — the close is forced the tick before it would reuse the oldest owed slot, so a catch-up that outruns the clock still loses
-    nothing (SUB-35) — and the ring and the tick-clock ring GROW to twice the bound's ticks at the current wall period, so under fast forward the
-    duration binds first (up to FrameAssembler.MaxTickClockDepth ticks). One bound stays in ticks on purpose because it cannot close a session:
+    nothing (SUB-35) — and the ring and the tick-clock ring GROW to twice the bound's ticks at the interval the ticks run at — the wall period, or
+    on a stepped tick the burst's measured interval, so a Step(1000) does not force the close by depth — and under fast forward the duration binds
+    first (up to FrameAssembler.MaxTickClockDepth ticks). The tick-clock ring tracks the oldest tick from which it is contiguous, so the lower bound
+    of a lag is one probe, not a scan over the holes a growth left. One bound stays in ticks on purpose because it cannot close a session:
     the degrade recovery's RecoveryFrames (a catch-up only recovers a session sooner)
   invariant ∀ bound that names a DURATION — the stall close, the degrade, the lag allowance, the silence bound — the option carries the duration
     and the engine converts it ONCE, at its own tick rate: no policy reads an operator's number as a tick count
@@ -841,7 +851,8 @@
     SkipPolicy.Evaluate, SkipPolicy.CloseBoundTicks, SkipPolicy.DegradeBoundTicks, SkipPolicy.MinimumCloseTicks,
     SubscriptionsOptions.CloseStalledAfter, SubscriptionsRuntime.NominalTickPeriodUsFor, FrameAssembler.SweepSkipPolicy,
     SubscriptionsRuntime.AdvancePolicyClock, FrameAssembler.AccrueSkipCredit, SessionSendState.TryBeginFrame, SessionSendState.NoteSkipped,
-    FrameAssembler.IsLagging, FrameAssembler.StampTickClock, FrameAssembler.ReliableOwedTooLong, EventHub.EnsureReliableDepth
+    FrameAssembler.IsLagging, FrameAssembler.StampTickClock, FrameAssembler.ReliableOwedTooLong, EventHub.EnsureReliableDepth,
+    FrameAssembler.SilenceBoundAt, FrameAssembler.TryOldestClockFrom
   on_violation: every session in a world that goes quiet for fifty ticks — half a second at 100 Hz — is closed, and the reason it is given is
     1013, which tells its SDK to back off as though the server were overloaded. Measured on 2026-09-18: fifty healthy sessions, 1 637 quiet
     ticks, zero real skips, all fifty closed. Its twin is quieter still: a session whose mark reads zero is never closed for silence at all,
@@ -871,7 +882,9 @@
     credit counted per wall period: closed after 300 ms of a 3 s bound); ReliableEventTests.AtTenTimesTheRateAReliableBacklogIsClosedByTheDurationNotTheRing
     and its mutant AReliableRingThatDoesNotFollowTheRateIsDetected; end to end, fifty TCP bots against a real runtime at TimeScale 10:
     TickControlEndToEndTests.FiftyBotsAtTenTimesTheRateAreNeitherClosedNorLagSkipped. Hold: TickControlFrameTests.AHoldAdvancesThePolicyClockByAtMostOnePeriod (a 10 s
-    hold charges at most one period; no close, no skip after it).
+    hold charges at most one period; no close, no skip after it). Slow motion: TickControlFrameTests.InSlowMotionAPingingClientStaysOpenAndASilentOneIsClosed
+    (2 s and 6.4 s wall periods; red at the fixed 750 ms bound). Step burst: ReliableEventTests.AStepBurstDoesNotCloseASessionFramesBehindWithReliableEventsOwed
+    (red with the ring sized for the announced period).
 
 ### SUB-41: A header-only TICK at or below the last applied tick is a keepalive — a no-op, never a frame, never a clock sample `[fatal][silent]`
   invariant ∀ header-only TICK k (no block) a session is sent with k.tick ≤ the newest tick its client has applied: the client applies it as a no-op — its
@@ -883,8 +896,8 @@
     sequence, no frame slot and no row write, so the skip run, the lag bound and the acknowledgement never see it
   invariant an idle keepalive carries the last tick the pump sent the link, and is due once no TICK has gone out for 500 ms (less half a ping period,
     since it rides the PING wake: 03 § 3, design/Runtime/17-tick-control.md § 6.2); a link sent no frame yet is sent none
-  invariant while the engine is held (SendPump.NotifyHoldChanged, published as a number with a release, then a generation with a full fence, then every
-    linked pump woken) every keepalive carries PAUSED: once on the hold transition with no PING needed, every interval after, and once to a session
+  invariant while the engine is held (SendPump.NotifyHoldChanged: the held tick and a generation published as ONE 64-bit word by a compare-exchange, so
+    two concurrent calls never pair one's tick with the other's generation, then every linked pump woken) every keepalive carries PAUSED: once on the hold transition with no PING needed, every interval after, and once to a session
     admitted while held as soon as its link is armed; the resume is told once, without PAUSED. A held keepalive carries the last tick the link was sent
     — the held tick only for a link sent none — so it is a no-op whatever frame a step publishes meanwhile; a transition owed to a pump already running
     when it was woken is caught by Claimable, which reads the generation after the pump lowers its flag
@@ -905,7 +918,8 @@
     produced tick moved, no overlapped send) with its mutant AKeepaliveCarryingTheCommittedTickIsDetected, and
     KeepaliveTests.ALinkSentNoFrameIsSentNoIdleKeepalive; the hold: KeepaliveTests.AHoldIsToldToEveryLinkOnceThenEveryIntervalAndTheResumeOnce,
     KeepaliveTests.ASessionAdmittedWhileHeldIsToldAfterItsHandshake, KeepaliveTests.FiftyHeldSessionsAreToldWithinSixHundredMillisecondsAndEverySixHundredAfter
-    (AC 2.3 at the production interval), TickControlFrameTests.PausedIsSetOnTheLastFrameBeforeAHoldAndOnSteppedFrames; end to end, a real runtime held
+    (AC 2.3 at the production interval), KeepaliveTests.ConcurrentHoldNotificationsEachPublishOneConsistentWord,
+    TickControlFrameTests.PausedIsSetOnTheLastFrameBeforeAHoldAndOnSteppedFrames; end to end, a real runtime held
     with Pause() and fifty TCP bots: TickControlEndToEndTests.FiftyBotsHeldStayOpenAndAreToldPausedEverySixHundredMilliseconds; the decode predicate every client applies, KeepaliveReaderTests (Typhon.Protocol); the
     client-side clauses (no-op, anomaly
     exemption, no clock sample) are the SDKs' to verify (design/Runtime/17-tick-control.md § 6.2, § 6.5 f).
