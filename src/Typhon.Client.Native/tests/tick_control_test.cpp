@@ -11,6 +11,7 @@
 #include "clock/clock.hpp"
 #include "commands/command_queue.hpp"
 #include "wire/realm_frame.hpp"
+#include "wire/tick_reader.hpp"
 #include "golden_support.hpp"
 #include "test_framework.hpp"
 #include "wire/constants.hpp"
@@ -453,8 +454,28 @@ TEST(TickControl_TheUnsettledWindowIsBoundedAndSettleMovesIt)
     CHECK_EQ(queue.UnsettledCount(), 0u);
 }
 
-// A hold's refused WhileHeld(Reject) commands as one run: (first, PAUSED) then (last, PAUSED_THROUGH), across the seq wrap, beside an ordinary record. The
-// bytes are the wire's (u16 seq | u8 reason per record); the .NET golden acks-paused-run (tc-ingress) replaces them once merged.
+// acks-paused-run: the .NET golden of a hold's refused WhileHeld(Reject) commands acknowledged as one run across the seq wrap, (65530, PAUSED) then
+// (3, PAUSED_THROUGH): the decoder's call log equals the reference, and the applier keeps both records, in order.
+TEST(GoldenAcksPausedRun_DecodesToTheReferenceLogAndAppliesAsTwoRecords)
+{
+    const Value vector = GoldenJson("acks-paused-run");
+    const auto plan = PlanOf(vector.Find("catalog")->AsString());
+    TickReader reader(plan);
+    RecordingSink sink;
+    reader.Read(GoldenBin("acks-paused-run"), sink);
+    CheckLog(sink.log, *vector.Find("log"), "acks-paused-run");
+
+    FrameApplier applier(plan);
+    applier.Apply(GoldenBin("acks-paused-run"));
+    const auto acks = applier.Acks();
+    CHECK_EQ(acks.size(), 2u);
+    CHECK_EQ(static_cast<int>(acks[0].seq), 65530);
+    CHECK_EQ(static_cast<int>(acks[0].reason), static_cast<int>(AckReason::Paused));
+    CHECK_EQ(static_cast<int>(acks[1].seq), 3);
+    CHECK_EQ(static_cast<int>(acks[1].reason), static_cast<int>(AckReason::PausedThrough));
+}
+
+// The run beside an ordinary record in one ACKS block, which the golden does not carry: each record stays its own, in wire order.
 TEST(TickControl_AnAcksPausedRunReadsAsTwoRecordsInOrder)
 {
     CHECK_EQ(static_cast<int>(AckReason::Paused), 6);
