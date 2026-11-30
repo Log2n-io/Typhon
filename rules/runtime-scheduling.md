@@ -1262,7 +1262,11 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
             infinite wait — every way out of it (a control action, a stop) sets the event, after a Reset → full fence → recheck of `_controlGen`. A wake
             that ends a Sleep-phase wait without abandoning it is reset the same way, so a stale one never turns the phase into a spin
   invariant Pause() returns Held only once the engine has reached Paused (or before Start, which then comes up Paused); a Step queued while it waits
-            makes the engine Stepping (held throughout) and the Pause returns after the stepped ticks; a Resume preempts it (Requested)
+            makes the engine Stepping (held throughout) and the Pause returns after the stepped ticks; a Resume preempts it (Requested). Its wait only
+            observes: the transition is completed by RequestHold (its Dekker read found no tick in flight) or by the timer thread at the end of the tick
+            it saw the hold in — never by the waiting Pause, which would decide from a stale read while the timer thread consumes a step without the lock
+  invariant the hold is published at decision time, under `_holdLock` (HoldDecidedCallback, one volatile store: the ingress's Held flag), not at the
+            asynchronous event delivery
   invariant run-state transitions and time-scale changes are delivered in the order they were decided: queued under `_holdLock`, drained outside it
             by one thread at a time (DrainEvents), never re-entrantly — so a handler may run on any control thread or on the TickDriver, and should
             hold with RequestPause. Step tasks are not queued: the deciding thread completes them right after its own delivery attempt, never inside
@@ -1280,14 +1284,18 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
             TyphonRuntimeTests.AStepsSteppingIsDeliveredBeforeItsPaused_EvenWhenTheTickWinsTheRace [VerifiesRule] (staged; red with the transition
             raised by its own thread), TyphonRuntimeTests.RunStateEvents_AreDeliveredInTheOrderTheyWereDecided,
             TyphonRuntimeTests.AStepWhileAPauseIsRequested_IsStepping_AndThePauseReturnsHeld, TyphonRuntimeTests.TheInitialTransition_IsDeliveredToAStartedRuntime,
-            HighResolutionTimerServiceBaseTests.AStaleWake_DoesNotTurnTheSleepPhaseIntoASpin
+            HighResolutionTimerServiceBaseTests.AStaleWake_DoesNotTurnTheSleepPhaseIntoASpin;
+            DagSchedulerTests.APause_NeverReturnsHeldWhileTheLastSteppedTickRuns [VerifiesRule] (staged between the last step's consume and its tick's end;
+            mutant DagSchedulerTests.AHoldLoopThatCompletesTheTransitionItself_IsDetected), DagSchedulerTests.TheHoldIsPublishedWhenItIsDecided.
+            The full-fence clause has no staged test: a store-load reordering cannot be forced from a test
 
 ### TC-02: No catch-up debt crosses a hold, a step or a rate change; a stall's is capped `[silent]`
   invariant the metronome is anchored at the first tick, never at the scheduler's construction: DagScheduler's constructor leaves a rebase pending
             (`_rebasePending`), which the first GetNextTick consumes by anchoring at its own `now`. Nothing is written at Start, so the timer thread stays
             the single writer of `_nextTickTimestamp`
   invariant a resume out of a hold rebases to `now` (the first tick starts at once); a running step, a resume that was not held and a rate change
-            rebase keeping the phase: max(last tick start + interval × multiplier, now). A rebase never advances the metronome
+            rebase keeping the phase: max(last tick start + interval × multiplier, now) — a resume of a pause still pending (held, Running, the tick in
+            flight) included: only a resume out of a REACHED hold (Paused, Stepping) rebases to now. A rebase never advances the metronome
   invariant a GetNextTick re-asked after an abandoned wait never advances twice: a paced target stays outstanding until ExecuteCallbacks consumes it,
             and a re-ask re-issues it (`_targetOutstanding`) — whatever order the control side's rebase and generation bump landed in relative to the
             ask that consumed the rebase
@@ -1305,7 +1313,9 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
             DagSchedulerTests.AStallInsideATick_IsRepaidAtMostMaxCatchUpTicks_AndTheRestIsCountedMissed [VerifiesRule] (red before the D2 fix: a
             500 ms stall at 100 Hz with a cap of 5 was repaid with 50 back-to-back ticks and 0 missed);
             DagSchedulerTests.AHold_IsNotRepaidAfterTheResume [VerifiesRule] (6 ticks in the 100 ms after a 500 ms hold at 60 Hz);
-            DagSchedulerTests.AReAskedGetNextTick_NeverAdvancesTwice [VerifiesRule] (red before the review-1 fix: the re-ask landed one interval late)
+            DagSchedulerTests.AReAskedGetNextTick_NeverAdvancesTwice [VerifiesRule] (red before the review-1 fix: the re-ask landed one interval late;
+            mutant DagSchedulerTests.AReAskThatAdvancesAgain_IsDetected); DagSchedulerTests.AResumeOfAPendingPause_KeepsThePhase [VerifiesRule] (a
+            Resume of a pause still pending keeps the phase — the engine never stopped)
 
 ### TC-03: Terminal states win `[fatal]`
   invariant no tick runs after a tick abort, a fence failure, a Shutdown or a FatalStop, whatever Resume or Step is called: `_held` is separate from
@@ -1370,7 +1380,8 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
   invariant the release resumes only when, under _holdLock, the hold in place is owned by ControlSource.Remote AND the hold generation still equals the
             recorded one. The hold generation is bumped by every action that creates, steps or ends a hold (Pause/RequestHold, Step, Resume/Release,
             StartPaused), never by a time-scale change. An application Pause or Step makes the hold Application-owned; no Remote action converts an
-            Application-owned hold, or a pending application step-hold, into a Remote one.
+            Application-owned hold, or a pending application step-hold, into a Remote one. The StartPaused hold is Application-owned whatever came
+            before Start (a remote pause before Start included).
   invariant every generation the lease records is the hold generation the remote's command captured with itself under `_holdLock` (RequestPause and
             Step with `out generation`), never a generation read after the call; a remote scale change records nothing. A remote Step made while
             Running holds nothing until its last paced tick: a lease expiring before then cancels that pending Remote step-hold (the engine keeps
@@ -1386,7 +1397,8 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
             TcpExporterControlTests.AnApplicationPause_IsNeverReleasedByALease [VerifiesRule] (an application hold, and one taken over from a remote,
             survive three leases);
             TcpExporterControlTests.ARemotePause_ThenAnApplicationScaleChange_IsStillReleasedByTheLease [VerifiesRule];
-            TcpExporterControlTests.AnApplicationPause_ThenARemotePause_IsNeverReleasedByTheLease [VerifiesRule] (still held after three leases)
+            TcpExporterControlTests.AnApplicationPause_ThenARemotePause_IsNeverReleasedByTheLease [VerifiesRule] (still held after three leases);
+            TyphonRuntimeTests.TheStartPausedHold_IsApplicationOwned_EvenAfterARemotePauseBeforeStart [VerifiesRule]
 
 ### TC-07: A hold holds nothing `[fatal][silent]`
   invariant a held engine holds no epoch scope, no unit of work and no transaction: the hold is a flag on the gate, entered between ticks, after the
@@ -1397,7 +1409,8 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
                 cutoff (TXC-01) and the checkpoint; a guard disarmed by a hold lets an off-tick SV write land unfenced before a Shutdown that runs no
                 final fence (AP-01)
   verified: TyphonRuntimeTests.AHold_HoldsNoEpochNoUnitOfWorkAndNoTransaction [VerifiesRule] (min active epoch = global epoch, no UoW, no transaction,
-            RuntimeTicking true, sampled over 500 ms)
+            RuntimeTicking true and public WriteTickFence refused, sampled over 500 ms; mutant
+            TyphonRuntimeTests.AHoldThatDisarmsTheOffTickGuard_IsDetected)
 
 ## Module: Deferred Entity Commands
 

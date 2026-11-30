@@ -320,6 +320,35 @@ public class GoldenTickTests
                 + "every ring-bound command from 65520 to 17 was not applied.", log));
     }
 
+    /// <summary>
+    /// A stepped frame (#1699, #1700): PAUSED and a PERIOD in one header — a client that is paused applies the period only once it resumes, which is why the
+    /// server re-announces it on the next plain frame.
+    /// </summary>
+    [Test]
+    public void PausedWithPeriod()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.Paused, 400_000);
+        var log = Record(w.Written);
+        Golden.Assert("tick-paused-period", w.Written.ToArray(),
+            Expectation("A stepped frame, header-only: PAUSED with PERIOD = 400 000 µs (×0.25 at 10 Hz).", log));
+    }
+
+    /// <summary>
+    /// A session's first frame on a stepped tick (#1699, #1700): RESET, PAUSED and PERIOD — a first frame always carries the period, the step the hold.
+    /// </summary>
+    [Test]
+    public void PausedResetWithPeriod()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.Reset | TickFlags.Paused, 100_000);
+        var log = Record(w.Written);
+        Golden.Assert("tick-paused-reset-period", w.Written.ToArray(),
+            Expectation("A session's first frame on a stepped tick, header-only: RESET | PAUSED with PERIOD = 100 000 µs.", log));
+    }
+
     [Test]
     public void AStateRecordWithAnUnknownGroupBitIsMalformed()
     {

@@ -765,7 +765,8 @@ internal sealed class SendPump : IDisposable
 
         ref var state = ref _keepalive[slot];
         var hold = Volatile.Read(ref _hold);
-        return state.Owner == session.Value && state.Armed && state.ToldGeneration != GenerationOf(hold) && (HoldTickOf(hold) != 0 || state.LastSentTick != 0);
+        return state.Owner == session.Value && state.Armed && state.ToldGeneration != GenerationOf(hold) && (HoldTickOf(hold) != 0 || state.LastSentTick != 0)
+            && !(HoldTickOf(hold) != 0 && (ulong)(HoldTickOf(hold) - 1) < state.LastSentTick);
     }
 
     /// <summary>
@@ -903,6 +904,14 @@ internal sealed class SendPump : IDisposable
             // whatever frame a step publishes meanwhile, the keepalive is a no-op it reads PAUSED from (SUB-41).
             if (!transition && !due)
             {
+                return false;
+            }
+
+            // A hold older than a frame the link was already sent is stale (review 3): a Resume that landed between the engine's look at its state and its
+            // notification, the frame of the next tick already out. A PAUSED keepalive now would re-pause a client that is running. Not sent; told.
+            if ((ulong)(hold - 1) < state.LastSentTick)
+            {
+                state.ToldGeneration = generation;
                 return false;
             }
 

@@ -35,7 +35,8 @@ class DeltaTimeTests : TestBase<DeltaTimeTests>
             });
         }, options);
 
-    /// <summary>Was: "DeltaTime is 0 on the first tick, the measured interval after". Now the fixed step on every tick, tick 0 included (DEC-2, §11.2 Q3).</summary>
+    /// <summary>Was: "DeltaTime is 0 on the first tick, the measured interval after". Now the fixed step on every tick, tick 0 included (DEC-2, §11.2
+    /// Q3).</summary>
     [Test]
     [VerifiesRule("TC-04")]
     public void DeltaTime_IsTheFixedStep_OnEveryTick_IncludingTheFirst()

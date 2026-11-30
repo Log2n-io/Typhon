@@ -976,7 +976,7 @@ internal sealed unsafe partial class FrameAssembler
         // something to say, as below, and carries the period then.
         ref var send = ref SendStateOf(slot);
         var period = PeriodOwedBy(state, ref send);
-        var periodOwed = period != 0 && state.FramesProduced > 0;
+        var periodOwed = PeriodAloneMakesAFrame(state, period);
         if (count == 0 && !reset && !self.Write && self.Acks == 0 && scratch.GroupRecords.Count == 0 && !periodOwed)
         {
             state.EventsCursor = (uint)_tick;
@@ -1518,7 +1518,7 @@ internal sealed unsafe partial class FrameAssembler
         // A period change is owed even with nothing else to say (D4): the idle abandon yields, and the frame goes out header-only, TICK(N, PERIOD). Never a
         // session's first frame: that waits for something to say, and carries the period then.
         var period = PeriodOwedBy(state, ref send);
-        var periodOwed = period != 0 && state.FramesProduced > 0;
+        var periodOwed = PeriodAloneMakesAFrame(state, period);
         if (records == 0 && groupRecords == 0 && eventCount == 0 && !aggWrite && !reset && !emitStats && !newlyComplete && !debugWrite && !self.Write
             && self.Acks == 0 && !periodOwed)
         {

@@ -662,7 +662,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         // TC-02: a re-asked GetNextTick never advances twice. A wait abandoned before its tick ran (a control call bumped the generation) re-asks; the
         // target it was given is still the one owed, whatever the bump — a rebase it raised was consumed by the first ask, or is pending and handled above.
         // Advancing here again would land the tick one interval late.
-        if (_targetOutstanding)
+        if (_targetOutstanding && !MutantReAskAdvancesForTest)
         {
             return _nextTickTimestamp;
         }
@@ -720,6 +720,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
                     return;   // held, no step: a tick that saw the hold at its entry does not run
                 }
                 kind = TickKind.Stepped;
+                SteppedTickProbe?.Invoke();
             }
             else
             {
@@ -746,10 +747,12 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             _tickWallDeltaTicks = _lastTickStartTimestamp != 0 ? actualTick - _lastTickStartTimestamp : 0;
             _lastTickStartTimestamp = actualTick;
 
+            Volatile.Write(ref _tickRunning, 1);
             ExecuteEnteredTick(actualTick);
         }
         finally
         {
+            Volatile.Write(ref _tickRunning, 0);
             // A full fence, not a release store: the hold's Dekker pair has a second half here. The control side writes the hold and then reads this flag;
             // the timer thread clears it and then reads the hold. Either the control side sees 0 and completes the transition itself, or the reads below see
             // the hold and complete it here — never neither.

@@ -104,7 +104,8 @@ public class RuntimeOptions
     /// <remarks>
     /// With <see cref="TyphonRuntime.Step(int)"/> this is a deterministic driver for tests and tools: exactly N ticks, no wall-clock wait. It is also the debug
     /// flow for a profiler attached before the first tick — the profiler starts in <see cref="TyphonRuntime.Create"/>, before <c>Start</c>.
-    /// <c>OnFirstTick</c> runs on the first tick that actually runs.
+    /// <c>OnFirstTick</c> runs on the first tick that actually runs. A <see cref="TyphonRuntime.Resume()"/> made before Start is overridden: Start holds
+    /// under this option whatever came before it, and the hold is the application's (a remote pause made before Start does not make it the remote's).
     /// </remarks>
     public bool StartPaused { get; set; }
 

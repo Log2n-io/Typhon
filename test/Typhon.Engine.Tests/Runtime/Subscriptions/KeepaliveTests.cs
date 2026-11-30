@@ -457,4 +457,46 @@ class KeepaliveTests : TestBase<KeepaliveTests>
             Assert.That((holdTick - 1) % 1_000_000, Is.EqualTo(Calls - 1), "the held tick is some thread's last one, whole");
         });
     }
+
+    /// <summary>
+    /// Review 3: a hold notification older than a frame the link was already sent — a Resume that landed between the engine's look at its state and its
+    /// notification, the next tick's frame already out — sends no PAUSED keepalive, on the transition or after it: it would re-pause a running client.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-41")]
+    public void AHoldOlderThanAFrameAlreadySentIsNeverToldAsPaused()
+    {
+        using var harness = Create();
+        long tick = 0;
+        var (sessions, links) = OpenLinked(harness, 1, ref tick);
+        var pump = harness.Subscriptions.SendPump;
+        Drain(links[0]);
+
+        // Frame T+1 goes out (something moved), then the stale notification of a hold after T arrives.
+        using (var tx = harness.Engine.CreateQuickTransaction())
+        {
+            var bounds = new ProjBounds { Bounds = new AABB2F { MinX = 500f, MinY = 0f, MaxX = 500f, MaxY = 0f }, Speed = 1f };
+            tx.Spawn<ProjCreature>(ProjCreature.Bounds.Set(in bounds));
+            tx.Commit();
+        }
+
+        Tick(harness, ref tick);
+        WaitIdle(harness);
+        var sent = Drain(links[0]);
+        harness.Subscriptions.NotifyHoldChanged(held: true, tick - 1);
+        WaitIdle(harness);
+        var onTransition = Drain(links[0]);
+        pump.SetKeepaliveInterval(TimeSpan.FromMilliseconds(5), pingHz: 0);
+        Elapse(10);
+        pump.RequestPong(sessions[0], 1);
+        WaitIdle(harness);
+        var later = Drain(links[0]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent.Exists(m => m.Type == MessageTypes.Tick && m.Tick == (uint)tick), Is.True, "the premise: frame T+1 was sent");
+            Assert.That(onTransition.FindAll(m => (m.Flags & TickFlags.Paused) != 0), Is.Empty, "no PAUSED keepalive on the stale transition");
+            Assert.That(later.FindAll(m => (m.Flags & TickFlags.Paused) != 0), Is.Empty, "nor on the PING wake after it");
+        });
+    }
 }

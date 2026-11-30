@@ -49,6 +49,44 @@ public sealed partial class DagScheduler
     // hold it names is the one in place. Written under the lock with a release store; read off it with an acquire load.
     private int _holdGen;
 
+    // Set (under _holdLock) after every change of _held or _runState, so a Pause waiting for Paused sleeps on it instead of polling with Sleep(1).
+    // Spin count 0: a waiter is woken at most once per transition.
+    private readonly ManualResetEventSlim _holdSignal = new(false, 0);
+
+    // 1 while a tick that DECIDED to run is executing (set after the step was consumed, cleared at its end) — unlike _tickExecuting, which a tick that
+    // bails out at its entry also sets. Timer thread writes, Release reads it under _holdLock to count the tick in flight (review 3).
+    private int _tickRunning;
+
+    /// <summary>
+    /// Called under <c>_holdLock</c> with the hold as just decided (held, stepping, or released), so a consumer that must act on the decision itself — the
+    /// ingress refusing <see cref="CommandWhileHeld.Reject"/> commands — does not wait for the asynchronous event delivery. Must only publish (a
+    /// volatile store): it runs under the lock. Set by the runtime.
+    /// </summary>
+    internal Action<bool> HoldDecidedCallback;
+
+    /// <summary>Test seams (review 3): around each poll of a Pause waiting for Paused, and on the timer thread right after a stepped tick consumed its
+    /// step. Null outside tests.</summary>
+    internal Action HoldPollProbe;
+
+    /// <inheritdoc cref="HoldPollProbe"/>
+    internal Action HoldEvaluatedProbe;
+
+    /// <inheritdoc cref="HoldPollProbe"/>
+    internal Action SteppedTickProbe;
+
+    /// <summary>TC-01's mutant: the Hold loop completes the transition itself, as before review 3. Tests only.</summary>
+    internal bool MutantHoldCompletesTransitionForTest;
+
+    /// <summary>TC-02's mutant: a re-asked GetNextTick advances again. Tests only.</summary>
+    internal bool MutantReAskAdvancesForTest;
+
+    /// <summary>Publishes a hold decision: wakes a waiting Pause and tells <see cref="HoldDecidedCallback"/>. Under <c>_holdLock</c>; never blocks.</summary>
+    private void SignalHoldLocked()
+    {
+        _holdSignal.Set();
+        HoldDecidedCallback?.Invoke(Volatile.Read(ref _held) != 0);
+    }
+
     // Ticks a Step out of a hold still has to run. Added and zeroed under _holdLock; decremented lock-free by the timer thread with a CAS at tick entry.
     private int _stepBudget;
 
@@ -132,11 +170,13 @@ public sealed partial class DagScheduler
         }
     }
 
-    /// <summary>Stopped (graceful or fatal: <c>FatalStop</c> sets only <c>_workerShutdown</c>) or faulted: no tick runs again, whatever is asked (TC-03).</summary>
+    /// <summary>Stopped (graceful or fatal: <c>FatalStop</c> sets only <c>_workerShutdown</c>) or faulted: no tick runs again, whatever is asked
+    /// (TC-03).</summary>
     private bool IsTerminalState =>
         IsTickAborted || IsFenceFailed || Volatile.Read(ref _ticksStopped) != 0 || Volatile.Read(ref _workerShutdown) != 0;
 
-    /// <summary>Whether the calling thread is inside a tick — the timer thread, a system, a serial point — where waiting for the tick would wait on itself.</summary>
+    /// <summary>Whether the calling thread is inside a tick — the timer thread, a system, a serial point — where waiting for the tick would wait on
+    /// itself.</summary>
     internal bool IsInTick => IsOnTimerThread || DagThread.InDag;
 
     /// <summary>The requested time scale: (0, MaxTimeScale], or <see cref="double.PositiveInfinity"/> for unpaced.</summary>
@@ -163,7 +203,8 @@ public sealed partial class DagScheduler
     /// <summary>Whether ticks run back-to-back (time scale +∞).</summary>
     internal bool IsUnpaced => Volatile.Read(ref _scaledIntervalTicks) == 0;
 
-    /// <summary>The control generation; a lease compares it to the one its hold was created under (TC-06).</summary>
+    /// <summary>The control generation: every control call moves it, a scale change included; it abandons waits (TC-02). A lease compares the
+    /// <see cref="HoldGeneration"/> instead (TC-06).</summary>
     internal int ControlGeneration => Volatile.Read(ref _controlGen);
 
     /// <summary>The hold generation a lease compares against (TC-06); see <c>_holdGen</c>.</summary>
@@ -222,7 +263,8 @@ public sealed partial class DagScheduler
     /// <summary>Whether the engine was Paused between the previous tick and the one in flight. Timer thread only, inside a tick.</summary>
     internal bool CurrentTickHeldBefore => _tickHeldBefore;
 
-    /// <summary>Stopwatch ticks from the previous tick's start to this one's, held span included; 0 on the first tick. Timer thread only, inside a tick.</summary>
+    /// <summary>Stopwatch ticks from the previous tick's start to this one's, held span included; 0 on the first tick. Timer thread only, inside a
+    /// tick.</summary>
     internal long CurrentTickWallDeltaTicks => _tickWallDeltaTicks;
 
     // ═══════════════════════════════════════════════════════════════
@@ -250,7 +292,7 @@ public sealed partial class DagScheduler
     internal PauseOutcome RequestHold(ControlSource source) => RequestHold(source, out _);
 
     /// <summary>
-    /// <see cref="RequestHold(ControlSource)"/>, also returning the control generation the hold was created under — captured under the same lock, so a
+    /// <see cref="RequestHold(ControlSource)"/>, also returning the hold generation the hold was created under — captured under the same lock, so a
     /// lease that records it cannot confuse its own hold with a later control call (TC-06).
     /// </summary>
     internal PauseOutcome RequestHold(ControlSource source, out int generation)
@@ -290,6 +332,7 @@ public sealed partial class DagScheduler
 
             var state = (RunState)_runState;
             outcome = state is RunState.NotStarted or RunState.Paused ? PauseOutcome.Held : PauseOutcome.Requested;
+            SignalHoldLocked();
         }
 
         WakeIdle();
@@ -316,48 +359,56 @@ public sealed partial class DagScheduler
             return PauseOutcome.Requested;
         }
 
-        // Drain until Paused is reached. With the hold set no Normal tick starts after the one in flight; a Step queued meanwhile runs its stepped ticks
+        // Wait until Paused is reached. With the hold set no Normal tick starts after the one in flight; a Step queued meanwhile runs its stepped ticks
         // first (the engine is held throughout, Stepping) and the hold completes after them. A Resume preempts the wait.
+        //
+        // This loop only OBSERVES. It never completes the transition itself (review 3): it would decide from a _tickExecuting read made before it took the
+        // lock, while the timer thread — which consumes a step without the lock — could meanwhile start the last stepped tick, and Paused would be reported
+        // with that tick in flight (TC-01, TC-07). The transition is always completed by someone who knows: RequestHold when its Dekker read found no tick
+        // in flight, or the timer thread at the end of the tick it saw the hold in.
         var infinite = timeout == default || timeout == Timeout.InfiniteTimeSpan;
         var deadline = infinite ? long.MaxValue : Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
-        var spin = new SpinWait();
-        StepCompletion done = default;
         while (true)
         {
-            if (Volatile.Read(ref _tickExecuting) == 0)
+            HoldPollProbe?.Invoke();
+            lock (_holdLock)
             {
-                lock (_holdLock)
+                if (IsTerminalState)
                 {
-                    // The drained tick may have been the one that aborted, or a stop may have raced the wait.
-                    if (IsTerminalState)
-                    {
-                        outcome = PauseOutcome.Terminal;
-                        break;
-                    }
-                    TryReachPausedLocked(ref done);
-                    if ((RunState)_runState == RunState.Paused)
-                    {
-                        outcome = PauseOutcome.Held;
-                        break;
-                    }
-                    if (Volatile.Read(ref _held) == 0)
-                    {
-                        outcome = PauseOutcome.Requested;   // a Resume preempted the hold before it was reached
-                        break;
-                    }
+                    outcome = PauseOutcome.Terminal;   // the drained tick may have been the one that aborted, or a stop raced the wait
+                    break;
                 }
+                if (MutantHoldCompletesTransitionForTest)
+                {
+                    StepCompletion ignored = default;
+                    TryReachPausedLocked(ref ignored);   // TC-01's mutant: the pre-review-3 loop, deciding from a stale read
+                }
+                if ((RunState)_runState == RunState.Paused)
+                {
+                    outcome = PauseOutcome.Held;
+                    break;
+                }
+                if (Volatile.Read(ref _held) == 0)
+                {
+                    outcome = PauseOutcome.Requested;   // a Resume preempted the hold before it was reached
+                    break;
+                }
+                _holdSignal.Reset();   // under the lock: any change after this sets it again, so the wait below cannot miss one
             }
+            HoldEvaluatedProbe?.Invoke();
 
-            if (Stopwatch.GetTimestamp() > deadline)
+            var remaining = deadline == long.MaxValue ? long.MaxValue : deadline - Stopwatch.GetTimestamp();
+            if (remaining <= 0)
             {
                 outcome = PauseOutcome.TimedOut;
                 break;
             }
-            spin.SpinOnce();
+            // Capped: a stop or a fault becomes terminal outside the lock, without a signal; the cap bounds how late the wait notices it.
+            var waitMs = (int)Math.Min(10, Math.Max(1, remaining * 1000 / Stopwatch.Frequency));
+            _holdSignal.Wait(waitMs);
         }
 
         DrainEvents();
-        done.Complete();
         return outcome;
     }
 
@@ -392,8 +443,10 @@ public sealed partial class DagScheduler
 
             // A stepped tick still in flight finishes and counts: its number has not been incremented yet (that happens at its end), so the last tick a
             // preempted step ran, and the next one the resumed engine runs, are one further than the counter says.
+            // _tickRunning, not _tickExecuting: a tick that bails out at its entry (held, no step left) also sets the latter, and must not be counted.
+            // Bound: a tick that decides to run right after this read still runs, uncounted in the preempted steps' results.
             var current = Volatile.Read(ref _currentTickNumber);
-            var last = Volatile.Read(ref _tickExecuting) != 0 ? current : current - 1;
+            var last = Volatile.Read(ref _tickRunning) != 0 ? current : current - 1;
             if (_stepWaiters.Count > 0)
             {
                 foreach (var w in _stepWaiters)
@@ -405,18 +458,20 @@ public sealed partial class DagScheduler
             }
             Volatile.Write(ref _unstampedWaiters, 0);
 
-            // The bump below must land GetNextTick on a branch that does not advance: out of a hold the first tick starts now (G3), otherwise the phase
-            // is kept.
-            RaiseRebase(wasHeld ? RebaseToNow : RebaseKeepPhase);
+            // The bump below must land GetNextTick on a branch that does not advance. Out of a REACHED hold (Paused, Stepping) the first tick starts now
+            // (G3); out of a pause still pending (held, Running, the tick in flight) the engine never stopped, so the phase is kept — rebasing to now there
+            // let repeated RequestPause/Resume mid-tick compress the periods.
+            var cur = (RunState)_runState;
+            RaiseRebase(wasHeld && cur is RunState.Paused or RunState.Stepping ? RebaseToNow : RebaseKeepPhase);
             Interlocked.Increment(ref _controlGen);
             BumpHoldGenerationLocked();
 
-            var cur = (RunState)_runState;
             if (cur is RunState.Paused or RunState.Stepping)
             {
                 Volatile.Write(ref _runState, (int)RunState.Running);
                 EnqueueChangeLocked(new RunStateChange(cur, RunState.Running, last + 1, source));
             }
+            SignalHoldLocked();
         }
 
         WakeIdle();
@@ -429,7 +484,7 @@ public sealed partial class DagScheduler
     internal Task<StepResult> StepTicks(int ticks, ControlSource source) => StepTicks(ticks, source, out _);
 
     /// <summary>
-    /// <see cref="StepTicks(int, ControlSource)"/>, also returning the control generation the step was set up under — captured in the same critical
+    /// <see cref="StepTicks(int, ControlSource)"/>, also returning the hold generation the step was set up under — captured in the same critical
     /// section, so a lease recording it after a remote Step while running holds exactly the generation the resulting hold will carry (the boundary that
     /// applies the hold does not bump it), and no other control call can slip between the two (TC-06).
     /// </summary>
@@ -471,10 +526,7 @@ public sealed partial class DagScheduler
                 if (cur is RunState.Paused or RunState.Running)
                 {
                     Volatile.Write(ref _runState, (int)RunState.Stepping);
-                    if (cur == RunState.Paused)
-                    {
-                        _pauseRequested = false;
-                    }
+                    _pauseRequested = false;   // a pending pause is now a step: its Paused is the step's boundary (HoldReached)
                     EnqueueChangeLocked(new RunStateChange(cur, RunState.Stepping, Volatile.Read(ref _currentTickNumber), source));
                 }
             }
@@ -496,6 +548,7 @@ public sealed partial class DagScheduler
             Volatile.Write(ref _unstampedWaiters, 1);
             Interlocked.Increment(ref _controlGen);
             generation = BumpHoldGenerationLocked();
+            SignalHoldLocked();
         }
 
         WakeIdle();
@@ -517,7 +570,9 @@ public sealed partial class DagScheduler
     /// </summary>
     internal void SetTimeScale(double scale, ControlSource source)
     {
-        var interval = double.IsPositiveInfinity(scale) ? 0L : (long)Math.Clamp(Math.Round(_tickIntervalTicks / scale), 1d, _tickIntervalTicks * MaxIntervalFactor);
+        var interval = double.IsPositiveInfinity(scale)
+            ? 0L
+            : (long)Math.Clamp(Math.Round(_tickIntervalTicks / scale), 1d, _tickIntervalTicks * MaxIntervalFactor);
         lock (_holdLock)
         {
             Volatile.Write(ref _scaledIntervalTicks, interval);
@@ -691,7 +746,9 @@ public sealed partial class DagScheduler
         }
         catch (Exception ex)
         {
-            LogRunStateHandlerFailed(ex);
+            // The owner's callback guards its own parts (the runtime separates replication from the application's handler); what reaches here is a delivery
+            // the owner did not guard.
+            LogRunStateDeliveryFailed(ex);
         }
     }
 
@@ -745,7 +802,8 @@ public sealed partial class DagScheduler
         }
     }
 
-    /// <summary>Test seam: called by <see cref="StepTicks(int, ControlSource)"/> after it has woken the timer thread and before it delivers its transition. Null outside
+    /// <summary>Test seam: called by <see cref="StepTicks(int, ControlSource)"/> after it has woken the timer thread and before it delivers its
+    /// transition. Null outside
     /// tests.</summary>
     internal Action StepWakeProbe;
 
@@ -774,6 +832,7 @@ public sealed partial class DagScheduler
             }
 
             TryReachPausedLocked(ref done);
+            SignalHoldLocked();
         }
 
         DrainEvents();
@@ -842,7 +901,9 @@ public sealed partial class DagScheduler
     {
         lock (_holdLock)
         {
-            if (_options.StartPaused && Volatile.Read(ref _held) == 0)
+            // StartPaused is the application's hold, whatever came before Start: a remote pause made before Start must not leave it Remote-owned, or a
+            // lease could release the application's StartPaused hold (TC-06).
+            if (_options.StartPaused)
             {
                 Interlocked.Exchange(ref _held, 1);
                 _holdSource = ControlSource.Application;
@@ -865,6 +926,7 @@ public sealed partial class DagScheduler
 
             _pauseRequested = false;
             Volatile.Write(ref _runState, (int)to);
+            SignalHoldLocked();
             EnqueueChangeLocked(new RunStateChange(RunState.NotStarted, to, Volatile.Read(ref _currentTickNumber), ControlSource.Application));
         }
     }
@@ -882,6 +944,7 @@ public sealed partial class DagScheduler
             EnqueueChangeLocked(new RunStateChange(prev, RunState.Faulted, Volatile.Read(ref _currentTickNumber), ControlSource.Engine));
         }
 
+        _holdSignal.Set();   // a Pause waiting for Paused learns the engine is terminal at once
         DrainEvents();
     }
 
@@ -903,6 +966,7 @@ public sealed partial class DagScheduler
             }
         }
 
+        _holdSignal.Set();   // a Pause waiting for Paused learns the engine is terminal at once
         DrainEvents();
     }
 }

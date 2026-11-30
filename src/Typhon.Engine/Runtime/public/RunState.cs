@@ -11,7 +11,8 @@ namespace Typhon.Engine;
 [PublicAPI]
 public enum RunState : byte
 {
-    /// <summary>Built, not started. A <see cref="TyphonRuntime.Pause(TimeSpan)"/> here makes <see cref="TyphonRuntime.Start"/> come up <see cref="Paused"/>.</summary>
+    /// <summary>Built, not started. A <see cref="TyphonRuntime.Pause(TimeSpan)"/> here makes <see cref="TyphonRuntime.Start"/> come up <see
+    /// cref="Paused"/>.</summary>
     NotStarted = 0,
 
     /// <summary>Ticking at its pace (any <c>TimeScale</c>, Unpaced included), possibly towards a hold a running <c>Step</c> set.</summary>
@@ -20,7 +21,8 @@ public enum RunState : byte
     /// <summary>Held at a fenced boundary: no tick runs, and the last one finished — systems, fence, flush, publish, telemetry.</summary>
     Paused = 2,
 
-    /// <summary>Running the ticks a <see cref="TyphonRuntime.Step(int)"/> asked for out of a hold, back-to-back; <see cref="Paused"/> again once they ran.</summary>
+    /// <summary>Running the ticks a <see cref="TyphonRuntime.Step(int)"/> asked for out of a hold, back-to-back; <see cref="Paused"/> again once they
+    /// ran.</summary>
     Stepping = 3,
 
     /// <summary>Shut down (<see cref="TyphonRuntime.Shutdown"/>, <see cref="TyphonRuntime.FatalStop"/>, disposal). Terminal.</summary>
@@ -37,7 +39,11 @@ public enum PauseOutcome : byte
     /// <summary>The runtime is held at a fenced boundary: the tick in flight, if any, finished.</summary>
     Held,
 
-    /// <summary>The hold is requested and no new tick will start, but the call could not wait for the tick in flight: it was made from inside a tick.</summary>
+    /// <summary>
+    /// The hold was requested but not waited for: the call was made from inside a tick or from an off-tick command handler (where waiting would block
+    /// the tick or the receive thread), so no new tick starts but the one in flight may still run; or a <see cref="TyphonRuntime.Resume()"/> preempted
+    /// the hold before Paused was reached, so the engine is running again.
+    /// </summary>
     Requested,
 
     /// <summary>The tick in flight did not finish within the timeout. The hold stands: no new tick will start.</summary>
@@ -77,6 +83,7 @@ public readonly record struct RunStateChange(RunState Previous, RunState Current
 /// <param name="LastTick">The last tick that ran before the boundary that completed the step.</param>
 /// <param name="Executed">How many ticks ran between the call and that boundary: <c>LastTick - FirstTick + 1</c>. More than asked when a later
 /// <c>Step</c> added its ticks to this one's (budgets add).</param>
-/// <param name="Preempted">A <see cref="TyphonRuntime.Pause(TimeSpan)"/> or a <see cref="TyphonRuntime.Resume()"/> ended the step before its ticks ran out.</param>
+/// <param name="Preempted">A <see cref="TyphonRuntime.Pause(TimeSpan)"/> or a <see cref="TyphonRuntime.Resume()"/> ended the step before its ticks ran
+/// out.</param>
 [PublicAPI]
 public readonly record struct StepResult(long FirstTick, long LastTick, int Executed, bool Preempted);

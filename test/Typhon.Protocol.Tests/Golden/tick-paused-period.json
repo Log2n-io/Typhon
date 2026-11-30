@@ -1,0 +1,15 @@
+{
+  "description": "A stepped frame, header-only: PAUSED with PERIOD = 400 000 \u00B5s (\u00D70.25 at 10 Hz).",
+  "catalog": "catalog-kitchen-sink",
+  "log": [
+    {
+      "call": "beginTick",
+      "tick": 70000,
+      "flags": 24,
+      "periodUs": 400000
+    },
+    {
+      "call": "endTick"
+    }
+  ]
+}
