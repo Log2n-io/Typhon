@@ -26,6 +26,7 @@ import { useProfilerViewStore } from '@/stores/useProfilerViewStore';
 import { useUiPrefsStore } from '@/stores/useUiPrefsStore';
 import { useThemeStore } from '@/stores/useThemeStore';
 import type { TimeRange } from '@/libs/profiler/model/uiTypes';
+import { metronomeIntentLabel } from '@/libs/profiler/model/metronomeIntent';
 
 /**
  * Tick-overview strip — the thin bar at the top of the Profiler panel. One bar per tick (height ∝ duration,
@@ -672,7 +673,7 @@ export default function TickOverview({ isLive = false }: Props) {
       const waitUs = tick.metronomeWaitUs ?? 0;
       if (waitUs > 0) {
         const intent = tick.metronomeIntentClass ?? 0;
-        const intentLabel = intent === 0 ? 'CatchUp' : intent === 1 ? 'Throttled' : intent === 2 ? 'Headroom' : `?${intent}`;
+        const intentLabel = metronomeIntentLabel(intent);
         // 65535 µs is the saturation sentinel for the u16 wire field — flag it so the user knows the actual gap was longer.
         const waitLabel = waitUs >= 65535 ? '≥65 ms' : formatDuration(waitUs);
         lines.push(`Pre-tick wait: ${waitLabel} (${intentLabel})`);

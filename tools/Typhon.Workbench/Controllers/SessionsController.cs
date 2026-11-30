@@ -141,6 +141,15 @@ public sealed partial class SessionsController : ControllerBase
             throw new WorkbenchException(400, "invalid_endpoint", "endpointAddress is required.");
         }
 
+        // ADR-078: a remote engine's control token, handed over out of band. Validated here so a typo is a clear 400, not a silently read-only session.
+        var controlToken = default(Typhon.Profiler.LiveControlToken);
+        var hasControlToken = !string.IsNullOrWhiteSpace(request.ControlToken);
+        if (hasControlToken && !AttachSessionRuntime.TryParseControlToken(request.ControlToken, out controlToken))
+        {
+            throw new WorkbenchException(400, "invalid_control_token",
+                "controlToken must be 64 hexadecimal characters (256 bits), as configured on the engine.");
+        }
+
         // Single-session-per-endpoint invariant — matches the file/trace patterns. Reopening the same endpoint
         // recycles the prior socket cleanly rather than racing two read loops.
         _sessions.RemoveWhere(s => s is AttachSession a
@@ -150,7 +159,8 @@ public sealed partial class SessionsController : ControllerBase
         // Session id is generated up front so the live cache temp file path matches the public sessionId.
         var sessionId = Guid.NewGuid();
         var captureMode = request.CherryPick ? CaptureMode.CherryPick : CaptureMode.Everything;
-        var runtime = await AttachSessionRuntime.StartAsync(sessionId, request.EndpointAddress, _logger, ct, captureMode, cacheLimits: _cacheLimits);
+        var runtime = await AttachSessionRuntime.StartAsync(sessionId, request.EndpointAddress, _logger, ct, captureMode, cacheLimits: _cacheLimits,
+            controlToken: hasControlToken ? controlToken : null);
 
         var session = new AttachSession(sessionId, request.EndpointAddress, runtime);
         _sessions.Create(session);

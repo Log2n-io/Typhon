@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { IDockviewPanelProps } from 'dockview-react';
 import { Button } from '@/components/ui/button';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { useLiveStreamSession, useSessionCapability, useSessionStore } from '@/stores/useSessionStore';
+import { DISCONNECT_RESUMES_WARNING } from '@/shell/components/RuntimeTransport';
 import { useProfilerSessionStore, type ConnectionStatus } from '@/stores/useProfilerSessionStore';
 import { postApiSessionsSessionIdProfilerDisconnect } from '@/api/generated/profiler/profiler';
 import { useAnomalyDetection } from '@/hooks/profiler/useAnomalyDetection';
@@ -25,6 +26,9 @@ import AnomalyLog from './AnomalyLog';
  */
 export default function EngineLiveHealthPanel(_props: IDockviewPanelProps) {
   const sessionKind = useSessionStore((s) => s.kind);
+  // Live = an Attach session or an Open session watching its holder (design Runtime/17 §7.5): both stream, so both have health to show.
+  const isLive = useLiveStreamSession();
+  const hasControl = useSessionCapability('control');
   const sessionId = useSessionStore((s) => s.sessionId);
   // A capture attaches its replay to this session as the active profile (#621), so a non-null id means it was already done.
   const alreadyCaptured = useSessionStore((s) => s.activeProfileId !== null);
@@ -37,12 +41,12 @@ export default function EngineLiveHealthPanel(_props: IDockviewPanelProps) {
   const [mountedAt] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (sessionKind !== 'attach') {
+    if (!isLive) {
       return;
     }
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [sessionKind]);
+  }, [isLive]);
 
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [disconnectError, setDisconnectError] = useState<string | null>(null);
@@ -51,12 +55,13 @@ export default function EngineLiveHealthPanel(_props: IDockviewPanelProps) {
 
   // P3 — anomaly detection. Side-effect hook; consumers read from useProfilerSessionStore.anomalies.
   // Always-on while the session is attached so the log fills incrementally as ticks arrive.
-  useAnomalyDetection(sessionKind === 'attach' ? sessionId : null, true);
+  useAnomalyDetection(isLive ? sessionId : null, true);
 
-  if (sessionKind !== 'attach') {
+  if (!isLive) {
     return (
       <ColdState>
-        Engine Health is available in <b>Attach</b> sessions only. Open <i>Connect → Attach</i> and point it at a running engine to see live tick rate, gauges, and anomalies here.
+        Engine Health is available while a session watches a live engine: an <b>Attach</b> session, or <i>Watch live</i> on a database
+        whose application holds it. Open <i>Connect → Attach</i> and point it at a running engine to see live tick rate, gauges, and anomalies here.
       </ColdState>
     );
   }
@@ -132,16 +137,22 @@ export default function EngineLiveHealthPanel(_props: IDockviewPanelProps) {
 
       {/* Controls — Disconnect (P1) + Capture & Analyse (P4, GAP-22 one-gesture). */}
       <div className="flex items-center gap-2 px-3 py-2" data-testid="engine-live-health-controls">
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={onDisconnect}
-          disabled={!isConnected || isDisconnecting || !sessionId}
-          data-testid="engine-live-health-disconnect"
-          title={isConnected ? 'Freeze the live stream — the session stays open for analysis' : 'Already disconnected — the session is frozen'}
-        >
-          {isDisconnecting ? 'Disconnecting…' : 'Disconnect'}
-        </Button>
+        {/* Disconnect drops an Attach session's own link; a watching database session ends it with Stop watching on its banner. */}
+        {sessionKind === 'attach' && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={onDisconnect}
+            disabled={!isConnected || isDisconnecting || !sessionId}
+            data-testid="engine-live-health-disconnect"
+            title={
+              (isConnected ? 'Freeze the live stream — the session stays open for analysis' : 'Already disconnected — the session is frozen')
+              + (hasControl ? ` ${DISCONNECT_RESUMES_WARNING}` : '')
+            }
+          >
+            {isDisconnecting ? 'Disconnecting…' : 'Disconnect'}
+          </Button>
+        )}
         <Button
           size="sm"
           variant="default"

@@ -127,3 +127,34 @@ describe('UC-OBS-04 — Disconnect freezes the live stream, session stays open (
     expect(spies.disconnect).not.toHaveBeenCalled();
   });
 });
+
+describe('tick control — the panel serves an Open session watching its holder', () => {
+  it('renders live (no cold state) and offers no Attach-only Disconnect', () => {
+    useSessionStore.setState({
+      kind: 'open',
+      sessionId: 'sess-O',
+      filePath: 'C:/w.typhon',
+      isWatchingLive: true,
+      capabilities: ['profiler'],
+    });
+    render(<EngineLiveHealthPanel {...NO_PROPS} />);
+    expect(screen.queryByTestId('engine-live-health-cold')).toBeNull();
+    expect(screen.queryByTestId('engine-live-health-disconnect')).toBeNull();
+    useSessionStore.setState({ isWatchingLive: false, capabilities: [] });
+  });
+
+  it('warns that Disconnect resumes the engine when the session controls it', () => {
+    useSessionStore.setState({
+      kind: 'attach',
+      sessionId: 'sess-A',
+      filePath: 'localhost:9100',
+      capabilities: ['profiler', 'control'],
+    });
+    useProfilerSessionStore.setState({ connectionStatus: 'connected' });
+    render(<EngineLiveHealthPanel {...NO_PROPS} />);
+    expect(screen.getByTestId('engine-live-health-disconnect').getAttribute('title')).toMatch(
+      /Disconnect resumes the engine/,
+    );
+    useSessionStore.setState({ capabilities: [] });
+  });
+});

@@ -319,6 +319,18 @@ public sealed class IncrementalCacheBuilder : IDisposable
     private ushort _currentConsecutiveOverrun;
     /// <summary>OverloadDetector consecutive-underrun counter from the latest kind-242 instant. Same lifecycle.</summary>
     private ushort _currentConsecutiveUnderrun;
+
+    /// <summary>
+    /// Stopwatch timestamp of the <see cref="TraceEventKind.RuntimeControl"/> record that reported the engine Paused, while no tick has started since
+    /// (<see cref="_holdPending"/>). The held span runs from it to the next <c>TickStart</c> (tick control, #1695).
+    /// </summary>
+    private long _pendingHoldStartTs;
+
+    /// <summary>Whether a held span is open: a timestamp of 0 is a legal timestamp, so it cannot be its own sentinel.</summary>
+    private bool _holdPending;
+
+    /// <summary>The held span that preceded the current tick, in µs (saturating); 0 when the tick did not follow a hold.</summary>
+    private uint _currentHeldBeforeUs;
     /// <summary>
     /// Set when <c>TickEnd</c> or <c>SchedulerMetronomeWait</c> fires. Blocks any subsequent events from updating
     /// <c>_currentTickLastTs</c>. Prevents next-tick worker spans (e.g. <c>ConcurrencyEpochScopeEnter</c>) from
@@ -510,6 +522,15 @@ public sealed class IncrementalCacheBuilder : IDisposable
                 _threads[records[pos + 3]] = new ThreadTableEntry(records[pos + 3], threadKind, name);
             }
 
+            // Tick control (#1695): a RuntimeControl record reporting Paused opens a held span, closed by the next TickStart. Observed for every record,
+            // in or out of a tick: StartPaused reports its hold before the first TickStart. Payload: action u8, newState u8 (2 = Paused), source u8, ...
+            if (kind == TraceEventKind.RuntimeControl && size >= CommonHeaderSize + 2 && records[pos + CommonHeaderSize + 1] == (byte)LiveRunState.Paused
+                && !_holdPending)
+            {
+                _pendingHoldStartTs = startTs;
+                _holdPending = true;
+            }
+
             if (kind == TraceEventKind.TickStart)
             {
                 if (_tickActive)
@@ -587,6 +608,15 @@ public sealed class IncrementalCacheBuilder : IDisposable
                 _currentConsecutiveOverrun = 0;
                 _currentConsecutiveUnderrun = 0;
                 _tickEndSeen = false;
+
+                // Tick control (#1695): the span the engine was held before this tick belongs to this tick, like the metronome wait that preceded it.
+                _currentHeldBeforeUs = 0;
+                if (_holdPending)
+                {
+                    var heldUs = (startTs - _pendingHoldStartTs) / _ticksPerUs;
+                    _currentHeldBeforeUs = heldUs <= 0 ? 0u : heldUs >= uint.MaxValue ? uint.MaxValue : (uint)heldUs;
+                    _holdPending = false;
+                }
 
                 if (!_globalStartSet)
                 {
@@ -1056,6 +1086,7 @@ public sealed class IncrementalCacheBuilder : IDisposable
             // v11 fields — OverloadDetector consecutive streak counters from the kind-242 instant.
             ConsecutiveOverrun = _currentConsecutiveOverrun,
             ConsecutiveUnderrun = _currentConsecutiveUnderrun,
+            HeldBeforeUs = _currentHeldBeforeUs,
         };
         _tickSummaries.Add(summary);
 

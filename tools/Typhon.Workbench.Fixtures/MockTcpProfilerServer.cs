@@ -264,6 +264,12 @@ public sealed partial class MockTcpProfilerServer : IAsyncDisposable
         await SendFrameAsync(LiveFrameType.Block, payload, ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Push one frame of any type, unknown ones included — the shape of a newer engine's frame reaching an older Workbench, which must skip it and carry on.
+    /// </summary>
+    public Task SendRawFrameAsync(byte frameType, byte[] payload, CancellationToken ct = default)
+        => SendFrameAsync((LiveFrameType)frameType, payload ?? [], ct);
+
     /// <summary>Send the clean-quit <see cref="LiveFrameType.Shutdown"/> envelope, as a real engine does on orderly teardown.</summary>
     public Task SendShutdownAsync(CancellationToken ct = default) => SendFrameAsync(LiveFrameType.Shutdown, [], ct);
 

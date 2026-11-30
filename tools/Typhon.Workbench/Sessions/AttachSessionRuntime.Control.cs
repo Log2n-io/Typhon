@@ -45,6 +45,9 @@ public sealed partial class AttachSessionRuntime
     private volatile ControlStateDto _controlState;
     private volatile bool _controlHelloSent;
     private volatile bool _endpointIsLoopback;
+
+    /// <summary>A token supplied with the attach (a remote engine's, given out of band); null when the loopback token file is the source. Write-once.</summary>
+    private LiveControlToken? _suppliedControlToken;
     private int _controlSeq;
     private int _controlCapability;
     private Timer _leasePingTimer;
@@ -166,9 +169,9 @@ public sealed partial class AttachSessionRuntime
         }
         if (!state.Controller)
         {
-            return _endpointIsLoopback
+            return _endpointIsLoopback || _suppliedControlToken.HasValue
                 ? "The engine did not accept this Workbench's control token: the session is read-only."
-                : "Runtime control of a non-loopback engine needs its configured token: the session is read-only.";
+                : "Runtime control of a non-loopback engine needs its configured token (supply it with the attach): the session is read-only.";
         }
         return "Runtime control is available.";
     }
@@ -207,7 +210,7 @@ public sealed partial class AttachSessionRuntime
         {
             // First ControlState of this connection: authenticate. Once per connection — a token the engine refused is not retried until the next one.
             _controlHelloSent = true;
-            if (_endpointIsLoopback && LiveControlTokenFile.TryRead(_port, out var token))
+            if (TryGetControlToken(out var token))
             {
                 var hello = new byte[LiveControlProtocol.ControlHelloFrameBytes];
                 LiveControlProtocol.WriteControlHello(hello, token);
@@ -222,6 +225,36 @@ public sealed partial class AttachSessionRuntime
                 LogNoControlToken(_endpointAddress);
             }
         }
+    }
+
+    /// <summary>The token to authenticate with: the one supplied with the attach, else a loopback engine's per-start token file.</summary>
+    private bool TryGetControlToken(out LiveControlToken token)
+    {
+        if (_suppliedControlToken is { } supplied)
+        {
+            token = supplied;
+            return true;
+        }
+        token = default;
+        return _endpointIsLoopback && LiveControlTokenFile.TryRead(_port, out token);
+    }
+
+    /// <summary>Parses a control token given as 64 hexadecimal characters (the format of the engine's config key and of its token file).</summary>
+    public static bool TryParseControlToken(string hex, out LiveControlToken token)
+    {
+        token = default;
+        var text = hex?.Trim();
+        if (text == null || text.Length != LiveControlProtocol.TokenBytes * 2)
+        {
+            return false;
+        }
+        Span<byte> raw = stackalloc byte[LiveControlProtocol.TokenBytes];
+        if (Convert.FromHexString(text, raw, out _, out var written) != System.Buffers.OperationStatus.Done || written != raw.Length)
+        {
+            return false;
+        }
+        token = LiveControlToken.From(raw);
+        return true;
     }
 
     private void SetControlState(ControlStateDto state)
