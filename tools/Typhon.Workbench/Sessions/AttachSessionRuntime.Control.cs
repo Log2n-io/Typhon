@@ -18,15 +18,17 @@ namespace Typhon.Workbench.Sessions;
 /// (its <c>ackSeq</c>), and the UI renders the echo.
 /// </para>
 /// <para>
-/// <b>Authentication.</b> When the engine first advertises <c>allowed</c> on a connection, this sends <see cref="LiveFrameType.ControlHello"/> with the
-/// per-start token the engine wrote to <see cref="LiveControlTokenFile"/> for its bound port. Only on a loopback endpoint: a remote Workbench cannot read
-/// the engine's local file, and a remote engine's token is configured on the engine side. The stream is replaced on every reconnect, and the hello goes
-/// again on each — that is how a dropped Workbench reclaims its lease. No token, or a rejected one, leaves the session read-only.
+/// <b>Authentication.</b> When the engine first advertises <c>allowed</c> on a connection, this sends <see cref="LiveFrameType.ControlHello"/> proving a
+/// token — HMAC-SHA256(token, the nonce in that state), never the token itself. The token is the one supplied with the attach (the engine's configured
+/// <c>ControlToken</c>, required through a tunnel or to a remote engine), else, on a loopback endpoint, the per-start token the engine wrote to
+/// <see cref="LiveControlTokenFile"/> for its bound port. The stream is replaced on every reconnect, and the hello goes again on each — that is how a
+/// dropped Workbench reclaims its lease. No token, or a refused one (<see cref="ControlStateDto.TokenRefused"/>), leaves the session read-only.
 /// </para>
 /// <para>
 /// <b>Lease.</b> A hold this Workbench created resumes when the engine hears nothing for its lease. The server, not the browser, keeps it alive: a
-/// <see cref="LiveFrameType.LeasePing"/> every 2 s, only while at least one SSE subscriber (profiler stream or runtime stream) is connected. A closed tab
-/// therefore releases the engine instead of holding it for ever.
+/// <see cref="LiveFrameType.LeasePing"/> every min(2 s, lease / 3), only while at least one SSE subscriber (profiler stream or runtime stream) is
+/// connected. By design (G7) a pause no one watches releases itself: a REST-only script's pause, and every pause once the last tab closes, resumes after
+/// the lease even though this Workbench is still running.
 /// </para>
 /// </remarks>
 public sealed partial class AttachSessionRuntime
@@ -255,8 +257,10 @@ public sealed partial class AttachSessionRuntime
             _controlHelloSent = true;
             if (TryGetControlToken(out var token))
             {
+                // The token never travels: the hello proves it with HMAC-SHA256 over the nonce this connection's state carries (review 3), so a captured
+                // hello is worthless on any other connection.
                 var hello = new byte[LiveControlProtocol.ControlHelloFrameBytes];
-                LiveControlProtocol.WriteControlHello(hello, token);
+                LiveControlProtocol.WriteControlHello(hello, LiveControlProtocol.ComputeHelloMac(token, state.Nonce));
                 var stream = Volatile.Read(ref _controlStream);
                 if (stream != null)
                 {
@@ -429,7 +433,8 @@ public sealed partial class AttachSessionRuntime
             s.Reason ?? string.Empty,
             s.IsRefused,
             s.IsRemoteHold,
-            tokenRefused && s.IsAllowed && !s.IsController);
+            tokenRefused && s.IsAllowed && !s.IsController,
+            double.IsFinite(s.MaxTimeScale) && s.MaxTimeScale >= 1 ? s.MaxTimeScale : LiveControlProtocol.DefaultMaxTimeScale);
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Attach: runtime control {Command} sent (seq {Seq})")]

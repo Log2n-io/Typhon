@@ -168,6 +168,7 @@ describe('tick control — the panel serves an Open session watching its holder'
       refused: false,
       remoteHold: false,
       tokenRefused: false,
+      maxTimeScale: 64,
     };
 
     // An application pause: disconnecting changes nothing, so no warning.

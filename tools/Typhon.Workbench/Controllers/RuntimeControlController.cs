@@ -17,7 +17,14 @@ namespace Typhon.Workbench.Controllers;
 /// </para>
 /// <para>
 /// Each command waits briefly for the engine's echo and returns it. The response is a convenience for scripted callers; the UI renders the SSE
-/// <c>control</c> event, which every tab receives, so a click in one tab and the state in another can never disagree.
+/// <c>control</c> event, which every tab receives, so a click in one tab and the state in another can never disagree. An echo that does not come within
+/// the wait returns <c>acknowledged: false</c> — the command's fate is unknown, not done.
+/// </para>
+/// <para>
+/// <b>A pause no one watches releases itself (by design, G7).</b> The lease that keeps a Workbench's hold alive is pinged by this server only while at
+/// least one SSE subscriber (a profiler or runtime stream) is connected. A script that pauses through this API with no stream open, and every pause
+/// once the last tab closes, therefore resumes after <c>ControlLeaseMs</c> (default 10 s) — even though the Workbench is still running. A caller that
+/// needs a longer hold keeps a runtime stream open (<c>GET …/runtime/stream</c>).
 /// </para>
 /// </remarks>
 [ApiController]
@@ -76,15 +83,16 @@ public sealed class RuntimeControlController : WorkbenchControllerBase
     public Task<ActionResult<RuntimeCommandResultDto>> Scale(Guid sessionId, [FromBody] RuntimeScaleRequest request, CancellationToken ct)
     {
         var scale = request is { Unpaced: true } ? double.PositiveInfinity : request?.Scale ?? 1.0;
-        // The range an engine with the default RuntimeOptions.MaxTimeScale accepts (review 2). An engine configured wider or narrower still has the last
-        // word: it refuses what it cannot apply, and the refusal comes back as 409 with its reason.
-        if (!LiveControlProtocol.IsValidScale(scale) || !LiveControlProtocol.IsInEngineRange(scale))
+        // The range the engine advertises in its state (its RuntimeOptions.MaxTimeScale); the default before it has sent one. The engine still has the
+        // last word: it refuses what it cannot apply, and the refusal comes back as 409 with its reason.
+        var max = (HttpContext.Items["Session"] as ILiveProfilerHost)?.LiveRuntime?.ControlState?.MaxTimeScale ?? LiveControlProtocol.DefaultMaxTimeScale;
+        if (!LiveControlProtocol.IsValidScale(scale) || !LiveControlProtocol.IsInEngineRange(scale, max))
         {
             return Task.FromResult<ActionResult<RuntimeCommandResultDto>>(BadRequest(new ProblemDetails
             {
                 Title = "invalid_scale",
-                Detail = $"scale must be in [1/{LiveControlProtocol.DefaultMaxTimeScale}, {LiveControlProtocol.DefaultMaxTimeScale}]; use unpaced for "
-                    + "back-to-back ticks. Scale 0 is not a pause: use pause.",
+                Detail = $"scale must be in [1/{max}, {max}] (the engine's MaxTimeScale); use unpaced for back-to-back ticks. "
+                    + "Scale 0 is not a pause: use pause.",
                 Status = StatusCodes.Status400BadRequest,
             }));
         }

@@ -5,7 +5,7 @@ import checker from 'vite-plugin-checker';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { bootstrapTokenPaths } from './src/devserver/bootstrapTokenPath';
+import { bootstrapTokenPaths, readNewestToken } from './src/devserver/bootstrapTokenPath';
 
 // Dev-proxy forwards every path that the back end owns — both REST (`/api`, `/health`) and documentation surfaces (`/openapi.json`,
 // `/swagger`) — from Vite (:5173) to Kestrel (:5200). Without this, a client `fetch('/health')` during dev would hit Vite's own 404
@@ -18,19 +18,27 @@ const BACKEND_URL = 'http://127.0.0.1:5200';
 // %LOCALAPPDATA%\Typhon\Workbench\bootstrap.token on Windows; on POSIX to
 // $XDG_RUNTIME_DIR/typhon/workbench/bootstrap.token when that variable is set, else to
 // <$XDG_DATA_HOME or ~/.local/share>/Typhon/Workbench/bootstrap.token (BootstrapTokenGate.DefaultTokenDirectory).
-// The dev proxy reads it at each request — runtime directory first, then the data directory — and
+// The dev proxy reads it at each request — the newest of the two files, the runtime directory first on a tie — and
 // attaches X-Workbench-Token, so the SPA never sees the token — defense against a malicious page doing
 // fetch('http://localhost:5173/api/...') is the same-origin policy (no cross-origin read) + the fact that
 // the token only lives on disk (local filesystem, not reachable from the browser sandbox).
 function readBootstrapToken(): string | null {
-  for (const candidate of bootstrapTokenPaths(process.platform, process.env, os.homedir())) {
-    try {
-      return fs.readFileSync(candidate, 'utf8').trim();
-    } catch {
-      // try the next location
-    }
-  }
-  return null;
+  return readNewestToken(bootstrapTokenPaths(process.platform, process.env, os.homedir()), {
+    mtimeMs: (p) => {
+      try {
+        return fs.statSync(p).mtimeMs;
+      } catch {
+        return null;
+      }
+    },
+    read: (p) => {
+      try {
+        return fs.readFileSync(p, 'utf8');
+      } catch {
+        return null;
+      }
+    },
+  });
 }
 
 export default defineConfig({

@@ -34,6 +34,31 @@ public sealed class BootstrapTokenGate
 
     public BootstrapTokenGate() : this(DefaultTokenDirectory())
     {
+        // A token left in the other candidate directory would shadow this one for a reader that looks there first (the Vite proxy reads the runtime
+        // directory before the data directory): a Workbench that crashed under a session with $XDG_RUNTIME_DIR, restarted without it (review 3).
+        foreach (var directory in CandidateTokenDirectories())
+        {
+            var other = Path.Combine(directory, "bootstrap.token");
+            if (!string.Equals(Path.GetFullPath(other), Path.GetFullPath(TokenFilePath), StringComparison.Ordinal))
+            {
+                try
+                {
+                    File.Delete(other);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Best effort: a reader then still finds a token, only a stale one, and says so with a 401.
+                }
+            }
+        }
+    }
+
+    /// <summary>Every directory a reader looks in, in its order: the POSIX runtime directory when set, then the data directory.</summary>
+    public static string[] CandidateTokenDirectories()
+    {
+        var data = DataTokenDirectory();
+        var preferred = DefaultTokenDirectory();
+        return string.Equals(preferred, data, StringComparison.Ordinal) ? [data] : [preferred, data];
     }
 
     /// <summary>
@@ -79,7 +104,9 @@ public sealed class BootstrapTokenGate
     /// Persistent: the personal access tokens live here, never in the runtime directory a logout clears.
     /// </summary>
     public static string DataTokenDirectory() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        // DoNotVerify: the default option returns "" when the folder does not exist yet (a fresh POSIX account without ~/.local/share), which would put
+        // the token in a path relative to the working directory.
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
         "Typhon",
         "Workbench");
 

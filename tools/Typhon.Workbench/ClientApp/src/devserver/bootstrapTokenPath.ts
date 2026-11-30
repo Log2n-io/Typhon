@@ -24,3 +24,29 @@ export function bootstrapTokenPaths(platform: NodeJS.Platform, env: NodeJS.Proce
   paths.push(path.posix.join(dataHome, 'Typhon', 'Workbench', 'bootstrap.token'));
   return paths;
 }
+
+/** The two file operations {@link readNewestToken} needs, injectable for tests. Each returns null when the file is missing or unreadable. */
+export interface TokenFileReader {
+  mtimeMs(path: string): number | null;
+  read(path: string): string | null;
+}
+
+/**
+ * The token in the most recently written of `paths` — so a stale file left in the runtime directory by an earlier host never shadows the fresh one,
+ * even when that host could not see the directory to delete it (started without `$XDG_RUNTIME_DIR`). Path order breaks a tie. Null when none is
+ * readable and non-empty. Same rule as the engine's `LiveControlTokenFile.TryRead`.
+ */
+export function readNewestToken(paths: string[], files: TokenFileReader): string | null {
+  let best: string | null = null;
+  let bestMtime = Number.NEGATIVE_INFINITY;
+  for (const candidate of paths) {
+    const mtime = files.mtimeMs(candidate);
+    if (mtime === null || mtime <= bestMtime) continue;
+    const token = files.read(candidate)?.trim();
+    if (token) {
+      best = token;
+      bestMtime = mtime;
+    }
+  }
+  return best;
+}

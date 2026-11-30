@@ -9240,6 +9240,15 @@
           "tokenRefused": {
             "type": "boolean",
             "default": false
+          },
+          "maxTimeScale": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double",
+            "default": 64
           }
         }
       },
@@ -39397,6 +39406,12 @@
           "cherryPick": {
             "type": "boolean",
             "default": true
+          },
+          "controlToken": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
