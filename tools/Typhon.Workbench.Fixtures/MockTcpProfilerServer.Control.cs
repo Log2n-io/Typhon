@@ -1,0 +1,368 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+using Typhon.Profiler;
+
+namespace Typhon.Workbench.Fixtures;
+
+/// <summary>
+/// The control responder (ADR-078, design Runtime/17 §7.5): an engine stand-in for the live-attach control channel, so Workbench tests and Playwright
+/// canaries can pause, step and run without an engine.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Off by default — <see cref="ControlResponder"/> unset is an engine that predates control: it sends no <see cref="LiveFrameType.ControlState"/> and
+/// never reads the socket, which is exactly what an older engine does with the Workbench's control frames.
+/// </para>
+/// <para>
+/// When on, it sends a <see cref="LiveFrameType.ControlState"/> right after Init, parses every inbound frame with <see cref="LiveControlProtocol"/>,
+/// keeps a fake run state and echoes the state after each executed command (with its sequence as <c>ackSeq</c>) and every
+/// <see cref="ControlStateInterval"/>. A connection is the controller once it presents a valid <see cref="LiveFrameType.ControlHello"/>; commands
+/// before that, or while <see cref="ControlAllowed"/> is false, are ignored and counted. A remote hold is leased like the engine's: with no
+/// <see cref="LiveFrameType.LeasePing"/>, hello or command for <see cref="LeaseMs"/>, the mock resumes — but only a hold a remote created.
+/// </para>
+/// <para>
+/// The fake engine: <c>Pause</c> holds, <c>Resume</c> runs, <c>Step(n)</c> advances the tick by <c>n</c> at once and holds, <c>SetScale</c> stores the
+/// scale. While running, the tick advances by one per <see cref="ControlStateInterval"/>, so "run" is observable.
+/// </para>
+/// </remarks>
+public sealed partial class MockTcpProfilerServer
+{
+    private readonly object _controlLock = new();
+    private readonly Stopwatch _leaseClock = Stopwatch.StartNew();
+    private LiveRunState _runState = LiveRunState.Running;
+    private long _controlTick;
+    private double _timeScale = 1.0;
+    private uint _lastAckSeq;
+    private bool _remoteHold;
+    private long _lastLeaseActivityMs;
+    private TcpClient _controller;
+    private int _helloCount;
+    private int _leasePingCount;
+    private int _ignoredControlFrames;
+    private int _executedCommands;
+    private int _controlStatesSent;
+
+    /// <summary>Turns the control responder on. Must be set before <see cref="Start"/>.</summary>
+    public bool ControlResponder { get; set; }
+
+    /// <summary>Whether the fake engine accepts control (the engine's <c>AllowControl</c>). Default true.</summary>
+    public bool ControlAllowed { get; set; } = true;
+
+    /// <summary>The <c>reason</c> a ControlState carries while <see cref="ControlAllowed"/> is false.</summary>
+    public string ControlDisallowedReason { get; set; } = "control disabled (Typhon:Profiler:AllowControl)";
+
+    /// <summary>The token a <see cref="LiveFrameType.ControlHello"/> must carry (32 bytes); <c>null</c> accepts any token.</summary>
+    public byte[] ControlToken { get; set; }
+
+    /// <summary>The lease advertised and enforced, in milliseconds. Default 10 000, the engine's default.</summary>
+    public uint LeaseMs { get; set; } = 10_000;
+
+    /// <summary>How often the state is re-sent (and, while running, how often the fake tick advances). Default 1 s, the engine's cadence.</summary>
+    public TimeSpan ControlStateInterval { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The fake engine's run state.</summary>
+    public LiveRunState RunState
+    {
+        get
+        {
+            lock (_controlLock)
+            {
+                return _runState;
+            }
+        }
+    }
+
+    /// <summary>The fake engine's tick number.</summary>
+    public long ControlTickNumber
+    {
+        get
+        {
+            lock (_controlLock)
+            {
+                return _controlTick;
+            }
+        }
+    }
+
+    /// <summary>The fake engine's time scale (<see cref="double.PositiveInfinity"/> = unpaced).</summary>
+    public double TimeScale
+    {
+        get
+        {
+            lock (_controlLock)
+            {
+                return _timeScale;
+            }
+        }
+    }
+
+    /// <summary>Valid hellos received.</summary>
+    public int ControlHelloCount => Volatile.Read(ref _helloCount);
+
+    /// <summary>Lease pings received from the controller.</summary>
+    public int LeasePingCount => Volatile.Read(ref _leasePingCount);
+
+    /// <summary>Control frames ignored: unauthenticated, disallowed, malformed or not a control command (the engine's <c>IgnoredControlFrames</c>).</summary>
+    public int IgnoredControlFrames => Volatile.Read(ref _ignoredControlFrames);
+
+    /// <summary>Pause / Resume / Step / SetScale commands executed.</summary>
+    public int ExecutedControlCommands => Volatile.Read(ref _executedCommands);
+
+    /// <summary>ControlState frames sent.</summary>
+    public int ControlStatesSent => Volatile.Read(ref _controlStatesSent);
+
+    /// <summary>
+    /// Sets the run state as the application would (an app-initiated pause, a fault, a stop) and broadcasts it. Such a hold is not remote, so no lease
+    /// ever releases it (TC-06).
+    /// </summary>
+    public void SetRunState(LiveRunState state)
+    {
+        lock (_controlLock)
+        {
+            _runState = state;
+            _remoteHold = false;
+        }
+        _ = BroadcastControlStateAsync();
+    }
+
+    /// <summary>Called by the accept loop right after Init.</summary>
+    private void OnControlConnectionStarted(TcpClient client, NetworkStream stream)
+    {
+        if (!ControlResponder)
+        {
+            return;
+        }
+
+        _ = SendControlStateAsync(client, stream);
+        _ = Task.Run(() => ControlReadLoopAsync(client, stream));
+    }
+
+    /// <summary>
+    /// One server-level loop, not one per connection: the lease must keep running while no Workbench is connected, which is the case it exists for.
+    /// </summary>
+    private void StartControlTimer()
+    {
+        if (ControlResponder)
+        {
+            _ = Task.Run(ControlTimerLoopAsync);
+        }
+    }
+
+    private bool IsCurrent(TcpClient client)
+    {
+        lock (_clientLock)
+        {
+            return ReferenceEquals(_client, client);
+        }
+    }
+
+    private async Task ControlReadLoopAsync(TcpClient client, NetworkStream stream)
+    {
+        var header = new byte[LiveStreamProtocol.FrameHeaderSize];
+        var payload = new byte[LiveControlProtocol.MaxInboundFrameBytes];
+        try
+        {
+            while (!_cts.IsCancellationRequested && IsCurrent(client))
+            {
+                await stream.ReadExactlyAsync(header, _cts.Token).ConfigureAwait(false);
+                var (type, length) = LiveStreamProtocol.ReadFrameHeader(header);
+                if (length < 0 || LiveStreamProtocol.FrameHeaderSize + length > LiveControlProtocol.MaxInboundFrameBytes)
+                {
+                    // The engine closes on an oversized inbound frame rather than allocate what the peer asked for.
+                    CloseClient(client);
+                    return;
+                }
+                if (length > 0)
+                {
+                    await stream.ReadExactlyAsync(payload.AsMemory(0, length), _cts.Token).ConfigureAwait(false);
+                }
+
+                if (!LiveControlProtocol.TryReadCommand(type, payload.AsSpan(0, length), out var command))
+                {
+                    Interlocked.Increment(ref _ignoredControlFrames);
+                    continue;
+                }
+
+                if (Execute(client, command))
+                {
+                    await SendControlStateAsync(client, stream).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+        catch (SocketException) { }
+        finally
+        {
+            lock (_controlLock)
+            {
+                if (ReferenceEquals(_controller, client))
+                {
+                    _controller = null;
+                }
+            }
+        }
+    }
+
+    /// <summary>Applies one command. Returns whether the state must be echoed.</summary>
+    private bool Execute(TcpClient client, in LiveControlCommand command)
+    {
+        lock (_controlLock)
+        {
+            if (!ControlAllowed)
+            {
+                Interlocked.Increment(ref _ignoredControlFrames);
+                return false;
+            }
+
+            if (command.Type == LiveFrameType.ControlHello)
+            {
+                if (ControlToken != null && !command.Token.FixedTimeEquals(LiveControlToken.From(ControlToken)))
+                {
+                    Interlocked.Increment(ref _ignoredControlFrames);
+                    return false;
+                }
+                _controller = client;
+                _lastLeaseActivityMs = _leaseClock.ElapsedMilliseconds;
+                Interlocked.Increment(ref _helloCount);
+                return true;
+            }
+
+            if (!ReferenceEquals(_controller, client))
+            {
+                Interlocked.Increment(ref _ignoredControlFrames);
+                return false;
+            }
+
+            _lastLeaseActivityMs = _leaseClock.ElapsedMilliseconds;
+            if (command.Type == LiveFrameType.LeasePing)
+            {
+                Interlocked.Increment(ref _leasePingCount);
+                return false;
+            }
+
+            var terminal = _runState is LiveRunState.Stopped or LiveRunState.Faulted;
+            switch (command.Type)
+            {
+                case LiveFrameType.Pause when !terminal && _runState != LiveRunState.Paused:
+                    _runState = LiveRunState.Paused;
+                    _remoteHold = true;
+                    break;
+                case LiveFrameType.Resume when !terminal:
+                    _runState = LiveRunState.Running;
+                    _remoteHold = false;
+                    break;
+                case LiveFrameType.Step when !terminal:
+                    _controlTick += command.Steps;
+                    _runState = LiveRunState.Paused;
+                    _remoteHold = true;
+                    break;
+                case LiveFrameType.SetScale:
+                    _timeScale = command.Scale;
+                    break;
+            }
+            _lastAckSeq = command.Seq;
+            Interlocked.Increment(ref _executedCommands);
+            return true;
+        }
+    }
+
+    private async Task ControlTimerLoopAsync()
+    {
+        try
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                await Task.Delay(ControlStateInterval, _cts.Token).ConfigureAwait(false);
+                lock (_controlLock)
+                {
+                    if (_runState == LiveRunState.Running)
+                    {
+                        _controlTick++;
+                    }
+                    if (_remoteHold && _runState == LiveRunState.Paused
+                        && _leaseClock.ElapsedMilliseconds - _lastLeaseActivityMs > LeaseMs)
+                    {
+                        // Lease expired: resume, but only the hold a remote created.
+                        _runState = LiveRunState.Running;
+                        _remoteHold = false;
+                    }
+                }
+                await BroadcastControlStateAsync().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task BroadcastControlStateAsync()
+    {
+        TcpClient client;
+        lock (_clientLock)
+        {
+            client = _client;
+        }
+        if (client == null || !ControlResponder)
+        {
+            return;
+        }
+        try
+        {
+            await SendControlStateAsync(client, client.GetStream()).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException) { /* includes ObjectDisposedException: the client went away */ }
+    }
+
+    private async Task SendControlStateAsync(TcpClient client, NetworkStream stream)
+    {
+        LiveControlState state;
+        lock (_controlLock)
+        {
+            var flags = LiveControlFlags.None;
+            if (ControlAllowed)
+            {
+                flags |= LiveControlFlags.Allowed;
+            }
+            if (ReferenceEquals(_controller, client))
+            {
+                flags |= LiveControlFlags.Controller;
+            }
+            if (_runState is LiveRunState.Stopped or LiveRunState.Faulted)
+            {
+                flags |= LiveControlFlags.Terminal;
+            }
+            state = new LiveControlState(_runState, flags, _controlTick, _timeScale, double.IsPositiveInfinity(_timeScale) ? 100 : _timeScale, 0, LeaseMs,
+                _lastAckSeq, ControlAllowed ? string.Empty : ControlDisallowedReason);
+        }
+
+        var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(state.Reason)];
+        LiveControlProtocol.WriteControlState(frame, state);
+        var payload = frame.AsSpan(LiveStreamProtocol.FrameHeaderSize).ToArray();
+        try
+        {
+            await WriteLockedAsync(stream, LiveFrameType.ControlState, payload, _cts.Token).ConfigureAwait(false);
+            Interlocked.Increment(ref _controlStatesSent);
+        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+        catch (SocketException) { }
+    }
+
+    private void CloseClient(TcpClient client)
+    {
+        lock (_clientLock)
+        {
+            if (ReferenceEquals(_client, client))
+            {
+                _client = null;
+                _clientConnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+        try { client.Close(); } catch { /* already gone */ }
+    }
+}

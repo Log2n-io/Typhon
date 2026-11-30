@@ -1,0 +1,303 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using NUnit.Framework;
+using Typhon.Profiler;
+
+namespace Typhon.Engine.Tests.Profiler;
+
+/// <summary>
+/// The live-attach control channel's frames (ADR-078, design Runtime/17 §7.3) round-trip through <see cref="LiveControlProtocol"/>, its decoders
+/// reject what the receiver must not act on, and the pinned wire values hold.
+/// </summary>
+[TestFixture]
+public class LiveControlProtocolTests
+{
+    private static LiveControlToken SampleToken()
+    {
+        Span<byte> raw = stackalloc byte[LiveControlProtocol.TokenBytes];
+        for (var i = 0; i < raw.Length; i++)
+        {
+            raw[i] = (byte)(i * 7 + 3);
+        }
+        return LiveControlToken.From(raw);
+    }
+
+    private static (LiveFrameType Type, byte[] Payload) Split(ReadOnlySpan<byte> frame)
+    {
+        var (type, length) = LiveStreamProtocol.ReadFrameHeader(frame);
+        Assert.That(frame.Length, Is.EqualTo(LiveStreamProtocol.FrameHeaderSize + length), "the header's length covers exactly the payload");
+        return (type, frame[LiveStreamProtocol.FrameHeaderSize..].ToArray());
+    }
+
+    [Test]
+    public void Wire_values_are_pinned()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That((byte)LiveFrameType.ControlState, Is.EqualTo(6));
+            Assert.That((byte)LiveFrameType.ControlHello, Is.EqualTo(0x81));
+            Assert.That((byte)LiveFrameType.Pause, Is.EqualTo(0x82));
+            Assert.That((byte)LiveFrameType.Resume, Is.EqualTo(0x83));
+            Assert.That((byte)LiveFrameType.Step, Is.EqualTo(0x84));
+            Assert.That((byte)LiveFrameType.SetScale, Is.EqualTo(0x85));
+            Assert.That((byte)LiveFrameType.LeasePing, Is.EqualTo(0x86));
+
+            Assert.That((byte)LiveRunState.NotStarted, Is.EqualTo(0));
+            Assert.That((byte)LiveRunState.Running, Is.EqualTo(1));
+            Assert.That((byte)LiveRunState.Paused, Is.EqualTo(2));
+            Assert.That((byte)LiveRunState.Stepping, Is.EqualTo(3));
+            Assert.That((byte)LiveRunState.Stopped, Is.EqualTo(4));
+            Assert.That((byte)LiveRunState.Faulted, Is.EqualTo(5));
+
+            Assert.That((byte)LiveControlFlags.Allowed, Is.EqualTo(1));
+            Assert.That((byte)LiveControlFlags.Controller, Is.EqualTo(2));
+            Assert.That((byte)LiveControlFlags.Terminal, Is.EqualTo(4));
+        });
+    }
+
+    [Test]
+    public void Every_command_frame_fits_the_inbound_cap()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(LiveControlProtocol.ControlHelloFrameBytes, Is.LessThanOrEqualTo(LiveControlProtocol.MaxInboundFrameBytes));
+            Assert.That(LiveControlProtocol.SeqFrameBytes, Is.LessThanOrEqualTo(LiveControlProtocol.MaxInboundFrameBytes));
+            Assert.That(LiveControlProtocol.StepFrameBytes, Is.LessThanOrEqualTo(LiveControlProtocol.MaxInboundFrameBytes));
+            Assert.That(LiveControlProtocol.SetScaleFrameBytes, Is.LessThanOrEqualTo(LiveControlProtocol.MaxInboundFrameBytes));
+            Assert.That(LiveControlProtocol.LeasePingFrameBytes, Is.LessThanOrEqualTo(LiveControlProtocol.MaxInboundFrameBytes));
+            Assert.That(LiveControlProtocol.MaxInboundFrameBytes, Is.EqualTo(64));
+        });
+    }
+
+    [Test]
+    public void ControlHello_round_trips_version_and_token()
+    {
+        var token = SampleToken();
+        var frame = new byte[LiveControlProtocol.ControlHelloFrameBytes];
+        Assert.That(LiveControlProtocol.WriteControlHello(frame, token), Is.EqualTo(frame.Length));
+
+        var (type, payload) = Split(frame);
+        Assert.That(type, Is.EqualTo(LiveFrameType.ControlHello));
+        Assert.That(LiveControlProtocol.TryReadCommand(type, payload, out var cmd), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cmd.Type, Is.EqualTo(LiveFrameType.ControlHello));
+            Assert.That(cmd.Version, Is.EqualTo(LiveControlProtocol.Version));
+            Assert.That(cmd.Token.FixedTimeEquals(token), Is.True);
+            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(payload), Is.EqualTo(LiveControlProtocol.Version), "u16 version, little-endian, first");
+        });
+    }
+
+    [Test]
+    public void A_different_token_does_not_compare_equal()
+    {
+        var token = SampleToken();
+        Span<byte> other = stackalloc byte[LiveControlProtocol.TokenBytes];
+        ((ReadOnlySpan<byte>)token).CopyTo(other);
+        other[31] ^= 1;
+        Assert.That(LiveControlToken.From(other).FixedTimeEquals(token), Is.False);
+    }
+
+    [TestCase(LiveFrameType.Pause)]
+    [TestCase(LiveFrameType.Resume)]
+    public void Pause_and_resume_round_trip_their_sequence(LiveFrameType kind)
+    {
+        var frame = new byte[LiveControlProtocol.SeqFrameBytes];
+        var written = kind == LiveFrameType.Pause ? LiveControlProtocol.WritePause(frame, 0xDEADBEEF) : LiveControlProtocol.WriteResume(frame, 0xDEADBEEF);
+        Assert.That(written, Is.EqualTo(frame.Length));
+
+        var (type, payload) = Split(frame);
+        Assert.That(LiveControlProtocol.TryReadCommand(type, payload, out var cmd), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cmd.Type, Is.EqualTo(kind));
+            Assert.That(cmd.Seq, Is.EqualTo(0xDEADBEEF));
+        });
+    }
+
+    [Test]
+    public void Step_round_trips_sequence_and_count()
+    {
+        var frame = new byte[LiveControlProtocol.StepFrameBytes];
+        LiveControlProtocol.WriteStep(frame, 42, 7);
+
+        var (type, payload) = Split(frame);
+        Assert.That(LiveControlProtocol.TryReadCommand(type, payload, out var cmd), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cmd.Type, Is.EqualTo(LiveFrameType.Step));
+            Assert.That(cmd.Seq, Is.EqualTo(42u));
+            Assert.That(cmd.Steps, Is.EqualTo(7u));
+        });
+    }
+
+    [TestCase(0.25)]
+    [TestCase(1.0)]
+    [TestCase(64.0)]
+    [TestCase(double.PositiveInfinity)]
+    public void SetScale_round_trips_including_unpaced(double scale)
+    {
+        var frame = new byte[LiveControlProtocol.SetScaleFrameBytes];
+        LiveControlProtocol.WriteSetScale(frame, 9, scale);
+
+        var (type, payload) = Split(frame);
+        Assert.That(LiveControlProtocol.TryReadCommand(type, payload, out var cmd), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cmd.Type, Is.EqualTo(LiveFrameType.SetScale));
+            Assert.That(cmd.Seq, Is.EqualTo(9u));
+            Assert.That(cmd.Scale, Is.EqualTo(scale));
+        });
+    }
+
+    [Test]
+    public void LeasePing_is_an_empty_frame()
+    {
+        var frame = new byte[LiveControlProtocol.LeasePingFrameBytes];
+        Assert.That(LiveControlProtocol.WriteLeasePing(frame), Is.EqualTo(LiveStreamProtocol.FrameHeaderSize));
+
+        var (type, payload) = Split(frame);
+        Assert.That(payload, Is.Empty);
+        Assert.That(LiveControlProtocol.TryReadCommand(type, payload, out var cmd), Is.True);
+        Assert.That(cmd.Type, Is.EqualTo(LiveFrameType.LeasePing));
+    }
+
+    [Test]
+    public void ControlState_round_trips_every_field()
+    {
+        var state = new LiveControlState(
+            LiveRunState.Stepping,
+            LiveControlFlags.Allowed | LiveControlFlags.Controller,
+            TickNumber: 1_234_567_890_123,
+            Scale: double.PositiveInfinity,
+            AchievedScale: 12.5,
+            StepsPending: 3,
+            LeaseMs: 10_000,
+            AckSeq: 77,
+            Reason: "réduit — ok");
+        var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(state.Reason)];
+        Assert.That(LiveControlProtocol.WriteControlState(frame, state), Is.EqualTo(frame.Length));
+
+        var (type, payload) = Split(frame);
+        Assert.That(type, Is.EqualTo(LiveFrameType.ControlState));
+        Assert.That(LiveControlProtocol.TryReadControlState(payload, out var decoded), Is.True);
+        Assert.That(decoded, Is.EqualTo(state));
+        Assert.Multiple(() =>
+        {
+            Assert.That(decoded.IsAllowed, Is.True);
+            Assert.That(decoded.IsController, Is.True);
+            Assert.That(decoded.IsTerminal, Is.False);
+        });
+    }
+
+    [Test]
+    public void ControlState_with_no_reason_decodes_an_empty_string()
+    {
+        var state = new LiveControlState(LiveRunState.Running, LiveControlFlags.None, 0, 1, 1, 0, 0, 0, null);
+        var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(null)];
+        LiveControlProtocol.WriteControlState(frame, state);
+
+        var (_, payload) = Split(frame);
+        Assert.That(payload.Length, Is.EqualTo(LiveControlProtocol.ControlStateFixedBytes));
+        Assert.That(LiveControlProtocol.TryReadControlState(payload, out var decoded), Is.True);
+        Assert.That(decoded.Reason, Is.EqualTo(string.Empty));
+    }
+
+    [Test]
+    public void Malformed_control_states_are_rejected()
+    {
+        var state = new LiveControlState(LiveRunState.Paused, LiveControlFlags.Allowed, 5, 1, 1, 0, 10_000, 1, "no");
+        var frame = new byte[LiveControlProtocol.ControlStateFrameBytes(state.Reason)];
+        LiveControlProtocol.WriteControlState(frame, state);
+        var (_, payload) = Split(frame);
+
+        var truncated = payload.AsSpan(0, payload.Length - 1).ToArray();
+        var unknownState = (byte[])payload.Clone();
+        unknownState[0] = 6;
+        Assert.Multiple(() =>
+        {
+            Assert.That(LiveControlProtocol.TryReadControlState(truncated, out _), Is.False, "reason length disagrees with the payload");
+            Assert.That(LiveControlProtocol.TryReadControlState(payload.AsSpan(0, 10), out _), Is.False, "shorter than the fixed part");
+            Assert.That(LiveControlProtocol.TryReadControlState(unknownState, out _), Is.False, "run state 6 is not a known value");
+        });
+    }
+
+    [Test]
+    public void Command_payloads_of_the_wrong_length_are_rejected()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.Pause, new byte[3], out _), Is.False);
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.Pause, new byte[5], out _), Is.False);
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.Step, new byte[4], out _), Is.False);
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.ControlHello, new byte[33], out _), Is.False);
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.LeasePing, new byte[1], out _), Is.False);
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.Block, new byte[4], out _), Is.False, "not a control command at all");
+        });
+    }
+
+    [Test]
+    public void Out_of_range_step_counts_and_scales_are_rejected_both_ways()
+    {
+        var step = new byte[LiveControlProtocol.StepPayloadBytes];
+        BinaryPrimitives.WriteUInt32LittleEndian(step.AsSpan(4), 0);
+        var hugeStep = new byte[LiveControlProtocol.StepPayloadBytes];
+        BinaryPrimitives.WriteUInt32LittleEndian(hugeStep.AsSpan(4), (uint)int.MaxValue + 1);
+
+        static byte[] ScalePayload(double scale)
+        {
+            var p = new byte[LiveControlProtocol.SetScalePayloadBytes];
+            BinaryPrimitives.WriteDoubleLittleEndian(p.AsSpan(4), scale);
+            return p;
+        }
+
+        var frame = new byte[LiveControlProtocol.SetScaleFrameBytes];
+        Assert.Multiple(() =>
+        {
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.Step, step, out _), Is.False, "Step(0)");
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.Step, hugeStep, out _), Is.False, "Step(> int.MaxValue)");
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.SetScale, ScalePayload(0), out _), Is.False, "scale 0 is not a pause");
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.SetScale, ScalePayload(-1), out _), Is.False);
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.SetScale, ScalePayload(double.NaN), out _), Is.False);
+            Assert.That(LiveControlProtocol.TryReadCommand(LiveFrameType.SetScale, ScalePayload(double.NegativeInfinity), out _), Is.False);
+            Assert.Throws<ArgumentOutOfRangeException>(() => LiveControlProtocol.WriteStep(new byte[LiveControlProtocol.StepFrameBytes], 1, 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => LiveControlProtocol.WriteSetScale(frame, 1, 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => LiveControlProtocol.WriteSetScale(frame, 1, double.NaN));
+        });
+    }
+
+    [Test]
+    public void Token_file_round_trips_and_is_deleted()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "typhon-control-token-" + Guid.NewGuid().ToString("N"));
+        var previous = LiveControlTokenFile.DirectoryOverride;
+        LiveControlTokenFile.DirectoryOverride = dir;
+        try
+        {
+            const int port = 54321;
+            Assert.That(LiveControlTokenFile.TryRead(port, out _), Is.False, "no file yet");
+
+            var written = LiveControlTokenFile.WriteNew(port);
+            Assert.That(LiveControlTokenFile.PathFor(port), Is.EqualTo(Path.Combine(dir, "control-54321.token")));
+            Assert.That(File.ReadAllText(LiveControlTokenFile.PathFor(port)), Has.Length.EqualTo(64), "64 hex characters");
+            Assert.That(LiveControlTokenFile.TryRead(port, out var read), Is.True);
+            Assert.That(read.FixedTimeEquals(written), Is.True);
+
+            var second = LiveControlTokenFile.WriteNew(port);
+            Assert.That(second.FixedTimeEquals(written), Is.False, "every start draws a fresh token");
+
+            File.WriteAllText(LiveControlTokenFile.PathFor(port), "not-hex");
+            Assert.That(LiveControlTokenFile.TryRead(port, out _), Is.False, "a corrupt file is not a token");
+
+            LiveControlTokenFile.Delete(port);
+            Assert.That(File.Exists(LiveControlTokenFile.PathFor(port)), Is.False);
+            LiveControlTokenFile.Delete(port); // idempotent
+        }
+        finally
+        {
+            LiveControlTokenFile.DirectoryOverride = previous;
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+}
