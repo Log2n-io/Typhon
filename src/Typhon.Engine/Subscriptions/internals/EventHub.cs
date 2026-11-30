@@ -528,6 +528,44 @@ internal sealed class EventHub
         _reliableBudget = budgetBytes;
     }
 
+    /// <summary>
+    /// Deepens the reliable ring to at least <paramref name="ticks"/> (a power of two), keeping every slot it holds at its tick's new place. Called by the
+    /// frame prologue when a faster wall period needs more ticks to hold the close bound's duration (#1702); never shrinks. Serial, before the encode.
+    /// </summary>
+    /// <param name="ticks">The depth wanted.</param>
+    /// <remarks>
+    /// The ring holds at most one live tick per residue of its depth, so a live slot's tick is unique modulo twice that depth too and no two land on one
+    /// place. A released slot (<see cref="Tick.Valid"/> false) holds nothing owed and is kept only as an allocation to reuse, where its place is free.
+    /// </remarks>
+    public void EnsureReliableDepth(int ticks)
+    {
+        if (!HasReliable || ticks <= _reliable.Length)
+        {
+            return;
+        }
+
+        var depth = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)ticks);
+        var grown = new Tick[depth];
+        foreach (var slot in _reliable)
+        {
+            if (slot is { Valid: true })
+            {
+                grown[slot.TickNumber & (uint)(depth - 1)] = slot;
+            }
+        }
+
+        foreach (var slot in _reliable)
+        {
+            if (slot is { Valid: false } && grown[slot.TickNumber & (uint)(depth - 1)] == null)
+            {
+                grown[slot.TickNumber & (uint)(depth - 1)] = slot;
+            }
+        }
+
+        _reliable = grown;
+        _reliableMask = depth - 1;
+    }
+
     private EventHub(EventTypeInfo[] types)
     {
         _types = types;

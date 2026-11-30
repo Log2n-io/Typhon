@@ -267,4 +267,96 @@ unsafe class PolicyClockLivenessTests : TestBase<PolicyClockLivenessTests>
             }
         });
     }
+
+    // ── AC 2.4: fast forward changes no liveness bound ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>The wall period of ten times the rate: 10 ms against the harness's 100 ms nominal.</summary>
+    private const long FastForwardPeriodUs = 10_000;
+
+    /// <summary>
+    /// AC 2.4: at ten times the rate, a healthy client whose acknowledgements come back 300 ms behind — thirty ticks at that rate, four times the lag bound in
+    /// ticks — is never skipped for lag, degraded or closed. The lag bound is a duration on the policy clock (SUB-15), so a fast-forwarded tick rate leaves a
+    /// client's round trip what it was.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-15")]
+    public void AFastForwardedRateSkipsNoHealthyClientForLag() => AssertFastForwardSkipsNoHealthyClient(lagInTicks: false);
+
+    /// <summary>The lag bound counted in ticks, as before #1702: the test above must say so.</summary>
+    [Test]
+    [RuleMutant("SUB-15")]
+    public void ALagBoundCountedInTicksIsDetected() =>
+        RuleMutants.AssertDetects("SUB-15", FastForwardLagMarker, () => AssertFastForwardSkipsNoHealthyClient(lagInTicks: true));
+
+    private const string FastForwardLagMarker = "a healthy client was skipped for lag at ten times the rate";
+
+    private void AssertFastForwardSkipsNoHealthyClient(bool lagInTicks)
+    {
+        using var harness = Create(creatures: 32, runtimeQuarantine: false);
+        harness.Assembler.LagCountsTicksForTest = lagInTicks;
+        harness.WallPeriodUs = FastForwardPeriodUs;
+        var session = harness.OpenSessions(1, Profile)[0];
+        harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d));
+        const int RoundTripTicks = 30;
+        for (long tick = 1; tick <= 400; tick++)
+        {
+            MoveEveryCreature(harness, tick);
+            harness.RunTick(tick);
+            harness.Deliver(session);
+            ref var send = ref harness.Assembler.SendStateOf(session.Slot);
+            send.NotePing(harness.Assembler.PolicyClockUs);
+            if (tick > RoundTripTicks)
+            {
+                send.ReportAppliedTick(tick - RoundTripTicks);
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Assembler.SkipsBy(FrameSkipCause.Lagging), Is.Zero, FastForwardLagMarker);
+            Assert.That(harness.Assembler.SessionsDegraded, Is.Zero, "degraded at ten times the rate");
+            Assert.That(harness.Sessions.Row(session).PendingClose, Is.Zero, "closed at ten times the rate");
+        });
+    }
+
+    /// <summary>
+    /// AC 2.4's other half: at ten times the rate, a client that never takes a frame is closed 1013 after <see cref="SubscriptionsOptions.CloseStalledAfter"/>
+    /// of policy-clock time, not after a tenth of it. The skip run's credit is one NOMINAL period: counted per wall period, every on-schedule tick counted
+    /// and the client was closed after thirty ticks — 300 ms of a 3 s bound.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-15")]
+    public void AStalledClientIsClosedAfterTheSameDurationAtTenTimesTheRate()
+    {
+        using var harness = Create(creatures: 32, runtimeQuarantine: false);
+        harness.WallPeriodUs = FastForwardPeriodUs;
+        var session = harness.OpenSessions(1, Profile)[0];
+        harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d));
+        var bound = (long)Options().CloseStalledAfter.TotalMilliseconds * 1000;
+        var firstSkipUs = -1L;
+        var closedUs = -1L;
+        for (long tick = 1; tick <= 1_000 && closedUs < 0; tick++)
+        {
+            MoveEveryCreature(harness, tick);
+            harness.RunTick(tick);
+            harness.Assembler.SendStateOf(session.Slot).NotePing(harness.Assembler.PolicyClockUs);
+            if (firstSkipUs < 0 && harness.Assembler.SendStateOf(session.Slot).SkipRun > 0)
+            {
+                firstSkipUs = harness.Assembler.PolicyClockUs;
+            }
+
+            if (harness.Sessions.Row(session).PendingClose != 0)
+            {
+                closedUs = harness.Assembler.PolicyClockUs;
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(closedUs, Is.GreaterThan(0), "the stalled client was closed");
+            Assert.That((ushort)(harness.Sessions.Row(session).PendingClose & 0xFFFF), Is.EqualTo(CloseCodes.TryAgainLater), "with 1013");
+            Assert.That(closedUs - firstSkipUs, Is.GreaterThanOrEqualTo(bound - 200_000), "not before CloseStalledAfter of time");
+            Assert.That(closedUs - firstSkipUs, Is.LessThanOrEqualTo(bound + 300_000), "and not long after it");
+        });
+    }
 }

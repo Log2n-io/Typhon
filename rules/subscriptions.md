@@ -806,13 +806,21 @@
   invariant the last-heard-from mark distinguishes "never bound" from "bound on tick zero": tick zero is a real tick, and a mark that cannot
     say so exempts from the silence policy every session admitted in a server's first tick
   invariant a server stall is not the client's: the silence bound is measured on the policy clock, which each tick advances by the time that
-    passed since the previous tick capped at two periods, and a skip advances the run at most once per period of that clock — so neither the
-    stall nor the ticks the metronome then runs back to back to catch up its schedule count against a session as silence or as back-pressure.
-    On schedule, every tick is one period of the clock and every skip counts, exactly as a tick count would. The reliable-event close reads the
-    same clock (an owed event older than CloseStalledAfter in time), and the reliable ring's own depth — twice the close bound — forces the close
-    the tick before it would reuse the oldest owed slot, so a catch-up that outruns the clock still loses nothing (SUB-35). Two bounds stay in
-    ticks on purpose because neither can close a session: the lag bound (an acknowledgement further behind than it skips a frame, which the clock
-    then counts at time's rate) and the degrade recovery's RecoveryFrames (a catch-up only recovers a session sooner)
+    passed since the previous tick capped at two WALL periods (the period the tick runs at: nominal × overload multiplier ÷ time scale), and a skip
+    advances the run at most once per NOMINAL period of that clock and at most once per tick — so neither the stall nor the ticks the metronome
+    then runs back to back to catch up its schedule count against a session as silence or as back-pressure. On schedule at the nominal rate, every
+    tick is one period of the clock and every skip counts, exactly as a tick count would
+  invariant the time scale changes no bound (#1702, design/Runtime/17-tick-control.md § 6.3): every bound that names a duration is compared with
+    policy-clock time, never with a tick count, so a fast-forwarded rate neither throttles a healthy client nor closes a stalled one sooner, and
+    a slowed one never closes it later than its at-most-one-skip-per-tick cap allows —
+    the stall close and the degrade (the run's credit is one NOMINAL period: counted per wall period, ten times the rate closed a stalled client
+    after a tenth of CloseStalledAfter); the lag bound (the clock at the produced tick's start against the clock at the acknowledged tick's,
+    against the allowance converted once at the nominal period; an acknowledged tick older than the tick-clock ring reads the ring's oldest
+    clock, a lower bound); the reliable-event close (an owed event older than CloseStalledAfter in time). The reliable ring's own depth stays a
+    physical backstop — the close is forced the tick before it would reuse the oldest owed slot, so a catch-up that outruns the clock still loses
+    nothing (SUB-35) — and the ring and the tick-clock ring GROW to twice the bound's ticks at the current wall period, so under fast forward the
+    duration binds first (up to FrameAssembler.MaxTickClockDepth ticks). One bound stays in ticks on purpose because it cannot close a session:
+    the degrade recovery's RecoveryFrames (a catch-up only recovers a session sooner)
   invariant ∀ bound that names a DURATION — the stall close, the degrade, the lag allowance, the silence bound — the option carries the duration
     and the engine converts it ONCE, at its own tick rate: no policy reads an operator's number as a tick count
   invariant the converted stall bound exceeds the skip run a fully degraded session reaches on its own, (1 << MaxDegradeLevel) - 1, so that
@@ -828,7 +836,8 @@
     SessionSendState.InFlightFull, FrameAssembler.Refused,
     SkipPolicy.Evaluate, SkipPolicy.CloseBoundTicks, SkipPolicy.DegradeBoundTicks, SkipPolicy.MinimumCloseTicks,
     SubscriptionsOptions.CloseStalledAfter, SubscriptionsRuntime.NominalTickPeriodUsFor, FrameAssembler.SweepSkipPolicy,
-    SubscriptionsRuntime.AdvancePolicyClock, FrameAssembler.AccrueSkipCredit, SessionSendState.TryBeginFrame, SessionSendState.NoteSkipped
+    SubscriptionsRuntime.AdvancePolicyClock, FrameAssembler.AccrueSkipCredit, SessionSendState.TryBeginFrame, SessionSendState.NoteSkipped,
+    FrameAssembler.IsLagging, FrameAssembler.StampTickClock, FrameAssembler.ReliableOwedTooLong, EventHub.EnsureReliableDepth
   on_violation: every session in a world that goes quiet for fifty ticks — half a second at 100 Hz — is closed, and the reason it is given is
     1013, which tells its SDK to back off as though the server were overloaded. Measured on 2026-09-18: fifty healthy sessions, 1 637 quiet
     ticks, zero real skips, all fifty closed. Its twin is quieter still: a session whose mark reads zero is never closed for silence at all,
@@ -852,7 +861,11 @@
     close, no degrade; red before the policy clock for both halves — 8 of 8 closed 4001, 16 degrades); SlowClientTests
     .ACatchUpAdvancesTheSkipRunNoFasterThanTime (sixty ticks 1 ms apart add at most one to a stalled run) and its mutant
     ASkipRunThatCountsCatchUpTicksIsDetected; ReliableEventTests.ACatchUpDoesNotAgeAReliableBacklogButTheRingStillForcesTheClose (no close by
-    the bound through a catch-up, the ring’s backstop closes at depth − 1).
+    the bound through a catch-up, the ring’s backstop closes at depth − 1). Time scale (#1702, AC 2.4, ten times the rate driven through the published
+    wall period): PolicyClockLivenessTests.AFastForwardedRateSkipsNoHealthyClientForLag (a 300 ms round trip, thirty ticks, never lag-skipped) and its
+    mutant ALagBoundCountedInTicksIsDetected; PolicyClockLivenessTests.AStalledClientIsClosedAfterTheSameDurationAtTenTimesTheRate (red with the
+    credit counted per wall period: closed after 300 ms of a 3 s bound); ReliableEventTests.AtTenTimesTheRateAReliableBacklogIsClosedByTheDurationNotTheRing
+    and its mutant AReliableRingThatDoesNotFollowTheRateIsDetected.
 
 ---
 
