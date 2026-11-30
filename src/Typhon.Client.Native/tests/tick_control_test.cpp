@@ -716,3 +716,28 @@ TEST(TickControl_APausedPeriodThenTheResumeThenAReannouncedPeriodEndsAtTheRunnin
     CHECK_EQ(clock.TickPeriodMs(), 100.0);
     CHECK_EQ(clock.TimeScale(), 0.5);
 }
+
+// A RATE_LIMITED run across the seq wrap, (65534, 1) ... (2, 8), holding a per-seq rejection and a PAUSED run inside it: the decoder keeps every record in
+// wire order for the reader to apply the precedence (per-seq, then PAUSED, then RATE_LIMITED). Hand-built bytes until the golden acks-rate-limited-run lands.
+TEST(TickControl_ARateLimitedRunAcrossTheWrapDecodesInWireOrder)
+{
+    CHECK_EQ(static_cast<int>(AckReason::RateLimitedThrough), 8);
+    const std::vector<std::uint8_t> message = {0x02, 0x05, 0x00, 0x00, 0x00, 0x00,  // TICK 5
+                                               0x07, 0x10, 0x05,                    // ACKS, 16 bytes, 5 records
+                                               0xFE, 0xFF, 0x01,                    // 65 534 RATE_LIMITED
+                                               0xFF, 0xFF, 0x02,                    // 65 535 REJECTED
+                                               0x00, 0x00, 0x06,                    // 0 PAUSED
+                                               0x01, 0x00, 0x07,                    // 1 PAUSED_THROUGH
+                                               0x02, 0x00, 0x08};                   // 2 RATE_LIMITED_THROUGH
+    FrameApplier applier(PlanOf("catalog-kitchen-sink"));
+    applier.Apply(message);
+    const auto acks = applier.Acks();
+    const std::uint32_t seqs[] = {65534, 65535, 0, 1, 2};
+    const std::uint8_t reasons[] = {AckReason::RateLimited, AckReason::Rejected, AckReason::Paused, AckReason::PausedThrough, AckReason::RateLimitedThrough};
+    CHECK_EQ(acks.size(), 5u);
+    for (std::size_t i = 0; i < acks.size() && i < 5; i++)
+    {
+        CHECK_MSG(acks[i].seq == seqs[i], "record " << i);
+        CHECK_MSG(acks[i].reason == reasons[i], "record " << i);
+    }
+}

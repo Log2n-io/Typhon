@@ -125,6 +125,11 @@ public sealed class WorldStore
     /// One record names one seq, except a run (17-tick-control): <c>(first, <see cref="AckReasons.Paused"/>)</c> followed by
     /// <c>(last, <see cref="AckReasons.PausedThrough"/>)</c> says every <c>WhileHeld.Reject</c> command sent with a seq in [first, last] (serial) was refused
     /// while the server was held. Commands of other types inside the range are not covered by it.
+    /// <para>
+    /// Likewise <c>(first, <see cref="AckReasons.RateLimited"/>)</c> followed by <c>(last, <see cref="AckReasons.RateLimitedThrough"/>)</c>: every
+    /// ring-bound command (a queued type — neither latest-wins nor off-tick) with a seq in [first, last] (serial) was not applied. Precedence, all meaning
+    /// "not applied": a per-seq record, then a <c>PAUSED</c> run, then a <c>RATE_LIMITED</c> run.
+    /// </para>
     /// </remarks>
     public List<(ushort Seq, byte Reason)> Acks { get; } = [];
 

@@ -636,3 +636,36 @@ describe('review 3', () => {
     expect([clock.isPaused, clock.tickPeriodMs, clock.timeScale]).toEqual([false, 100, 0.5]);
   });
 });
+
+describe('ACKS RATE_LIMITED run', () => {
+  // A RATE_LIMITED run across the seq wrap, (65534, 1) … (2, 8), holding a per-seq rejection and a PAUSED run inside it:
+  // the decoder keeps every record in wire order for the reader to apply the precedence (per-seq, then PAUSED, then
+  // RATE_LIMITED). Hand-built bytes until the golden acks-rate-limited-run lands.
+  it('decodes a run across the wrap in wire order, with the records it holds', () => {
+    expect(AckReason.RateLimitedThrough).toBe(8);
+    const message = Uint8Array.of(
+      ...[0x02, 0x05, 0x00, 0x00, 0x00, 0x00], // TICK 5
+      ...[0x07, 0x10, 0x05], // ACKS, 16 bytes, 5 records
+      ...[0xfe, 0xff, 0x01], // 65 534 RATE_LIMITED
+      ...[0xff, 0xff, 0x02], // 65 535 REJECTED
+      ...[0x00, 0x00, 0x06], // 0 PAUSED
+      ...[0x01, 0x00, 0x07], // 1 PAUSED_THROUGH
+      ...[0x02, 0x00, 0x08], // 2 RATE_LIMITED_THROUGH
+    );
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN });
+    applier.apply(message);
+    const acks = applier.acks;
+    const records: number[][] = [];
+    for (let i = 0; i < acks.count; i++) {
+      records.push([acks.seq[i]!, acks.reason[i]!]);
+    }
+
+    expect(records).toEqual([
+      [65_534, AckReason.RateLimited],
+      [65_535, AckReason.Rejected],
+      [0, AckReason.Paused],
+      [1, AckReason.PausedThrough],
+      [2, AckReason.RateLimitedThrough],
+    ]);
+  });
+});

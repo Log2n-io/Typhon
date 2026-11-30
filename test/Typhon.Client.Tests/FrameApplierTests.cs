@@ -804,6 +804,35 @@ public class FrameApplierTests
         });
     }
 
+    /// <summary>
+    /// A <c>RATE_LIMITED</c> run across the seq wrap, (65534, 1) … (2, 8), holding a per-seq rejection and a <c>PAUSED</c> run inside it: the decoder keeps
+    /// every record, in wire order, for the reader to apply the precedence (per-seq, then <c>PAUSED</c>, then <c>RATE_LIMITED</c>). Hand-built bytes until
+    /// the golden acks-rate-limited-run lands.
+    /// </summary>
+    [Test]
+    public void ARateLimitedRunAcrossTheWrapDecodesInWireOrder()
+    {
+        byte[] message =
+        [
+            0x02, 0x05, 0x00, 0x00, 0x00, 0x00, // TICK 5
+            0x07, 0x10, 0x05, // ACKS, 16 bytes, 5 records
+            0xFE, 0xFF, 0x01, // 65 534 RATE_LIMITED
+            0xFF, 0xFF, 0x02, // 65 535 REJECTED
+            0x00, 0x00, 0x06, // 0 PAUSED
+            0x01, 0x00, 0x07, // 1 PAUSED_THROUGH
+            0x02, 0x00, 0x08, // 2 RATE_LIMITED_THROUGH
+        ];
+        var store = TestFrames.InKitchen(new WorldStore(Plan));
+        new FrameApplier(store).Apply(message);
+
+        Assert.That(store.Acks, Is.EqualTo(new (ushort, byte)[]
+        {
+            (65534, AckReasons.RateLimited), (65535, AckReasons.Rejected), (0, AckReasons.Paused), (1, AckReasons.PausedThrough),
+            (2, AckReasons.RateLimitedThrough),
+        }));
+        Assert.That(AckReasons.RateLimitedThrough, Is.EqualTo(8));
+    }
+
     private static byte[] Header(uint tick, TickFlags flags, uint periodUs = 0)
     {
         var buffer = new byte[16];
