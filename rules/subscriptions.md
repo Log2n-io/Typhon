@@ -810,6 +810,10 @@
     advances the run at most once per NOMINAL period of that clock and at most once per tick — so neither the stall nor the ticks the metronome
     then runs back to back to catch up its schedule count against a session as silence or as back-pressure. On schedule at the nominal rate, every
     tick is one period of the clock and every skip counts, exactly as a tick count would
+  invariant a hold is not the client's either (#1699, design/Runtime/17-tick-control.md § 3.2): no tick runs while the engine is held, so the clock
+    is frozen, and the first tick after the hold (TickPublishState.HeldBefore) advances it by at most ONE wall period — the on-schedule share of the
+    interval the hold interrupted — never by the held span, which the stall cap would otherwise charge as two periods to every session's silence,
+    skip credit and reliable backlog
   invariant the time scale changes no bound (#1702, design/Runtime/17-tick-control.md § 6.3): every bound that names a duration is compared with
     policy-clock time, never with a tick count, so a fast-forwarded rate neither throttles a healthy client nor closes a stalled one sooner, and
     a slowed one never closes it later than its at-most-one-skip-per-tick cap allows —
@@ -865,7 +869,8 @@
     wall period): PolicyClockLivenessTests.AFastForwardedRateSkipsNoHealthyClientForLag (a 300 ms round trip, thirty ticks, never lag-skipped) and its
     mutant ALagBoundCountedInTicksIsDetected; PolicyClockLivenessTests.AStalledClientIsClosedAfterTheSameDurationAtTenTimesTheRate (red with the
     credit counted per wall period: closed after 300 ms of a 3 s bound); ReliableEventTests.AtTenTimesTheRateAReliableBacklogIsClosedByTheDurationNotTheRing
-    and its mutant AReliableRingThatDoesNotFollowTheRateIsDetected.
+    and its mutant AReliableRingThatDoesNotFollowTheRateIsDetected. Hold: TickControlFrameTests.AHoldAdvancesThePolicyClockByAtMostOnePeriod (a 10 s
+    hold charges at most one period; no close, no skip after it).
 
 ---
 

@@ -1138,6 +1138,18 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
     }
 
     /// <inheritdoc />
+    void ISubscriptionsHost.NoteWelcomePeriod(SessionId session, uint tickPeriodUs)
+    {
+        var frames = _frames;
+        if (frames == null || !session.IsValid || session.Slot >= Options.MaxSessions || _sessions == null || _sessions.IdAt(session.Slot) != session)
+        {
+            return;
+        }
+
+        frames.SendStateOf(session.Slot).NoteWelcomePeriod(tickPeriodUs);
+    }
+
+    /// <inheritdoc />
     void ISubscriptionsHost.NoteSessionPing(SessionId session, uint appliedTick)
     {
         var frames = _frames;
@@ -1212,13 +1224,19 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
             return;
         }
 
-        var tickMultiplier = Math.Max(1, state.Multiplier);
         Volatile.Write(ref _tickOriginTimestamp, state.OriginTimestamp);
-        Volatile.Write(ref _tickPeriodUs, (uint)state.WallPeriodUs);
 
-        // The tick state before the clock: the clock's advance decides whether this tick's skips count, against the period the tick runs at.
-        _frames?.SetTickState((uint)state.WallPeriodUs, tickMultiplier);
-        AdvancePolicyClock(state.OriginTimestamp, state.WallPeriodUs);
+        // The tick state before the clock: the clock's advance decides whether this tick's skips count. The period a WELCOME tells a client is the one the
+        // frames announce (#1699) — an unpaced average only once it has moved by 10 % — so a client's first frame owes it nothing it was not told.
+        var periodUs = (uint)Math.Clamp(state.WallPeriodUs, 1, uint.MaxValue);
+        if (_frames != null)
+        {
+            _frames.SetTickPublishState(in state);
+            periodUs = _frames.AnnouncedPeriodBaselineUs;
+        }
+
+        Volatile.Write(ref _tickPeriodUs, periodUs);
+        AdvancePolicyClock(state.OriginTimestamp, state.WallPeriodUs, state.HeldBefore);
 
         // D11: the identity quarantine ages on exactly the ticks that advance a skip run, so it outlasts every run that could still be served (SUB-06). The
         // drain that reads this runs at this tick's end, on this thread.
@@ -1240,18 +1258,36 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
     /// <summary>The policy clock now, in microseconds; see <see cref="_policyClockUs"/>.</summary>
     internal long PolicyClockUs => Volatile.Read(ref _policyClockUs);
 
-    /// <summary>Advances the policy clock by the time since the previous tick began, capped at two periods; the first tick counts one period.</summary>
+    /// <summary>
+    /// Advances the policy clock by the time since the previous tick began, capped at two wall periods — at one when the engine was held in between; the
+    /// first tick counts one period.
+    /// </summary>
     /// <param name="tickOriginTimestamp">This tick's start, a <see cref="Stopwatch"/> timestamp.</param>
-    /// <param name="periodUs">The period the tick runs at.</param>
-    /// <remarks>Tick driver only, so the read-modify-write is a plain one; transport threads read the result through <see cref="PolicyClockUs"/>.</remarks>
-    private void AdvancePolicyClock(long tickOriginTimestamp, long periodUs)
+    /// <param name="periodUs">The wall period the tick runs at.</param>
+    /// <param name="heldBefore">Whether the engine was held between the previous tick and this one.</param>
+    /// <remarks>
+    /// <para>Tick driver only, so the read-modify-write is a plain one; transport threads read the result through <see cref="PolicyClockUs"/>.</para>
+    /// <para>
+    /// <b>A hold ages nothing (#1699, design Runtime/17 § 3.2).</b> The clock is frozen while the engine is held — no tick runs to advance it — and the first
+    /// tick after the hold must not charge the held span either: its interval holds the hold, which the stall cap would still count as two periods against
+    /// every session's silence, skip credit and reliable backlog. It is charged at most ONE period, the on-schedule share of the interval the hold
+    /// interrupted, which is the most that can have been the session's time rather than the operator's.
+    /// </para>
+    /// </remarks>
+    private void AdvancePolicyClock(long tickOriginTimestamp, long periodUs, bool heldBefore = false)
     {
         var advanceUs = periodUs;
         var intervalUs = periodUs;
         if (_policyClockOrigin != 0)
         {
             intervalUs = (long)((tickOriginTimestamp - _policyClockOrigin) * (1_000_000d / Stopwatch.Frequency));
-            advanceUs = PolicyClockCountsTicksForTest ? periodUs : Math.Clamp(intervalUs, 0, 2 * periodUs);
+            advanceUs = PolicyClockCountsTicksForTest ? periodUs : Math.Clamp(intervalUs, 0, (heldBefore ? 1 : 2) * periodUs);
+
+            // The close report's longest interval is a server stall's measure; a hold is not one.
+            if (heldBefore)
+            {
+                intervalUs = advanceUs;
+            }
         }
 
         _policyClockOrigin = tickOriginTimestamp;

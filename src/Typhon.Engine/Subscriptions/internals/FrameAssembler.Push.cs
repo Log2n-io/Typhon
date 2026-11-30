@@ -970,7 +970,13 @@ internal sealed unsafe partial class FrameAssembler
         // The SubscribeRequest answers it is owed (14 § 4): no profile names a set, so each is an error, a pending subscription's NotInProfile.
         scratch.GroupRecords.Clear();
         Requests?.Emit(session, null, scratch, _sessions.ProfileName(session));
-        if (count == 0 && !reset && !self.Write && self.Acks == 0 && scratch.GroupRecords.Count == 0)
+
+        // A period change is owed even with nothing else to say (D4): a header-only TICK(N, PERIOD). Never a session's first frame, though — that waits for
+        // something to say, as below, and carries the period then.
+        ref var send = ref SendStateOf(slot);
+        var period = PeriodOwedBy(state, ref send);
+        var periodOwed = period != 0 && state.FramesProduced > 0;
+        if (count == 0 && !reset && !self.Write && self.Acks == 0 && scratch.GroupRecords.Count == 0 && !periodOwed)
         {
             state.EventsCursor = (uint)_tick;
             events?.CommitReliable(state, scratch.EventPicks);
@@ -982,7 +988,6 @@ internal sealed unsafe partial class FrameAssembler
         // connected. Nothing was published before it, so the store it clears is empty.
         reset |= first;
 
-        ref var send = ref SendStateOf(slot);
         var refused = Refused(state, _tick, ref send);
         if (refused != FrameSkipCause.None || !send.TryBeginFrame(out var sequence, out var recycled, _skipsCount))
         {
@@ -992,7 +997,8 @@ internal sealed unsafe partial class FrameAssembler
 
         var buffer = scratch.Bytes(64 + RealmBlockBound + bytes + SelfBound(in self) + SourcesBound(scratch));
         var writer = new WireWriter(buffer);
-        EntitiesEncoder.WriteHeader(ref writer, (uint)_tick, reset ? TickFlags.Reset : TickFlags.None, Realm != null, state.PendingFrame);
+        EntitiesEncoder.WriteHeader(ref writer, (uint)_tick, (reset ? TickFlags.Reset : TickFlags.None) | _tickFlags, Realm != null, state.PendingFrame,
+            period);
         WriteSources(ref writer, scratch);
         WriteSelf(ref writer, in self, scratch);
         if (count > 0)
@@ -1015,6 +1021,7 @@ internal sealed unsafe partial class FrameAssembler
         buffer[..length].CopyTo(new Span<byte>(block.Bytes, block.Capacity));
         PublishRealmView(session, state, reset);
         send.PublishFrame(sequence, block, length, _tick);
+        NotePeriodPublished(state, period);
         events?.NoteDelivered(count, lost);
         if (reset)
         {
@@ -1505,8 +1512,13 @@ internal sealed unsafe partial class FrameAssembler
         // The SubscribeRequest answers due in this frame (14 § 4), after the gather's own records: an APPLIED follows the GROUP_COMPLETE it reports.
         Requests?.Emit(session, push, scratch, _sessions.ProfileName(session), holdCompletions: owesEnter);
         var groupRecords = scratch.GroupRecords.Count;
+
+        // A period change is owed even with nothing else to say (D4): the idle abandon yields, and the frame goes out header-only, TICK(N, PERIOD). Never a
+        // session's first frame: that waits for something to say, and carries the period then.
+        var period = PeriodOwedBy(state, ref send);
+        var periodOwed = period != 0 && state.FramesProduced > 0;
         if (records == 0 && groupRecords == 0 && eventCount == 0 && !aggWrite && !reset && !emitStats && !newlyComplete && !debugWrite && !self.Write
-            && self.Acks == 0)
+            && self.Acks == 0 && !periodOwed)
         {
             // Nothing to say. The anchor may still have moved and a cell with nothing in it may have been delivered; neither changes what the client holds,
             // so the pending state is committed even though no frame is.
@@ -1549,7 +1561,7 @@ internal sealed unsafe partial class FrameAssembler
             debugWrite, debugGeometry, in self);
         var buffer = scratch.Bytes(bound);
         var writer = new WireWriter(buffer);
-        EntitiesEncoder.WriteHeader(ref writer, (uint)_tick, flags, Realm != null, state.PendingFrame);
+        EntitiesEncoder.WriteHeader(ref writer, (uint)_tick, flags | _tickFlags, Realm != null, state.PendingFrame, period);
         for (var a = 0; a < _plans.Length; a++)
         {
             if (scratch.Count(a, FrameListKind.Enter) == 0 && scratch.Count(a, FrameListKind.Segment) == 0 && scratch.Count(a, FrameListKind.State) == 0
@@ -1622,6 +1634,7 @@ internal sealed unsafe partial class FrameAssembler
         buffer[..length].CopyTo(new Span<byte>(block.Bytes, block.Capacity));
         PublishRealmView(session, state, reset);
         send.PublishFrame(sequence, block, length, _tick);
+        NotePeriodPublished(state, period);
         published = length;
         if (eventCount > 0)
         {

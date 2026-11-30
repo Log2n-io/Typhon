@@ -248,6 +248,7 @@ sealed unsafe class FrameHarness : IDisposable
             HeldBefore = heldBefore,
             HoldsAfter = HoldsAfter,
             Kind = Stepped ? TickKind.Stepped : TickKind.Normal,
+            Unpaced = Unpaced,
         });
         _published = true;
     }
@@ -272,6 +273,9 @@ sealed unsafe class FrameHarness : IDisposable
 
     /// <summary>Whether each tick is a stepped one (<see cref="TickKind.Stepped"/>).</summary>
     public bool Stepped { get; set; }
+
+    /// <summary>Whether each tick publishes its wall period as an unpaced average.</summary>
+    public bool Unpaced { get; set; }
 
 
     // The message is built only when the check fails: an interpolated message passed to Assert.That is built on every call, and the allocation tests

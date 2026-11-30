@@ -718,7 +718,14 @@ internal sealed class SessionFrameState
         SentSeq = 0;
         SentSeqValid = false;
         AckTick = 0;
+        AnnouncedPeriodUs = 0;
     }
+
+    /// <summary>
+    /// The tick period the session's client believes, in microseconds: what its <c>WELCOME</c> or its last frame carrying <c>PERIOD</c> told it; 0 before
+    /// the producer first looked (#1699).
+    /// </summary>
+    public uint AnnouncedPeriodUs { get; set; }
 
     /// <summary>
     /// The controlled entity as of the last published frame, located or not. A session whose controlled entity differs is sent every owner group (SUB-11).
@@ -828,6 +835,80 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     {
         Volatile.Write(ref _tickSeconds, periodUs / 1_000_000d);
         Volatile.Write(ref _tickMultiplier, Math.Max(1, multiplier));
+        _periodBaselineUs = Math.Max(1u, periodUs);
+        _announcePeriodUs = _periodBaselineUs;
+        _tickFlags = multiplier > 1 ? TickFlags.Overload : TickFlags.None;
+    }
+
+    /// <summary>
+    /// The whole tick state from the runtime at each tick's start (#1695): the wall period and the multiplier, as <see cref="SetTickState"/>, plus what this
+    /// tick's frames tell their clients — the period they announce and the flags every one of them carries.
+    /// </summary>
+    /// <param name="state">The tick's state.</param>
+    /// <remarks>
+    /// <para>
+    /// <b>The period a frame announces (D4, design Runtime/17 § 6.1).</b> The wall period, as the interval [N − 1, N] (03 § 3) — except on the first tick
+    /// after a hold, which announces the interval that really elapsed, held span included (<see cref="TickPublishState.WallDeltaUs"/>), so a client's
+    /// piecewise map absorbs the hold with no API of its own; the next tick announces the wall period again. Unpaced, the average is re-announced only when
+    /// it has moved by 10 % or more since it was last announced.
+    /// </para>
+    /// <para>
+    /// <b>The flags every frame of the tick carries.</b> <c>OVERLOAD</c> iff the multiplier is above one.
+    /// </para>
+    /// </remarks>
+    internal void SetTickPublishState(in TickPublishState state)
+    {
+        var multiplier = Math.Max(1, state.Multiplier);
+        var wallUs = (uint)Math.Clamp(state.WallPeriodUs, 1, uint.MaxValue);
+        Volatile.Write(ref _tickSeconds, wallUs / 1_000_000d);
+        Volatile.Write(ref _tickMultiplier, multiplier);
+        if (!state.Unpaced || _periodBaselineUs == 0 || Math.Abs((long)wallUs - _periodBaselineUs) * 10 >= _periodBaselineUs)
+        {
+            _periodBaselineUs = wallUs;
+        }
+
+        _announcePeriodUs = state.HeldBefore && state.WallDeltaUs > 0 ? (uint)Math.Clamp(state.WallDeltaUs, 1, uint.MaxValue) : _periodBaselineUs;
+        _tickFlags = multiplier > 1 ? TickFlags.Overload : TickFlags.None;
+    }
+
+    // What this tick's frames tell their clients: the period a session is owed when its client believes another, and the flags every frame carries. Written
+    // at the tick's start, read by the frame stage's chunks, which the dispatch orders after it.
+    private uint _periodBaselineUs;
+    private uint _announcePeriodUs;
+    private TickFlags _tickFlags;
+
+    /// <summary>The period clients are told this tick, outside a hold's first tick: what a <c>WELCOME</c> carries.</summary>
+    internal uint AnnouncedPeriodBaselineUs => _periodBaselineUs;
+
+    /// <summary>The period this tick's frames announce, in microseconds.</summary>
+    internal uint AnnouncedPeriodUs => _announcePeriodUs;
+
+    /// <summary>
+    /// The <c>PERIOD</c> a session's frame on this tick carries: the announced period when its client believes another, 0 when it believes this one.
+    /// </summary>
+    /// <remarks>
+    /// A session that has never been sent a frame believes what its <c>WELCOME</c> told it, or — admitted without one — this tick's period. The belief moves
+    /// only with a published frame (<see cref="NotePeriodPublished"/>), so a session skipped on a change carries it on its next frame; a session skipped on a
+    /// hold's first tick misses that one interval's length and keeps the error, as § 6.1 accepts.
+    /// </remarks>
+    private uint PeriodOwedBy(SessionFrameState state, ref SessionSendState send)
+    {
+        if (state.AnnouncedPeriodUs == 0)
+        {
+            var welcomed = send.WelcomePeriodUs;
+            state.AnnouncedPeriodUs = welcomed != 0 ? welcomed : _announcePeriodUs;
+        }
+
+        return state.AnnouncedPeriodUs != _announcePeriodUs ? _announcePeriodUs : 0;
+    }
+
+    /// <summary>Records that a session's frame carrying <paramref name="periodUs"/> was published: its client now believes it.</summary>
+    private static void NotePeriodPublished(SessionFrameState state, uint periodUs)
+    {
+        if (periodUs != 0)
+        {
+            state.AnnouncedPeriodUs = periodUs;
+        }
     }
 
     /// <summary>The runtime's policy clock at this tick's start, in microseconds (SubscriptionsRuntime.AdvancePolicyClock).</summary>

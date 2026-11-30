@@ -319,6 +319,12 @@ internal sealed class FakeSubscriptionsHost : ISubscriptionsHost
     /// <inheritdoc />
     public void NoteCapsGranted(SessionId session, Capabilities caps) => GrantedCaps[session] = caps;
 
+    /// <summary>The tick period each session's <c>WELCOME</c> carried, as the connection reported it.</summary>
+    public Dictionary<SessionId, uint> WelcomePeriods { get; } = [];
+
+    /// <inheritdoc />
+    public void NoteWelcomePeriod(SessionId session, uint tickPeriodUs) => WelcomePeriods[session] = tickPeriodUs;
+
     /// <inheritdoc />
     public void BindSessionLink(SessionId session, ISubscriptionLink link) => BoundLinks[session] = link;
 

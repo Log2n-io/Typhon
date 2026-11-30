@@ -20,7 +20,10 @@ internal readonly struct TickPublishState
     /// <summary>The overload detector's tick multiplier (1 when not overloaded).</summary>
     public int Multiplier { get; init; }
 
-    /// <summary>The wall period this tick runs at, in microseconds: nominal × multiplier ÷ scale, or the measured average when unpaced.</summary>
+    /// <summary>
+    /// The wall period this tick runs at, in microseconds: nominal × multiplier ÷ scale, or the measured average when unpaced. It is the scheduled duration
+    /// of the interval that ends at this tick's start, [N − 1, N] — what the frame of tick N announces in <c>PERIOD</c> (03 § 3).
+    /// </summary>
     public long WallPeriodUs { get; init; }
 
     /// <summary>The simulation step in microseconds: always the nominal period.</summary>
@@ -37,4 +40,10 @@ internal readonly struct TickPublishState
 
     /// <summary>The kind of tick.</summary>
     public TickKind Kind { get; init; }
+
+    /// <summary>
+    /// True when the engine runs unpaced and <see cref="WallPeriodUs"/> is a measured average: clients are told it only when it moved by 10 % or more since
+    /// it was last announced (design Runtime/17 § 6.1), or every frame would re-anchor their tick → time maps.
+    /// </summary>
+    public bool Unpaced { get; init; }
 }

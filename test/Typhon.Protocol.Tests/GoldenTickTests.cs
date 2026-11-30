@@ -239,6 +239,36 @@ public class GoldenTickTests
         Golden.Assert("tick-keepalive", w.Written.ToArray(), Expectation("A header-only keepalive at the largest tick, with RESET and VIEW_COMPLETE.", log));
     }
 
+    /// <summary>
+    /// The frame an engine sends a session with nothing else to say when the tick period changed (#1699, D4): header-only, <c>OVERLOAD</c> while the multiplier
+    /// is above one, and <c>PERIOD</c> giving the interval that just elapsed, [N − 1, N].
+    /// </summary>
+    [Test]
+    public void PeriodAndOverload()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.Overload, 200_000);
+        var log = Record(w.Written);
+        Golden.Assert("tick-period-overload", w.Written.ToArray(),
+            Expectation("A header-only TICK announcing a dilated period: OVERLOAD, and PERIOD = 200 000 µs for [N − 1, N].", log));
+    }
+
+    /// <summary>
+    /// The first frame after a hold (#1699, design Runtime/17 § 6.1): <c>PERIOD</c> is the interval that really elapsed, the held span included, so a client's
+    /// piecewise tick → time map absorbs the hold; the next frame announces the normal period again.
+    /// </summary>
+    [Test]
+    public void PeriodAfterAHold()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.None, 5_100_000);
+        var log = Record(w.Written);
+        Golden.Assert("tick-period-hold", w.Written.ToArray(),
+            Expectation("The first frame after a 5 s hold at 10 Hz, header-only: PERIOD = 5 100 000 µs, the hold and the interval it interrupted.", log));
+    }
+
     [Test]
     public void AStateRecordWithAnUnknownGroupBitIsMalformed()
     {

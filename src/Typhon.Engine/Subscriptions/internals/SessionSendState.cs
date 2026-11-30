@@ -187,6 +187,7 @@ internal unsafe struct SessionSendState
     [FieldOffset(SendLineOffset + 8)] private long _ackedTick;
     [FieldOffset(SendLineOffset + 16)] private long _pingTick;
     [FieldOffset(SendLineOffset + 24)] private int _caps;
+    [FieldOffset(SendLineOffset + 28)] private int _welcomePeriodUs;
 
     // --- the slots ---
 
@@ -250,6 +251,20 @@ internal unsafe struct SessionSendState
     /// <summary>Publishes the capabilities the handshake granted. Called by the connection thread, once, at <c>HELLO</c>.</summary>
     /// <param name="caps">The granted set.</param>
     public void NoteCapsGranted(Capabilities caps) => Volatile.Write(ref _caps, (int)(uint)caps);
+
+    /// <summary>
+    /// The tick period the session's <c>WELCOME</c> told its client, in microseconds; 0 before it was sent, or for a session admitted without one (a test's).
+    /// </summary>
+    /// <remarks>
+    /// What the client's tick → time map starts from, so the producer can tell whether the session's first frame must carry <c>PERIOD</c> (#1699): the period
+    /// may have changed between the handshake and the first tick that serves it. Same shape as <see cref="Caps"/>: one number, written once by the
+    /// connection thread, read by the tick (SUB-05).
+    /// </remarks>
+    public uint WelcomePeriodUs => (uint)Volatile.Read(ref _welcomePeriodUs);
+
+    /// <summary>Publishes the tick period the <c>WELCOME</c> carried. Called by the connection thread, once, at <c>HELLO</c>.</summary>
+    /// <param name="periodUs">The period, in microseconds.</param>
+    public void NoteWelcomePeriod(uint periodUs) => Volatile.Write(ref _welcomePeriodUs, (int)periodUs);
 
     /// <summary>Clears a state to its initial values. Call once, before any thread can reach it.</summary>
     /// <param name="state">The state to clear.</param>
