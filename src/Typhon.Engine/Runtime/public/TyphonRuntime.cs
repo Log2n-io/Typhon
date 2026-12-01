@@ -3725,6 +3725,12 @@ public sealed partial class TyphonRuntime : IDisposable
             return;
         }
 
+        // TI-04: tiers lent by last fence's crossings into cells the game had not assigned yet, applied first — they bump the tier version read below.
+        foreach (var realm in realms.Registered)
+        {
+            realm.Grid?.ApplyArrivalTiers();
+        }
+
         var tierVersion = realms.TierVersion;
 
         // Issue #233: transition WakePending → Active for all archetypes BEFORE rebuilding tier indexes.

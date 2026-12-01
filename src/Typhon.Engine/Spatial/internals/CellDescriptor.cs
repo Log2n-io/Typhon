@@ -23,8 +23,15 @@ internal struct CellState
     /// <summary>SimTier value assigned by the game code each tick. Reserved — not used in Phase 1+2.</summary>
     [FieldOffset(0)] public byte Tier;
 
-    /// <summary>Flag byte for future use (checkerboard colour, dirty marker, etc.). Reserved in Phase 1+2.</summary>
+    /// <summary>Per-cell flags: <see cref="FlagTierUnassigned"/>; the other bits are reserved (checkerboard colour, dirty marker, etc.).</summary>
     [FieldOffset(1)] public byte Flags;
+
+    /// <summary>
+    /// <see cref="Flags"/> bit: the cell was created after the game's last tier assignment reached it, so its <see cref="Tier"/> is the grid's default
+    /// rather than one the game chose. Set at creation, cleared by <c>ResetAllTiers</c> and by any tier the game writes to the cell. While set, an entity
+    /// crossing into the cell lends it the tier of the cell it left (TI-04).
+    /// </summary>
+    internal const byte FlagTierUnassigned = 1;
 
     /// <summary>Padding kept for layout stability with the prior 16-byte CellDescriptor.</summary>
     [FieldOffset(2)] public ushort Reserved;

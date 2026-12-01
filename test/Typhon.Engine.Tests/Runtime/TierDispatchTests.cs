@@ -208,6 +208,74 @@ class TierDispatchTests : TestBase<TierDispatchTests>
         Assert.That(index.GetClusters(SimTier.Tier0).Length, Is.EqualTo(2));
     }
 
+    /// <summary>
+    /// TI-04: an entity crossing at the fence into a cell that did not exist when the tiers were assigned keeps its tier at the next rebuild. Without it the
+    /// cell starts at the default tier (Tier 3 here), the entity's cluster is in the Tier 3 list for a tick, and an every-tick Tier 0 system misses it — the
+    /// NockWorld S3 repro (a creature in Tier 0 seen with a gap of 2). A cell the game has assigned is never overridden by a crossing.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TI-04")]
+    public void TierClusterIndex_CrossingIntoCellCreatedAfterAssignment_KeepsSourceTier()
+    {
+        using var dbe = SetupEngineWithGrid();
+        var meta = Archetype<TierUnit>.Metadata;
+        var grid = dbe.Realm0Grid;
+        var cs = dbe._archetypeStates[meta.ArchetypeId].ClusterState;
+
+        EntityId mover;
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            mover = tx.Spawn<TierUnit>(TierUnit.Pos.Set(PointAt(5f, 5f)));
+            tx.Spawn<TierUnit>(TierUnit.Pos.Set(PointAt(25f, 5f)));   // keeps the Tier 2 cell populated
+            tx.Commit();
+        }
+
+        dbe.WriteTickFence(1);
+
+        // The assignment: everything Tier 3, then an observer box over x in [0, 40) at Tier 0 and the stayer's cell explicitly Tier 2. The cell the mover is
+        // about to enter (x 15) does not exist yet, so the box cannot reach it.
+        grid.ResetAllTiers(SimTier.Tier3);
+        grid.SetTierInAABB(0, 0, -1, 39.9, 9.9, 1, SimTier.Tier0);
+        var stayerCell = grid.WorldToCellKey(25f, 5f, 0f);
+        grid.SetCellTier(stayerCell, SimTier.Tier2);
+        Assert.That(grid.TryGetCellKeyAt(15f, 5f, 0f, out _), Is.False, "precondition: the destination cell does not exist at assignment time");
+
+        // The fence moves the mover into the new cell, which it creates at the default tier.
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            tx.OpenMut(mover).Set(TierUnit.Pos, PointAt(15f, 5f));
+            tx.Commit();
+        }
+
+        dbe.WriteTickFence(2);
+        var newCell = grid.WorldToCellKey(15f, 5f, 0f);
+        Assert.That(grid.GetCell(newCell).Tier, Is.EqualTo((byte)SimTier.Tier3), "the new cell starts at the default tier until the tick-start step");
+
+        // Tick start (TyphonRuntime.BuildTierIndexesAtTickStart): lent tiers first, then the rebuild.
+        grid.ApplyArrivalTiers();
+        Assert.That(grid.GetCell(newCell).Tier, Is.EqualTo((byte)SimTier.Tier0));
+        var index = new TierClusterIndex();
+        index.RebuildIfStale(cs, dbe.RealmTable.TierVersion);
+        var newCluster = cs.ClusterCellMap.AsSpan(0, cs.ClusterCellMap.Length).IndexOf(newCell);
+        Assert.That(newCluster, Is.GreaterThanOrEqualTo(0));
+        Assert.That(index.GetClusters(SimTier.Tier0).ToArray(), Does.Contain(newCluster), "the mover's new cluster is dispatched in Tier 0, its source's tier");
+        Assert.That(index.GetClusters(SimTier.Tier3).ToArray(), Does.Not.Contain(newCluster));
+
+        // The next assignment owns the cell again: a crossing into a cell the game assigned lends nothing.
+        grid.ResetAllTiers(SimTier.Tier3);
+        grid.SetCellTier(newCell, SimTier.Tier0);
+        grid.SetCellTier(stayerCell, SimTier.Tier2);
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            tx.OpenMut(mover).Set(TierUnit.Pos, PointAt(25f, 6f));
+            tx.Commit();
+        }
+
+        dbe.WriteTickFence(3);
+        grid.ApplyArrivalTiers();
+        Assert.That(grid.GetCell(stayerCell).Tier, Is.EqualTo((byte)SimTier.Tier2), "an assigned cell keeps the game's tier");
+    }
+
     // ═══════════════════════════════════════════════════════════════════════
     // Build-time validation
     // ═══════════════════════════════════════════════════════════════════════
