@@ -260,10 +260,8 @@ public sealed class SimulationDeterminismTests
             config.WorkerCount = 1;
             config.Seed = seed;
 
-            // Unpaced, which an exact stop makes safe. The run loop polls every 5 ms and shuts down after the count is reached, so an unpaced runtime always
-            // executes a few ticks more; it used to diverge two runs from the first tick, and paced was the workaround. Those extra ticks now simulate
-            // nothing (SimBridge.HaltAtTick), so the world is exactly the requested twenty ticks', and unpaced it is three runs in a fraction of a second
-            // instead of two seconds each.
+            // Unpaced, which an exact stop makes safe: the run steps exactly the requested twenty ticks and holds (TatooineSim.Run), so the world is those
+            // ticks' and no more, and unpaced it is three runs in a fraction of a second instead of two seconds each.
             config.Unpaced = true;
             using var sim = new TatooineSim(config);
             sim.Initialize();
@@ -306,7 +304,7 @@ public sealed class SimulationDeterminismTests
     [Category("Integration")]
     // Was quarantined against #1395, for depending on wall-clock pacing: paced at 50 Hz on a loaded box, a runtime does not do the same work in the same
     // window, and two runs of seed 12345 retired different players (fingerprints of 708 against 703). It runs unpaced now, with the exact stop it was
-    // waiting for (SimBridge.HaltAtTick) and no overload response to shed systems — the same work every run, however loaded the box.
+    // waiting for (TatooineSim.Run steps exactly the requested ticks) and no overload response to shed systems — the same work every run, however loaded the box.
     public void SamePlayerSeed_ReproducesTheRun_AndADifferentSeedDoesNot()
     {
         var a = RunPlayerFingerprint(12345);

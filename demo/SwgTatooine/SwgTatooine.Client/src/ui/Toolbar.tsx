@@ -5,6 +5,7 @@ import { useStats } from '../state/stats-store';
 import { useUi, type Population } from '../state/ui-store';
 import { sourceKindFrom } from './Viewport';
 import { AccountSection, PlayerRadius, TerrainSection } from './Settings';
+import { SpeedPicker } from './PausedBanner';
 
 const POPULATIONS: Population[] = [1, 4, 16];
 
@@ -78,6 +79,7 @@ export function Toolbar() {
   // Whether the server has actually sent a DEBUG block: a boolean, so this does not re-render with the numbers in it.
   const canDebug = useStats((s) => (s.stats?.replication ?? null) !== null);
   const canPause = useStats((s) => s.stats?.canPause) ?? false;
+  const canStep = useStats((s) => s.stats?.canStep) ?? false;
   const canViewRealm = useStats((s) => s.stats?.canViewRealm) ?? false;
   // The realm, narrowly: each field on its own, so the toolbar re-renders on a crossing and not four times a second.
   const realmId = useStats((s) => s.stats?.realm?.realmId) ?? null;
@@ -196,19 +198,31 @@ export function Toolbar() {
               New seed
             </button>
           )}
-          {/* Shown only when it does something: against a live server the catalog has to declare `SetPaused`, and
-              pausing then stops the world for EVERY session, which the title says out loud. */}
+          {/* Shown only when it does something: against a live server only an operator (the server's own box) may, and
+              pausing then stops the world for EVERY session, which the title says out loud. The state shown is the world's, not this button's. */}
           {canPause && (
             <button
-              className={ui.paused ? 'active' : ''}
+              className={ui.paused ? 'active time-control' : 'time-control'}
               title={LIVE ? 'Stops the server simulating, for every connected client' : 'Stops the mock world'}
               onClick={() => {
-                ui.setPaused(!ui.paused);
+                ui.requestTime(ui.paused ? 'resume' : 'pause');
               }}
             >
               {ui.paused ? 'Resume' : 'Pause'}
             </button>
           )}
+          {canStep && ui.paused && (
+            <button
+              className="time-control"
+              title="Run one tick, then hold again"
+              onClick={() => {
+                ui.requestTime('step', 1);
+              }}
+            >
+              Step
+            </button>
+          )}
+          {canStep && <SpeedPicker scale={ui.timeScale} />}
         </div>
         {LIVE ? (
           <div className="hint">

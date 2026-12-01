@@ -330,12 +330,11 @@ public sealed class SimConfig
     public int TickRateHz = 10;
 
     /// <summary>
-    /// Run ticks back to back rather than at <see cref="TickRateHz"/>, with the runtime's overload response off (<c>--unpaced</c>), so a count-only
+    /// Run ticks back to back rather than at <see cref="TickRateHz"/> (<c>--unpaced</c>: the runtime's <c>TimeScale</c> = +∞), so a count-only
     /// comparison (candidates per hit, migrations, budget granted) takes the time the ticks take, not the time the clock allows. The simulation's own
     /// intervals are unchanged — distance per tick, AI and shuttle intervals all come from <see cref="TickRateHz"/> — but the engine prices maintenance on
     /// measured cost, and busy workers measure differently from parked ones, so admissions can shift: validated once against paced runs (16×, Creature's
-    /// candidates per hit within 1 %, migrations equal), not guaranteed. Not for a timing A/B. The run's last tick may still be in flight when the
-    /// summary prints.
+    /// candidates per hit within 1 %, migrations equal), not guaranteed. Not for a timing A/B. The overload response is off, so no tick sheds work.
     /// </summary>
     public bool Unpaced;
 

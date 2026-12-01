@@ -161,11 +161,6 @@ public sealed partial class SimBridge
     /// <summary>The <c>Ledger</c> system: the wallets asked for by a bind, then this tick's tips, then its shuttle fares, in that order.</summary>
     public void LedgerTick(TickContext ctx)
     {
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var subs = ctx.Subscriptions;
         var tick = ctx.TickNumber;
         _boundScratch.Clear();

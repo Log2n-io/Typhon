@@ -89,11 +89,6 @@ public sealed partial class SimBridge
     /// </remarks>
     public void LootTick(TickContext ctx)
     {
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var pending = KillLootQueue?.Count ?? 0;
         if (pending == 0 && _stagedKills.IsEmpty && _stagedTransfers.IsEmpty && _stagedInstances.IsEmpty)
         {

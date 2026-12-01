@@ -166,6 +166,20 @@ interface MutableDebugView {
  * admissible values — so this is the one place the client's idea of them lives, and a value the server does not grant is
  * refused and counted rather than silently clamped.
  */
+/** `TickControl.action`, the server's own values (`TatooineReplication.cs`). */
+const TICK_CONTROL_PAUSE = 1;
+const TICK_CONTROL_RESUME = 2;
+const TICK_CONTROL_STEP = 3;
+const TICK_CONTROL_SCALE = 4;
+
+/**
+ * Whether the page was served from the server's own box. The server makes a god session from a loopback address an operator, the one role that may
+ * send `TickControl`; this is the client's matching guess, so it offers the controls only where the server will take them. A guess, not the
+ * authority: behind a proxy on the same box the server sees loopback for every viewer, and it is the server's role check that decides.
+ */
+const PAGE_ON_SERVER_BOX =
+  typeof window !== 'undefined' && ['localhost', '127.0.0.1', '[::1]', '::1'].includes(window.location.hostname);
+
 /**
  * The server commands a {@link MarketCommand} is sent as (`marketWire`'s names), looked up in the catalog at bind. A name missing here is never sent: the
  * store says "Not sent" and the server hears nothing — the inventory window's moves were lost so on their first live run (client.md C43), which
@@ -227,8 +241,20 @@ export interface DataSource {
    * by `delay / period`. {@link cost} is a display surface that may be absent, and this is arithmetic.
    */
   readonly rttMs: number;
-  /** Whether {@link setPaused} does anything a viewer can see. */
+  /**
+   * Whether this session may control the server's clock — {@link setPaused}, {@link step}, {@link setTimeScale}. Live: the catalog declares
+   * `TickControl` and the page is served from the server's own box, which is what the server makes an operator (`TatooineReplication.Admit`).
+   */
   readonly canPause: boolean;
+  /** Whether {@link step} and {@link setTimeScale} do anything: a live operator. The mock pauses only. */
+  readonly canStep: boolean;
+  /**
+   * Whether the world is held: live, the server's `PAUSED` flag as the SDK clock tracks it (whoever paused it — this client, another operator or
+   * the Workbench); the mock, its own pause. Polled per frame.
+   */
+  readonly worldPaused: boolean;
+  /** The server's time scale as its tick period shows it (0.25 slow motion, 1 the configured rate); 1 for the mock. Polled per frame. */
+  readonly worldTimeScale: number;
   /**
    * The store this source fills, when it owns one. A live connection does: only the server's catalog can size a store,
    * and it arrives after the app is up — so the app adopts this once it appears, and again after a reconnect to a server
@@ -269,7 +295,12 @@ export interface DataSource {
   readonly debug: DebugView | null;
   /** The god camera's region of interest: a ground point and a radius (the built-in `ClientRegion` command). */
   setRegion(x: number, z: number, radius: number): void;
+  /** Asks the server to hold (true) or resume (false). An ask: {@link worldPaused} says what happened. */
   setPaused(paused: boolean): void;
+  /** Asks the server to run `ticks` more ticks and hold again. */
+  step(ticks: number): void;
+  /** Asks the server to run at `scale` × its configured rate. */
+  setTimeScale(scale: number): void;
   /** Whether {@link viewRealm} does anything: a live session whose catalog declares the command. */
   readonly canViewRealm: boolean;
   /**
@@ -523,7 +554,7 @@ export class TyphonSource implements DataSource {
   private notice: MessagePlan | null = null;
   private mailNotice: MessagePlan | null = null;
   private whisper: MessagePlan | null = null;
-  private pauseCommand: MessagePlan | null = null;
+  private tickControlCommand: MessagePlan | null = null;
   private viewRealmCommand: MessagePlan | null = null;
   private spectateCommand: MessagePlan | null = null;
 
@@ -567,7 +598,6 @@ export class TyphonSource implements DataSource {
   private resets = 0;
   private pendingRegion: { x: number; z: number; radius: number } | null = null;
   private lastSentRegion: { x: number; z: number; radius: number } | null = null;
-  private paused = false;
   /** The `DEBUG` block's two payloads, decoded in place: one object each for the session's life, not one per frame. */
   private readonly debugGrid = new DebugGrid();
   private readonly debugGeometry = new PushGeometry();
@@ -741,22 +771,40 @@ export class TyphonSource implements DataSource {
   }
 
   /**
-   * Stops and starts the SERVER's simulation, when the catalog declares the command for it.
-   *
-   * The world stops for every session, not just this one — see `SetPaused` in `TatooineReplication.cs` for why that is
-   * a demo control and what has to replace it. The region is held too, so the view does not wander while frozen.
+   * Holds or resumes the SERVER's world, for every session (`TickControl` in `TatooineReplication.cs`, handled off the tick). The region keeps being
+   * sent: the server keeps the newest one for the next tick that runs, so a step after the camera moved shows where it looks now.
    */
   setPaused(paused: boolean): void {
-    this.paused = paused;
-    if (this.pauseCommand !== null) {
-      this.commands?.enqueue(this.pauseCommand, { paused: paused ? 1 : 0 });
+    this.sendTickControl(paused ? TICK_CONTROL_PAUSE : TICK_CONTROL_RESUME, 0, 1);
+  }
+
+  /** @inheritdoc */
+  step(ticks: number): void {
+    this.sendTickControl(TICK_CONTROL_STEP, Math.max(1, Math.round(ticks)), 1);
+  }
+
+  /** @inheritdoc */
+  setTimeScale(scale: number): void {
+    this.sendTickControl(TICK_CONTROL_SCALE, 0, scale);
+  }
+
+  private sendTickControl(action: number, ticks: number, scale: number): void {
+    if (this.tickControlCommand === null || !this.canPause) {
+      return;
     }
 
-    if (!paused) {
-      // A region set DURING the pause was stored and never sent, because sendRegion returns early while paused — so the server kept serving the
-      // pre-pause disc until the camera happened to move again.
-      this.sendRegion();
-    }
+    this.commands?.enqueue(this.tickControlCommand, { action, ticks, scale });
+    this.sendPending();
+  }
+
+  /** @inheritdoc */
+  get worldPaused(): boolean {
+    return this.options.clock.isPaused;
+  }
+
+  /** @inheritdoc */
+  get worldTimeScale(): number {
+    return this.options.clock.timeScale;
   }
 
   /** Whether this session may ask to look at another realm: the catalog declares the command and the role may send it. */
@@ -807,7 +855,7 @@ export class TyphonSource implements DataSource {
 
   /** @inheritdoc */
   moveTo(x: number, z: number): void {
-    if (this.moveToCommand === null) {
+    if (this.moveToCommand === null || this.worldPaused) {
       return;
     }
 
@@ -820,7 +868,7 @@ export class TyphonSource implements DataSource {
 
   /** @inheritdoc */
   moveDir(heading: number, speedClass: number, changePhase = 0, boost = 1, throttle = 0): void {
-    if (this.moveDirCommand === null) {
+    if (this.moveDirCommand === null || this.worldPaused) {
       return;
     }
 
@@ -870,7 +918,7 @@ export class TyphonSource implements DataSource {
 
   /** @inheritdoc */
   setTarget(netId: number): void {
-    if (this.setTargetCommand === null) {
+    if (this.setTargetCommand === null || this.worldPaused) {
       return;
     }
 
@@ -899,6 +947,11 @@ export class TyphonSource implements DataSource {
       return;
     }
 
+    if (this.worldPaused) {
+      this.options.onShuttleRefused?.(REASON_NOT_SENT);
+      return;
+    }
+
     const seq =
       this.commands?.enqueue(this.boardShuttleCommand, { destCity: Math.max(0, Math.round(destCity)) }) ??
       CommandRefused.RateLimited;
@@ -918,7 +971,7 @@ export class TyphonSource implements DataSource {
   private pendingBoardSeq = -1;
 
   setMount(on: boolean): void {
-    if (this.setMountCommand === null) {
+    if (this.setMountCommand === null || this.worldPaused) {
       return;
     }
 
@@ -927,7 +980,7 @@ export class TyphonSource implements DataSource {
   }
 
   setStance(stance: number): void {
-    if (this.setStanceCommand === null) {
+    if (this.setStanceCommand === null || this.worldPaused) {
       return;
     }
 
@@ -952,7 +1005,7 @@ export class TyphonSource implements DataSource {
   }
 
   giveCredits(target: number, amount: number): boolean {
-    if (this.giveCreditsCommand === null || this.ticks === 0 || target === 0 || amount < 1) {
+    if (this.giveCreditsCommand === null || this.ticks === 0 || target === 0 || amount < 1 || this.worldPaused) {
       return false;
     }
 
@@ -969,7 +1022,7 @@ export class TyphonSource implements DataSource {
   market(command: MarketCommand): boolean {
     const wire = marketWire(command);
     const plan = wire === null ? undefined : this.marketCommands.get(wire.name);
-    if (wire === null || plan === undefined || this.ticks === 0) {
+    if (wire === null || plan === undefined || this.ticks === 0 || this.worldPaused) {
       return false;
     }
 
@@ -991,7 +1044,7 @@ export class TyphonSource implements DataSource {
   }
 
   private sendMission(command: MessagePlan | null, values: FieldValues, cancelled: string | null): boolean {
-    if (command === null || this.ticks === 0) {
+    if (command === null || this.ticks === 0 || this.worldPaused) {
       return false;
     }
 
@@ -1096,9 +1149,14 @@ export class TyphonSource implements DataSource {
     return this.resets;
   }
 
-  /** Whether the session can stop the server's simulation: the catalog declares the command. */
+  /** @inheritdoc */
   get canPause(): boolean {
-    return this.pauseCommand !== null;
+    return this.tickControlCommand !== null && PAGE_ON_SERVER_BOX;
+  }
+
+  /** @inheritdoc */
+  get canStep(): boolean {
+    return this.canPause;
   }
 
   private onWelcome(session: SessionInfo, connection: Connection): void {
@@ -1166,9 +1224,9 @@ export class TyphonSource implements DataSource {
     this.hordeRally = plan.eventByName('HordeRally');
     this.hordeRadar = plan.eventByName('HordeRadar');
 
-    // A demo control: the server stops simulating for everyone. Absent from a catalog that does not declare it, in which
-    // case pausing does what it did before — nothing but hold the region.
-    this.pauseCommand = plan.commandByName('SetPaused');
+    // The server's clock, for an operator (TickControl). Absent from a catalog that does not declare it, and refused by the server for a session
+    // that is not an operator; canPause offers it only where the server grants it.
+    this.tickControlCommand = plan.commandByName('TickControl');
     this.viewRealmCommand = plan.commandByName('ViewRealm');
     this.spectateCommand = plan.commandByName('Spectate');
 
@@ -1478,7 +1536,7 @@ export class TyphonSource implements DataSource {
 
   private sendRegion(): void {
     const pending = this.pendingRegion;
-    if (pending === null || this.region === null || this.paused) {
+    if (pending === null || this.region === null) {
       return;
     }
 

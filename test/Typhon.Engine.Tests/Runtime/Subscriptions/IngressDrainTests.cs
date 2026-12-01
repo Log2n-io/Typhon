@@ -1908,6 +1908,44 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     }
 
     /// <summary>
+    /// An off-tick command declared for <see cref="SessionRole.Operator"/> runs for an operator only: a spectator and a player are refused <c>FORBIDDEN</c>,
+    /// because a role is one value, never a set that includes the roles below it.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-27")]
+    public void AnOperatorOffTickCommandRefusesSpectatorsAndPlayers()
+    {
+        var called = 0;
+        var nextRole = SessionRole.Spectator;
+        using var harness = new Harness(declare: subs =>
+        {
+            subs.Sessions.Admit = (in AdmissionRequest _) => Admission.Accept(nextRole);
+            subs.Command<ResumeWorld>(c => c
+                .Roles(SessionRole.Operator)
+                .OffTick((SessionId _, in ResumeWorld _) => Interlocked.Increment(ref called)));
+        });
+
+        var spectator = harness.Admit();
+        nextRole = SessionRole.Player;
+        var player = harness.Admit();
+        nextRole = SessionRole.Operator;
+        var op = harness.Admit();
+        harness.Tick();
+
+        harness.Ingress.OnCommands(spectator, Encode(harness.Plan, 1, ("ResumeWorld", 1, new RecordValues { ["Reason"] = FieldValue.Of(1) })));
+        harness.Ingress.OnCommands(player, Encode(harness.Plan, 1, ("ResumeWorld", 1, new RecordValues { ["Reason"] = FieldValue.Of(1) })));
+        Assert.That(called, Is.Zero, "a spectator and a player never reach an operator's handler");
+
+        harness.Ingress.OnCommands(op, Encode(harness.Plan, 1, ("ResumeWorld", 1, new RecordValues { ["Reason"] = FieldValue.Of(1) })));
+        Assert.That(called, Is.EqualTo(1), "an operator's command runs on the receive thread");
+
+        harness.Tick();
+        Assert.That(AcksOf(harness, spectator), Is.EqualTo(new[] { ((ushort)1, AckReasons.Forbidden) }));
+        Assert.That(AcksOf(harness, player), Is.EqualTo(new[] { ((ushort)1, AckReasons.Forbidden) }));
+        Assert.That(AcksOf(harness, op), Is.Empty, "an applied off-tick command settles through lastSeq, with no ACK");
+    }
+
+    /// <summary>
     /// The handler runs inside <see cref="OffTickHandlerScope"/>, which the engine's hold reads to answer a <c>Pause</c> from it without blocking (TC-05);
     /// the scope ends with the handler, whether it returns or throws.
     /// </summary>

@@ -221,13 +221,6 @@ public sealed partial class SimBridge
     /// </summary>
     public void ShuttleTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         if (!ShuttlesActive)
         {
             return;
@@ -408,13 +401,6 @@ public sealed partial class SimBridge
     /// </remarks>
     public void ShuttleProbeTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var ports = _index.Shuttleports;
         if (ports.Count == 0)
         {
