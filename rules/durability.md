@@ -3383,7 +3383,7 @@ uniformly (no silent acceptance) — proven by `SuspectPageClassification_Partit
        |---|---|---|
        | `NextFreeTSN` | `ScrubVersionedChains` + `RecoveryDriver` | ✅ RB-05 |
        | `ArchetypeEngineState.NextEntityKey` | `RebuildEntityMaps*` (persisted base) + `RecoveryDriver` (replayed window) | ✅ fixed #697 / #705 |
-       | WAL LSN (`WalCommitBuffer._lsnBase`) | `DatabaseEngine.InitializeWal` via `Math.Max(lastValidLSN, checkpointLsn)` | 🔴 **#712** — both terms are 0 when the prior session crashed without checkpointing, because WAL v2 recovery has not run yet at that point; the writer restarts at 1 and collides with the window it is about to replay |
+       | WAL LSN (`WalCommitBuffer._lsnBase`) | `DatabaseEngine.InitializeWal` via `Math.Max(lastValidLSN, checkpointLsn)` | ✅ fixed #712 (closed 2026-08-08, PR #717) — both terms were 0 after a crash without a checkpoint, because WAL v2 recovery had not run yet; recovery now raises the floor above the replayed frontier (`DatabaseEngine.SeedWalFrontierAfterRecovery` → `WalManager`, LOG-08) |
        | VSBS buffer free-list | the segment's own chunk bitmap (durable to the checkpoint), found at open through the bootstrap stride → root map, which is persisted when a segment is created (`GetComponentCollectionSegment`, #1283) | ✅ #770 — before #1283 the map reached disk only at a clean close, so a crash reopened a fresh empty segment that re-issued live handles |
        | Cluster slot cursors | derived from the cluster occupancy at rebuild | ✅ |
 

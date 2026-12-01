@@ -398,7 +398,7 @@
     `WriteTickFence` (a destroy commit only records the drain) and `ReplicationDrainHookParallelFenceTests` through the dispatched
     `ArchetypeFinalize` item.
   note the pure-Transient `ReleaseSlot` overload's site cannot fire for any replication scenario that exists:
-    `[SpatialIndex]` is rejected on a Transient component (`DatabaseDefinitions.cs:369-372`), so a pure-Transient
+    `[SpatialIndex]` is rejected on a Transient component (`DatabaseDefinitions.BuildFromSpec`), so a pure-Transient
     archetype is never spatial and never holds a watched cluster. The hook is kept as one null test, defensive
     against a future non-spatial replication mode, and is untested BY CONSTRUCTION rather than by omission.
   note the placement of the drain hooks deviates from the design, deliberately: § 4 proposed a single call inside

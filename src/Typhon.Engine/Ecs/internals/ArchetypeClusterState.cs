@@ -5474,7 +5474,8 @@ internal sealed unsafe partial class ArchetypeClusterState
 
     /// <summary>
     /// Pure-Transient overload of <see cref="ClaimSlotInCell(int, ref ChunkAccessor{PersistentStore}, ChangeSet, SpatialGrid, long)"/>. Identical logic,
-    /// different accessor type.
+    /// different accessor type. Unreachable while <c>DatabaseDefinitions.BuildFromSpec</c> refuses <c>[SpatialIndex]</c> on a Transient component: a
+    /// pure-Transient archetype cannot be spatial, so no cell claim reaches this overload (nor the TransientStore overloads that forward to it).
     /// </summary>
     public (int clusterChunkId, int slotIndex) ClaimSlotInCell(int cellKey, ref ChunkAccessor<TransientStore> accessor, SpatialGrid grid, long bornTsn)
     {
@@ -5591,7 +5592,7 @@ internal sealed unsafe partial class ArchetypeClusterState
     /// <see cref="SpatialGrid.WorldToCellKeyFromSpatialField"/> to compute its cell. This relies on the spatial coherence invariant (all entities in a
     /// cluster belong to the same cell) — reading only the first entity is sufficient.</para>
     /// <para>Non-spatial archetypes and archetypes without a configured grid are no-ops. Pure-Transient archetypes are also skipped since their data doesn't
-    /// survive restart.</para>
+    /// survive restart (and cannot be spatial while <c>[SpatialIndex]</c> on a Transient component is refused at registration).</para>
     /// <para><b>Precondition — NOT idempotent on a dirty grid.</b> This method ADDS to <see cref="CellState.EntityCount"/> /
     /// <see cref="CellState.ClusterCount"/> and appends cluster IDs to this archetype's <see cref="CellClusterPool"/>. Callers MUST pass either a
     /// fresh <see cref="SpatialGrid"/> or one that has been reset via <see cref="SpatialGrid.ResetCellState"/> (and a freshly ALLOCATED per-archetype pool;

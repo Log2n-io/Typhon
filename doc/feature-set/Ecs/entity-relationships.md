@@ -99,8 +99,8 @@ tx.Destroy(bagId);
   destroy's commit-time lookup outlives it; use the Commit discipline for such a field when that matters. A
   `Transient` cascade FK is followed through its index only.
 - `ComponentCollection<EntityLink<T>>` relationships are not indexed — no reverse lookup, no independent query
-  on members, and concurrent writers to the same parent collection retry on conflict (microsecond cost,
-  in-process). Cascade for these is a parent-side iterate-and-destroy, not an index scan.
+  on members, and concurrent writers to the same parent collection conflict: without a `ConcurrencyConflictHandler` the last
+  writer wins (the conflict is only counted), so merge the adds in a handler passed to `Commit(handler)`. Cascade for these is a parent-side iterate-and-destroy, not an index scan.
 - Opening a stale (destroyed, non-cascaded) link fails the MVCC visibility check; use `tx.TryOpen` to handle it
   without an exception.
 - An indexed `EntityLink<T>` (or bare `EntityId`) field is queried like any indexed field: `WhereField` with `==`

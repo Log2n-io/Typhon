@@ -165,8 +165,8 @@ public static class EngineAxes
             return false;
         }
 
-        // Registration throws for a Transient component carrying a ComponentCollection field (DatabaseEngine.cs:2411-2422) or a [SpatialIndex] field
-        // (DatabaseDefinitions.cs:357-360). Both constraints are per-COMPONENT, so a mixed shape stays valid — its SV/Versioned member carries the payload.
+        // Registration throws for a Transient component carrying a ComponentCollection field (DatabaseEngine.RegisterComponentFromAccessorCore) or a [SpatialIndex] field
+        // (DatabaseDefinitions.BuildFromSpec). Both constraints are per-COMPONENT, so a mixed shape stays valid — its SV/Versioned member carries the payload.
         if (c.Shape == StorageShape.PureTransient && (c.Collection != CollectionShape.None || c.Spatial != SpatialShape.None))
         {
             return false;
