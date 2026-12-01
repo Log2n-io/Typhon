@@ -103,7 +103,7 @@ tx.Query<Worker>()
   .Execute();
 ```
 
-FK-join query. Created from `EcsQuery.NavigateField<TSource, TTarget>(fkSelector)`. The FK selector must reference a `long` field on the source component. Wraps a plain [`NavigationQueryBuilder<TSource, TTarget>`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Querying/public/NavigationQueryBuilder.cs) for the planner-side resolution. `Execute()` scans each target archetype's `EntityMap`, looks up the FK index on the source table, and joins. `ToView()` registers with **both** source and target `ViewRegistry` (deletions to the target invalidate the view, which is why target predicates are mandatory).
+FK-join query. Created from `EcsQuery.NavigateField<TSource, TTarget>(fkSelector)`. The FK selector names a `long` or `EntityId` field declared `[ForeignKey]`, or an `EntityLink<T>` field (which needs none) on the source component. Wraps a plain [`NavigationQueryBuilder<TSource, TTarget>`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Querying/public/NavigationQueryBuilder.cs) for the planner-side resolution. `Execute()` scans each target archetype's `EntityMap`, looks up the FK index on the source table, and joins. `ToView()` registers with **both** source and target `ViewRegistry` (deletions to the target invalidate the view, which is why target predicates are mandatory).
 
 ---
 

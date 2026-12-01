@@ -133,6 +133,14 @@ internal static class QueryResolverHelper
             return NormalizeAlwaysOrNever(op == CompareOp.NotEqual, keyType, ref op);
         }
 
+        // An EntityLink<T> or EntityId field is indexed as its id's eight bytes (FieldType.Long), so its constant is those same bytes. The parser hands every
+        // reference constant over as an EntityId (ExpressionParser.EvaluateReference). Convert has no conversion for it: before this, a WhereField on a link
+        // threw InvalidCastException from Convert.ToInt64 (QCLAUSE-03).
+        if (value is EntityId id)
+        {
+            value = (long)id.RawValue;
+        }
+
         if (keyType == KeyType.Float)
         {
             return NormalizeFloat(value, ref op);

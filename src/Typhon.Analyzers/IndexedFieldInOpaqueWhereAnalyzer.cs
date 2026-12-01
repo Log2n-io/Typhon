@@ -182,7 +182,8 @@ public sealed class IndexedFieldInOpaqueWhereAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// Whether <c>WhereField</c> accepts the lambda as written: an expression body made of comparisons joined by <c>&amp;&amp;</c>, each comparing one
-    /// <c>[Index]</c> field of the parameter (of a numeric type, or <c>bool</c> under <c>==</c>/<c>!=</c>) to a value that does not read the parameter.
+    /// <c>[Index]</c> field of the parameter (of a numeric type; <c>bool</c> under <c>==</c>/<c>!=</c>; an <c>EntityLink&lt;T&gt;</c> or <c>EntityId</c> under
+    /// <c>==</c>/<c>!=</c> against another reference) to a value that does not read the parameter.
     /// </summary>
     /// <remarks>
     /// This is the subset of <c>ExpressionParser</c>'s grammar that every terminal runs: <c>||</c> parses but a one-shot terminal refuses a multi-branch
@@ -229,8 +230,20 @@ public sealed class IndexedFieldInOpaqueWhereAnalyzer : DiagnosticAnalyzer
 
         var field = leftField ?? rightField;
         var value = leftField != null ? binary.Right : binary.Left;
-        if (!IsPlainValue(value) || ReadsParameter(value, parameter, model, ct) || !IsPlainValueType(model.GetTypeInfo(value, ct).Type)
-            || ContainsDynamic(value, model, ct))
+        if (!IsPlainValue(value) || ReadsParameter(value, parameter, model, ct) || ContainsDynamic(value, model, ct))
+        {
+            return false;
+        }
+
+        // An entity reference (EntityLink<T> or EntityId) compared for equality with another: WhereField seeks its index (QCLAUSE-03). It has no order,
+        // and C# defines no < on either type, so only == and != reach here.
+        var valueType = model.GetTypeInfo(value, ct).Type;
+        if (IsEntityReference(field.Type))
+        {
+            return equality && IsEntityReference(valueType);
+        }
+
+        if (!IsPlainValueType(valueType))
         {
             return false;
         }
@@ -325,6 +338,14 @@ public sealed class IndexedFieldInOpaqueWhereAnalyzer : DiagnosticAnalyzer
 
         return false;
     }
+
+    /// <summary><c>Typhon.Engine.EntityId</c> or <c>Typhon.Engine.EntityLink&lt;T&gt;</c>: a reference the engine indexes as the id's eight bytes.</summary>
+    private static bool IsEntityReference(ITypeSymbol type) =>
+        type is INamedTypeSymbol
+        {
+            ContainingNamespace: { Name: "Engine", ContainingNamespace: { Name: "Typhon", ContainingNamespace.IsGlobalNamespace: true } }
+        } named
+        && (named is { Name: "EntityId", Arity: 0 } || named is { Name: "EntityLink", Arity: 1 });
 
     /// <summary>
     /// A value of a numeric, <c>bool</c> or <c>char</c> type. Not nullable (an empty one compares as nothing, which a renamed call would carry over but a

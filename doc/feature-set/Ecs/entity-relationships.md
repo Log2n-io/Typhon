@@ -25,9 +25,9 @@ accepts `Building` or any descendant archetype, `EntityLink.Null` means "no refe
 `ComponentCollection<EntityLink<T>>` of children (1:N, "collection on parent"); the two compose for bidirectional
 access. `[Index(OnParentDelete = CascadeAction.Delete)]` on an FK field makes `tx.Destroy()` on the parent
 recursively destroy every child still pointing to it — validated cycle- and diamond-free at registration.
-Reactive FK joins (`NavigateField`/`NavigationView`, see [Query System](./query-system.md)) walk a plain
-`long`-typed indexed field rather than `EntityLink<T>` directly — model that field as `[Index] public long
-OwnerId;` alongside (or instead of) a typed `EntityLink<T>` field if a relationship needs one.
+The index stores the link as the referenced id, so "which items are in this bag?" is a `WhereField` seek on
+that index, and reactive FK joins (`NavigateField`/`NavigationView`, see [Query System](./query-system.md)) take
+the `EntityLink<T>` field directly.
 
 ## 💻 Usage
 
@@ -47,10 +47,17 @@ public struct BagData
 // FK on child — O(1) reverse lookup, no contention on the parent
 EntityId itemId = tx.Spawn<Item>(Item.Data.Set(new ItemData { Owner = bagId, Damage = 15 }));
 
-foreach (EntityRef item in tx.Query<Item>().Where<ItemData>(i => i.Owner.Id == bagId))
+// "Items in this bag": a seek on the Owner index
+foreach (EntityRef item in tx.Query<Item>().WhereField<ItemData>(i => i.Owner == bagId))
 {
     ItemData data = item.Read<ItemData>();
 }
+
+// "Items in a bag of capacity > 10": a join through the same index
+HashSet<EntityId> items = tx.Query<Item>()
+    .NavigateField<ItemData, BagData>(i => i.Owner)
+    .Where((i, b) => b.Capacity > 10)
+    .Execute();
 
 // Safe follow of a possibly-stale link
 if (tx.TryOpen(item.Read<ItemData>().Owner, out EntityRef bag))
@@ -64,10 +71,10 @@ tx.Destroy(bagId);
 
 | Relationship shape | Mechanism | Reverse lookup | Reactive join (`NavigateField`) |
 |---------------------|-----------|-----------------|-----------------|
-| 1:1 | `EntityLink<T>` field, optionally `[Index]` | Only if indexed | Needs a separate `long` `[Index]` field |
-| 1:N (FK on child) | `[Index(AllowMultiple = true)]` `EntityLink<T>` | O(1) field read | Needs a separate `long` `[Index]` field |
+| 1:1 | `EntityLink<T>` field, optionally `[Index]` | Only if indexed | Needs `[Index(AllowMultiple = true)]` |
+| 1:N (FK on child) | `[Index(AllowMultiple = true)]` `EntityLink<T>` | O(1) field read | ✅ on the link field |
 | 1:N (collection on parent) | `ComponentCollection<EntityLink<T>>` | Not indexed | Not applicable |
-| N:M | Junction archetype with two indexed `EntityLink<T>` fields | Both sides indexed | Needs a separate `long` `[Index]` field |
+| N:M | Junction archetype with two indexed `EntityLink<T>` fields | Both sides indexed | ✅ on either link field |
 
 ## ⚠️ Guarantees & limits
 
@@ -96,9 +103,15 @@ tx.Destroy(bagId);
   in-process). Cascade for these is a parent-side iterate-and-destroy, not an index scan.
 - Opening a stale (destroyed, non-cascaded) link fails the MVCC visibility check; use `tx.TryOpen` to handle it
   without an exception.
-- `NavigateField`/`NavigationView` take an `Expression<Func<TSource, long>>` FK selector — a raw indexed `long`
-  field, not an `EntityLink<T>` field directly (no implicit conversion exists between the two). `EntityLink<T>`
-  fields work with `Where`, cascade delete, and `tx.Open`/`tx.TryOpen`, just not a reactive FK join today.
+- An indexed `EntityLink<T>` (or bare `EntityId`) field is queried like any indexed field: `WhereField` with `==`
+  against a link or an `EntityId` seeks its index, in any spelling C# accepts (`i.Owner == bagId`,
+  `i.Owner.Id == bagId`, …); `!=` is evaluated per row, as on any field; `ToView()` over it is incremental. A link
+  has no order, so there are no range comparisons on it. Test a link for null with `link.IsNull` or
+  `== EntityLink<T>.Null`: `link == default` is ambiguous, because a link and an `EntityId` convert to each other. `Where<T>(Func<T, bool>)` still works but visits every entity; analyzer TYPHON017 offers the
+  rewrite.
+- `NavigateField` takes an `EntityLink<T>` field (`i => i.Owner`) with no `[ForeignKey]`: the join's target
+  component must be carried by `T` or an archetype derived from it, or the join throws. A `long` or `EntityId` FK
+  field still declares its target with `[ForeignKey(typeof(TargetComponent))]`.
 
 ## 🧪 Tests
 
@@ -106,6 +119,7 @@ tx.Destroy(bagId);
 - [CascadeHeadTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Engine.Tests/Data/ECS/CascadeHeadTests.cs) — children committed or re-keyed after the destroyer's snapshot and after `Destroy()`, the destroyer's own re-keys, in-place `SingleVersion` re-keys before the fence, the referential check and the destroyer/referrer handshake
 - [EcsHardeningTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Engine.Tests/Data/ECS/EcsHardeningTests.cs) — `EntityLink<T>` implicit conversion round-trip, null detection, `IsAlive`/`Open` via a link, deep cascade hierarchies
 - [EcsNavigationTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Engine.Tests/Data/ECS/EcsNavigationTests.cs) — `NavigateField` reactive FK join, combined source/target predicates, incremental view over the join
+- [EntityLinkQueryTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Engine.Tests/Data/Query/EntityLinkQueryTests.cs) — `WhereField` on a link field in each storage mode, every spelling, links of a derived archetype, the index seek, pending spawns, unique links, bare and nullable `EntityId`, `ToView` (incl. OR), `NavigateField` over a link (polymorphic target, target- and source-side view updates) and over a `[ForeignKey]` `EntityId`
 
 ## 🔗 Related
 

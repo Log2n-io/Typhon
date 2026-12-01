@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 
 namespace Typhon.Engine;
@@ -168,15 +169,19 @@ public class NavigationQueryBuilder<TSource, TTarget> where TSource : unmanaged 
             throw new InvalidOperationException($"Field '{_fkFieldName}' not found on component '{sourceCT.Definition.Name}'.");
         }
 
-        if (!fkField.IsForeignKey)
+        if (fkField.IsForeignKey)
         {
-            throw new InvalidOperationException($"Field '{_fkFieldName}' is not marked with [ForeignKey]. Navigate() requires a foreign key field.");
+            if (fkField.ForeignKeyTargetType != typeof(TTarget))
+            {
+                throw new InvalidOperationException(
+                    $"Field '{_fkFieldName}' targets {fkField.ForeignKeyTargetType.Name}, but Navigate<{typeof(TTarget).Name}>() was called.");
+            }
         }
-
-        if (fkField.ForeignKeyTargetType != typeof(TTarget))
+        else
         {
-            throw new InvalidOperationException(
-                $"Field '{_fkFieldName}' targets {fkField.ForeignKeyTargetType.Name}, but Navigate<{typeof(TTarget).Name}>() was called.");
+            var linkTarget = EntityLinkTarget(_fkFieldName) ?? throw new InvalidOperationException(
+                $"Field '{_fkFieldName}' is neither an EntityLink<T> nor marked with [ForeignKey]. Navigate() requires a foreign key field.");
+            RequireLinkTargetCarries(linkTarget);
         }
 
         if (!fkField.HasIndex || !fkField.IndexAllowMultiple)
@@ -187,5 +192,49 @@ public class NavigationQueryBuilder<TSource, TTarget> where TSource : unmanaged 
 
         var fkFieldIndex = QueryResolverHelper.FindFieldIndex(sourceCT.Definition, fkField);
         return (sourceCT, targetCT, fkField, fkFieldIndex);
+    }
+
+    /// <summary>
+    /// Throws at the <c>NavigateField</c> call when <paramref name="fieldName"/> is an <see cref="EntityLink{T}"/> no archetype of which carries
+    /// <typeparamref name="TTarget"/>: the join could never match, and QCLAUSE-02 raises such a clause where it is written, not at the terminal.
+    /// </summary>
+    internal static void RequireLinkCanReachTarget(string fieldName)
+    {
+        var linkTarget = EntityLinkTarget(fieldName);
+        if (linkTarget != null)
+        {
+            RequireLinkTargetCarries(linkTarget);
+        }
+    }
+
+    /// <summary>The archetype an <see cref="EntityLink{T}"/> FK field names (its <c>T</c>), or null when the field is not a link.</summary>
+    private static Type EntityLinkTarget(string fieldName)
+    {
+        var field = typeof(TSource).GetField(fieldName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        return field != null && ExpressionParser.IsEntityLinkType(field.FieldType) ? field.FieldType.GenericTypeArguments[0] : null;
+    }
+
+    /// <summary>
+    /// Throws unless an archetype the link can point at carries <typeparamref name="TTarget"/>: the link's own archetype or one derived from it. An
+    /// <see cref="EntityLink{T}"/> is a foreign key to an ARCHETYPE, so it needs no <c>[ForeignKey]</c> naming a component — the join reads
+    /// <typeparamref name="TTarget"/> on whichever entity the link holds (QCLAUSE-03).
+    /// </summary>
+    private static void RequireLinkTargetCarries(Type linkTarget)
+    {
+        var meta = ArchetypeRegistry.GetMetadata(linkTarget);
+        var typeId = ArchetypeRegistry.GetComponentTypeId<TTarget>();
+        if (meta?.SubtreeArchetypeIds != null && typeId >= 0)
+        {
+            foreach (var id in meta.SubtreeArchetypeIds)
+            {
+                if (ArchetypeRegistry.GetMetadata(id)?.HasComponent(typeId) == true)
+                {
+                    return;
+                }
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Navigate<{typeof(TTarget).Name}>() over an EntityLink<{linkTarget.Name}>: no archetype the link can point at carries {typeof(TTarget).Name}.");
     }
 }
