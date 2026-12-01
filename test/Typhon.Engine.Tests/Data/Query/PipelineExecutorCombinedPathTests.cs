@@ -77,7 +77,7 @@ class PipelineExecutorCombinedPathTests : TestBase<PipelineExecutorCombinedPathT
     }
 
     // ═══════════════════════════════════════════════════════════════════════
-    // A. Versioned single-component — Count (CountOneVersioned path)
+    // A. Versioned single-component — Count (the targeted scan Execute() runs)
     // ═══════════════════════════════════════════════════════════════════════
 
     [Test]
