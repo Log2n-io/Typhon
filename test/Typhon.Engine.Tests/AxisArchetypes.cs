@@ -139,7 +139,7 @@ struct AxTrMulti
 #region Collection carriers
 
 // The collection axis (#704). One carrier per persistable storage mode — Transient is excluded because a Transient component declaring a
-// ComponentCollection field is rejected at registration (DatabaseEngine.cs:2411-2422): its buffers would live in a persistent VSBS while the component is
+// ComponentCollection field is rejected at registration (DatabaseEngine.RegisterComponentFromAccessorCore): its buffers would live in a persistent VSBS while the component is
 // heap-volatile, orphaning them on restart. That is why EngineAxes.IsValid refuses PureTransient + Collection.
 
 [Component("Typhon.Test.Axis.SvColl", 1, StorageMode = StorageMode.SingleVersion)]
@@ -169,7 +169,7 @@ struct AxVerColl
 #region Spatial carriers
 
 // The spatial axis (#704). One carrier per persistable storage mode — Transient is excluded because [SpatialIndex] on a Transient component is rejected at
-// registration (DatabaseDefinitions.cs:357-360), which is why EngineAxes.IsValid refuses PureTransient + Spatial.
+// registration (DatabaseDefinitions.BuildFromSpec), which is why EngineAxes.IsValid refuses PureTransient + Spatial.
 //
 // Margin 0, deliberately. A non-zero [SpatialIndex] margin expands the indexed box, so a box query can legitimately return an entity whose true bounds lie
 // outside the query region — which would make the closed-form model in SpatialMatrixTests approximate rather than exact. The margin's own behaviour is

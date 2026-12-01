@@ -15,7 +15,7 @@ description: 'Zero-loss, atomic commits on the SingleVersion layout — without 
 
 Some writes need both `SingleVersion`'s cheap layout and `Versioned`'s commit-time guarantees: a teleport, an
 item pickup, a currency debit must be atomic and never lost, but doesn't need snapshot isolation or AS-OF
-queries. Choosing `Versioned` for these pays ~6× the write cost for a revision chain you will never read
+queries. Choosing `Versioned` for these pays many times the write cost (measured 22.6× a Committed write) for a revision chain you will never read
 historically; choosing plain `SingleVersion` risks losing the write if the process crashes before the next tick
 fence. Committed discipline closes that gap **on the same `SingleVersion` component** — it's a transaction-time
 choice, not a schema change.
