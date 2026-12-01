@@ -18,9 +18,11 @@ tick. A projection names only what travels, quantizes it to what the client can 
 
 - **Position.** `Motion(comp, …)` for movers: sent as **motion segments** — a start point, a velocity, a start tick — that the client
   extrapolates. A new segment is sent when the extrapolation would drift past `Tolerance` (5 cm by default), on a teleport (a jump faster
-  than `Teleport(maxSpeedMps)`, which is required and also sizes the velocity codec), or as a `MaxAge` heartbeat (5 s).
+  than `Teleport(maxSpeedMps)`, which is required and also sizes the velocity codec), as a `MaxAge` heartbeat (5 s), or when the run has
+  settled at a velocity whose gap to the fitted segment's velocity would breach the tolerance before the next heartbeat (the settled-velocity
+  refit — catches a ramp that fitted a partial velocity mid-acceleration and would otherwise not correct for seconds).
   `.Grounded(comp, x => x.OnGround, up)` ground-clamps a 3D mover: while the flag is set, segments omit the vertical axis, the client
-  derives the height from its own terrain (`heightAt` in every SDK's evaluator), and bumps and slopes trigger no segment; leaving the
+  derives the height from its own terrain (`heightAt` optional parameter in TypeScript's `evaluateLive` and .NET's `EvaluateLive`; in C, `typhon_motion_evaluate_slot_ground` / `typhon_motion_evaluate_live_ground` accept a `typhon_height_at` callback instead), and bumps and slopes trigger no segment; leaving the
   ground sends a full 3D one. `Position(comp)` for things that never move. The component must hold the archetype's `[SpatialIndex]` field; positions are quantized to 24 bits per axis
   over the spatial world's bounds.
 - **Fields** travel under a `Codec` and in a **change group** (the default one when unnamed): an update record carries only the groups

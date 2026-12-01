@@ -41,6 +41,8 @@ public struct C
     [Index] public bool Flag;
     public int Payload;
     public Inner Inner;
+    [Index(AllowMultiple = true)] public EntityLink<A> Owner;
+    [Index(AllowMultiple = true)] public EntityId Target;
 }
 
 public struct D
@@ -63,6 +65,9 @@ public static class Limits
     public static int? Nullable;
     public static dynamic Dyn = 3;
     public static int Pick(int a, int b = 2) => a + b;
+    public static EntityId Bag;
+    public static EntityLink<A> Link;
+    public static EntityId? NullableBag;
 }
 ";
 
@@ -120,6 +125,14 @@ public static class Caller
     [TestCase("c => c.Level > Limits.Nullable", false)]
     [TestCase("c => c.Level > (int)Limits.Dyn", false)]
     [TestCase("c => c.Speed == (float)Limits.Max", true)]
+    [TestCase("c => c.Owner == Limits.Bag", true)]
+    [TestCase("c => c.Owner != Limits.Link", true)]
+    [TestCase("c => Limits.Bag == c.Owner", true)]
+    [TestCase("c => c.Target == Limits.Bag", true)]
+    [TestCase("c => c.Owner == Limits.Bag && c.Level > 3", true)]
+    [TestCase("c => c.Target == Limits.NullableBag", false)]
+    [TestCase("c => c.Owner.Id == Limits.Bag", false)]
+    [TestCase("c => (EntityId)c.Owner == Limits.Bag", false)]
     public async Task IndexedField_Warns_FixOnlyWhenWhereFieldAcceptsTheShape(string predicate, bool fixable)
     {
         var diags = await AnalyzeAsync(Wrap(predicate));
@@ -206,6 +219,9 @@ public static class Caller
     [TestCase("c => c.Level > threshold && c.Other < threshold + 4", ", int threshold")]
     [TestCase("c => c.Level > -Limits.Max * 2", "")]
     [TestCase("c => c.Speed == (float)Limits.Max", "")]
+    [TestCase("c => c.Owner == Limits.Bag", "")]
+    [TestCase("c => c.Owner != Limits.Link", "")]
+    [TestCase("c => c.Target == bag && c.Level > 3", ", Typhon.Engine.EntityId bag")]
     public async Task Fix_RewritesToWhereField_AndTheParserAcceptsIt(string predicate, string extraParams)
     {
         var source = Wrap(predicate, extraParams);

@@ -913,6 +913,24 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         return new EcsNavigationQueryBuilder<TArchetype, TSource, TTarget>(this, _tx, fkFieldName);
     }
 
+    /// <summary>
+    /// Start a navigation (FK join) query over an <see cref="EntityLink{T}"/> or <see cref="EntityId"/> FK field (<c>h =&gt; h.Owner</c>).
+    /// </summary>
+    /// <remarks>
+    /// The link is indexed and read as its id's eight bytes, exactly as the <c>long</c> form's field, so both forms run the same join (QCLAUSE-03). This is
+    /// a separate overload because a link has no conversion to <c>long</c>: the long selector cannot name it.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>.</exception>
+    /// <exception cref="InvalidOperationException">The field is an <see cref="EntityLink{T}"/> and no archetype the link can point at carries
+    /// <typeparamref name="TTarget"/>.</exception>
+    public readonly EcsNavigationQueryBuilder<TArchetype, TSource, TTarget> NavigateField<TSource, TTarget>(Expression<Func<TSource, EntityId>> fkSelector)
+        where TSource : unmanaged where TTarget : unmanaged
+    {
+        var fkFieldName = ExpressionParser.ExtractFieldName(fkSelector);
+        NavigationQueryBuilder<TSource, TTarget>.RequireLinkCanReachTarget(fkFieldName);
+        return new EcsNavigationQueryBuilder<TArchetype, TSource, TTarget>(this, _tx, fkFieldName);
+    }
+
     /// <summary>Test if an archetype ID matches the query mask. Used by EcsView to filter delta entries.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal readonly bool MaskTestPublic(ushort archetypeId) => MaskTest(archetypeId);
