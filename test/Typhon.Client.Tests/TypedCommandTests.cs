@@ -271,34 +271,53 @@ namespace Typhon.Client.Tests
         }
 
         /// <summary>
-        /// The steady-state send path allocates nothing: 10 000 cycles of two enqueues and a flush, measured on the calling thread. The flush is asserted
-        /// in Release only: a Debug build compiles every async state machine as a class, so any async method allocates there, whatever it does.
+        /// The steady-state send path allocates nothing: windows of 3 500 cycles of two enqueues and a flush, measured on the calling thread. The flush is
+        /// asserted in Release only: a Debug build compiles every async state machine as a class, so any async method allocates there, whatever it does.
         /// </summary>
+        /// <remarks>
+        /// A dirty window is measured again, once, as in <c>SteadyStateAllocationTests</c>: the per-thread counter can move by up to one allocation quantum
+        /// (8 KiB) in a window in which the thread allocates nothing, when its allocation context is replaced and the unused tail counted (6 512 B over
+        /// 14 000 enqueues on the merge gate of af79f677). A per-command allocation repeats and dirties the second window too; the artefact does not. Two
+        /// windows of 3 500 cycles keep the total at 15 000 commands: this transport never sends a SELF, so nothing settles, and past 2^14 unsettled the
+        /// client refuses (17-tick-control).
+        /// </remarks>
         [Test]
         public async Task TheTypedSendPathAllocatesNothingPerCommand()
         {
+            const int warmUp = 500, window = 3_500;
             await using var session = await Session.OpenAsync();
             session.Transport.Capture = false;
             var client = session.Client;
             long enqueued = 0, flushed = 0;
-
-            // 15 000 commands in all: this transport never sends a SELF, so nothing settles, and past 2^14 unsettled the client refuses (17-tick-control).
-            for (var i = 0; i < 500; i++)
+            for (var i = 0; i < warmUp; i++)
             {
                 Cycle(client, i, ref enqueued, ref flushed);
             }
 
-            enqueued = flushed = 0;
-            for (var i = 0; i < 7_000; i++)
+            var cycles = warmUp;
+            var first = "";
+            for (var attempt = 0; attempt < 2; attempt++)
             {
-                Cycle(client, i, ref enqueued, ref flushed);
-            }
+                enqueued = flushed = 0;
+                for (var i = 0; i < window; i++)
+                {
+                    Cycle(client, cycles++, ref enqueued, ref flushed);
+                }
 
-            Assert.That(enqueued, Is.Zero, "bytes allocated by 14 000 enqueues");
-#if !DEBUG
-            Assert.That(flushed, Is.Zero, "bytes allocated by 7 000 flushes");
+#if DEBUG
+                flushed = 0;
 #endif
-            Assert.That(session.Transport.Count, Is.EqualTo(7_500));
+                if ((enqueued == 0 && flushed == 0) || attempt == 1)
+                {
+                    break;
+                }
+
+                first =$" (first window: {enqueued} B enqueued, {flushed} B flushed; measured again)";
+            }
+
+            Assert.That(enqueued, Is.Zero, $"bytes allocated by {window * 2} enqueues{first}");
+            Assert.That(flushed, Is.Zero, $"bytes allocated by {window} flushes{first}");
+            Assert.That(session.Transport.Count, Is.EqualTo(cycles));
 
             static void Cycle(TyphonClient client, int i, ref long enqueued, ref long flushed)
             {
