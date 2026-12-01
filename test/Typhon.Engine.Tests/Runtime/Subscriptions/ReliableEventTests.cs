@@ -447,6 +447,121 @@ sealed class ReliableEventTests : TestBase<ReliableEventTests>
     }
 
     /// <summary>
+    /// At ten times the rate (#1702, AC 2.4), a reliable backlog is closed by <see cref="SubscriptionsOptions.CloseStalledAfter"/> of policy-clock time, not
+    /// by the ring's depth: the ring grows to hold twice the bound's ticks at the rate the ticks run. At its nominal depth it forced the close after a third
+    /// of the bound.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-15")]
+    [VerifiesRule("SUB-35")]
+    public void AtTenTimesTheRateAReliableBacklogIsClosedByTheDurationNotTheRing() => AssertFastForwardBacklogClosedByDuration(backstopInTicks: false);
+
+    /// <summary>The ring kept at its nominal depth whatever the rate, as before #1702: the test above must say so.</summary>
+    [Test]
+    [RuleMutant("SUB-15")]
+    public void AReliableRingThatDoesNotFollowTheRateIsDetected() =>
+        RuleMutants.AssertDetects("SUB-15", FastForwardBacklogMarker, () => AssertFastForwardBacklogClosedByDuration(backstopInTicks: true));
+
+    private const string FastForwardBacklogMarker = "closed before CloseStalledAfter of time had passed";
+
+    private void AssertFastForwardBacklogClosedByDuration(bool backstopInTicks)
+    {
+        var dbe = ProjectionTestSchema.SetupEngine(ServiceProvider);
+        Spawn(dbe, 1, 0f);
+        using var harness = Harness(dbe, TestContext.CurrentContext.Test.Name, Options(closeAfter: TimeSpan.FromSeconds(1)));
+        harness.Assembler.ReliableBackstopCountsTicksForTest = backstopInTicks;
+        var session = harness.OpenSessions(1, "near")[0];
+        Assert.That(harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d)), Is.True);
+        var tick = 0L;
+        for (; tick < FillTicks;)
+        {
+            harness.RunTick(++tick);
+            harness.Deliver(session);
+        }
+
+        const long WallPeriodUs = 10_000;
+        harness.WallPeriodUs = WallPeriodUs;
+        var commands = harness.Subscriptions.Commands;
+        var state = harness.StateOf(session);
+        var age = 0L;
+        for (var t = 0; t < 1_000 && harness.Assembler.SessionsClosedReliable == 0; t++)
+        {
+            var oldest = EventHub.OldestOwed(state);
+            age = oldest == 0 ? 0 : tick + 1 - oldest;
+            for (var i = 0; i < 30; i++)
+            {
+                commands.Emit(new RelLetter { Text = Long, Seq = i });
+            }
+
+            harness.RunTick(++tick);
+            harness.Deliver(session);
+            harness.Assembler.SendStateOf(session.Slot).NotePing(harness.Assembler.PolicyClockUs);
+        }
+
+        var boundTicks = 1_000_000 / WallPeriodUs;
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Assembler.SessionsClosedReliable, Is.EqualTo(1), "closed once");
+            Assert.That(age, Is.GreaterThanOrEqualTo(boundTicks), FastForwardBacklogMarker);
+            Assert.That(age, Is.LessThan(harness.Subscriptions.Events.ReliableDepth - 1), "by the bound, with the ring's backstop still ahead");
+        });
+    }
+
+    /// <summary>
+    /// Review 1, finding 4: a step burst — a thousand stepped ticks 1 ms apart — does not close a session K frames behind with reliable events owed. The
+    /// duration rings are sized at the interval the burst really runs at, so the reliable ring's depth outlasts the burst; sized for the 100 ms period it
+    /// announces, the ring forced the close after 63 of the thousand ticks.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-35")]
+    public void AStepBurstDoesNotCloseASessionFramesBehindWithReliableEventsOwed()
+    {
+        var dbe = ProjectionTestSchema.SetupEngine(ServiceProvider);
+        Spawn(dbe, 1, 0f);
+        using var harness = Harness(dbe, nameof(AStepBurstDoesNotCloseASessionFramesBehindWithReliableEventsOwed));
+        var session = harness.OpenSessions(1, "near")[0];
+        Assert.That(harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d)), Is.True);
+        var tick = 0L;
+        for (; tick < FillTicks;)
+        {
+            harness.RunTick(++tick);
+            harness.Deliver(session);
+        }
+
+        var depthBefore = harness.Subscriptions.Events.ReliableDepth;
+        harness.Stepped = true;
+        harness.TickSpacingUs = 1_000;
+        for (var t = 0; t < 1_000; t++)
+        {
+            if (t < 10)
+            {
+                harness.Subscriptions.Commands.Emit(new RelLetter { Text = Long, Seq = t });
+            }
+
+            harness.RunTick(++tick);
+            harness.Assembler.SendStateOf(session.Slot).NotePing(harness.Assembler.PolicyClockUs);
+        }
+
+        // The session catches up: its next frame collects the reliable events from its cursor, a thousand ticks back — inside the ring only if the ring
+        // grew for the burst.
+        var behind = tick - harness.StateOf(session).ReliableCursor;
+        for (var t = 0; t < 3; t++)
+        {
+            harness.Deliver(session);
+            harness.RunTick(++tick);
+            harness.Assembler.SendStateOf(session.Slot).NotePing(harness.Assembler.PolicyClockUs);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(behind, Is.GreaterThan(900), "the session's reliable cursor was the burst behind");
+            Assert.That(harness.Assembler.SessionsClosedReliable, Is.Zero, "not closed by the reliable ring's depth");
+            Assert.That(harness.Sessions.Row(session).PendingClose, Is.Zero, "nor by anything else: the burst took 1 s of a 3 s bound");
+            Assert.That(harness.Subscriptions.Events.ReliableDepth, Is.GreaterThan(1_000), $"the ring grew from {depthBefore} for the burst's rate");
+        });
+    }
+
+    /// <summary>
     /// The burst's check against a client that loses one of the frames carrying it — the violation SUB-35 forbids, made on the test side: the check must
     /// reject the run.
     /// </summary>

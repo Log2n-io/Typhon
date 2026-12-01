@@ -62,6 +62,11 @@ public:
     const WorldStore& World() const { return world_; }
     const std::vector<std::unique_ptr<AggregateGrid>>& Grids() const { return grids_; }
     const SelfState& Self() const { return self_; }
+    // This frame's command rejections. One record names one seq, except a run (17-tick-control): (first, AckReason::Paused) followed by
+    // (last, AckReason::PausedThrough) - every WhileHeld.Reject command sent with a seq in [first, last] (serial) was refused while held; commands of
+    // other types inside the range are not covered by it. Likewise (first, AckReason::RateLimited) followed by (last, AckReason::RateLimitedThrough): every
+    // ring-bound command (a queued type, neither latest-wins nor off-tick) with a seq in [first, last] was not applied. Precedence, all meaning "not
+    // applied": a per-seq record, then a Paused run, then a RateLimited run.
     std::span<const AckEntry> Acks() const { return {acks_.data(), acks_.size()}; }
     std::span<const SourceEntry> Sources() const { return {sources_.data(), sources_.size()}; }
     std::span<const GroupEntry> Groups() const { return {groups_.data(), groups_.size()}; }
@@ -94,12 +99,26 @@ public:
     std::uint8_t Flags() const { return flags_; }
     // The elapsed interval's period in microseconds when the frame carried PERIOD, otherwise 0.
     std::uint32_t PeriodUs() const { return periodUs_; }
+    // Whether the server said it will not advance on its own (PAUSED, 17-tick-control § 6.2): set by a frame or a keepalive that carries the flag, cleared
+    // by the first frame that does not. A keepalive without it changes nothing.
+    bool Paused() const { return paused_; }
+    // Header-only TICKs applied as keepalives: no frame, no tick, no anomaly (03 § 3). One whose tick does not advance past Tick(), or that arrives before
+    // the session's first frame, without RESET.
+    std::uint64_t Keepalives() const { return keepalives_; }
 
     // The session's realm, or null before the first REALM and after a REALM(NONE).
     const RealmFrame* Realm() const { return reader_.realm.get(); }
 
-    // Decodes and applies one TICK message, type byte included. `recvMs`, its local receive time, goes to the clock when one is set.
-    void Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs = std::nullopt);
+    // Decodes and applies one TICK message, type byte included. `recvMs`, its local receive time, goes to the clock when one is set. Returns whether a frame
+    // was applied: false for a keepalive (17-tick-control § 6.2), which changes nothing but Paused() and clears the per-frame state (the world's change
+    // lists, Acks, Sources, Groups, Stats' received, Self's received), so a caller re-reading them sees nothing new.
+    bool Apply(std::span<const std::uint8_t> message, std::optional<double> recvMs = std::nullopt);
+
+    // A new session begins on this applier (a reconnect to the same catalog): until its first frame, which resets, a header-only TICK is a keepalive
+    // whatever its tick, as it is before an applier's first frame. The clock, if any, is reset at that first frame, not here: the old session's tick map,
+    // offset and pause are not the new one's, whose first frame carries its PERIOD, but a session admitted while held gets only a PAUSED keepalive until a
+    // step or resume, and render time must stay frozen where it was meanwhile. The Client calls it on every WELCOME.
+    void BeginSession();
 
     // TickSink: the first pass.
     void BeginTick(std::uint32_t tick, std::uint8_t flags, std::uint32_t periodUs) override;
@@ -168,6 +187,8 @@ private:
     // Per Region set told it left groups out: (set, count), the count never 0.
     Vec<std::pair<std::uint32_t, std::uint32_t>> overLimit_;
     void MergeGroupChanges();
+    bool IsKeepalive(std::span<const std::uint8_t> message) const;
+    void ApplyKeepalive(std::uint8_t flags);
     StatsState stats_;
     TickReader reader_;
     std::unique_ptr<EventPass> eventPass_;
@@ -177,6 +198,12 @@ private:
     std::int64_t tick_ = -1;
     std::uint8_t flags_ = 0;
     std::uint32_t periodUs_ = 0;
+    bool paused_ = false;
+    std::uint64_t keepalives_ = 0;
+    // Whether this session has applied a frame (BeginSession).
+    bool sessionFramed_ = false;
+    // BeginSession was called and the session has applied no frame yet: its first one resets the clock before feeding it.
+    bool clockResetPending_ = false;
     Target target_ = Target::None;
     std::uint32_t archetype_ = 0;
     ArchetypeStore* store_ = nullptr;

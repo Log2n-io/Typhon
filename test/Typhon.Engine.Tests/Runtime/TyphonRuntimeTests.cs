@@ -12,7 +12,7 @@ namespace Typhon.Engine.Tests.Runtime;
 /// Uses a real DatabaseEngine (via TestBase pattern).
 /// </summary>
 [TestFixture]
-class TyphonRuntimeTests : TestBase<TyphonRuntimeTests>
+partial class TyphonRuntimeTests : TestBase<TyphonRuntimeTests>
 {
     [OneTimeSetUp]
     public void OneTimeSetup()

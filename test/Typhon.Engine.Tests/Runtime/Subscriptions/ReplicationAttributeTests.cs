@@ -85,7 +85,7 @@ namespace Typhon.Engine.Tests.Runtime
             subs.Sessions.Kinds("god");
             subs.Profile("god", p => p.World().Of<ProjCreature>().Of<ProjPlayer>());
             declare(subs);
-            var plans = ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds, 6);
+            var plans = ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds);
             return CatalogBuilder.Build(subs, plans, CatalogBuilder.DefaultAppName, appRevision: 0, 100_000, ["Movement"]);
         }
 

@@ -49,7 +49,7 @@ public enum BackupJobAdmission
     /// <summary>A session of this Workbench is being opened on the target.</summary>
     TargetOpening,
 
-    /// <summary>A session of this Workbench holds the target, open or paused (WB-12).</summary>
+    /// <summary>A session of this Workbench holds the target, open or released (WB-12).</summary>
     TargetHeld,
 }
 

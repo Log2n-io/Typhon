@@ -122,6 +122,34 @@
         ]
       }
     },
+    "/api/sessions/{sessionId}/runtime/stream": {
+      "get": {
+        "tags": [
+          "Runtime"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      }
+    },
     "/api/sessions/{sessionId}/stream": {
       "get": {
         "tags": [
@@ -3967,6 +3995,226 @@
                   "items": {
                     "$ref": "#/components/schemas/ResourceNodeDto"
                   }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ],
+            "SessionToken": [ ]
+          }
+        ]
+      }
+    },
+    "/api/sessions/{sessionId}/runtime": {
+      "get": {
+        "tags": [
+          "Runtime"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlStateDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ],
+            "SessionToken": [ ]
+          }
+        ]
+      }
+    },
+    "/api/sessions/{sessionId}/runtime/pause": {
+      "post": {
+        "tags": [
+          "Runtime"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeCommandResultDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ],
+            "SessionToken": [ ]
+          }
+        ]
+      }
+    },
+    "/api/sessions/{sessionId}/runtime/resume": {
+      "post": {
+        "tags": [
+          "Runtime"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeCommandResultDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ],
+            "SessionToken": [ ]
+          }
+        ]
+      }
+    },
+    "/api/sessions/{sessionId}/runtime/step": {
+      "post": {
+        "tags": [
+          "Runtime"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuntimeStepRequest"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuntimeStepRequest"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuntimeStepRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeCommandResultDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ],
+            "SessionToken": [ ]
+          }
+        ]
+      }
+    },
+    "/api/sessions/{sessionId}/runtime/scale": {
+      "post": {
+        "tags": [
+          "Runtime"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuntimeScaleRequest"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuntimeScaleRequest"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuntimeScaleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeCommandResultDto"
                 }
               }
             }
@@ -8892,6 +9140,129 @@
           }
         }
       },
+      "ControlStateDto": {
+        "required": [
+          "runState",
+          "allowed",
+          "controller",
+          "terminal",
+          "tickNumber",
+          "scale",
+          "unpaced",
+          "achievedScale",
+          "stepsPending",
+          "leaseMs",
+          "ackSeq",
+          "reason"
+        ],
+        "type": "object",
+        "properties": {
+          "runState": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "allowed": {
+            "type": "boolean"
+          },
+          "controller": {
+            "type": "boolean"
+          },
+          "terminal": {
+            "type": "boolean"
+          },
+          "tickNumber": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "scale": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "unpaced": {
+            "type": "boolean"
+          },
+          "achievedScale": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "stepsPending": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "leaseMs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "ackSeq": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "refused": {
+            "type": "boolean",
+            "default": false
+          },
+          "remoteHold": {
+            "type": "boolean",
+            "default": false
+          },
+          "tokenRefused": {
+            "type": "boolean",
+            "default": false
+          },
+          "maxTimeScale": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double",
+            "default": 64
+          },
+          "controlOff": {
+            "type": "boolean",
+            "default": false
+          },
+          "helloRefusal": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": ""
+          }
+        }
+      },
       "CpuCategoryDto": {
         "required": [
           "id",
@@ -9005,6 +9376,12 @@
           "cherryPick": {
             "type": "boolean",
             "default": false
+          },
+          "controlToken": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -12922,6 +13299,62 @@
           }
         }
       },
+      "RuntimeCommandResultDto": {
+        "required": [
+          "seq",
+          "acknowledged",
+          "state"
+        ],
+        "type": "object",
+        "properties": {
+          "seq": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "acknowledged": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ControlStateDto"
+          }
+        }
+      },
+      "RuntimeScaleRequest": {
+        "type": "object",
+        "properties": {
+          "scale": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double",
+            "default": 1
+          },
+          "unpaced": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "RuntimeStepRequest": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32",
+            "default": 1
+          }
+        }
+      },
       "SampleDensityBinDto": {
         "required": [
           "startUs",
@@ -13161,7 +13594,7 @@
             "type": "boolean",
             "default": false
           },
-          "isPaused": {
+          "isReleased": {
             "type": "boolean",
             "default": false
           },
@@ -13214,7 +13647,7 @@
           "kind",
           "lifecycle",
           "isStreaming",
-          "isPaused",
+          "isReleased",
           "isReattaching",
           "schemaCompatibility",
           "reason"
@@ -13236,7 +13669,7 @@
           "isStreaming": {
             "type": "boolean"
           },
-          "isPaused": {
+          "isReleased": {
             "type": "boolean"
           },
           "isReattaching": {
@@ -13490,6 +13923,18 @@
               "string"
             ],
             "format": "int32"
+          },
+          "control": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "wrongControlToken": {
+            "type": [
+              "null",
+              "boolean"
+            ]
           }
         }
       },
@@ -15350,6 +15795,15 @@
               "string"
             ],
             "format": "uint16"
+          },
+          "heldBeforeUs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "uint32",
+            "default": 0
           }
         }
       },
@@ -15845,6 +16299,9 @@
             "$ref": "#/components/schemas/TraceEventDtoQueryPlanSortEventDto"
           },
           {
+            "$ref": "#/components/schemas/TraceEventDtoRuntimeControlEventDto"
+          },
+          {
             "$ref": "#/components/schemas/TraceEventDtoRuntimePhaseSpanEventDto"
           },
           {
@@ -16243,6 +16700,7 @@
             "queryPlan": "#/components/schemas/TraceEventDtoQueryPlanEventDto",
             "queryPlanPrimarySelect": "#/components/schemas/TraceEventDtoQueryPlanPrimarySelectEventDto",
             "queryPlanSort": "#/components/schemas/TraceEventDtoQueryPlanSortEventDto",
+            "runtimeControl": "#/components/schemas/TraceEventDtoRuntimeControlEventDto",
             "runtimePhaseSpan": "#/components/schemas/TraceEventDtoRuntimePhaseSpanEventDto",
             "runtimePhaseUoWCreate": "#/components/schemas/TraceEventDtoRuntimePhaseUoWCreateEventDto",
             "runtimePhaseUoWFlush": "#/components/schemas/TraceEventDtoRuntimePhaseUoWFlushEventDto",
@@ -29032,6 +29490,106 @@
         },
         "description": "Generated DTO for `QueryPlanSort` trace events. Wire format mirrors the encoder partial."
       },
+      "TraceEventDtoRuntimeControlEventDto": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "runtimeControl"
+            ],
+            "type": "string"
+          },
+          "kindByte": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "uint8"
+          },
+          "action": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "`RuntimeControl` event payload — action.",
+            "format": "uint8"
+          },
+          "newState": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "`RuntimeControl` event payload — new state.",
+            "format": "uint8"
+          },
+          "source": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "`RuntimeControl` event payload — source.",
+            "format": "uint8"
+          },
+          "steps": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "`RuntimeControl` event payload — steps.",
+            "format": "int32"
+          },
+          "scale": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "description": "`RuntimeControl` event payload — scale.",
+            "format": "double"
+          },
+          "threadSlot": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Producer thread slot (0..255). Indexes `ThreadSlotRegistry`.",
+            "format": "uint8"
+          },
+          "tickNumber": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Tick number stamped by the consumer thread from the most recent `TickStart` marker.",
+            "format": "int32"
+          },
+          "timestampUs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "description": "Wall-clock timestamp in microseconds since trace start. Computed as `StartTimestamp / ticksPerUs`.",
+            "format": "double"
+          },
+          "sourceLocationId": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Source-location id from the `SourceLocationGenerator` (#302) — non-zero when the event was emitted via an\r\nintercepted `BeginXxx` call that baked in the literal site id. Resolves through\r\n`RuntimeSourceLocationManifest` to file + line on the consumer side.",
+            "format": "uint16"
+          }
+        },
+        "description": "Generated instant-event DTO for `RuntimeControl`. 12-byte header + payload; no span fields."
+      },
       "TraceEventDtoRuntimePhaseSpanEventDto": {
         "properties": {
           "kind": {
@@ -38865,6 +39423,12 @@
           "cherryPick": {
             "type": "boolean",
             "default": true
+          },
+          "controlToken": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -38934,6 +39498,9 @@
     },
     {
       "name": "Profiler"
+    },
+    {
+      "name": "Runtime"
     },
     {
       "name": "Data"

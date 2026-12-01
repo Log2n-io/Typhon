@@ -77,7 +77,7 @@ describe('whether the session has per-realm telemetry', () => {
     expect(acquired.at(-1)?.isLive).toBe(false);
   });
 
-  /** `kind === 'open'`, paused, watching its holder's engine — live, and also hidden by the kind test. */
+  /** `kind === 'open'`, released, watching its holder's engine — live, and also hidden by the kind test. */
   it('a FILE watching its holder is live', () => {
     useSessionStore.setState({ kind: 'open', isWatchingLive: true, capabilities: ['database', 'profiler'] } as never);
 

@@ -48,6 +48,7 @@ public sealed class FrameApplier
 
     private readonly WorldStore _store;
     private readonly IEventHandler _events;
+    private readonly Clock _clock;
     private uint[] _leaves = new uint[64];
     private int[] _leaveArchetypes = new int[64];
     private int _leaveCount;
@@ -66,19 +67,70 @@ public sealed class FrameApplier
     /// <summary>Creates an applier.</summary>
     /// <param name="store">The store frames are applied to.</param>
     /// <param name="events">Receives decoded events, or <see langword="null"/> to drop them.</param>
-    public FrameApplier(WorldStore store, IEventHandler events = null)
+    /// <param name="clock">
+    /// Receives each frame's <c>PERIOD</c> change, and its receive time when <see cref="Apply(ReadOnlySpan{byte}, double)"/> is given one; or
+    /// <see langword="null"/>. The TypeScript and native appliers' <c>clock</c> option. Not thread-safe: the clock must be driven (<see cref="Clock.Update"/>)
+    /// on the thread that applies frames, or behind the caller's own lock.
+    /// </param>
+    public FrameApplier(WorldStore store, IEventHandler events = null, Clock clock = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         _store = store;
         _events = events;
+        _clock = clock;
     }
+
+    // Whether this session has applied a frame: until it has, a header-only TICK without RESET is a keepalive whatever its tick (BeginSession).
+    private bool _sessionFramed;
+
+    /// <summary>The clock this applier feeds, or <see langword="null"/>.</summary>
+    public Clock Clock => _clock;
+
+    /// <summary>
+    /// A new session begins on this applier's store (a reconnect to the same catalog): until its first frame, which resets, a header-only <c>TICK</c> is a
+    /// keepalive whatever its tick, as it is before an applier's first frame. The applier's clock, if any, is reset at that first frame, not here: the old
+    /// session's tick map, offset and pause are not the new one's, whose first frame carries its <c>PERIOD</c>, but a session admitted while held gets
+    /// only a <c>PAUSED</c> keepalive until a step or resume, and render time must stay frozen where it was meanwhile. An application that drives its own
+    /// <see cref="Clock"/> resets it the same way, at the new session's first frame.
+    /// </summary>
+    public void BeginSession()
+    {
+        _sessionFramed = false;
+        _clockResetPending = _clock != null;
+    }
+
+    // BeginSession was called and the session has applied no frame yet: its first one resets the clock before feeding it.
+    private bool _clockResetPending;
 
     /// <summary>Decodes and applies one <c>TICK</c> message.</summary>
     /// <param name="message">The whole message, type byte included.</param>
+    /// <returns>
+    /// Whether a frame was applied; <see langword="false"/> for a keepalive (17-tick-control § 6.2), which changes nothing but <see cref="WorldStore.Paused"/>
+    /// and clears the per-frame state (change lists, <c>ACKS</c>, <c>SOURCES</c>, <c>SELF</c>'s received flag), so a re-read sees nothing new.
+    /// </returns>
     /// <exception cref="WireFormatException">The message is malformed; the store may hold part of the frame and the session must be closed.</exception>
     /// <remarks>An exception thrown by the event handler propagates the same way: the frame is partly applied, and the session must be closed.</remarks>
-    public void Apply(ReadOnlySpan<byte> message)
+    public bool Apply(ReadOnlySpan<byte> message) => Apply(message, double.NaN);
+
+    /// <summary>Decodes and applies one <c>TICK</c> message received at local time <paramref name="recvMs"/>, which the clock records.</summary>
+    /// <param name="message">The whole message, type byte included.</param>
+    /// <param name="recvMs">
+    /// The local time the message was received, in milliseconds, on the clock <see cref="Clock.Update"/> is driven with; <see cref="double.NaN"/> records no
+    /// arrival (the clock still receives the frame's <c>PERIOD</c>).
+    /// </param>
+    /// <returns>Whether a frame was applied; <see langword="false"/> for a keepalive (see <see cref="Apply(ReadOnlySpan{byte})"/>).</returns>
+    /// <exception cref="WireFormatException">The message is malformed; the store may hold part of the frame and the session must be closed.</exception>
+    public bool Apply(ReadOnlySpan<byte> message, double recvMs)
     {
+        // A keepalive (SUB-41, 17-tick-control § 6.2): the one predicate every .NET decoder shares, in Typhon.Protocol. "Nothing applied yet" is this
+        // session's: a store kept across a reconnect still holds the old session's tick (BeginSession).
+        var framed = _sessionFramed && _store.Tick >= 0;
+        if (TickReader.IsKeepalive(message, (uint)Math.Max(0, _store.Tick), framed, out var keepaliveFlags))
+        {
+            ApplyKeepalive(keepaliveFlags);
+            return false;
+        }
+
         // The realm frame is the session's, carried across frames by the store: a REALM block in the first pass replaces it, and the events pass then
         // decodes its positions over the new one (12-realms § 5.2).
         var frame = _store.Realm;
@@ -87,6 +139,28 @@ public sealed class FrameApplier
         pass = new Pass(this, events: true);
         TickReader.Read(message, _store.Plan, ref frame, ref pass, TickBlocks.Events);
         ApplyLeaves();
+        _sessionFramed = true;
+        if (_clockResetPending)
+        {
+            _clockResetPending = false;
+            _clock.Reset();
+        }
+
+        _clock?.OnTick(_store.Tick, _store.Flags, _store.PeriodUs, recvMs);
+        return true;
+    }
+
+    // A keepalive changes nothing but the paused state, and only to set it: a flag-clear keepalive on resume precedes the resumed frame, which clears it. The
+    // previous frame's per-frame state is cleared, as a frame would clear it: a caller re-reading the lists sees nothing new.
+    private void ApplyKeepalive(TickFlags flags)
+    {
+        _store.BeginFrame();
+        _store.Keepalives++;
+        if ((flags & TickFlags.Paused) != 0)
+        {
+            _store.Paused = true;
+            _clock?.OnTick(_store.Tick, flags, 0, double.NaN, keepalive: true);
+        }
     }
 
     private void BeginTick(uint tick, TickFlags flags, uint periodUs)
@@ -106,6 +180,7 @@ public sealed class FrameApplier
         _store.Tick = tick;
         _store.Flags = flags;
         _store.PeriodUs = periodUs;
+        _store.Paused = (flags & TickFlags.Paused) != 0;
         _leaveCount = 0;
         _target = Target.None;
     }

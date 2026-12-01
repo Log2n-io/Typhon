@@ -34,6 +34,7 @@ import { useSessionStore, useTraceBackedSession } from '@/stores/useSessionStore
 import { useOptionsStore } from '@/stores/useOptionsStore';
 import { useNavHistoryStore } from '@/stores/useNavHistoryStore';
 import { useProfilerSessionStore } from '@/stores/useProfilerSessionStore';
+import { heldSpansFromSummaries } from '@/libs/profiler/model/heldSpans';
 import type { ProfilerSelection } from '@/libs/profiler/model/traceModel';
 import { useSelectionStore } from '@/stores/useSelectionStore';
 import { selectGaugeRegionVisible, useProfilerViewStore } from '@/stores/useProfilerViewStore';
@@ -92,6 +93,8 @@ export default function TimeArea({ ticks, gaugeData, threadNames: threadNamesMap
   // `metadata` is read for `threadNames` (slot-label lookup) + gating the wheel handler before the
   // session has any data. Not used to derive viewRange — that comes from the profiler view store.
   const metadata = useProfilerSessionStore((s) => s.metadata);
+  // Tick control (#1695): the spans the engine was held, folded server-side into the tick summaries — the same in a replay and a live session.
+  const heldSpans = useMemo(() => heldSpansFromSummaries(metadata?.tickSummaries), [metadata?.tickSummaries]);
   // TimeArea is the gesture-rate consumer: canvas paint + visible-depth memos + vpRef sync all read
   // the in-flight transient slot so the rendering stays at 60 Hz during pan/zoom. The committed
   // `viewRange` (read separately below) is reserved for effects that should fire once per settle
@@ -592,9 +595,10 @@ export default function TimeArea({ ticks, gaugeData, threadNames: threadNamesMap
       flowSegmentsOut: flowSegmentsRef.current,
       hoveredFlowSegment: hoveredFlowRef.current,
       hoveredStepUs: hoveredStepUsRef.current,
+      heldSpans,
     }, getStudioThemeTokens());
   }, [layout, ticks, viewRange, legendsVisible, selection, applyViewRange, commitViewRange, onGutterWidthChange, gaugeData, pendingRangesUs, spanColorMode, spanPalette, showOffCpu,
-    causal, rootLanes]);
+    causal, rootLanes, heldSpans]);
 
   const scheduleRender = useCallback((): void => {
     cancelAnimationFrame(rafRef.current);

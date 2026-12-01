@@ -148,8 +148,12 @@ public sealed partial class AttachSessionRuntime
         exempt[(int)TraceEventKind.SchedulerOverloadDetector] = true;
         exempt[(int)TraceEventKind.PerTickSnapshot] = true;
         exempt[(int)TraceEventKind.ThreadInfo] = true;
+        // One record per run-state transition, emitted off-tick between TickEnd and the next TickStart (design Runtime/17 §8): a held span must stay
+        // visible on the timeline whether or not a capture window is armed — Profiler/12 §4.1's once-per-event structural rule.
+        exempt[(int)TraceEventKind.RuntimeControl] = true;
         return exempt;
     }
+
 
     /// <summary>Whether a kind survives the filter regardless of arm state.</summary>
     internal static bool IsExemptKind(TraceEventKind kind) => ExemptKinds[(int)kind];

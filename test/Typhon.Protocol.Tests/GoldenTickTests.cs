@@ -239,6 +239,116 @@ public class GoldenTickTests
         Golden.Assert("tick-keepalive", w.Written.ToArray(), Expectation("A header-only keepalive at the largest tick, with RESET and VIEW_COMPLETE.", log));
     }
 
+    /// <summary>
+    /// The frame an engine sends a session with nothing else to say when the tick period changed (#1699, D4): header-only, <c>OVERLOAD</c> while the multiplier
+    /// is above one, and <c>PERIOD</c> giving the interval that just elapsed, [N − 1, N].
+    /// </summary>
+    [Test]
+    public void PeriodAndOverload()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.Overload, 200_000);
+        var log = Record(w.Written);
+        Golden.Assert("tick-period-overload", w.Written.ToArray(),
+            Expectation("A header-only TICK announcing a dilated period: OVERLOAD, and PERIOD = 200 000 µs for [N − 1, N].", log));
+    }
+
+    /// <summary>
+    /// The first frame after a hold (#1699, design Runtime/17 § 6.1): <c>PERIOD</c> is the interval that really elapsed, the held span included, so a client's
+    /// piecewise tick → time map absorbs the hold; the next frame announces the normal period again.
+    /// </summary>
+    [Test]
+    public void PeriodAfterAHold()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.None, 5_100_000);
+        var log = Record(w.Written);
+        Golden.Assert("tick-period-hold", w.Written.ToArray(),
+            Expectation("The first frame after a 5 s hold at 10 Hz, header-only: PERIOD = 5 100 000 µs, the hold and the interval it interrupted.", log));
+    }
+
+    /// <summary>
+    /// The keepalive a held engine's pump sends (17-tick-control § 6.2, SUB-41): header-only, flagged PAUSED (bit 4), at a tick the client has already
+    /// applied — the last one its link was sent, the held tick for a joiner sent none. Every decoder reads the flag through; what a client does with it (a
+    /// no-op, the pause) is its applier's.
+    /// </summary>
+    [Test]
+    public void PausedKeepalive()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.Paused);
+        var log = Record(w.Written);
+        Assert.That(w.Written.Length, Is.EqualTo(6), "type, tick and flags: no block");
+        Golden.Assert("tick-paused-keepalive", w.Written.ToArray(),
+            Expectation("A header-only keepalive flagged PAUSED (bit 4): the server will not advance on its own after the tick it carries.", log));
+    }
+
+    /// <summary>
+    /// A hold's PAUSED run (17-tick-control § 6.4): one ACKS block answering every <c>WhileHeld.Reject</c> command one hold refused with two records —
+    /// (first, 6 PAUSED) and (last, 7 PAUSED_THROUGH). A reader that does not know reason 7 reads a refusal of `last`, which is true.
+    /// </summary>
+    [Test]
+    public void AcksPausedRun()
+    {
+        var buffer = new byte[32];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.None);
+        TickWriter.WriteAcks(ref w, [(65_530, AckReasons.Paused), (3, AckReasons.PausedThrough)]);
+        var log = Record(w.Written);
+        Golden.Assert("acks-paused-run", w.Written.ToArray(),
+            Expectation("A PAUSED run across the seq wrap: (65530, 6 PAUSED) then (3, 7 PAUSED_THROUGH) — "
+                + "every Reject command from 65530 to 3 was not applied.", log));
+    }
+
+    /// <summary>
+    /// A stepped frame (#1699, #1700): PAUSED and a PERIOD in one header — a client that is paused applies the period only once it resumes, which is why the
+    /// server re-announces it on the next plain frame.
+    /// </summary>
+    [Test]
+    public void PausedWithPeriod()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.Paused, 400_000);
+        var log = Record(w.Written);
+        Golden.Assert("tick-paused-period", w.Written.ToArray(),
+            Expectation("A stepped frame, header-only: PAUSED with PERIOD = 400 000 µs (×0.25 at 10 Hz).", log));
+    }
+
+    /// <summary>
+    /// A session's first frame on a stepped tick (#1699, #1700): RESET, PAUSED and PERIOD — a first frame always carries the period, the step the hold.
+    /// </summary>
+    [Test]
+    public void PausedResetWithPeriod()
+    {
+        var buffer = new byte[16];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.Reset | TickFlags.Paused, 100_000);
+        var log = Record(w.Written);
+        Golden.Assert("tick-paused-reset-period", w.Written.ToArray(),
+            Expectation("A session's first frame on a stepped tick, header-only: RESET | PAUSED with PERIOD = 100 000 µs.", log));
+    }
+
+    /// <summary>
+    /// A session's RATE_LIMITED run (17-tick-control § 6.4, item 3): its inbound ring overflowed, and every ring-bound command from the first it refused to
+    /// the last before a drain took the run was not applied — (first, 1 RATE_LIMITED) then (last, 8 RATE_LIMITED_THROUGH), here across the seq wrap.
+    /// </summary>
+    [Test]
+    public void AcksRateLimitedRun()
+    {
+        var buffer = new byte[32];
+        var w = new WireWriter(buffer);
+        TickWriter.WriteHeader(ref w, Tick, TickFlags.None);
+        TickWriter.WriteAcks(ref w, [(65_520, AckReasons.RateLimited), (17, AckReasons.RateLimitedThrough)]);
+        var log = Record(w.Written);
+        Golden.Assert("acks-rate-limited-run", w.Written.ToArray(),
+            Expectation("A RATE_LIMITED run across the seq wrap: (65520, 1 RATE_LIMITED) then (17, 8 RATE_LIMITED_THROUGH) — "
+                + "every ring-bound command from 65520 to 17 was not applied.", log));
+    }
+
     [Test]
     public void AStateRecordWithAnUnknownGroupBitIsMalformed()
     {

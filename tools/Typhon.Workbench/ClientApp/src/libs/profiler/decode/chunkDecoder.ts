@@ -68,6 +68,9 @@ export function isInstantKind(v: number): boolean {
   // EcsSpawnBatch (36, #620) — instant rollup for a whole batch spawn. Its neighbours EcsSpawn (30) / EcsDestroy (31) are
   // spans, hence a point carve-out rather than a range. Missing it rendered the record as a phantom span named `Kind[36]`.
   if (v === TraceEventKind.EcsSpawnBatch) return true;
+  // RuntimeControl (11, #1695) — one record per run-state transition / scale change, an instant beside the span SchedulerChunk (10). Same point
+  // carve-out as C#'s IsSpan; missing it would decode the record as a phantom span with a duration read out of its payload.
+  if (v === TraceEventKind.RuntimeControl) return true;
   // #911 — 65/66 are instants sitting among spans (60-64). Same shape as the EcsSpawnBatch carve-out above, and missing it
   // would render both as phantom spans with a fabricated duration read out of their payload.
   if (v === 65 || v === 66 || v === 67) return true;                       // 67 joined them for the per-realm record (#WB-05)

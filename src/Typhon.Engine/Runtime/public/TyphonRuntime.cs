@@ -179,9 +179,24 @@ public sealed partial class TyphonRuntime : IDisposable
     // Issue #234: per-tier budget metrics. Computed at tick end, exposed as _previousTickMetrics on the next tick's TickContext.
     private TierBudgetMetrics _previousTickMetrics;
 
-    // DeltaTime tracking
-    private long _previousTickTimestamp;
+    // The tick's time (#1695, TC-04): DeltaTime is the fixed simulation step 1 / BaseTickRate on every tick that runs; WallDeltaTime and HeldBefore are the
+    // measurement, decided by the scheduler at the tick's entry. Written at tick start on the tick driver, read by every system of the tick (published to
+    // the workers by the dispatch's wake, as every other per-tick field here).
+    private readonly float _fixedDeltaTime;
     private float _currentDeltaTime;
+    private float _currentWallDeltaTime;
+    private bool _currentHeldBefore;
+
+    // Unpaced (time scale +∞): the wall period announced to replication is an exponential moving average of the measured intervals (alpha 1/8), seeded
+    // with the first one after entering unpaced, each sample capped at twice the average. Tick driver only.
+    private double _unpacedPeriodEmaUs;
+    private bool _wasUnpaced;
+
+    // The nominal tick period in microseconds (1 / BaseTickRate): the simulation period replication is told at every tick start.
+    private readonly long _nominalTickPeriodUs;
+
+    /// <summary>Test seam: called on the tick driver with the state handed to replication at every tick start (#1695). Null outside tests.</summary>
+    internal Action<TickPublishState> TickPublishStateObserver;
 
     // ═══════════════════════════════════════════════════════════════
     // Lifecycle events
@@ -301,6 +316,13 @@ public sealed partial class TyphonRuntime : IDisposable
         ArgumentNullException.ThrowIfNull(configure);
 
         var opts = options ?? new RuntimeOptions();
+        // The scale range is [1 / MaxTimeScale, MaxTimeScale]: below 1 it is empty (scale 1 itself refused), NaN refuses everything, <= 0 inverts it.
+        if (!double.IsFinite(opts.MaxTimeScale) || opts.MaxTimeScale < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), opts.MaxTimeScale,
+                "RuntimeOptions.MaxTimeScale must be finite and at least 1: it bounds fast forward and, inverted, slow motion. Unpaced (+∞) is always " +
+                "accepted by TimeScale whatever this is.");
+        }
         var schedule = RuntimeSchedule.Create(opts);
         configure(schedule);
 
@@ -354,8 +376,8 @@ public sealed partial class TyphonRuntime : IDisposable
         // The quarantine spans the whole window a session may be stalled for, plus the tick of the release itself (D1): an identity must not be reissued
         // while any session could still owe a frame that names its previous holder. It is derived from the SAME conversion the frame assembler does, at this
         // runtime's own tick rate, so the two cannot drift: a quarantine sized from a different number than the one that closes sessions is a SUB-06 hole.
-        var closeBoundTicks = SkipPolicy.CloseBoundTicks(options.Subscriptions, SubscriptionsRuntime.NominalTickPeriodUsFor(options.BaseTickRate));
-        _netIds = new NetIdAllocator("Subscriptions.NetIds", scheduler, quarantineTicks: Math.Max(1, closeBoundTicks) + 1);
+        _netIds = new NetIdAllocator("Subscriptions.NetIds", scheduler,
+            quarantineTicks: SubscriptionsRuntime.NetIdQuarantineFor(options.Subscriptions, options.BaseTickRate));
         _subscriptions = new SubscriptionsRegistry(options.Subscriptions);
 
         // The key-block stride is derived from the worker count, which is first known here — the same moment DagScheduler binds the event queues, and for
@@ -422,6 +444,12 @@ public sealed partial class TyphonRuntime : IDisposable
         }
 
         Scheduler.OnCriticalOverloadCallback = () => OnCriticalOverload?.Invoke(this);
+        Scheduler.RunStateChangedCallback = OnSchedulerRunStateChanged;
+        Scheduler.HoldDecidedCallback = OnHoldDecided;
+        Scheduler.DeferEventDelivery = true;   // delivered once Start has returned, outside _lifecycleLock (see Start)
+        Scheduler.TimeScaleChangedCallback = OnSchedulerTimeScaleChanged;
+        _nominalTickPeriodUs = SubscriptionsRuntime.NominalTickPeriodUsFor(options.BaseTickRate);
+        _fixedDeltaTime = 1f / options.BaseTickRate;
 
         // Bind the engine's shared FenceContext onto every typed fence-phase system. Done in the ctor — after schedule build, before Start.
         // Required for Start-time context-binding validation to pass on parallel-fence runtimes.
@@ -510,6 +538,11 @@ public sealed partial class TyphonRuntime : IDisposable
         {
             StartCore();
         }
+
+        // The initial run-state transition, and any a quick first tick already queued, are delivered here: after _started is set and outside the
+        // lifecycle lock. Delivered from inside StartCore, a handler calling WriteInTick ran it inline off the tick (the runtime not yet started), and one
+        // blocking in Pause could deadlock against CloseInTick, which takes the same lock.
+        Scheduler.EnableEventDelivery();
     }
 
     private void StartCore()
@@ -636,6 +669,11 @@ public sealed partial class TyphonRuntime : IDisposable
     /// dispatches: nothing runs concurrently with it, so it needs no access declaration. Each item gets its own transaction, committed after the work
     /// returns. <b>It is applied before this tick's systems run, and they may overwrite it.</b> A read sees the state as of the tick start, before this
     /// tick's writes. At most <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> items run per tick, and their time is the tick's: keep each short.</para>
+    /// <para><b>While the runtime is held</b> (<see cref="Pause(TimeSpan)"/>, <see cref="RuntimeOptions.StartPaused"/>) this is the way to edit the world:
+    /// items wait for the next tick that runs — a <see cref="Step(int)"/> or after <see cref="Resume()"/> — and a stepped tick drains at most
+    /// <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> of them like any other (<see cref="RuntimeStatsSnapshot.InTickQueueDepth"/> counts the rest). Never
+    /// wait on the task on the thread that would resume or step the runtime: nothing else will run the tick it waits for. A long hold can fill
+    /// <see cref="RuntimeOptions.InTickQueueCapacity"/>.</para>
     /// <para><b>Faults</b> go to the task, never to the tick: an exception from <paramref name="work"/> or a failed commit rolls the item back. A full queue
     /// (<see cref="RuntimeOptions.InTickQueueCapacity"/>) faults the task at once with <see cref="TickQueueFullException"/>; a stopped runtime faults every
     /// pending and later item with <see cref="InvalidOperationException"/> (inner: the aborted tick's fault, after <see cref="FatalStop"/>).</para>
@@ -687,8 +725,10 @@ public sealed partial class TyphonRuntime : IDisposable
     /// and the session figures when replication is running.
     /// </summary>
     /// <param name="windowTicks">
-    /// How many recorded ticks to compute the percentiles over. <c>0</c> (the default) means one second's worth at the configured tick rate, which is the
-    /// window the <c>STATS</c> wire block uses — so a caller comparing the two reads the same thing. Clamped to what the ring still holds.
+    /// How many recorded ticks to compute the percentiles over. <c>0</c> (the default) means one WALL second's worth at the current time scale —
+    /// <c>BaseTickRate × TimeScale</c> ticks, and for unpaced the achieved rate (#1695) — which at scale 1 is the window the <c>STATS</c> wire block uses.
+    /// (STATS is tick-counted, so away from scale 1 the two windows differ: a second of wall time is what an operator reading this means.) Clamped to what
+    /// the ring still holds.
     /// </param>
     /// <returns>A snapshot. Never null; every figure is zero on an engine that has not ticked.</returns>
     /// <remarks>
@@ -708,9 +748,7 @@ public sealed partial class TyphonRuntime : IDisposable
     {
         var ring = Telemetry;
         var targetMs = Options.BaseTickRate > 0 ? 1000.0 / Options.BaseTickRate : 0.0;
-        var window = windowTicks > 0
-            ? windowTicks
-            : Math.Max(1, (int)Math.Round((double)Options.BaseTickRate, MidpointRounding.AwayFromZero));
+        var window = windowTicks > 0 ? windowTicks : DefaultStatsWindowTicks();
 
         var newest = ring?.NewestTick ?? -1;
         if (ring == null || newest < 0)
@@ -733,6 +771,11 @@ public sealed partial class TyphonRuntime : IDisposable
                 SessionsClosed = ReadCloseCounts(_subscriptionsRuntime),
                 FramesSkipped = ReadSkipCounts(_subscriptionsRuntime),
                 FramePool = ReadFramePool(_subscriptionsRuntime),
+                InTickQueueDepth = Volatile.Read(ref _inTickQueue)?.Count ?? 0,
+                RunState = RunState,
+                TimeScale = Scheduler.TimeScale,
+                AchievedTimeScale = AchievedTimeScale,
+                MissedTicks = Scheduler.MissedTicks,
             };
         }
 
@@ -824,7 +867,28 @@ public sealed partial class TyphonRuntime : IDisposable
             OwedLosts = subscriptions?.Frames?.OwedLosts ?? 0L,
             OwedLargest = subscriptions?.Frames?.OwedLargest ?? 0,
             LogResets = ReadLogResets(subscriptions),
+            InTickQueueDepth = Volatile.Read(ref _inTickQueue)?.Count ?? 0,
+            RunState = RunState,
+            TimeScale = Scheduler.TimeScale,
+            AchievedTimeScale = AchievedTimeScale,
+            MissedTicks = Scheduler.MissedTicks,
         };
+    }
+
+    /// <summary>
+    /// <see cref="ReadStats"/>'s default window: one wall second of ticks at the current time scale (the achieved one when unpaced), within the ring.
+    /// </summary>
+    private int DefaultStatsWindowTicks()
+    {
+        var scale = Scheduler.TimeScale;
+        if (double.IsPositiveInfinity(scale))
+        {
+            var achieved = AchievedTimeScale;
+            scale = achieved > 0 ? achieved : 1;
+        }
+
+        var ticks = Math.Round(Options.BaseTickRate * scale, MidpointRounding.AwayFromZero);
+        return (int)Math.Clamp(ticks, 1, Math.Max(1, Options.TelemetryRingCapacity));
     }
 
     /// <summary>
@@ -2978,8 +3042,8 @@ public sealed partial class TyphonRuntime : IDisposable
     /// is the shape of bug this method exists to remove rather than relocate. Read from the run's own selection, the way the realm stride already is.
     /// </para>
     /// <para>
-    /// <b><see cref="TickContext.DeltaTime"/> is deliberately NOT scaled.</b> A system asking "how long since the last tick" — a timeout, a rate or
-    /// telemetry — must still be able to, and that question has one answer for every system whatever its rate.
+    /// <b><see cref="TickContext.DeltaTime"/> is the fixed simulation step</b> (#1695, rule TC-04), so this product is exact: the simulation time one pass
+    /// of the system covers. "How long since the last tick" in wall time is <see cref="TickContext.WallDeltaTime"/>, unscaled by any stride.
     /// </para>
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3008,6 +3072,8 @@ public sealed partial class TyphonRuntime : IDisposable
             TickNumber = Scheduler.CurrentTickNumber,
             WorldTick = Scheduler.CurrentWorldTick,
             DeltaTime = _currentDeltaTime,
+            WallDeltaTime = _currentWallDeltaTime,
+            HeldBefore = _currentHeldBefore,
             AmortizedDeltaTime = AmortizedDeltaTimeFor(sysIdx),
             WorkerId = workerId,
             ChunkIndex = chunkIndex,
@@ -3147,6 +3213,8 @@ public sealed partial class TyphonRuntime : IDisposable
             TickNumber = Scheduler.CurrentTickNumber,
             WorldTick = Scheduler.CurrentWorldTick,
             DeltaTime = _currentDeltaTime,
+            WallDeltaTime = _currentWallDeltaTime,
+            HeldBefore = _currentHeldBefore,
             AmortizedDeltaTime = amortizedDt,
             Accessor = workerAccessor,
             CreateSideTransaction = _createSideTxDelegate,
@@ -3306,6 +3374,8 @@ public sealed partial class TyphonRuntime : IDisposable
                 TickNumber = Scheduler.CurrentTickNumber,
                 WorldTick = Scheduler.CurrentWorldTick,
                 DeltaTime = _currentDeltaTime,
+                WallDeltaTime = _currentWallDeltaTime,
+                HeldBefore = _currentHeldBefore,
                 AmortizedDeltaTime = amortizedDt,
                 Transaction = tx,
                 Accessor = tx,
@@ -3391,13 +3461,32 @@ public sealed partial class TyphonRuntime : IDisposable
         _entityCommands?.Reset();
 
         var now = Stopwatch.GetTimestamp();
-        _currentDeltaTime = _previousTickTimestamp > 0 ? (float)((now - _previousTickTimestamp) / (double)Stopwatch.Frequency) : 0f;
-        _previousTickTimestamp = now;
+        var wallDeltaTicks = scheduler.CurrentTickWallDeltaTicks;
+        _currentDeltaTime = _fixedDeltaTime;
+        _currentWallDeltaTime = (float)(wallDeltaTicks / (double)Stopwatch.Frequency);
+        _currentHeldBefore = scheduler.CurrentTickHeldBefore;
 
         // Where the tick is, for the transport threads that answer WELCOME and PONG: the tick number, the period it is running at, and the instant it began.
         // Here rather than from a timer of replication's own, because this is the statement that already knows all three — `now` is the tick's origin, and it
-        // has just been taken. Three volatile writes, no allocation, and nothing at all when the application declared no subscriptions.
-        _subscriptionsRuntime?.PublishTickState(scheduler.CurrentTickNumber, now, scheduler.CurrentTickMultiplier);
+        // has just been taken. A few volatile writes, no allocation, and nothing at all when the application declared no subscriptions.
+        // #1695: the hold decided at this tick's start rides along — HoldsAfter is what flags this tick's frame PAUSED.
+        var multiplier = Math.Max(1, scheduler.CurrentTickMultiplier);
+        var wallDeltaUs = (long)(wallDeltaTicks * (1_000_000d / Stopwatch.Frequency));
+        var publish = new TickPublishState
+        {
+            TickNumber = scheduler.CurrentTickNumber,
+            OriginTimestamp = now,
+            Multiplier = multiplier,
+            WallPeriodUs = WallPeriodUs(scheduler, multiplier, wallDeltaUs),
+            SimPeriodUs = _nominalTickPeriodUs,
+            WallDeltaUs = wallDeltaUs,
+            HeldBefore = scheduler.CurrentTickHeldBefore,
+            HoldsAfter = scheduler.CurrentTickHoldsAfter,
+            Kind = scheduler.CurrentTickKind,
+            Unpaced = scheduler.IsUnpaced,
+        };
+        TickPublishStateObserver?.Invoke(publish);
+        _subscriptionsRuntime?.PublishTickState(in publish);
 
         // Every checkerboard system starts the tick at phase 0 (CB-02). A system that failed in its Red phase starts no Black phase, and its cleanup has left
         // phase 1 behind; kept, it would make this tick's first prepare serve the previous tick's Black list and skip Red.
@@ -3419,6 +3508,8 @@ public sealed partial class TyphonRuntime : IDisposable
                 TickNumber = scheduler.CurrentTickNumber,
                 WorldTick = scheduler.CurrentWorldTick,
                 DeltaTime = _currentDeltaTime,
+                WallDeltaTime = _currentWallDeltaTime,
+                HeldBefore = _currentHeldBefore,
                 // DSEL-03 tells every caller to integrate by the amortized step, and this hook belongs to no system, so no rate divisor applies to it.
                 // Set rather than left at its 0 default: a hook that follows that advice would otherwise integrate by nothing at all.
                 AmortizedDeltaTime = _currentDeltaTime,
@@ -3466,6 +3557,50 @@ public sealed partial class TyphonRuntime : IDisposable
         // TierClusterIndex buffers. After this point, every reader (parallel prepare callbacks, change-filter scans, view materialization) only READS the tier
         // index — no concurrent rebuilds possible.
         BuildTierIndexesAtTickStart();
+    }
+
+    /// <summary>
+    /// The wall period replication is told this tick runs at (#1695, design Runtime/17 §6.1): nominal × multiplier ÷ time scale; unpaced, the moving average
+    /// of the measured intervals (the first tick after a hold, whose interval includes the time held, is not a sample).
+    /// </summary>
+    private long WallPeriodUs(DagScheduler scheduler, int multiplier, long wallDeltaUs)
+    {
+        if (scheduler.IsUnpaced)
+        {
+            // Reseeded on entering unpaced: an average left from an earlier unpaced spell describes another load. A sample is capped at twice the average,
+            // so one stall (a GC, a slow fsync) moves the announced period by an eighth at most rather than re-anchoring every client's map on it.
+            if (!_wasUnpaced)
+            {
+                _unpacedPeriodEmaUs = 0;
+                _wasUnpaced = true;
+            }
+
+            if (wallDeltaUs > 0 && !scheduler.CurrentTickHeldBefore)
+            {
+                _unpacedPeriodEmaUs = NextUnpacedPeriodEma(_unpacedPeriodEmaUs, wallDeltaUs);
+            }
+
+            return Math.Max(1L, (long)Math.Round(_unpacedPeriodEmaUs > 0 ? _unpacedPeriodEmaUs : _nominalTickPeriodUs * (double)multiplier));
+        }
+
+        _wasUnpaced = false;
+        return Math.Max(1L, (long)Math.Round(_nominalTickPeriodUs * (double)multiplier / scheduler.TimeScale));
+    }
+
+    /// <summary>The unpaced period average after one more measured interval: seeded by the first, each later one capped at twice the average, alpha
+    /// 1/8.</summary>
+    /// <param name="emaUs">The average so far, 0 for none.</param>
+    /// <param name="sampleUs">The measured interval.</param>
+    /// <returns>The new average.</returns>
+    internal static double NextUnpacedPeriodEma(double emaUs, long sampleUs)
+    {
+        if (emaUs <= 0)
+        {
+            return sampleUs;
+        }
+
+        var sample = Math.Min(sampleUs, 2 * emaUs);
+        return emaUs + ((sample - emaUs) / 8);
     }
 
     /// <summary>
@@ -3854,6 +3989,8 @@ public sealed partial class TyphonRuntime : IDisposable
             // No later tick drains the in-tick queue: its callers are failed now, with the tick's exception, rather than left waiting for a host that may
             // never stop the runtime (#1651).
             CloseInTick(LastTickOutcome.FailedSystemException);
+            // Pending steps fault (their ticks will never run) and the run state reports Faulted, before the host's handler — which may FatalStop.
+            scheduler.NoteFaulted(LastTickOutcome.FailedSystemException);
             OnTickAborted?.Invoke(this, LastTickOutcome);
         }
 
@@ -4299,6 +4436,8 @@ public sealed partial class TyphonRuntime : IDisposable
             TickNumber = Scheduler.CurrentTickNumber,
             WorldTick = Scheduler.CurrentWorldTick,
             DeltaTime = _currentDeltaTime,
+            WallDeltaTime = _currentWallDeltaTime,
+            HeldBefore = _currentHeldBefore,
             AmortizedDeltaTime = amortizedDt,
             Transaction = tx,
             // The transaction is an EntityAccessor: a body written over ctx.Accessor runs on every dispatch path (DSEL-05).

@@ -343,6 +343,122 @@ public class IncrementalCacheBuilderTests
             "tick-1 chunk is a normal (non-continuation) chunk");
     }
 
+    /// <summary>
+    /// Tick control (#1695, design Runtime/17 §8): the span between the RuntimeControl record that reported Paused and the next TickStart is folded into
+    /// that tick's <see cref="TickSummary.HeldBeforeUs"/> — a step out of the hold included, and StartPaused's hold before the first tick too.
+    /// </summary>
+    [Test]
+    public void HeldSpans_AreFoldedIntoTheNextTicksHeldBeforeUs()
+    {
+        const long f = 10_000_000; // 10 MHz: 10 ticks per µs
+        var records = new List<byte[]>
+        {
+            RuntimeControl(ts: 0, action: 0, newState: 2),            // Start, held (StartPaused)
+            Instant(TraceEventKind.TickStart, 5_000),                  // tick 1: 500 µs held before it
+            Instant(TraceEventKind.TickEnd, 6_000, 0, 1),
+            Instant(TraceEventKind.TickStart, 10_000),                 // tick 2: not after a hold
+            Instant(TraceEventKind.TickEnd, 11_000, 0, 1),
+            RuntimeControl(ts: 12_000, action: 1, newState: 2),        // Pause reached
+            RuntimeControl(ts: 50_000, action: 3, newState: 3),        // Step out of the hold
+            Instant(TraceEventKind.TickStart, 52_000),                 // tick 3: 4 000 µs held before it (12 000 → 52 000)
+            Instant(TraceEventKind.TickEnd, 53_000, 0, 1),
+            RuntimeControl(ts: 53_500, action: 4, newState: 2),        // HoldReached: the step ran out
+            RuntimeControl(ts: 70_000, action: 7, newState: 2),        // a scale change while held does not reopen the span
+            RuntimeControl(ts: 90_000, action: 2, newState: 1),        // Resume
+            Instant(TraceEventKind.TickStart, 90_100),                 // tick 4: 3 660 µs (53 500 → 90 100)
+            Instant(TraceEventKind.TickEnd, 91_000, 0, 1),
+            Instant(TraceEventKind.TickStart, 95_000),                 // closes tick 4
+        };
+        var feed = records.SelectMany(r => r).ToArray();
+
+        var summaries = new List<TickSummary>();
+        using var stream = new MemoryStream();
+        var sink = new AppendOnlyChunkSink(stream, ownsStream: false);
+        var header = new ProfilerHeader { Version = TraceFileHeader.CurrentVersion, TimestampFrequency = f };
+        using (var builder = new IncrementalCacheBuilder(sink, ownsSink: true, header, new byte[32], null, null))
+        {
+            builder.TickFinalized += summaries.Add;
+            builder.FeedRawRecords(feed);
+        }
+
+        var byTick = summaries.ToDictionary(s => s.TickNumber, s => s.HeldBeforeUs);
+        Assert.Multiple(() =>
+        {
+            Assert.That(byTick[1], Is.EqualTo(500u), "StartPaused: held from Start to the first tick");
+            Assert.That(byTick[2], Is.Zero, "no hold before tick 2");
+            Assert.That(byTick[3], Is.EqualTo(4_000u), "Pause → Step → tick: the whole held span, the step's start included");
+            Assert.That(byTick[4], Is.EqualTo(3_660u), "HoldReached → Resume → tick, with a scale change inside the hold");
+        });
+    }
+
+    /// <summary>
+    /// Review 3: the Paused record is emitted on the delivering thread, so stream order is not time order. A held span is placed by timestamp: a record
+    /// that reaches the stream after the TickStart that ended its hold still lands on that tick, and one that overtakes a TickStart which began before
+    /// the hold waits for the next tick.
+    /// </summary>
+    [Test]
+    public void HeldSpans_ArePlacedByTimestamp_NotByStreamOrder()
+    {
+        const long f = 10_000_000; // 10 ticks per µs
+        var records = new List<byte[]>
+        {
+            Instant(TraceEventKind.TickStart, 10_000),                 // tick 1
+            Instant(TraceEventKind.TickEnd, 11_000, 0, 1),
+            Instant(TraceEventKind.TickStart, 20_000),                 // tick 2 — its hold's Paused record arrives after it
+            RuntimeControl(ts: 12_000, action: 1, newState: 2),        // late: held 12 000 → 20 000 = 800 µs, on tick 2
+            Instant(TraceEventKind.TickEnd, 21_000, 0, 1),
+            RuntimeControl(ts: 32_000, action: 1, newState: 2),        // early: overtakes tick 3's TickStart, which began before the hold
+            Instant(TraceEventKind.TickStart, 30_000),                 // tick 3 — not after a hold
+            Instant(TraceEventKind.TickEnd, 31_000, 0, 1),
+            Instant(TraceEventKind.TickStart, 40_000),                 // tick 4 — held 32 000 → 40 000 = 800 µs
+            Instant(TraceEventKind.TickEnd, 41_000, 0, 1),
+            Instant(TraceEventKind.TickStart, 50_000),                 // tick 5
+            RuntimeControl(ts: 35_000, action: 1, newState: 2),        // older than tick 4's start: its row is final, dropped
+            Instant(TraceEventKind.TickEnd, 51_000, 0, 1),
+            Instant(TraceEventKind.TickStart, 60_000),                 // closes tick 5
+        };
+        var feed = records.SelectMany(r => r).ToArray();
+
+        var summaries = new List<TickSummary>();
+        using var stream = new MemoryStream();
+        var sink = new AppendOnlyChunkSink(stream, ownsStream: false);
+        var header = new ProfilerHeader { Version = TraceFileHeader.CurrentVersion, TimestampFrequency = f };
+        using (var builder = new IncrementalCacheBuilder(sink, ownsSink: true, header, new byte[32], null, null))
+        {
+            builder.TickFinalized += summaries.Add;
+            builder.FeedRawRecords(feed);
+        }
+
+        var byTick = summaries.ToDictionary(s => s.TickNumber, s => s.HeldBeforeUs);
+        Assert.Multiple(() =>
+        {
+            Assert.That(byTick[1], Is.Zero);
+            Assert.That(byTick[2], Is.EqualTo(800u), "a late Paused record lands on the tick whose start ended its hold");
+            Assert.That(byTick[3], Is.Zero, "a TickStart that began before the hold does not take it");
+            Assert.That(byTick[4], Is.EqualTo(800u), "the early record's hold ends at the next TickStart after it");
+            Assert.That(byTick[5], Is.Zero, "a record older than the previous tick's start never lands on the wrong tick");
+        });
+    }
+
+    private static byte[] Instant(TraceEventKind kind, long ts, params byte[] payload)
+    {
+        var r = new byte[CommonHeaderSize + payload.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(r, (ushort)r.Length);
+        r[2] = (byte)kind;
+        BinaryPrimitives.WriteInt64LittleEndian(r.AsSpan(4), ts);
+        payload.CopyTo(r, CommonHeaderSize);
+        return r;
+    }
+
+    private static byte[] RuntimeControl(long ts, byte action, byte newState)
+    {
+        var payload = new byte[15];
+        payload[0] = action;
+        payload[1] = newState;
+        BinaryPrimitives.WriteDoubleLittleEndian(payload.AsSpan(7), 1.0);
+        return Instant(TraceEventKind.RuntimeControl, ts, payload);
+    }
+
     private static int CountRecords(byte[] chunkBytes)
     {
         var pos = 0;

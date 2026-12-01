@@ -165,6 +165,8 @@ public record ComponentTypeDto(int ComponentTypeId, string Name, int Revision = 
 /// <param name="MetronomeIntentClass">0=CatchUp, 1=Throttled, 2=Headroom. v9+, zero on older traces.</param>
 /// <param name="ConsecutiveOverrun">OverloadDetector's consecutive-overrun streak at end-of-tick. v11+, zero on older.</param>
 /// <param name="ConsecutiveUnderrun">OverloadDetector's consecutive-underrun streak at end-of-tick (climbs to <c>DeescalationTicks</c> for deescalation). v11+, zero on older.</param>
+/// <param name="HeldBeforeUs">How long the engine was held (tick control, #1695) right before this tick, in µs; 0 when it did not follow a hold. Lets a
+/// windowed rate exclude the time the engine was deliberately not ticking.</param>
 public record TickSummaryDto(
     uint TickNumber,
     double StartUs,
@@ -177,7 +179,8 @@ public record TickSummaryDto(
     ushort MetronomeWaitUs,
     byte MetronomeIntentClass,
     ushort ConsecutiveOverrun,
-    ushort ConsecutiveUnderrun);
+    ushort ConsecutiveUnderrun,
+    uint HeldBeforeUs = 0);
 
 /// <summary>One entry of the chunk manifest — tells the client which chunk covers a given tick range.</summary>
 public record ChunkManifestEntryDto(

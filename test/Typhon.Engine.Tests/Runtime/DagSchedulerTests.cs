@@ -8,7 +8,7 @@ using System.Threading;
 namespace Typhon.Engine.Tests.Runtime;
 
 [TestFixture]
-public class DagSchedulerTests
+public partial class DagSchedulerTests
 {
     private ResourceRegistry _registry;
 

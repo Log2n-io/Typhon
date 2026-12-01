@@ -17,6 +17,11 @@ export const enum TraceEventKind {
 
   // Span
   SchedulerChunk = 10,
+  /**
+   * Instant (not a span) despite its number — a run-state transition or time-scale change (tick control, #1695). Payload: action u8, newState u8,
+   * source u8, steps i32, scale f64. Mirrored in `isInstantKind`.
+   */
+  RuntimeControl = 11,
 
   TransactionCommit = 20,
   TransactionRollback = 21,
@@ -1027,7 +1032,7 @@ export interface TraceEvent {
   // inter-tick wait. multiplier reuses the existing tickMultiplier field. (#289 follow-up)
   /** Stopwatch timestamp (µs) of the next-tick target the metronome was waiting for. */
   metronomeScheduledUs?: number;
-  /** 0 = CatchUp (target already past at wait start), 1 = Throttled (mult > 1), 2 = Headroom (normal idle). */
+  /** 0 = CatchUp (target already past at wait start), 1 = Throttled (mult > 1), 2 = Headroom (normal idle), 3 = Unpaced (step / scale +∞). */
   metronomeIntentClass?: number;
   /** Bit 0x1 = Sleep entered, 0x2 = Yield entered, 0x4 = Spin entered. */
   metronomePhaseFlags?: number;
@@ -1092,7 +1097,7 @@ export interface TickSummary {
   tickMultiplier?: number;
   /** Duration (µs) of the metronome wait that PRECEDED this tick. Saturates at 65535 µs. Answers "how long did the engine sleep before this tick?". */
   metronomeWaitUs?: number;
-  /** Wait intent — 0=CatchUp (target already past), 1=Throttled (mult>1), 2=Headroom (normal idle). */
+  /** Wait intent — 0=CatchUp (target already past), 1=Throttled (mult>1), 2=Headroom (normal idle), 3=Unpaced (step / scale +∞). */
   metronomeIntentClass?: number;
   // ── v11 fields (issue #289 follow-up) ──
   /** OverloadDetector consecutive-overrun streak at end-of-tick. Climbs to EscalationTicks (5 default), resets on any non-overrun tick. */

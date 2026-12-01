@@ -1,0 +1,15 @@
+{
+  "description": "A header-only keepalive flagged PAUSED (bit 4): the server will not advance on its own after the tick it carries.",
+  "catalog": "catalog-kitchen-sink",
+  "log": [
+    {
+      "call": "beginTick",
+      "tick": 70000,
+      "flags": 16,
+      "periodUs": 0
+    },
+    {
+      "call": "endTick"
+    }
+  ]
+}

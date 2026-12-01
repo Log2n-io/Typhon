@@ -716,6 +716,21 @@ typhon_status typhon_clock_sub_tick_phase(const typhon_client* client, double at
                  });
 }
 
+typhon_status typhon_clock_pause_state(const typhon_client* client, int32_t* paused, double* time_scale)
+{
+    return Guard(const_cast<typhon_client*>(client),
+                 [&]
+                 {
+                     capi::RequireOut(paused);
+                     capi::RequireOut(time_scale);
+                     capi::ApplierOf(client);
+                     const Clock& clock = *const_cast<typhon_client*>(client)->client->RenderClock();
+                     *paused = clock.IsPaused() ? 1 : 0;
+                     *time_scale = clock.TimeScale();
+                     return TYPHON_OK;
+                 });
+}
+
 typhon_status typhon_client_round_trip(const typhon_client* client, double* rtt_ms, double* last_rtt_ms)
 {
     return Guard(const_cast<typhon_client*>(client),
@@ -948,7 +963,8 @@ typhon_status typhon_command_enqueue(typhon_client* client, uint32_t command, co
                          *seq = s;
                      }
 
-                     return s == CommandRateLimited ? TYPHON_RATE_LIMITED : TYPHON_OK;
+                     // The unsettled window refuses as the rate does: locally, nothing queued, retry later.
+                     return s == CommandRateLimited || s == CommandUnsettled ? TYPHON_RATE_LIMITED : TYPHON_OK;
                  });
 }
 

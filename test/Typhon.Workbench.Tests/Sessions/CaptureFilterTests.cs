@@ -54,11 +54,12 @@ public sealed class CaptureFilterTests
     }
 
     /// <summary>
-    /// AC-1 (direct) — the exempt set is exactly the six kinds the design names. Asserted against the filter's own
+    /// AC-1 (direct) — the exempt set is exactly the six per-tick kinds the design names, plus <c>RuntimeControl</c> (tick control, design
+    /// Runtime/17 §8: one record per run-state transition, emitted off-tick, so a held span stays visible unarmed). Asserted against the filter's own
     /// predicate rather than through the pipeline, so a kind added or removed by accident fails loudly here.
     /// </summary>
     [Test]
-    public void ExemptSet_IsExactlyTheSixPerTickKinds()
+    public void ExemptSet_IsExactlyThePerTickKindsPlusRuntimeControl()
     {
         var expected = new[]
         {
@@ -68,6 +69,7 @@ public sealed class CaptureFilterTests
             TraceEventKind.ThreadInfo,
             TraceEventKind.SchedulerMetronomeWait,
             TraceEventKind.SchedulerOverloadDetector,
+            TraceEventKind.RuntimeControl,
         };
 
         foreach (var kind in expected)
@@ -84,7 +86,7 @@ public sealed class CaptureFilterTests
 
         var exemptCount = Enumerable.Range(0, 256)
             .Count(i => AttachSessionRuntime.IsExemptKind((TraceEventKind)i));
-        Assert.That(exemptCount, Is.EqualTo(expected.Length), "the exempt set must contain exactly the six named kinds");
+        Assert.That(exemptCount, Is.EqualTo(expected.Length), "the exempt set must contain exactly the named kinds");
     }
 
     /// <summary>

@@ -251,6 +251,7 @@ internal unsafe struct SessionSendState
     /// <param name="caps">The granted set.</param>
     public void NoteCapsGranted(Capabilities caps) => Volatile.Write(ref _caps, (int)(uint)caps);
 
+
     /// <summary>Clears a state to its initial values. Call once, before any thread can reach it.</summary>
     /// <param name="state">The state to clear.</param>
     public static void Initialize(ref SessionSendState state)

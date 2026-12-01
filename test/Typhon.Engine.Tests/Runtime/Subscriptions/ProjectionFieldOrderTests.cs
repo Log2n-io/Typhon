@@ -38,7 +38,7 @@ class ProjectionFieldOrderTests : TestBase<ProjectionFieldOrderTests>
             ProjectionTestSchema.DeclareCreature(subs);
         }
 
-        return ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds, 1)[0];
+        return ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds)[0];
     }
 
     /// <summary>

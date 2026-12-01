@@ -1,0 +1,15 @@
+{
+  "description": "The first frame after a 5 s hold at 10 Hz, header-only: PERIOD = 5 100 000 \u00B5s, the hold and the interval it interrupted.",
+  "catalog": "catalog-kitchen-sink",
+  "log": [
+    {
+      "call": "beginTick",
+      "tick": 70000,
+      "flags": 8,
+      "periodUs": 5100000
+    },
+    {
+      "call": "endTick"
+    }
+  ]
+}

@@ -12,7 +12,8 @@ namespace Typhon.Workbench.Streams;
 /// (<c>event: tickSummariesAdded</c> etc.) — clients install one <c>addEventListener</c> per kind for
 /// clean TypeScript narrowing instead of switching on a discriminator inside the JSON payload.
 /// <c>heartbeat</c> on connection-state changes and on 5 s idle timeouts; <c>shutdown</c> when the
-/// engine ends the session.
+/// engine ends the session; <c>control</c> with the engine's echoed control state (ADR-078). A subscriber here keeps a remote
+/// hold's lease alive.
 /// </summary>
 public static class ProfilerLiveStream
 {
@@ -80,9 +81,17 @@ public static class ProfilerLiveStream
             //
             // Replaying it here is what makes the announcement independent of arrival order: a late subscriber, a
             // reconnect and a second tab all learn it.
-            if (runtime.HasRealmTelemetry)
+            // The control capability (ADR-078) is granted the same way, mid-stream, after the engine accepts the token — usually before the browser
+            // subscribes. Same replay, same reason.
+            if (runtime.HasRealmTelemetry || runtime.IsControlAvailable)
             {
                 await WriteEventAsync(ctx, new LiveStreamEventDto(Kind: "capabilitiesChanged"), ct);
+            }
+            // Seed the engine's control state: deltas fire on change and on the engine's ~1 s resend, and the transport must not render "unknown"
+            // for that second.
+            if (runtime.ControlState is { } control)
+            {
+                await WriteEventAsync(ctx, new LiveStreamEventDto(Kind: "control", Control: control), ct);
             }
             await WriteEventAsync(ctx, new LiveStreamEventDto(Kind: "heartbeat", Status: runtime.ConnectionStatus), ct);
 

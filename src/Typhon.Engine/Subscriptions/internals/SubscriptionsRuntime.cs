@@ -141,13 +141,9 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
             NominalTickPeriodSeconds = 1.0 / Math.Max(1, options.BaseTickRate);
             NominalTickPeriodUs = NominalTickPeriodUsFor(options.BaseTickRate);
 
-            // From the detector rather than from BaseTickRate / MinTickRateHz: that ratio only FILTERS the fixed ladder, so the real ceiling is the ladder's
-            // last surviving entry — at most 6 (finding F1). A vel codec derived from the ratio over-sizes every segment on a runtime whose ratio exceeds it.
-            // A second detector instance is not a second copy of that arithmetic: the ladder stays in one place, which is what the exposed property is for.
-            LargestTickMultiplier = new OverloadDetector(options.Overload, options.BaseTickRate).MaxTickMultiplier;
-
-            Plans = ProjectionCompiler.Compile(registry, engine, NominalTickPeriodSeconds, LargestTickMultiplier, Options.ReplicationCellM,
-                Options.VisibilitySlackMForTest);
+            // The codecs are sized for the simulation step, the nominal period, alone (design Runtime/17 § 5.2, T2-A): overload dilation stretches wall time,
+            // never the step, so no overload multiplier widens them (D8).
+            Plans = ProjectionCompiler.Compile(registry, engine, NominalTickPeriodSeconds, Options.ReplicationCellM, Options.VisibilitySlackMForTest);
 
             // Group sets (14 § 3.8): resolved against the schema, and each member plan's cold entry widened by its keys — before the replication state is
             // carved to that layout below.
@@ -366,7 +362,7 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
 
             // The send side (P1-14b). It holds no memory of its own beyond one view and one work item per slot; what it carries is the rule that a frame
             // leaves the engine only after the tick that produced it has flushed.
-            _sendPump = new SendPump(_sessions, _frames, Options.MaxSessions, this);
+            _sendPump = new SendPump(_sessions, _frames, Options.MaxSessions, this, Options.PingHz);
 
             // Ingress (P1-05). The command registry is bound from the CATALOG, so the decode follows what the client negotiated against rather than a second
             // reading of the declarations; the ring pool is created here because a ring's lifetime is a session's, and sessions live in the table above it.
@@ -570,6 +566,16 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
     /// </remarks>
     internal static uint NominalTickPeriodUsFor(int baseTickRate)
         => (uint)Math.Round(1_000_000.0 / Math.Max(1, baseTickRate), MidpointRounding.AwayFromZero);
+
+    /// <summary>
+    /// The netId quarantine a runtime sizes its allocator with (SUB-06): the close bound plus the release's own period, counted in the policy clock's credited
+    /// periods — the unit a skip run advances in — so no identity is reissued while a session skipped since its release can still be served.
+    /// </summary>
+    /// <param name="options">The replication options, whose <see cref="SubscriptionsOptions.CloseStalledAfter"/> sizes it.</param>
+    /// <param name="baseTickRate">The runtime's base tick rate, in hertz.</param>
+    /// <returns>The quarantine, in credited periods.</returns>
+    internal static int NetIdQuarantineFor(SubscriptionsOptions options, int baseTickRate)
+        => Math.Max(1, SkipPolicy.CloseBoundTicks(options, NominalTickPeriodUsFor(baseTickRate))) + 1;
 
     /// <summary>
     /// The inbound path: a session's ring, the transport-side decode, and the Engine-Pre drain that turns it into the tick's typed buffers.
@@ -954,9 +960,6 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
     /// </remarks>
     public long CommandMessagesDropped => Volatile.Read(ref _commandMessagesDropped);
 
-    /// <summary>The largest tick multiplier the runtime may fall back to, from <see cref="OverloadDetector.MaxTickMultiplier"/>.</summary>
-    public int LargestTickMultiplier { get; } = 1;
-
     /// <summary>Whether this object would hand a transport a connection: it was built with declarations, and it has not been disposed.</summary>
     public bool IsAccepting => IsActive && !Volatile.Read(ref _disposed);
 
@@ -1182,20 +1185,66 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
     /// </remarks>
     internal void PublishTickState(long tickNumber, long tickOriginTimestamp, int tickMultiplier)
     {
+        var multiplier = Math.Max(1, tickMultiplier);
+        PublishTickState(new TickPublishState
+        {
+            TickNumber = tickNumber,
+            OriginTimestamp = tickOriginTimestamp,
+            Multiplier = multiplier,
+            WallPeriodUs = NominalTickPeriodUs * (long)multiplier,
+            SimPeriodUs = NominalTickPeriodUs,
+        });
+    }
+
+    /// <summary>Publishes this tick's state to replication (#1695): see <see cref="TickPublishState"/>.</summary>
+    /// <param name="state">The tick's state, filled by the runtime at tick start.</param>
+    internal void PublishTickState(in TickPublishState state)
+    {
         if (!IsActive)
         {
             return;
         }
 
-        Volatile.Write(ref _tickOriginTimestamp, tickOriginTimestamp);
-        Volatile.Write(ref _tickPeriodUs, NominalTickPeriodUs * (uint)Math.Max(1, tickMultiplier));
-        AdvancePolicyClock(tickOriginTimestamp, NominalTickPeriodUs * (long)Math.Max(1, tickMultiplier));
-        _frames?.SetTickState(NominalTickPeriodUs * (uint)Math.Max(1, tickMultiplier), tickMultiplier);
-        Volatile.Write(ref _currentTick, (uint)tickNumber);
+        Volatile.Write(ref _tickOriginTimestamp, state.OriginTimestamp);
+
+        // The tick state before the clock: the clock's advance decides whether this tick's skips count. The period a WELCOME tells a client is the one the
+        // frames announce (#1699) — an unpaced average only once it has moved by 10 % — so a client's first frame owes it nothing it was not told.
+        var periodUs = (uint)Math.Clamp(state.WallPeriodUs, 1, uint.MaxValue);
+        if (_frames != null)
+        {
+            _frames.SetTickPublishState(in state);
+            periodUs = _frames.AnnouncedPeriodBaselineUs;
+        }
+
+        Volatile.Write(ref _tickPeriodUs, periodUs);
+        AdvancePolicyClock(state.OriginTimestamp, state.WallPeriodUs, state.HeldBefore);
+
+        // D11: the identity quarantine ages on exactly the ticks that advance a skip run, so it outlasts every run that could still be served (SUB-06). The
+        // drain that reads this runs at this tick's end, on this thread.
+        if (_frames != null)
+        {
+            NetIds.AgesOnDrain = _frames.SkipsCountThisTick;
+        }
+
+        Volatile.Write(ref _currentTick, (uint)state.TickNumber);
+        var tickNumber = state.TickNumber;
 
         // Before any system of this tick emits: what a tick no frame stage encoded left behind is discarded, not delivered later.
         Events?.OnTickStart((uint)tickNumber);
     }
+
+    /// <summary>
+    /// Tells every connected client that the engine is now held after <paramref name="heldTick"/>, or running again (#1700, design Runtime/17 § 6.2): each
+    /// linked send pump sends a header-only <c>TICK</c> with <c>PAUSED</c> on a hold — then every 500 ms while it lasts, and to a session admitted during
+    /// it — and one without on the resume.
+    /// </summary>
+    /// <param name="held">Whether the engine is held.</param>
+    /// <param name="heldTick">The last tick that ran before the hold; ignored on a resume.</param>
+    /// <remarks>
+    /// Called by the runtime's tick control: on a hold, after the held tick's frames are published (<c>SendPump.PublishAndWake</c>), so every link receives
+    /// them before the keepalive; on a resume, before or after the next tick. Any thread; nothing on a runtime with no subscriptions.
+    /// </remarks>
+    internal void NotifyHoldChanged(bool held, long heldTick) => _sendPump?.NotifyHoldChanged(held, heldTick);
 
     /// <summary>SUB-15's mutant: the policy clock advances one period per tick whatever passed, which is the tick count the engine used before.</summary>
     internal bool PolicyClockCountsTicksForTest { get; set; }
@@ -1203,18 +1252,36 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
     /// <summary>The policy clock now, in microseconds; see <see cref="_policyClockUs"/>.</summary>
     internal long PolicyClockUs => Volatile.Read(ref _policyClockUs);
 
-    /// <summary>Advances the policy clock by the time since the previous tick began, capped at two periods; the first tick counts one period.</summary>
+    /// <summary>
+    /// Advances the policy clock by the time since the previous tick began, capped at two wall periods — at one when the engine was held in between; the
+    /// first tick counts one period.
+    /// </summary>
     /// <param name="tickOriginTimestamp">This tick's start, a <see cref="Stopwatch"/> timestamp.</param>
-    /// <param name="periodUs">The period the tick runs at.</param>
-    /// <remarks>Tick driver only, so the read-modify-write is a plain one; transport threads read the result through <see cref="PolicyClockUs"/>.</remarks>
-    private void AdvancePolicyClock(long tickOriginTimestamp, long periodUs)
+    /// <param name="periodUs">The wall period the tick runs at.</param>
+    /// <param name="heldBefore">Whether the engine was held between the previous tick and this one.</param>
+    /// <remarks>
+    /// <para>Tick driver only, so the read-modify-write is a plain one; transport threads read the result through <see cref="PolicyClockUs"/>.</para>
+    /// <para>
+    /// <b>A hold ages nothing (#1699, design Runtime/17 § 3.2).</b> The clock is frozen while the engine is held — no tick runs to advance it — and the first
+    /// tick after the hold must not charge the held span either: its interval holds the hold, which the stall cap would still count as two periods against
+    /// every session's silence, skip credit and reliable backlog. It is charged at most ONE period, the on-schedule share of the interval the hold
+    /// interrupted, which is the most that can have been the session's time rather than the operator's.
+    /// </para>
+    /// </remarks>
+    private void AdvancePolicyClock(long tickOriginTimestamp, long periodUs, bool heldBefore = false)
     {
         var advanceUs = periodUs;
         var intervalUs = periodUs;
         if (_policyClockOrigin != 0)
         {
             intervalUs = (long)((tickOriginTimestamp - _policyClockOrigin) * (1_000_000d / Stopwatch.Frequency));
-            advanceUs = PolicyClockCountsTicksForTest ? periodUs : Math.Clamp(intervalUs, 0, 2 * periodUs);
+            advanceUs = PolicyClockCountsTicksForTest ? periodUs : Math.Clamp(intervalUs, 0, (heldBefore ? 1 : 2) * periodUs);
+
+            // The close report's longest interval is a server stall's measure; a hold is not one.
+            if (heldBefore)
+            {
+                intervalUs = advanceUs;
+            }
         }
 
         _policyClockOrigin = tickOriginTimestamp;

@@ -11,7 +11,7 @@ namespace Typhon.Engine.Tests.Runtime;
 /// fatal-stop path. The dispatch-level cancellation is covered by <c>StrictTickAbortTests</c>.
 /// </summary>
 [TestFixture]
-class StrictTickAbortRuntimeTests : TestBase<StrictTickAbortRuntimeTests>
+partial class StrictTickAbortRuntimeTests : TestBase<StrictTickAbortRuntimeTests>
 {
     private DatabaseEngine SetupEngine()
     {

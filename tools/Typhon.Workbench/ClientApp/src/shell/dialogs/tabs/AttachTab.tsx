@@ -5,9 +5,13 @@ import { Input } from '@/components/ui/input';
 import { isLoopbackEndpoint, useAttachEndpointsStore } from '@/stores/useAttachEndpointsStore';
 
 interface Props {
-  onAttach: (endpoint: string, cherryPick: boolean) => void;
+  /** `controlToken` is passed only when one was entered (the engine's configured runtime-control token, ADR-078). */
+  onAttach: (endpoint: string, cherryPick: boolean, controlToken?: string) => void;
   isAttaching?: boolean;
 }
+
+/** A control token: 256 bits as 64 hexadecimal characters, the format of the engine's `Typhon:Profiler:ControlToken`. */
+const CONTROL_TOKEN_REGEX = /^[0-9a-fA-F]{64}$/;
 
 // host:port — basic shape check only; the server validates hostname resolution + port range.
 const ENDPOINT_REGEX = /^[^\s:]+(?::\d{1,5})?$/;
@@ -39,6 +43,8 @@ export default function AttachTab({ onAttach, isAttaching }: Props) {
   // ticks around that spike" are both legitimate on the same engine minutes apart, so a sticky default would be wrong
   // half the time. Defaults to capture-everything, which is the behaviour every attach had before #805.
   const [cherryPick, setCherryPick] = useState<boolean>(false);
+  // ADR-078 — a remote engine's control token, handed over out of band. Never remembered: it is a credential, and a saved endpoint must not carry one.
+  const [controlToken, setControlToken] = useState<string>('');
   const saved = useAttachEndpointsStore((st) => st.entries);
   const removeSaved = useAttachEndpointsStore((st) => st.remove);
 
@@ -46,9 +52,11 @@ export default function AttachTab({ onAttach, isAttaching }: Props) {
   const shapeValid = ENDPOINT_REGEX.test(trimmed);
   const portPart = trimmed.split(':')[1];
   const portValid = portPart === undefined || (Number(portPart) >= 1 && Number(portPart) <= 65535);
-  const canAttach = shapeValid && portValid && !isAttaching;
   // Only asked of an endpoint that is shaped like one: `hostOf` on half-typed input would badge a prefix.
   const remote = shapeValid && portValid && trimmed !== '' && !isLoopbackEndpoint(trimmed);
+  const token = controlToken.trim();
+  const tokenValid = token === '' || CONTROL_TOKEN_REGEX.test(token);
+  const canAttach = shapeValid && portValid && tokenValid && !isAttaching;
 
   return (
     <div className="flex h-full flex-col gap-3">
@@ -113,6 +121,37 @@ export default function AttachTab({ onAttach, isAttaching }: Props) {
         </p>
       )}
 
+      {/* Runtime control (ADR-078), offered for every endpoint. A loopback engine on this machine is authenticated with the token file it writes
+          locally, so the field may stay empty; through a tunnel the port looks loopback but the file is on the far machine, so the operator pastes the
+          engine's Typhon:Profiler:ControlToken — which a loopback engine also accepts. A remote engine accepts the configured token alone. Optional:
+          without a token the session is read-only. */}
+      <div className="flex shrink-0 flex-col gap-1">
+        <label className="text-fs-sm text-muted-foreground" htmlFor="attach-control-token">
+          Control token{' '}
+          <span className="text-fs-xs" data-testid="attach-control-token-hint">
+            {remote
+              ? '(optional — the engine’s Typhon:Profiler:ControlToken, to pause and step it)'
+              : '(leave empty to use this machine’s token file, which only an engine bound to loopback writes; required through a tunnel or when the engine binds a routable address such as 0.0.0.0)'}
+          </span>
+        </label>
+        <Input
+          id="attach-control-token"
+          type="password"
+          placeholder="64 hexadecimal characters"
+          value={controlToken}
+          onChange={(e) => setControlToken(e.target.value)}
+          spellCheck={false}
+          autoComplete="off"
+          className="font-mono text-fs-base"
+          data-testid="attach-control-token"
+        />
+        {!tokenValid && (
+          <p className="text-fs-sm text-destructive" data-testid="attach-control-token-invalid">
+            A control token is 64 hexadecimal characters.
+          </p>
+        )}
+      </div>
+
       {trimmed && !shapeValid && (
         <p className="shrink-0 rounded border border-destructive/50 bg-destructive/10 px-2 py-1 text-fs-sm text-destructive">
           Invalid endpoint — expected <code>host</code> or <code>host:port</code>.
@@ -168,7 +207,15 @@ export default function AttachTab({ onAttach, isAttaching }: Props) {
       <div className="flex-1" />
 
       <div className="flex shrink-0 justify-end gap-2">
-        <Button onClick={() => canAttach && onAttach(trimmed, cherryPick)} disabled={!canAttach} className="text-fs-lg">
+        <Button
+          onClick={() => {
+            if (!canAttach) return;
+            if (token) onAttach(trimmed, cherryPick, token);
+            else onAttach(trimmed, cherryPick);
+          }}
+          disabled={!canAttach}
+          className="text-fs-lg"
+        >
           {isAttaching ? 'Attaching…' : 'Attach'}
         </Button>
       </div>
