@@ -1807,6 +1807,27 @@
     spurious bumps → unnecessary TierClusterIndex rebuilds (perf only, not correctness)
     missed bumps → TierClusterIndex uses stale tier assignment → systems process wrong clusters
 
+### TI-04: A crossing into an unassigned cell keeps its tier `[silent]`
+  invariant a cell created after the game's last tier assignment reached it carries CellState.FlagTierUnassigned (set by CreateCell, cleared by
+    ResetAllTiers for every cell and by SetCellTier / SetCellTierMin for the cell they touch)
+  invariant ∀ CellCrossing executed at the fence from cell S into cell D of the same realm grid, D unassigned:
+    after the next tick start's ApplyArrivalTiers, D.Tier ≤ S.Tier (flag values; lower = faster), min over every such crossing
+  invariant ApplyArrivalTiers runs single-threaded at tick start, BEFORE the tier version is read and the tier indexes rebuild (TI-01), so the
+    lent tier reaches the next dispatch; the slices only file (NoteArrival, under a lock), so a cell's tier never depends on slice order
+  invariant an ASSIGNED cell is never changed by a crossing; the flag survives ApplyArrivalTiers, so the game's next assignment still owns the cell
+  rationale: SetTierInAABB raises only cells that exist, and a cell created later adopts ResetAllTiers' default. A crossing created at the fence,
+    after that tick's assignment, therefore put its entity at the default tier (Tier 3 in the usual reset) for the next tick, where an amortized or
+    absent tier system skips it: an every-tick entity missed a tick (NockWorld MINDS S3, 2026-12-01). Tiers are distance-driven, so the cell the
+    entity left is the right one-tick tier for its neighbour. Spawns into a new cell keep the default: nothing says where they came from
+  scope: SpatialGrid.NoteArrival, SpatialGrid.ApplyArrivalTiers, SpatialGrid.ResetAllTiers, DatabaseEngine.ExecuteMigrations,
+    TyphonRuntime.BuildTierIndexesAtTickStart
+  verified: TierDispatchTests.TierClusterIndex_CrossingIntoCellCreatedAfterAssignment_KeepsSourceTier — the destination cell is staged absent at
+    assignment and starts at Tier 3 after the fence; after ApplyArrivalTiers it is Tier 0 and the mover's cluster is in the Tier 0 list, not Tier 3;
+    a later crossing into a cell the game assigned Tier 2 leaves it Tier 2. Red (Tier 3) with NoteArrival disabled
+  on_violation: the entity's cluster is in the default tier's list for one tick → an every-tick tier system misses it (gap 2), silently; with a
+    None default (no ResetAllTiers) the cluster is in no list at all for that tick
+  requires: TI-01 (rebuild at tick start, after ApplyArrivalTiers), TI-03 (ApplyArrivalTiers bumps the version only when a cell changes)
+
 ---
 
 ## Module: Migration Dirty Bits (Issue #232)
