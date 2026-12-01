@@ -1153,6 +1153,25 @@ public partial class DatabaseEngine
                     continue;
                 }
 
+                // 1d. TI-04: a crossing into a cell created since the game's last tier assignment lends it the source cell's tier, applied at the next
+                //     tick start before the tier indexes rebuild. Without it the entity spends that tick at the grid's default tier (Tier 3 under the usual
+                //     ResetAllTiers(Tier3)), where an amortized or empty tier system may not visit it. Same realm only: tiers are per realm grid. The source
+                //     cluster's map entries do not change during Migrate, so a copy grown by a concurrent claim holds the same value.
+                if (req.Kind == MigrationKind.CellCrossing)
+                {
+                    var cellMap = Volatile.Read(ref clusterState.ClusterCellMap);
+                    var realmMap = Volatile.Read(ref clusterState.ClusterRealmMap);
+                    if (cellMap != null && (uint)srcChunkId < (uint)cellMap.Length
+                        && (realmMap == null || ((uint)srcChunkId < (uint)realmMap.Length && realmMap[srcChunkId] == gridRealm)))
+                    {
+                        var srcCellKey = cellMap[srcChunkId];
+                        if (srcCellKey >= 0 && srcCellKey != destCellKey)
+                        {
+                            grid.NoteArrival(destCellKey, srcCellKey);
+                        }
+                    }
+                }
+
                 // 2. Claim destination slot in the target cell. May allocate a new cluster (new chunk id).
                 //    ClaimSlotInCell maintains cell.EntityCount / cell.ClusterCount + ClusterCellMap.
                 //    H1 bound: the claim publishes the destination occupancy bit, so the destination's visibility summary has to bound this entity BEFORE that

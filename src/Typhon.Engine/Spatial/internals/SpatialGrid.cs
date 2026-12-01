@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -89,6 +90,12 @@ internal sealed unsafe class SpatialGrid
     // Issue #231: bumped every time SetCellTier actually changes a cell's tier byte. The per-archetype
     // TierClusterIndex uses this to skip its rebuild when no cell tier has changed since the last dispatch.
     private int _tierVersion;
+
+    // TI-04: crossings into cells whose tier the game has not assigned yet, filed by the fence's Migrate slices (parallel, hence the lock — taken only for a
+    // cell created since the last assignment, so a handful per tick) and applied by ApplyArrivalTiers at the next tick start, single-threaded, before the
+    // tier indexes rebuild. Applying them in the slices instead would make a cell's tier depend on slice order whenever its source is itself a new cell.
+    private readonly Lock _arrivalLock = new();
+    private readonly List<(int CellKey, byte Tier)> _arrivals = [];
 
     /// <summary>Tier a newly created cell adopts, set by <see cref="ResetAllTiers"/>.</summary>
     /// <remarks>
@@ -551,6 +558,7 @@ internal sealed unsafe class SpatialGrid
             cell.CellY = cellY;
             cell.CellZ = cellZ;
             cell.Tier = Volatile.Read(ref _defaultTier);
+            cell.Flags = CellState.FlagTierUnassigned;
 
             Volatile.Write(ref _cellCount, slot + 1);
 
@@ -1004,6 +1012,11 @@ internal sealed unsafe class SpatialGrid
             Volatile.Write(ref _structureEpoch, _structureEpoch + 1);
             _lastBlockGridId = 0;
         }
+
+        lock (_arrivalLock)
+        {
+            _arrivals.Clear();   // their cell keys named cells this reset just dropped
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -1037,6 +1050,7 @@ internal sealed unsafe class SpatialGrid
         }
 
         ref var cell = ref GetCell(cellKey);
+        cell.Flags &= unchecked((byte)~CellState.FlagTierUnassigned);
         byte newTier = (byte)tier;
         if (cell.Tier != newTier)
         {
@@ -1065,6 +1079,7 @@ internal sealed unsafe class SpatialGrid
         }
 
         ref var cell = ref GetCell(cellKey);
+        cell.Flags &= unchecked((byte)~CellState.FlagTierUnassigned);
         byte newTier = (byte)tier;
         // Min semantics: 0 (None/unset) is overridden by any tier. Among set tiers, keep the lower value (higher priority).
         if (cell.Tier == 0 || newTier < cell.Tier)
@@ -1077,6 +1092,8 @@ internal sealed unsafe class SpatialGrid
     /// <summary>
     /// Bulk-set every existing cell to the specified tier (issue #234 Q7), and make it the tier a cell created later adopts. Typically called at the start of
     /// <c>TierAssignment</c> to reset everything to <see cref="SimTier.Tier3"/> before applying per-observer promotions. Bumps <see cref="TierVersion"/> once.
+    /// Every existing cell counts as assigned from here on (<see cref="CellState.FlagTierUnassigned"/> cleared): only a cell created later takes a tier from
+    /// an entity crossing into it (TI-04).
     /// </summary>
     internal void ResetAllTiers(SimTier tier)
     {
@@ -1088,6 +1105,7 @@ internal sealed unsafe class SpatialGrid
         for (int i = 0; i < count; i++)
         {
             ref var cell = ref GetCell(i);
+            cell.Flags &= unchecked((byte)~CellState.FlagTierUnassigned);
             if (cell.Tier != val)
             {
                 cell.Tier = val;
@@ -1100,11 +1118,69 @@ internal sealed unsafe class SpatialGrid
         }
     }
 
+    /// <summary>
+    /// TI-04, fence side: an entity is crossing from <paramref name="sourceCellKey"/> into <paramref name="destCellKey"/>, both cells of this grid. When the
+    /// destination's tier is not the game's (<see cref="CellState.FlagTierUnassigned"/>) and the source's tier is faster, the source's tier is filed for
+    /// <see cref="ApplyArrivalTiers"/>. Thread-safe: called from parallel Migrate slices.
+    /// </summary>
+    internal void NoteArrival(int destCellKey, int sourceCellKey)
+    {
+        ref var dest = ref GetCell(destCellKey);
+        if ((dest.Flags & CellState.FlagTierUnassigned) == 0)
+        {
+            return;
+        }
+
+        // Tiers are not written during the fence (the game assigns them in its systems, ApplyArrivalTiers at tick start), so both reads are stable here.
+        var tier = GetCell(sourceCellKey).Tier;
+        if (tier == 0 || (dest.Tier != 0 && tier >= dest.Tier))
+        {
+            return;
+        }
+
+        lock (_arrivalLock)
+        {
+            _arrivals.Add((destCellKey, tier));
+        }
+    }
+
+    /// <summary>
+    /// TI-04, tick-start side: every cell an entity crossed into while its tier was unassigned takes the fastest tier among the cells those entities left
+    /// (min semantics, as <see cref="SetCellTierMin"/>), unless the game has assigned it since. Bumps <see cref="TierVersion"/> when a cell changes. Must run
+    /// single-threaded, before the tier indexes rebuild (TI-01); the cell keeps <see cref="CellState.FlagTierUnassigned"/>, so the game's next assignment
+    /// still owns it.
+    /// </summary>
+    internal void ApplyArrivalTiers()
+    {
+        if (_arrivals.Count == 0)
+        {
+            return;
+        }
+
+        var changed = false;
+        foreach (var (cellKey, tier) in _arrivals)
+        {
+            ref var cell = ref GetCell(cellKey);
+            if ((cell.Flags & CellState.FlagTierUnassigned) != 0 && (cell.Tier == 0 || tier < cell.Tier))
+            {
+                cell.Tier = tier;
+                changed = true;
+            }
+        }
+
+        _arrivals.Clear();
+        if (changed)
+        {
+            BumpTierVersion();
+        }
+    }
+
     /// <summary>Set tiers for all <b>existing</b> cells overlapping a world-space AABB, using min (promote-only) semantics (issue #234 Q7).</summary>
     /// <remarks>
     /// Deliberately does not create cells: an observer box covers a great deal of empty space, and materialising a cell per coordinate would replace the
-    /// sparsity C2 exists for with a dense grid built one tier call at a time. A tier on a clusterless cell is inert anyway — <c>TierClusterIndex.Rebuild</c>
-    /// reads only the cells named by <c>ClusterCellMap</c> — so skipping absent cells changes no dispatch decision.
+    /// sparsity C2 exists for with a dense grid built one tier call at a time. A cell absent here but created before the next rebuild — an entity crossing
+    /// into it at this tick's fence — therefore misses this assignment and starts at the default tier; TI-04 (<see cref="NoteArrival"/>) lends it the tier of
+    /// the cell the entity left, so the crossing costs the entity no tick.
     /// </remarks>
     internal void SetTierInAABB(double minX, double minY, double minZ, double maxX, double maxY, double maxZ, SimTier tier)
     {
