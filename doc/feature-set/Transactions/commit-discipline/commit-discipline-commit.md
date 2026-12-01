@@ -15,7 +15,7 @@ description: 'Atomic, zero-loss SingleVersion writes — durable and visible tog
 
 A `SingleVersion` write under the default `TickFence` discipline can lose up to one tick on crash — fine for
 regenerable state, unacceptable for a teleport, an item pickup, or a currency debit. The traditional fix is to
-make the component `Versioned`, but that pays a ~6x write-cost tax (copy-on-write content-chunk allocation,
+make the component `Versioned`, but that pays many times the write cost (measured 22.6× a Committed write, ADR-057; copy-on-write content-chunk allocation,
 revision-chain append, eventual GC) for snapshot isolation and AS-OF history these writes never use. `Commit`
 discipline closes that gap: zero-loss, atomic durability at near-`SingleVersion` write cost, with no chain.
 

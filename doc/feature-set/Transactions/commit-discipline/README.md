@@ -16,7 +16,7 @@ description: 'Per-transaction knob that picks how a SingleVersion write becomes 
 `SingleVersion` components write in ~40 ns (an in-place store) but are durable only at the next tick fence — up to
 one tick of writes can be lost on crash. Some writes need atomicity and zero loss — a teleport, an item pickup, a
 currency debit — without the snapshot isolation or AS-OF history a `Versioned` component provides. Routing those
-writes through `Versioned` buys zero-loss durability at ~6x the write cost (a revision-chain allocation plus its
+writes through `Versioned` buys zero-loss durability at many times the write cost (measured 22.6× a Committed write, ADR-057; a revision-chain allocation plus its
 GC) for an isolation guarantee they never use. `CommitDiscipline` is a second, transaction-scoped knob that
 makes a `SingleVersion` write commit-durable without changing the component's layout or paying that tax.
 
