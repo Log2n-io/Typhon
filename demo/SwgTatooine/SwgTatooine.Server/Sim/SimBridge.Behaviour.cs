@@ -27,13 +27,6 @@ public sealed partial class SimBridge
     /// </remarks>
     public void CreatureThinkTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var tick = ctx.TickNumber;
         var thinkMin = WorldBuilder.AiTicksMin(_config);
         var thinkSpan = Math.Max(1, WorldBuilder.AiTicksMax(_config) - thinkMin + 1);
@@ -706,13 +699,6 @@ public sealed partial class SimBridge
     /// </remarks>
     public void PlayerThinkTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var tick = ctx.TickNumber;
         var hz = _config.TickRateHz;
 
@@ -1039,13 +1025,6 @@ public sealed partial class SimBridge
     /// <summary>Integrate creature positions. The only creature system that writes a placement component.</summary>
     public void CreatureMoveTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var half = _config.WorldEdgeM * 0.5f;
         var batched = _config.BatchedSpatialWrites;
         Span<CreaturePlacement> next = stackalloc CreaturePlacement[64];
@@ -1190,13 +1169,6 @@ public sealed partial class SimBridge
     /// <summary>Integrate player positions.</summary>
     public void PlayerMoveTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var half = _config.WorldEdgeM * 0.5f;
         var batched = _config.BatchedSpatialWrites;
         var tick = ctx.TickNumber;
@@ -1503,13 +1475,6 @@ public sealed partial class SimBridge
     /// </remarks>
     public void NpcMoveTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var tick = ctx.TickNumber;
         var batched = _config.BatchedSpatialWrites;
 
@@ -1919,13 +1884,6 @@ public sealed partial class SimBridge
     /// </remarks>
     public void EconomyTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         long ticked = 0;
 
         using var clusters = ctx.ClusterIds != null

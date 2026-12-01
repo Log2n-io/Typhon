@@ -535,13 +535,6 @@ public sealed partial class SimBridge
         // Last tick's landings have been placed by the fence since; see _landedThisTick.
         _landedThisTick.Clear();
 
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         if (_teleports.IsEmpty)
         {
             return;

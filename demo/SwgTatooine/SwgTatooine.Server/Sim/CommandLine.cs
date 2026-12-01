@@ -397,8 +397,8 @@ public static class CommandLine
 
         if (c.Unpaced)
         {
-            throw new ArgumentException("--unpaced ticks as fast as the box will go and disables the overload response, which is right for counting and "
-                + "wrong for a server clients connect to. It cannot be combined with --serve.");
+            throw new ArgumentException("--unpaced ticks as fast as the box will go, which is right for counting and wrong for a server clients connect "
+                + "to. It cannot be combined with --serve.");
         }
     }
 }

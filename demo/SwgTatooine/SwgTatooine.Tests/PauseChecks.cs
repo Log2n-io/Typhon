@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using NUnit.Framework;
 using SwgTatooine.Server;
 using Typhon.Engine;
@@ -8,21 +9,18 @@ using Typhon.Protocol;
 namespace SwgTatooine.Tests;
 
 /// <summary>
-/// A client can stop and start the simulation (<see cref="TatooineReplication.SetPaused"/>), and everything else keeps running.
+/// An operator can pause, resume, step and scale the world's clock (<see cref="TickControl"/> off the tick, #1710), the engine really
+/// holds while paused, and no one else can do any of it.
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>The half that matters is what does NOT stop.</b> Pausing by gating the simulation's systems is only safe because
-/// the session system, replication and the engine's own stages keep ticking — gate the wrong one and the world stops for
-/// good, because the command that resumes it is drained by a system that is no longer running. That is a deadlock a
-/// reviewer cannot see by reading sixteen early returns, so it is asserted.
+/// <b>A pause is the engine's hold, not a gate in the simulation's systems.</b> No tick runs, so nothing moves and the tick number stands still; the session
+/// stays alive on header-only keepalives flagged <c>PAUSED</c>, and the resume reaches the runtime because the command is handled on the receive thread,
+/// never by a tick. The deadlock the old system gate risked — the command that resumes drained by a system that no longer runs — cannot be built.
 /// </para>
 /// <para>
-/// The other half is a net: a system added later and not gated shows up as an entity that moved while the world was
-/// stopped. The net is over <b>creatures and players</b> — not over every moving archetype, which is what this said
-/// before. <see cref="Positions"/> enumerates those two and nothing else, so a dropped gate on the townsfolk mover, the
-/// shuttles, the portals or the space realm passes it. Widening it means an enumerator per archetype; until then the
-/// claim matches the net rather than the intention.
+/// The movement net is over <b>creatures and players</b> (<see cref="Positions"/>). With no tick running, every archetype is held alike, so the net no
+/// longer has to be per-system: it proves the world was running before and runs again after.
 /// </para>
 /// </remarks>
 [Category("Integration")]
@@ -37,8 +35,14 @@ internal sealed class PauseChecks : ServedChecks
         return config;
     }
 
+    private static RecordValues Control(byte action, int ticks = 0, double scale = 1d) => new()
+    {
+        ["action"] = FieldValue.Of(action),
+        ["ticks"] = FieldValue.Of(ticks),
+        ["scale"] = FieldValue.Of(scale),
+    };
+
     /// <summary>Every creature's and player's position, by entity, so two snapshots can be compared.</summary>
-    /// <remarks>Creatures and players only — see the fixture's remarks for what that does not cover.</remarks>
     private static Dictionary<EntityId, (float X, float Z)> Positions(TatooineSim sim)
     {
         var rows = new Dictionary<EntityId, (float, float)>();
@@ -71,16 +75,55 @@ internal sealed class PauseChecks : ServedChecks
         return moved;
     }
 
-    [Test]
-    [Category("Integration")]
-    public void APausedWorldStopsMoving_AndAResumedOneMovesAgain()
+    /// <summary>
+    /// Keeps the clients alive for a wall-clock window of <paramref name="ticks"/> tick periods: what a held runtime must sit still through. A wait for a
+    /// condition cannot express "nothing happens", so this one is timed.
+    /// </summary>
+    private void HoldFor(int ticks)
     {
-        using var sim = new TatooineSim(Config());
+        var window = Stopwatch.StartNew();
+        var periodMs = 1000d / Worlds.ServedHz;
+        SessionHarness.Until(() => window.Elapsed.TotalMilliseconds >= ticks * periodMs, $"a window of {ticks} tick periods");
+    }
+
+    /// <summary>Whether the link received a <c>TICK</c> flagged <c>PAUSED</c> at or after message <paramref name="from"/>.</summary>
+    private static bool PausedTickSince(FakeLink link, int from)
+    {
+        var sent = link.Sent;
+        for (var i = from; i < sent.Length; i++)
+        {
+            if (sent[i].Length >= 6 && sent[i][0] == MessageTypes.Tick && (((TickFlags)sent[i][5]) & TickFlags.Paused) != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private (TatooineSim Sim, FakeLink Operator) StartWithOperator()
+    {
+        var sim = new TatooineSim(Config());
         sim.Initialize();
         Harness = new SessionHarness(sim);
-        var link = Harness.Connect(TatooineReplication.GodKind);
-        SessionHarness.Until(() => link.Received(MessageTypes.Welcome), "WELCOME");
+        var op = Harness.ConnectOperator();
+        SessionHarness.Until(() => op.Received(MessageTypes.Welcome), "WELCOME");
         Harness.Ticks(10);
+        return (sim, op);
+    }
+
+    private static void PauseAndWait(TatooineSim sim, FakeLink op)
+    {
+        op.SendCommand("TickControl", Control(TickControl.ActionPause));
+        SessionHarness.Until(() => sim.Runtime.RunState == RunState.Paused, "the runtime to hold");
+    }
+
+    [Test]
+    [Category("Integration")]
+    public void APausedWorldRunsNoTick_AndAResumedOneMovesAgain()
+    {
+        var (sim, op) = StartWithOperator();
+        using var _ = sim;
 
         // Running: something must move, or the rest of this proves nothing.
         var a = Positions(sim);
@@ -88,72 +131,92 @@ internal sealed class PauseChecks : ServedChecks
         var b = Positions(sim);
         Assert.That(Moved(a, b), Is.GreaterThan(0), "nothing moved in a running world, so this cannot tell a pause from a calm");
 
-        link.SendCommand("SetPaused", new RecordValues { ["paused"] = FieldValue.Of(1) });
-        SessionHarness.Until(() => TatooineReplication.SimulationPaused, "the pause to be applied by a tick");
-
-        // A tick to let whatever was already in flight land, then the window the world must sit still through.
-        Harness.Ticks(2);
+        PauseAndWait(sim, op);
+        var heldAt = sim.Runtime.CurrentTickNumber;
         var c = Positions(sim);
-        Harness.Ticks(20);
-        var d = Positions(sim);
-        Assert.That(Moved(c, d), Is.Zero, "an entity moved while the simulation was paused: a system is not gated");
-
-        link.SendCommand("SetPaused", new RecordValues { ["paused"] = FieldValue.Of(0) });
-        SessionHarness.Until(() => !TatooineReplication.SimulationPaused, "the resume to be applied by a tick");
-
-        // THE deadlock check: the resume arrived at all. A gated session system would never have drained it, and the
-        // wait above would have timed out rather than reaching here.
-        Harness.Ticks(20);
-        var e = Positions(sim);
-        Assert.That(Moved(d, e), Is.GreaterThan(0), "the world did not restart after a resume");
-    }
-
-    [Test]
-    [Category("Integration")]
-    public void APausedServerKeepsTickingAndKeepsTalkingToItsClients()
-    {
-        using var sim = new TatooineSim(Config());
-        sim.Initialize();
-        Harness = new SessionHarness(sim);
-        var link = Harness.Connect(TatooineReplication.GodKind);
-        SessionHarness.Until(() => link.Received(MessageTypes.Welcome), "WELCOME");
-        Harness.Ticks(10);
-
-        link.SendCommand("SetPaused", new RecordValues { ["paused"] = FieldValue.Of(1) });
-        SessionHarness.Until(() => TatooineReplication.SimulationPaused, "the pause to be applied by a tick");
-
-        var tickBefore = sim.Runtime.CurrentTickNumber;
-        var framesBefore = link.Sent.Length;
-        Harness.Ticks(20);
-
+        HoldFor(10);
         Assert.Multiple(() =>
         {
-            // The runtime must keep ticking, or nothing could ever drain the resume.
-            Assert.That(sim.Runtime.CurrentTickNumber, Is.GreaterThanOrEqualTo(tickBefore + 20), "the runtime stopped ticking while paused");
-
-            // And the session must keep hearing from the server, or it would be closed for silence and the operator
-            // would have to restart the process to get their world back.
-            Assert.That(link.Sent.Length, Is.GreaterThan(framesBefore), "a paused server sent its client nothing");
-            Assert.That(link.Closed, Is.Null, "the session was closed while the world was paused");
+            Assert.That(sim.Runtime.CurrentTickNumber, Is.EqualTo(heldAt), "a tick ran while the world was paused");
+            Assert.That(Moved(c, Positions(sim)), Is.Zero, "an entity moved while the world was paused");
         });
+
+        // The resume is handled off the tick, so a held runtime hears it.
+        op.SendCommand("TickControl", Control(TickControl.ActionResume));
+        SessionHarness.Until(() => sim.Runtime.RunState == RunState.Running, "the runtime to resume");
+        Harness.Ticks(20);
+        Assert.That(Moved(c, Positions(sim)), Is.GreaterThan(0), "the world did not restart after a resume");
     }
 
     [Test]
     [Category("Integration")]
-    public void APlayerSessionMayNotStopEveryoneElsesWorld()
+    public void APausedServerKeepsTalkingToItsClients()
+    {
+        var (sim, op) = StartWithOperator();
+        using var _ = sim;
+        var watcher = Harness.Connect(TatooineReplication.GodKind);
+        SessionHarness.Until(() => watcher.Received(MessageTypes.Welcome), "WELCOME");
+        Harness.Ticks(5);
+
+        var from = watcher.Sent.Length;
+        PauseAndWait(sim, op);
+
+        // Told, and kept alive: the frame before the hold or a keepalive carries PAUSED, and the session is not closed for silence through the hold.
+        SessionHarness.Until(() => PausedTickSince(watcher, from), "a TICK flagged PAUSED");
+        HoldFor(20);
+        Assert.That(watcher.Closed, Is.Null, "a session was closed while the world was paused");
+    }
+
+    [Test]
+    [Category("Integration")]
+    public void AStepRunsExactlyTheTicksAsked_ThenHolds()
+    {
+        var (sim, op) = StartWithOperator();
+        using var _ = sim;
+        PauseAndWait(sim, op);
+        var heldAt = sim.Runtime.CurrentTickNumber;
+
+        op.SendCommand("TickControl", Control(TickControl.ActionStep, ticks: 5));
+        SessionHarness.Until(
+            () => sim.Runtime.CurrentTickNumber == heldAt + 5 && sim.Runtime.RunState == RunState.Paused, "five stepped ticks, then the hold");
+        HoldFor(10);
+        Assert.That(sim.Runtime.CurrentTickNumber, Is.EqualTo(heldAt + 5), "the runtime ran on past its step");
+    }
+
+    [Test]
+    [Category("Integration")]
+    public void AnOperatorSetsTheTimeScale_WithinTheDemosRange()
+    {
+        var (sim, op) = StartWithOperator();
+        using var _ = sim;
+
+        op.SendCommand("TickControl", Control(TickControl.ActionScale, scale: 0.25));
+        SessionHarness.Until(() => sim.Runtime.TimeScale == 0.25, "the time scale to be applied");
+
+        // Out of range: refused by the pre-check, before the handler, so the scale stands.
+        op.SendCommand("TickControl", Control(TickControl.ActionScale, scale: 100));
+        op.SendCommand("TickControl", Control(TickControl.ActionScale, scale: 1));
+        SessionHarness.Until(() => sim.Runtime.TimeScale == 1d, "the in-range scale after the refused one");
+        Assert.That(sim.Runtime.RunState, Is.EqualTo(RunState.Running));
+    }
+
+    [Test]
+    [Category("Integration")]
+    public void NeitherAPlayerNorARemoteGodCameraMayStopTheWorld()
     {
         using var sim = new TatooineSim(Config());
         sim.Initialize();
         Harness = new SessionHarness(sim);
-        var link = Harness.Connect(TatooineReplication.PlayerKind);
-        SessionHarness.Until(() => link.Received(MessageTypes.Welcome), "WELCOME");
+        var player = Harness.Connect(TatooineReplication.PlayerKind);
+        var remoteGod = Harness.Connect(TatooineReplication.GodKind);
+        SessionHarness.Until(() => player.Received(MessageTypes.Welcome) && remoteGod.Received(MessageTypes.Welcome), "WELCOME");
         Harness.Ticks(10);
 
-        link.SendCommand("SetPaused", new RecordValues { ["paused"] = FieldValue.Of(1) });
-        Harness.Ticks(20);
+        player.SendCommand("TickControl", Control(TickControl.ActionPause));
+        remoteGod.SendCommand("TickControl", Control(TickControl.ActionPause));
 
-        // Roles(SessionRole.Spectator): the engine refuses it for a player before the system ever sees it. Narrow, and
-        // still nowhere near narrow enough for a real server — see SetPaused's own remarks.
-        Assert.That(TatooineReplication.SimulationPaused, Is.False, "a possessed player stopped the world for every other client");
+        // Roles(Operator): the engine refuses both on the transport thread, before the handler. Harness.Ticks would fail on a held runtime.
+        Harness.Ticks(20);
+        Assert.That(sim.Runtime.RunState, Is.EqualTo(RunState.Running), "a player or a remote spectator stopped the world for every other client");
     }
 }

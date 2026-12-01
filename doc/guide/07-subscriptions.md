@@ -243,7 +243,7 @@ subs.Sessions.Admit = static (in AdmissionRequest request) =>
 ```
 
 The hook runs on the connection's thread, before the session exists — keep it quick and thread-safe. A `Spectator` may watch; a `Player`
-may control an entity and send player commands. `Accept` can also carry per-session `SessionLimits` and application data; `Reject` takes a
+may control an entity and send player commands; an `Operator` may pause, step or scale the runtime through off-tick commands. `Accept` can also carry per-session `SessionLimits` and application data; `Reject` takes a
 close code in the application range 4100–4999 (an undeclared kind is refused by the engine itself, with 4003).
 
 **A session receives nothing until it is bound to a profile.** Admitted sessions appear to systems as `SessionEvents` in the next tick;

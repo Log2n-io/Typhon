@@ -65,12 +65,11 @@ public sealed partial class TatooineSim : IDisposable
     private void SizeRealmCensus() => RealmPopulation = new RealmCensus(_realmSlots);
 
     /// <summary>
-    /// How many ticks the runtime actually executed, read after the shutdown rather than at the poll that requested it.
+    /// How many ticks the runtime actually executed, read after the shutdown.
     /// </summary>
     /// <remarks>
-    /// Unpaced, this exceeds the requested count by however many ticks fit between the polling loop noticing the target and <c>Shutdown</c> landing — so a
-    /// run's length is not reproducible and neither is its end state. The measured window is clamped to the request; this is the number to quote when a claim
-    /// is per-tick.
+    /// The requested count exactly when the run completed: <c>Run</c> asks the runtime for that many ticks with <c>Step</c>, which then holds. Fewer when a
+    /// tick aborted or the deadline passed.
     /// </remarks>
     public long Executed { get; private set; }
 

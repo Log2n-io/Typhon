@@ -97,7 +97,7 @@ handled on the receive thread, after its role, rate and pre-check, instead of in
 
 ```csharp
 subs.Command<PauseRequest>(c => c
-    .Roles(SessionRole.Player)          // required: an off-tick command must name who may send it
+    .Roles(SessionRole.Operator)        // required: an off-tick command must name who may send it
     .Rate(2, burst: 2)
     .OffTick((SessionId session, in PauseRequest cmd) =>
     {

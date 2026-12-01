@@ -19,7 +19,8 @@ entity it controls — and all of that has to happen without the network thread 
 - **`HELLO`** names a **kind** and carries a token and an optional payload. An undeclared kind is refused by the engine (4003). For the
   others, the application's `Admit` hook — on the connection's thread — returns `Admission.Accept(role, limits, appData)` or
   `Admission.Reject(code, reason)` (codes 4100–4999). No hook: every declared kind is accepted as a `Spectator`.
-- **Roles**: `Spectator` (watches) and `Player` (controls an entity, sends player commands).
+- **Roles**: `Spectator` (watches), `Player` (controls an entity, sends player commands) and `Operator` (controls the runtime: the off-tick
+  commands that pause, resume, step or scale time). A role is one value: a command for several declares each of them.
 - **Session events** — `Opened`, `Closed` (with a `SessionCloseReason` and close code) — are delivered in the next tick's Engine-Pre, so a
   system reacts with an ordinary transaction. A session that opens and closes in one tick produces both, in order.
 - **Requests** through `ctx.Subscriptions.Session(id)`: `.Profile(name)` (a session with none receives nothing), `.Control(entity)`,

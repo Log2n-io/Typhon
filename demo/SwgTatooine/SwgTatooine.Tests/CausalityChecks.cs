@@ -285,8 +285,7 @@ public sealed class CreatureLeashTests
         // SIXTY ticks, because ten buy exactly one decision. A creature decides once every four to ten ticks (WorldBuilder.AiTicksMin/Max, at this
         // world's 10 Hz), and the margin was measured rather than assumed: at the end of a ten-tick run the staged creature's ThinkCooldown read 4 to 6,
         // meaning it had decided once and was still waiting for its second. One decision is no margin at all -- it has to fall after the staging is
-        // published and before the run stops, and an unpaced run's length is not even fixed (TatooineSim.Run overshoots its request by an unknown number
-        // of ticks). Six seconds give it six or more decisions.
+        // published and before the run stops. Six seconds give it six or more decisions.
         var config = Causality.LongEnough(_dir, 60);
         config.WorkerCount = 1;
         _sim = new TatooineSim(config);

@@ -87,11 +87,6 @@ public sealed partial class SimBridge
     /// </summary>
     public void WorkshopTick(TickContext ctx)
     {
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var subs = ctx.Subscriptions;
         var unequips = subs == null ? default : subs.Commands<Unequip>();
         var equips = subs == null ? default : subs.Commands<Equip>();
