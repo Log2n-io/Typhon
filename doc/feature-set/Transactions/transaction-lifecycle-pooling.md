@@ -22,8 +22,7 @@ and the bookkeeping that drives MVCC GC.
 
 ## ⚙️ How it works (in brief)
 
-Every `Transaction` instance is created on one thread and asserts (`[Conditional("DEBUG")]`) that every subsequent
-call comes from that same thread — `AssertThreadAffinity()` guards every public mutating method. A small state
+Every `Transaction` instance belongs to the thread that created it: `Commit`, `Rollback` and `Dispose` check the caller's thread in every build (`CheckOwnerThread`, EP-04, #1653) and throw `InvalidOperationException` from any other. A small state
 machine (`Created → InProgress → Committed`/`Rollbacked`) backs every transaction; `EnsureMutable()` throws
 `InvalidOperationException` if CRUD is attempted on an already-finished transaction, and `TransitionTo()` asserts
 (Debug-only) that only legal transitions occur. Underneath, `TransactionChain` hands out and reclaims `Transaction`
