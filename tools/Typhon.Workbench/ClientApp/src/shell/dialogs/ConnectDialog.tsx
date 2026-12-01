@@ -62,10 +62,11 @@ export default function ConnectDialog({ open, initialTab, onOpenChange }: Props)
  }
  };
 
- const handleOpenAttach = async (endpoint: string, cherryPick: boolean) => {
- logInfo(`Attaching to engine: ${endpoint}`, { endpoint, cherryPick });
+ const handleOpenAttach = async (endpoint: string, cherryPick: boolean, controlToken?: string) => {
+ // The token is never logged: it is a credential.
+ logInfo(`Attaching to engine: ${endpoint}`, { endpoint, cherryPick, withControlToken: controlToken !== undefined });
  try {
- const response = await postAttach.mutateAsync({ data: { endpointAddress: endpoint, cherryPick } });
+ const response = await postAttach.mutateAsync({ data: { endpointAddress: endpoint, cherryPick, controlToken } });
  const dto = response.data;
  setSession(dto);
  recordEndpoint(endpoint);

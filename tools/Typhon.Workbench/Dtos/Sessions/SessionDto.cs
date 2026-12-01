@@ -12,7 +12,7 @@ public record SessionDto(
     // v1 lifecycle fields:
     string Lifecycle = null,               // "Loading" | "Ready" | "Closed"
     bool IsStreaming = false,
-    bool IsPaused = false,
+    bool IsReleased = false,
     bool IsReattaching = false,
     string SchemaCompatibility = null,     // "Compatible" | "MigrationRequired" | "Incompatible"
     string Reason = null,
@@ -20,9 +20,9 @@ public record SessionDto(
     // "profiler" as profiles are attached and detached, which no kind enum can express.
     string[] Capabilities = null,
     Guid? ActiveProfileId = null,
-    // P5 — live attach as a capability of a paused Open session. The endpoint comes from the holder's `db.lock`, so a
+    // P5 — live attach as a capability of a released Open session. The endpoint comes from the holder's `db.lock`, so a
     // non-null value means "the process holding this database is advertising a profiler port": exactly the condition
-    // under which offering to watch it makes sense. Without this the client cannot tell a watchable pause from an
+    // under which offering to watch it makes sense. Without this the client cannot tell a watchable release from an
     // ordinary one, and `DatabaseHolder.IsWatchable` was server-only.
     string ProfilerEndpoint = null,
     bool IsWatchingLive = false);

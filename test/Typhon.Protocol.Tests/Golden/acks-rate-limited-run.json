@@ -1,0 +1,25 @@
+{
+  "description": "A RATE_LIMITED run across the seq wrap: (65520, 1 RATE_LIMITED) then (17, 8 RATE_LIMITED_THROUGH) \u2014 every ring-bound command from 65520 to 17 was not applied.",
+  "catalog": "catalog-kitchen-sink",
+  "log": [
+    {
+      "call": "beginTick",
+      "tick": 70000,
+      "flags": 0,
+      "periodUs": 0
+    },
+    {
+      "call": "ack",
+      "seq": 65520,
+      "reason": 1
+    },
+    {
+      "call": "ack",
+      "seq": 17,
+      "reason": 8
+    },
+    {
+      "call": "endTick"
+    }
+  ]
+}

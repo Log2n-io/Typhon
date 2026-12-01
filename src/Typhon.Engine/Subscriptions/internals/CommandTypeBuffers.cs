@@ -91,6 +91,47 @@ internal sealed class CommandAckLog
         return true;
     }
 
+    /// <summary>
+    /// Records a run whole or not at all: (first, <paramref name="reason"/>), then (last, <paramref name="reasonThrough"/>) when it spans more than one seq.
+    /// The slots are reserved together with a compare-exchange, so a log with one free slot never takes half a pair — a torn pair would tell the client the
+    /// run ended at `first`.
+    /// </summary>
+    /// <param name="session">Whose run it is.</param>
+    /// <param name="first">The run's first refused seq.</param>
+    /// <param name="last">Its last.</param>
+    /// <param name="reason">The first record's reason: PAUSED or RATE_LIMITED.</param>
+    /// <param name="reasonThrough">The closing record's: PAUSED_THROUGH or RATE_LIMITED_THROUGH.</param>
+    /// <returns><see langword="false"/> when the log has no room for the whole run; nothing was recorded or counted as dropped.</returns>
+    public bool TryAddRun(SessionId session, ushort first, ushort last, byte reason, byte reasonThrough)
+    {
+        var records = first == last ? 1 : 2;
+        int slot;
+        while (true)
+        {
+            slot = Volatile.Read(ref _count);
+            if (slot + records > _acks.Length)
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref _count, slot + records, slot) == slot)
+            {
+                break;
+            }
+        }
+
+        _acks[slot] = new CommandAck { Session = session.Value, Seq = first, Reason = reason };
+        if (records == 2)
+        {
+            _acks[slot + 1] = new CommandAck { Session = session.Value, Seq = last, Reason = reasonThrough };
+        }
+
+        return true;
+    }
+
+    /// <summary>Free slots this tick. Approximate under concurrent appends.</summary>
+    public int Free => Math.Max(0, _acks.Length - Volatile.Read(ref _count));
+
     /// <summary>Starts a fresh tick.</summary>
     public void BeginTick() => Volatile.Write(ref _count, 0);
 }
@@ -327,12 +368,19 @@ internal sealed class CommandTypeBuffers
 
     /// <summary>
     /// The most rejections one tick can record: the ack log's ceiling, which the acknowledgement history is sized to. Room for every session's share of
-    /// transport-side refusals (<see cref="SubscriptionsIngress.RefusalAcksPerTick"/>) up to 2 048 sessions, so below that no session's refusals can
-    /// crowd out another's; the application's own rejections share what is left.
+    /// transport-side refusals (<see cref="SubscriptionsIngress.RefusalAcksPerTick"/>) plus every run one drain can deliver for it, of both kinds (PAUSED and
+    /// RATE_LIMITED) — a deferred run, <see cref="SessionIngress.ReadyRunCapacity"/> ready runs and the open run, two records each (review 3) — up to 2 048
+    /// sessions, so below that no session's refusals can crowd out another's; the application's own rejections share what is left.
     /// </summary>
     /// <param name="maxSessions">The session table's width.</param>
     /// <returns>The capacity.</returns>
-    public static int AckCapacity(int maxSessions) => (int)Math.Clamp((long)maxSessions * SubscriptionsIngress.RefusalAcksPerTick, 64, 16384);
+    public static int AckCapacity(int maxSessions) => (int)Math.Clamp((long)maxSessions * PerSessionAckShare, 64, 2048L * PerSessionAckShare);
+
+    /// <summary>The acknowledgement records one session can need in one drain: its refusal share plus two per deliverable run, of both kinds.</summary>
+    internal const int PerSessionAckShare = SubscriptionsIngress.RefusalAcksPerTick + (RunKinds * 2 * (SessionIngress.ReadyRunCapacity + 2));
+
+    /// <summary>The run kinds a session acknowledges with: PAUSED and RATE_LIMITED.</summary>
+    internal const int RunKinds = 2;
 
     /// <summary>The tick the buffers currently describe.</summary>
     public long Tick { get; private set; } = long.MinValue;

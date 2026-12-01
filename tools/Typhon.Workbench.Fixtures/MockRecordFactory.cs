@@ -48,7 +48,25 @@ public static class MockRecordFactory
         TraceEventKind.ThreadInfo,
         TraceEventKind.SchedulerMetronomeWait,
         TraceEventKind.SchedulerOverloadDetector,
+        TraceEventKind.RuntimeControl,
     ];
+
+    /// <summary>
+    /// <see cref="TraceEventKind.RuntimeControl"/> (#1695) — 27 B: header + <c>u8 action, u8 newState, u8 source, i32 steps, f64 scale</c>. A
+    /// <paramref name="newState"/> of 2 (Paused) opens a held span that the next <c>TickStart</c> closes.
+    /// </summary>
+    public static byte[] RuntimeControl(long timestamp, RuntimeControlAction action, byte newState, byte source = 0, int steps = 0, double scale = 1.0,
+        byte threadSlot = 0)
+    {
+        var record = new byte[CommonHeaderSize + 15];
+        WriteCommonHeader(record, (ushort)record.Length, TraceEventKind.RuntimeControl, threadSlot, timestamp);
+        record[CommonHeaderSize] = (byte)action;
+        record[CommonHeaderSize + 1] = newState;
+        record[CommonHeaderSize + 2] = source;
+        BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(CommonHeaderSize + 3), steps);
+        BinaryPrimitives.WriteDoubleLittleEndian(record.AsSpan(CommonHeaderSize + 7), scale);
+        return record;
+    }
 
     /// <summary><see cref="TraceEventKind.TickStart"/> — 12 B, header only, no payload.</summary>
     public static byte[] TickStart(long timestamp, byte threadSlot = 0)

@@ -7,7 +7,7 @@ import { useProfilerSessionStore } from '@/stores/useProfilerSessionStore';
 /**
  * The Profiler panel used to ask `kind === 'attach'` to mean "the data is live".
  *
- * That was wrong the moment a paused Open session could start watching its holder's engine (P5): such a session is
+ * That was wrong the moment a released Open session could start watching its holder's engine (P5): such a session is
  * `kind === 'open'`, it has a live runtime, a connected stream and ticks arriving — and the panel showed the cold
  * state, or, past that gate, a header with no Record control. Worse, the capability is acquired **while the panel is
  * already open**, so the failure appeared only to someone who opened Profiler first and then clicked *Watch live*.

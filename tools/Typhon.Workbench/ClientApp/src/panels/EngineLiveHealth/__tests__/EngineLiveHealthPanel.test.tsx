@@ -5,6 +5,7 @@ import type { IDockviewPanelProps } from 'dockview-react';
 import EngineLiveHealthPanel from '../EngineLiveHealthPanel';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useProfilerSessionStore } from '@/stores/useProfilerSessionStore';
+import { useRuntimeControlStore } from '@/stores/useRuntimeControlStore';
 
 // Spy on the disconnect API — hoisted so the vi.mock factory below can see it (vi.mock is hoisted above
 // imports). Cleared per-test in the beforeEach.
@@ -125,5 +126,68 @@ describe('UC-OBS-04 — Disconnect freezes the live stream, session stays open (
     const btn = screen.getByTestId('engine-live-health-disconnect') as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(spies.disconnect).not.toHaveBeenCalled();
+  });
+});
+
+describe('tick control — the panel serves an Open session watching its holder', () => {
+  it('renders live (no cold state) and offers no Attach-only Disconnect', () => {
+    useSessionStore.setState({
+      kind: 'open',
+      sessionId: 'sess-O',
+      filePath: 'C:/w.typhon',
+      isWatchingLive: true,
+      capabilities: ['profiler'],
+    });
+    render(<EngineLiveHealthPanel {...NO_PROPS} />);
+    expect(screen.queryByTestId('engine-live-health-cold')).toBeNull();
+    expect(screen.queryByTestId('engine-live-health-disconnect')).toBeNull();
+    useSessionStore.setState({ isWatchingLive: false, capabilities: [] });
+  });
+
+  it('warns that Disconnect resumes the engine only while the hold is the remote one', () => {
+    useSessionStore.setState({
+      kind: 'attach',
+      sessionId: 'sess-A',
+      filePath: 'localhost:9100',
+      capabilities: ['profiler', 'control'],
+    });
+    useProfilerSessionStore.setState({ connectionStatus: 'connected' });
+    const held = {
+      runState: 'Paused' as const,
+      allowed: true,
+      controller: true,
+      terminal: false,
+      tickNumber: 1,
+      scale: 1,
+      unpaced: false,
+      achievedScale: 0,
+      stepsPending: 0,
+      leaseMs: 10000,
+      ackSeq: 1,
+      reason: '',
+      refused: false,
+      remoteHold: false,
+      tokenRefused: false,
+      maxTimeScale: 64,
+      controlOff: false,
+      helloRefusal: '',
+    };
+
+    // An application pause: disconnecting changes nothing, so no warning.
+    useRuntimeControlStore.getState().apply(held);
+    const { unmount } = render(<EngineLiveHealthPanel {...NO_PROPS} />);
+    expect(screen.getByTestId('engine-live-health-disconnect').getAttribute('title')).not.toMatch(
+      /Disconnect resumes the engine/,
+    );
+    unmount();
+
+    // The Workbench's own hold: its lease ends with the connection.
+    useRuntimeControlStore.getState().apply({ ...held, remoteHold: true });
+    render(<EngineLiveHealthPanel {...NO_PROPS} />);
+    expect(screen.getByTestId('engine-live-health-disconnect').getAttribute('title')).toMatch(
+      /Disconnect resumes the engine/,
+    );
+    useRuntimeControlStore.getState().reset();
+    useSessionStore.setState({ capabilities: [] });
   });
 });

@@ -48,4 +48,11 @@ public sealed partial class DagScheduler
         Message = "Worker {WorkerId} slept through the wake for generation {Generation} and was resumed by its {BackstopMs} ms backstop; further lost wakes "
                   + "are counted in DagScheduler.LostWakeCount and TickTelemetry.LostWakes, not logged")]
     private partial void LogLostWake(int workerId, int generation, double backstopMs);
+
+    // A run-state or scale event is delivered on whichever thread drains the queue — the timer thread included — so a throw the owner's callback did not
+    // guard is logged here rather than allowed to reach the tick loop.
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Delivering a run-state or time-scale event failed; the transition stands")]
+    private partial void LogRunStateDeliveryFailed(Exception exception);
 }

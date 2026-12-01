@@ -13,7 +13,7 @@ import { useLiveStreamSession, useSessionStore, useTraceBackedSession } from '@/
  * | a `.typhon` file | `open` | none |
  * | a live engine over TCP | `attach` | live |
  * | a file with a **capture attached** | `open` | **recorded** |
- * | a file another process **holds**, opened paused and watching it | `open` | **live** |
+ * | a file another process **holds**, opened released and watching it | `open` | **live** |
  *
  * So a captured profile shows nothing at all in the Spatial, Subscriptions and Realms panels, however much data it
  * holds — the panels are keyed on how you connected rather than on what you have. `useSessionStore` already warns

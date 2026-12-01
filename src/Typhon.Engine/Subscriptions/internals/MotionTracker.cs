@@ -6,7 +6,7 @@ using Typhon.Protocol;
 namespace Typhon.Engine.Internals;
 
 /// <summary>
-/// The per-archetype constants the motion rule is evaluated against, derived once per block from the compiled position and the tick period in force.
+/// The per-archetype constants the motion rule is evaluated against, derived once per block from the compiled position and the simulation step.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -15,9 +15,10 @@ namespace Typhon.Engine.Internals;
 /// per-entity path.
 /// </para>
 /// <para>
-/// <b>The tick period is the current one, not the nominal one</b> ([02 § 4](../../../claude/design/Subscriptions/02-execution.md)). The teleport threshold is
-/// a speed times a period, so a dilated tick covers more ground and the threshold rises with it — time dilation can only make the rule more lenient, never
-/// turn ordinary movement into a teleport.
+/// <b>The tick period is the simulation step — the nominal period — never the wall period</b> (design Runtime/17 § 5.2, T2-A, D8). The engine's
+/// <c>DeltaTime</c> is the fixed step whatever the overload multiplier or the time scale: a dilated or slowed tick covers the same simulated ground as a
+/// nominal one, only later in wall time. So the teleport threshold (a speed times a period), the declared velocity's displacement per tick and the
+/// heartbeat in ticks all use the step, and the velocity codec is sized for it alone.
 /// </para>
 /// </remarks>
 internal readonly struct MotionPolicy
@@ -471,8 +472,8 @@ internal static unsafe class MotionTracker
 
         // ── 1. Teleport ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
         //
-        // The threshold is the declared speed over the CURRENT tick period, so a dilated tick raises it rather than manufacturing teleports exactly when
-        // the server is least able to afford them.
+        // The threshold is the declared speed over the simulation step: a dilated tick simulates one step like any other (T2-A), so it moves an entity no
+        // further than a nominal one does.
         if (LengthSquared(step, dims) > policy.TeleportSquaredPerTick)
         {
             var epoch = unchecked((byte)(segment[policy.SegmentEpochOffset] + 1));

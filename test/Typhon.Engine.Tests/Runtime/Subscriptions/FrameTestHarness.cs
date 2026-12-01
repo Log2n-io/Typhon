@@ -62,10 +62,12 @@ sealed unsafe class FrameHarness : IDisposable
     /// <param name="options">Replication options; the defaults are used for anything not set.</param>
     /// <param name="replicationCellM">The cell side the defaults declare, as <see cref="ReplicationHarness.Create"/>.</param>
     /// <returns>The harness.</returns>
+    /// <param name="maxSessions">The session table's width, as <see cref="ReplicationHarness.Create"/>.</param>
+    /// <param name="netIdQuarantine">The identity quarantine, as <see cref="ReplicationHarness.Create"/>.</param>
     public static FrameHarness Create(DatabaseEngine engine, Action<SubscriptionsRegistry> declare, string name, SubscriptionsOptions options = null,
-        double replicationCellM = 0, int maxSessions = 256)
+        double replicationCellM = 0, int maxSessions = 256, int netIdQuarantine = 1)
     {
-        var replication = ReplicationHarness.Create(engine, declare, name, options, replicationCellM, maxSessions);
+        var replication = ReplicationHarness.Create(engine, declare, name, options, replicationCellM, maxSessions, netIdQuarantine);
         try
         {
             return new FrameHarness(replication);
@@ -220,20 +222,61 @@ sealed unsafe class FrameHarness : IDisposable
     // The tick driver's publication: what a connection stamps a PING with, so a live client is heard from on this tick (SUB-15's silence sweep). The
     // multiplier is the frame stage's current one, so a test that set an overload keeps it. The origin is SIMULATED, one period after the last, because
     // the policy clock advances by the time that really passed: harness ticks run back to back, and a real origin would make every test's clock crawl.
+    // The whole TickPublishState (#1695) the runtime hands replication: a test sets the wall period (a time scale, an unpaced average), a hold before the
+    // next tick, a hold after it, or a stepped tick, through the properties below.
     private void PublishTick(long tick)
     {
-        var periodUs = TickSpacingUs > 0 ? TickSpacingUs : (long)Subscriptions.NominalTickPeriodUs * Assembler.TickMultiplier;
-        _simulatedOrigin += Math.Max(1, (long)(periodUs * (System.Diagnostics.Stopwatch.Frequency / 1_000_000d)));
-        Subscriptions.PublishTickState(tick, _simulatedOrigin, Assembler.TickMultiplier);
+        var multiplier = Assembler.TickMultiplier;
+        var wallPeriodUs = WallPeriodUs > 0 ? WallPeriodUs : (long)Subscriptions.NominalTickPeriodUs * multiplier;
+        var spacingUs = TickSpacingUs > 0 ? TickSpacingUs : wallPeriodUs;
+        var heldBefore = HoldBeforeNextUs > 0;
+        if (heldBefore)
+        {
+            spacingUs += HoldBeforeNextUs;
+            HoldBeforeNextUs = 0;
+        }
+
+        _simulatedOrigin += Math.Max(1, (long)(spacingUs * (System.Diagnostics.Stopwatch.Frequency / 1_000_000d)));
+        Subscriptions.PublishTickState(new TickPublishState
+        {
+            TickNumber = tick,
+            OriginTimestamp = _simulatedOrigin,
+            Multiplier = multiplier,
+            WallPeriodUs = wallPeriodUs,
+            SimPeriodUs = Subscriptions.NominalTickPeriodUs,
+            WallDeltaUs = _published ? spacingUs : 0,
+            HeldBefore = heldBefore,
+            HoldsAfter = HoldsAfter,
+            Kind = Stepped ? TickKind.Stepped : TickKind.Normal,
+            Unpaced = Unpaced,
+        });
+        _published = true;
     }
 
     private long _simulatedOrigin = System.Diagnostics.Stopwatch.GetTimestamp();
+    private bool _published;
 
     /// <summary>
-    /// The simulated time between two ticks' starts, in microseconds; 0 (the default) is one period. A test sets it below the period to stage the ticks a
-    /// stalled metronome runs back to back to catch up its schedule.
+    /// The simulated time between two ticks' starts, in microseconds; 0 (the default) is one wall period. A test sets it below the period to stage the ticks
+    /// a stalled metronome runs back to back to catch up its schedule.
     /// </summary>
     public long TickSpacingUs { get; set; }
+
+    /// <summary>The wall period each tick publishes, in microseconds; 0 (the default) is the nominal period times the frame stage's multiplier.</summary>
+    public long WallPeriodUs { get; set; }
+
+    /// <summary>A hold of this many microseconds before the next tick, which then publishes <c>HeldBefore</c>; consumed by that tick.</summary>
+    public long HoldBeforeNextUs { get; set; }
+
+    /// <summary>Whether each tick publishes <c>HoldsAfter</c>: the engine holds after it.</summary>
+    public bool HoldsAfter { get; set; }
+
+    /// <summary>Whether each tick is a stepped one (<see cref="TickKind.Stepped"/>).</summary>
+    public bool Stepped { get; set; }
+
+    /// <summary>Whether each tick publishes its wall period as an unpaced average.</summary>
+    public bool Unpaced { get; set; }
+
 
     // The message is built only when the check fails: an interpolated message passed to Assert.That is built on every call, and the allocation tests
     // measure these calls.
@@ -1044,6 +1087,9 @@ sealed class FrameLog : ITickSink
     /// <summary>The frame's flags.</summary>
     public TickFlags Flags { get; private set; }
 
+    /// <summary>The frame's <c>PERIOD</c>, or 0 when it carried none.</summary>
+    public uint PeriodUs { get; private set; }
+
     /// <summary>Decodes one <c>TICK</c> message into this log.</summary>
     /// <param name="frame">The message.</param>
     /// <param name="plan">The compiled catalog.</param>
@@ -1062,6 +1108,7 @@ sealed class FrameLog : ITickSink
     {
         TickNumber = tick;
         Flags = flags;
+        PeriodUs = periodUs;
         Calls.Add($"beginTick {tick}");
     }
 

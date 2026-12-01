@@ -72,6 +72,9 @@ inline constexpr std::uint8_t ViewComplete = 1;
 inline constexpr std::uint8_t Reset = 2;
 inline constexpr std::uint8_t Overload = 4;
 inline constexpr std::uint8_t Period = 8;
+// The server will not advance on its own after this frame (17-tick-control § 6.2): the last frame before a known hold, every stepped frame, and the
+// header-only keepalives sent while held. The clock stops render time at the newest frame (Clock::OnPause).
+inline constexpr std::uint8_t Paused = 16;
 }  // namespace TickFlags
 
 namespace Capabilities {
@@ -97,6 +100,15 @@ inline constexpr std::uint8_t Rejected = 2;
 inline constexpr std::uint8_t RegionInvalid = 3;
 inline constexpr std::uint8_t Forbidden = 4;
 inline constexpr std::uint8_t RealmChanged = 5;
+// The server is held (paused) and the command type declares WhileHeld.Reject: not queued for the resume. Followed by PausedThrough, it opens a run.
+inline constexpr std::uint8_t Paused = 6;
+// Closes a run: (first, Paused) then (last, PausedThrough) - every WhileHeld.Reject command sent with a seq in [first, last] (serial) was refused while
+// the server was held. Commands of other types inside the range are not covered by it.
+inline constexpr std::uint8_t PausedThrough = 7;
+// Closes a run: (first, RateLimited) then (last, RateLimitedThrough) - every ring-bound command (a queued type: neither latest-wins nor off-tick) with a seq
+// in [first, last] (serial) was not applied, unless it carries a more specific record. Precedence, all meaning "not applied": a per-seq record, then a
+// Paused run, then this run.
+inline constexpr std::uint8_t RateLimitedThrough = 8;
 inline constexpr std::uint8_t FirstApplicationReason = 128;
 }  // namespace AckReason
 

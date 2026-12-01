@@ -113,22 +113,6 @@ public sealed class MotionBuilder
     }
 
     /// <summary>
-    /// Sizes the velocity codec for the nominal tick period only, ignoring the runtime's overload time dilation.
-    /// </summary>
-    /// <returns>This builder.</returns>
-    /// <remarks>
-    /// Under overload the engine ticks less often and each tick covers more time, so a displacement-per-tick codec has to be wide enough for the slowest rate
-    /// the runtime may fall back to — up to 2.5 bits more than the nominal rate needs, on every segment, forever, for a state the server should rarely be in.
-    /// An archetype whose movement is bounded per tick rather than per second — something that steps a fixed distance — pays that for nothing, and says so
-    /// here. The cost of being wrong is a clamped velocity on a dilated tick, not a decode error.
-    /// </remarks>
-    public MotionBuilder IgnoreTickDilation()
-    {
-        _motion.IgnoresTickDilation = true;
-        return this;
-    }
-
-    /// <summary>
     /// Ground-clamps the motion (#1616): while the field <paramref name="selector"/> names is non-zero, segments omit the <paramref name="up"/> axis — the
     /// client derives the height from the terrain it holds — and only the horizontal extrapolation error triggers a new one. While it is false (jumping,
     /// falling, flying), segments are full 3D. A change of state is a new segment.
@@ -179,9 +163,6 @@ public sealed class MotionProjection
 
     /// <summary>The declared velocity field, or <see langword="null"/> when velocity is measured.</summary>
     public string VelocityFieldName { get; internal set; }
-
-    /// <summary>Whether the velocity codec is sized for the nominal tick period only.</summary>
-    public bool IgnoresTickDilation { get; internal set; }
 
     /// <summary>The velocity field's component type id, for the projection compiler.</summary>
     internal int VelocityComponentTypeId { get; set; }

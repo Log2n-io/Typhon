@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using NUnit.Framework;
+using Typhon.Protocol;
 
 namespace Typhon.Client.Tests;
 
@@ -257,6 +258,33 @@ public class ClockTests
         });
     }
 
+    /// <summary>
+    /// A <c>PERIOD</c> whose piece starts behind render time keeps render time's tick: re-read through the new piece, the same instant would be an earlier
+    /// tick (a slow-down) and entities would step back. Render time runs that close to the newest frame after a resume, while the delay refills.
+    /// </summary>
+    [TestCase(400)]
+    [TestCase(25)]
+    public void APeriodChangeBehindRenderTimeKeepsItsTick(double newPeriodMs)
+    {
+        var clock = new Clock(new ClockOptions { TickPeriodMs = Period, MinDelayMs = 150, MaxDelayMs = 150, InitialDelayMs = 150 });
+        for (var t = 0; t < 20; t++)
+        {
+            clock.OnFrame(t, SentAt(t));
+        }
+
+        clock.Update(SentAt(19));
+        // Render time sits 1.5 ticks behind tick 19; a period change from tick 17 on starts behind it.
+        var before = clock.RenderTime;
+        clock.OnPeriodChange(17, newPeriodMs);
+        clock.Update(SentAt(19));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.EqualTo(17.5).Within(1e-9));
+            Assert.That(clock.RenderTime, Is.EqualTo(before).Within(1e-9), "the same update instant renders the same tick");
+        });
+    }
+
     /// <summary>A reconnection forgets every frame, sample and period change; the next frame re-anchors the map.</summary>
     [Test]
     public void ResetForgetsEverything()
@@ -341,6 +369,345 @@ public class ClockTests
 
         // Tick 14 begins 80 ms after tick 12; 10 ms into it is a quarter of a 40 ms period, not a tenth of a 100 ms one.
         Assert.That(clock.SubTickPhase(SentAt(12) + 80 + 10, Delay), Is.EqualTo(0.25).Within(1e-12));
+    }
+
+    /// <summary>
+    /// AC 2.6 (17-tick-control § 9.2): under <c>PAUSED</c> render time never passes the newest frame; on resume it neither jumps nor holds by more than one
+    /// period — for a hold shorter than the render delay, one the slew alone would take seconds over, one past the snap, and a long one.
+    /// </summary>
+    [TestCase(100)]
+    [TestCase(800)]
+    [TestCase(1500)]
+    [TestCase(10_000)]
+    public void UnderPausedRenderTimeStopsAtTheNewestFrameAndResumesWithoutAJumpOrAHold(double holdMs)
+    {
+        var run = PausedRun.Execute(holdMs, steps: 0);
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.WorstPausedLead, Is.LessThanOrEqualTo(0), "render time passed the newest frame while paused");
+            Assert.That(run.ReachedNewestWhilePaused || holdMs < 300, Is.True, "a hold longer than the render delay shows the held tick");
+            Assert.That(run.WorstJumpTicks, Is.LessThan(1), "a jump of a period or more after resume");
+            Assert.That(run.LongestTickMs, Is.LessThanOrEqualTo(PausedRun.TickBoundMs), "a tick took more than a period to render after resume");
+            Assert.That(run.WentBackwards, Is.False, "render time ran backwards");
+            Assert.That(run.FinalLagTicks, Is.InRange(1, (run.FinalDelayMs / PausedRun.PeriodMs) + 1), "the render delay refilled");
+        });
+    }
+
+    /// <summary>
+    /// Stepping a paused server: each stepped frame (<c>PAUSED</c>, its <c>PERIOD</c> the held span) plays at the running period up to the newest frame and
+    /// stops there; a step longer than <see cref="ClockOptions.SnapMs"/> jumps to it. Resume after the steps still neither jumps nor holds.
+    /// </summary>
+    [TestCase(1)]
+    [TestCase(5)]
+    [TestCase(40)]
+    public void SteppedFramesPlayUpToTheNewestAndStop(int steps)
+    {
+        var run = PausedRun.Execute(2000, steps);
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.WorstPausedLead, Is.LessThanOrEqualTo(0), "render time passed the newest frame while paused");
+            Assert.That(run.ReachedNewestWhilePaused, Is.True, "render time reaches the stepped tick");
+            Assert.That(run.WorstPausedStepRate, Is.LessThanOrEqualTo(1 + 1e-9).Or.GreaterThanOrEqualTo(steps), "steps play at the running period, or snap");
+            Assert.That(run.WorstJumpTicks, Is.LessThan(1));
+            Assert.That(run.LongestTickMs, Is.LessThanOrEqualTo(PausedRun.TickBoundMs));
+            Assert.That(run.WentBackwards, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// AC 2.6 as amended (review 2): a pause that finds render time past the newest frame — slow motion ×0.1, whose 500 ms period outlasts the 300 ms delay
+    /// ceiling, so render time extrapolates between arrivals — holds it where it is: render time never moves back.
+    /// </summary>
+    [Test]
+    public void APauseThatFindsRenderTimePastTheNewestFrameHoldsIt()
+    {
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        double now = 0;
+        long tick = 100;
+        clock.OnFrame(tick, 0);
+        clock.OnPeriodChange(tick, 500);
+        double recv = 0;
+        for (var i = 0; i < 40; i++)
+        {
+            tick++;
+            recv += 500;
+            while (now < recv)
+            {
+                now += 16.67;
+                clock.Update(now);
+            }
+
+            clock.OnFrame(tick, recv);
+        }
+
+        while (now < recv + 400)
+        {
+            now += 16.67;
+            clock.Update(now);
+        }
+
+        var before = clock.RenderTime;
+        clock.OnPause();
+        var worstBack = 0.0;
+        var previous = before;
+        for (var k = 0; k < 120; k++)
+        {
+            now += 16.67;
+            clock.Update(now);
+            worstBack = Math.Max(worstBack, previous - clock.RenderTime);
+            previous = clock.RenderTime;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.GreaterThan(clock.LatestTick), "the case: render time past the newest frame when the pause arrives");
+            Assert.That(worstBack, Is.Zero, "render time moved back");
+            Assert.That(clock.RenderTime, Is.EqualTo(before), "and holds where it was");
+        });
+    }
+
+    /// <summary>
+    /// A scale change during a hold: the resumed frame's <c>PERIOD</c> is the held span (no rate), the next frame carries the new period, so
+    /// <see cref="Clock.TimeScale"/> reads the old scale until then — the order <see cref="Clock.OnTick"/> applies.
+    /// </summary>
+    [Test]
+    public void AScaleChangedDuringAHoldShowsOnTheSecondFrameAfterResume()
+    {
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        for (long t = 0; t < 10; t++)
+        {
+            clock.OnTick(t, TickFlags.None, 0, t * 50);
+        }
+
+        clock.OnTick(9, TickFlags.Paused, 0, 470, keepalive: true);
+        clock.OnTick(10, TickFlags.None, 3_050_000, 3500);
+        var afterResume = (clock.IsPaused, clock.TimeScale);
+        clock.OnTick(11, TickFlags.None, 200_000, 3700);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterResume, Is.EqualTo((false, 1d)), "the held span is no rate");
+            Assert.That(clock.TimeScale, Is.EqualTo(0.25), "the new scale, from the second frame after resume");
+        });
+    }
+
+    /// <summary>While paused no frame is an offset sample and no <c>PERIOD</c> enters the map; resume flushes the window and keeps the running rate.</summary>
+    [Test]
+    public void PausedFramesAreNoSamplesAndResumeFlushesTheWindow()
+    {
+        var clock = new Clock(new ClockOptions { TickPeriodMs = Period });
+        for (var t = 0; t < 10; t++)
+        {
+            clock.OnFrame(t, SentAt(t) + 40);
+        }
+
+        clock.OnFrame(10, SentAt(10) + 10);
+        clock.OnPause();
+        var held = (clock.OffsetMs, clock.RenderDelayMs);
+        clock.OnPeriodChange(10, 4000);
+        clock.OnFrame(11, SentAt(10) + 4000);
+        var afterStep = (clock.OffsetMs, clock.RenderDelayMs, clock.TickPeriodMs, clock.LatestTick);
+        clock.OnResume();
+        clock.OnFrame(12, SentAt(10) + 9000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(held.OffsetMs, Is.EqualTo(5010));
+            Assert.That(afterStep, Is.EqualTo((5010d, held.RenderDelayMs, Period, 11L)));
+            Assert.That(clock.IsPaused, Is.False);
+            Assert.That(clock.OffsetMs, Is.EqualTo(SentAt(10) + 9000 - (12 * Period)), "one sample since the flush: the resumed frame's, tick 0 anchoring 0");
+            Assert.That(clock.RenderDelayMs, Is.EqualTo(held.RenderDelayMs), "fewer than four samples leave the delay where it was");
+        });
+    }
+
+    /// <summary><see cref="Clock.TimeScale"/> is the nominal period over the current one; <see cref="Clock.Reset"/> forgets a pause.</summary>
+    [Test]
+    public void TimeScaleIsTheNominalOverTheCurrentPeriodAndResetForgetsAPause()
+    {
+        var clock = new Clock(new ClockOptions { TickPeriodMs = 50 });
+        var before = clock.TimeScale;
+        clock.OnFrame(0, 0);
+        clock.OnPeriodChange(0, 200);
+        var slow = clock.TimeScale;
+        clock.OnPeriodChange(10, 12.5);
+        var fast = clock.TimeScale;
+        clock.OnPause();
+        clock.OnPeriodChange(20, 10_000);
+        var paused = (clock.IsPaused, clock.TimeScale);
+        clock.Reset();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.EqualTo(1));
+            Assert.That(slow, Is.EqualTo(0.25), "slow motion ×0.25");
+            Assert.That(fast, Is.EqualTo(4), "fast forward ×4");
+            Assert.That(paused, Is.EqualTo((true, 4d)), "a held span is no rate");
+            Assert.That(clock.IsPaused, Is.False);
+            Assert.That(clock.TimeScale, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>A session admitted while held renders its first (stepped) frame at once: paused render time needs no offset.</summary>
+    [Test]
+    public void AClockThatStartsPausedRendersTheNewestFrame()
+    {
+        var clock = new Clock(new ClockOptions { TickPeriodMs = Period });
+        clock.OnPause();
+        clock.OnPeriodChange(69, 30_000);
+        clock.OnFrame(70, 1000);
+        clock.Update(1000);
+        var first = clock.RenderTime;
+        clock.OnFrame(71, 1010);
+        for (var now = 1016.0; now < 1300; now += 16)
+        {
+            clock.Update(now);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.EqualTo(70));
+            Assert.That(clock.RenderTime, Is.EqualTo(71), "a step plays up to the newest frame and stops");
+            Assert.That(clock.SubTickPhase(1000), Is.NaN, "no offset sample yet");
+        });
+    }
+
+    /// <summary>
+    /// A server stream with a hold, driven through the clock in the order the appliers drive it (pause, period, resume, frame), rendered at 60 Hz.
+    /// </summary>
+    private sealed class PausedRun
+    {
+        public const double PeriodMs = 50;
+
+        /// <summary>
+        /// The longest a tick may take to render after resume and still be "no hold": one period at the slowest rate the clock slews at (−5 %), plus one
+        /// rendered frame, the resolution a 60 Hz loop observes a tick boundary at.
+        /// </summary>
+        public const double TickBoundMs = (PeriodMs / 0.95) + (1000.0 / 60);
+
+        private const long PauseTick = 100;
+
+        public double WorstPausedLead { get; private set; } = double.NegativeInfinity;
+        public bool ReachedNewestWhilePaused { get; private set; }
+        public double WorstPausedStepRate { get; private set; }
+        public double WorstJumpTicks { get; private set; }
+        public double LongestTickMs { get; private set; }
+        public bool WentBackwards { get; private set; }
+        public double FinalLagTicks { get; private set; }
+        public double FinalDelayMs { get; private set; }
+
+        // Frame arrivals: (tick, paused, periodMs or 0, recvMs, keepalive). Tick t < PauseTick starts at t × period; the server holds after PauseTick for
+        // `holdMs`, steps `steps` ticks back to back mid-hold, then resumes.
+        public static PausedRun Execute(double holdMs, int steps)
+        {
+            var arrivals = new List<(long Tick, bool Paused, double PeriodMs, double RecvMs, bool Keepalive)>();
+            var seed = 1705.0;
+            double Jitter()
+            {
+                seed = ((seed * 1103515245) + 12345) % 2147483648.0;
+                return 20 + (seed / 2147483648.0 * 20);
+            }
+
+            var last = 0.0;
+            void Arrive(long tick, bool paused, double periodMs, double sentMs, bool keepalive = false)
+            {
+                last = Math.Max(last, sentMs + Jitter());
+                arrivals.Add((tick, paused, periodMs, last, keepalive));
+            }
+
+            for (long t = 0; t <= PauseTick; t++)
+            {
+                Arrive(t, false, 0, t * PeriodMs);
+            }
+
+            var pauseAt = PauseTick * PeriodMs;
+            Arrive(PauseTick, true, 0, pauseAt + 1, keepalive: true);
+            var tick = PauseTick;
+            var previousStart = pauseAt;
+            for (var i = 0; i < steps; i++)
+            {
+                var start = pauseAt + (holdMs / 2) + i;
+                Arrive(++tick, true, start - previousStart, start);
+                previousStart = start;
+            }
+
+            var resumeAt = pauseAt + PeriodMs + holdMs;
+            Arrive(++tick, false, resumeAt - previousStart, resumeAt);
+            Arrive(++tick, false, PeriodMs, resumeAt + PeriodMs);
+            for (var t = tick + 1; t < tick + 200; t++)
+            {
+                Arrive(t, false, 0, resumeAt + ((t - tick + 1) * PeriodMs));
+            }
+
+            var run = new PausedRun();
+            var clock = new Clock(new ClockOptions { TickPeriodMs = PeriodMs });
+            var next = 0;
+            var previous = double.NaN;
+            var tickEnteredAt = double.NaN;
+            var renderedTick = 0.0;
+            var resumed = false;
+            var previousNow = 0.0;
+            for (var now = 0.0; now < last; now += 1000.0 / 60)
+            {
+                while (next < arrivals.Count && arrivals[next].RecvMs <= now)
+                {
+                    var a = arrivals[next++];
+                    if (a.Paused)
+                    {
+                        clock.OnPause();
+                    }
+
+                    if (!a.Keepalive)
+                    {
+                        if (a.PeriodMs != 0)
+                        {
+                            clock.OnPeriodChange(a.Tick - 1, a.PeriodMs);
+                        }
+
+                        if (!a.Paused)
+                        {
+                            resumed |= clock.IsPaused;
+                            clock.OnResume();
+                        }
+
+                        clock.OnFrame(a.Tick, a.RecvMs);
+                    }
+                }
+
+                clock.Update(now);
+                var render = clock.RenderTime;
+                if (clock.IsPaused)
+                {
+                    run.WorstPausedLead = Math.Max(run.WorstPausedLead, render - clock.LatestTick);
+                    run.ReachedNewestWhilePaused |= render == clock.LatestTick;
+                    if (!double.IsNaN(previous) && render > previous)
+                    {
+                        run.WorstPausedStepRate = Math.Max(run.WorstPausedStepRate, (render - previous) * PeriodMs / (now - previousNow));
+                    }
+                }
+                else if (resumed && !double.IsNaN(previous))
+                {
+                    run.WorstJumpTicks = Math.Max(run.WorstJumpTicks, render - previous);
+                    run.WentBackwards |= render < previous;
+
+                    // A hold is a tick that takes long to render — standing still, or crawling through a tick as long as the hold was. The tick render time
+                    // stood on at resume counts from the resume.
+                    if (double.IsNaN(tickEnteredAt) || Math.Floor(render) > renderedTick)
+                    {
+                        tickEnteredAt = double.IsNaN(tickEnteredAt) ? previousNow : now;
+                        renderedTick = Math.Floor(render);
+                    }
+
+                    run.LongestTickMs = Math.Max(run.LongestTickMs, now - tickEnteredAt);
+                }
+
+                previous = render;
+                previousNow = now;
+            }
+
+            run.FinalLagTicks = clock.LatestTick - clock.RenderTime;
+            run.FinalDelayMs = clock.RenderDelayMs;
+            return run;
+        }
     }
 
     /// <summary>The clock runs once per rendered frame: after construction it must not allocate.</summary>

@@ -48,8 +48,16 @@ internal static class ProfilerBootstrap
     private static bool WarnedInert;
 
     /// <summary>
+    /// The live exporters of the running session and the runtime they control (ADR-078). Under <see cref="Gate"/>. Kept so a second runtime created while
+    /// the session runs can be reported to them: the profiler is a process singleton bound to the first runtime, and a second makes control ambiguous.
+    /// </summary>
+    private static List<TcpExporter> ControlExporters;
+    private static TyphonRuntime ControlRuntime;
+
+    /// <summary>
     /// Runs at <c>Typhon.Engine</c> assembly load. Forces the <see cref="TelemetryConfig"/> static constructor so the JIT producer-gate is baked before any
-    /// hot path is compiled, and eagerly allocates the spillover ring pool when profiling is active so events emitted before <see cref="TryStart"/> (a host's
+    /// hot path is compiled, and allocates the spillover ring pool when profiling is active — eagerly when a session is expected — so events emitted
+    /// before <see cref="TryStart"/> (a host's
     /// bulk-spawn burst) chain instead of dropping.
     /// </summary>
     // CA2255: a module initializer in a library is intentional here — it is the only way to run engine-side early-init (JIT gate + spillover pool) with zero
@@ -65,8 +73,17 @@ internal static class ProfilerBootstrap
 
         if (TelemetryConfig.ProfilerActive && !SpilloverRingPool.IsInitialized)
         {
+            // Eager when the configuration will start a session, so a pre-Start burst chains without allocating on the producer's overflow path. Lazy
+            // otherwise (an enabled profiler told to write nothing): no ring exists unless a session attaches and something spills.
             var options = new ProfilerOptions();
-            SpilloverRingPool.Initialize(options.SpilloverBufferCount, options.SpilloverBufferSizeBytes);
+            if (ThreadSlotRegistry.SessionExpected)
+            {
+                SpilloverRingPool.Initialize(options.SpilloverBufferCount, options.SpilloverBufferSizeBytes);
+            }
+            else
+            {
+                SpilloverRingPool.InitializeLazy(options.SpilloverBufferCount, options.SpilloverBufferSizeBytes);
+            }
         }
     }
 #pragma warning restore CA2255
@@ -89,6 +106,14 @@ internal static class ProfilerBootstrap
         {
             if (Started)
             {
+                // A second runtime while the session runs: the control channel refuses control rather than pick one (design Runtime/17 §2, AC 3.11).
+                if (ControlExporters != null && !ReferenceEquals(ControlRuntime, runtime))
+                {
+                    foreach (var tcp in ControlExporters)
+                    {
+                        tcp.BindControl(runtime);
+                    }
+                }
                 return;
             }
 
@@ -126,9 +151,16 @@ internal static class ProfilerBootstrap
 
                 var parent = runtime.Engine.Owner.Profiler;
                 exporters = ProfilerLauncher.CreateExporters(config, parent);
+                List<TcpExporter> controlExporters = null;
                 foreach (var exporter in exporters)
                 {
                     TyphonProfiler.AttachExporter(exporter);
+                    if (exporter is TcpExporter tcp)
+                    {
+                        // Bound BEFORE Start: with LiveWaitMs the first client connects inside Start, and its handshake state must already name the runtime.
+                        tcp.BindControl(runtime);
+                        (controlExporters ??= []).Add(tcp);
+                    }
                 }
 
                 // CPU sampler must start BEFORE metadata is built so its QPC anchor lands in the trace header.
@@ -139,6 +171,8 @@ internal static class ProfilerBootstrap
                 // reliably on every host (Godot tears the .NET runtime down without a usable AppDomain.ProcessExit).
                 TyphonProfiler.Start(parent, metadata, processExitTeardown: FinishStop);
                 Started = true;
+                ControlExporters = controlExporters;
+                ControlRuntime = runtime;
 
                 // Primary teardown: finalize the trace when the engine's storage is disposed. ManagedPagedMMF is
                 // disposed after DatabaseEngine (DI reverse-registration order), deterministically by the host's
@@ -293,6 +327,8 @@ internal static class ProfilerBootstrap
                 return;
             }
             Started = false;
+            ControlExporters = null;
+            ControlRuntime = null;
 
             try { ProfilerLauncher.StopCpuSampler(); } catch { /* best-effort teardown */ }
             try { TyphonProfiler.Stop(); } catch { /* best-effort teardown */ }

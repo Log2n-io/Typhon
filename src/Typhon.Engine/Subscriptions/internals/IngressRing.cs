@@ -112,6 +112,15 @@ internal sealed unsafe class IngressRing
     public long BytesPending => Volatile.Read(ref _head.Value) - Volatile.Read(ref _tail.Value);
 
     /// <summary>
+    /// Producer side only: the stream position the next record would be framed at — every record this producer framed so far ends at or before it. What
+    /// the ingress stamps a record it hands the tick OUTSIDE the ring with, so the drain can order the two (D7).
+    /// </summary>
+    public long ProducerPosition => _head.Value;
+
+    /// <summary>Consumer side only: the stream position the drain has consumed up to — every record that ends at or before it has been drained.</summary>
+    public long ConsumerPosition => _tail.Value;
+
+    /// <summary>
     /// Producer side: frames <paramref name="record"/> into the ring. Returns <see langword="false"/> when it does not fit, having counted the drop.
     /// </summary>
     /// <param name="record">The record's payload. Must be non-empty and within <see cref="MaxRecordSize"/> once framed.</param>

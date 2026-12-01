@@ -100,6 +100,22 @@ internal sealed class TraceEventShapeConsistencyTests
     }
 
     /// <summary>
+    /// RuntimeControl (kind 11, #1695) is an instant above 9 — every instant below 10 is taken — so readers must know it from its carve-out.
+    /// </summary>
+    [Test]
+    public void RuntimeControl_IsAnInstant_NotASpan()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That((byte)TraceEventKind.RuntimeControl, Is.EqualTo(11));
+            Assert.That(TraceEventKind.RuntimeControl.IsSpan(), Is.False,
+                "RuntimeControl is emitted with a 12-byte instant header (Shape = Instant); a span-aware reader would consume its payload as a span header");
+            Assert.That(TraceEventKind.SchedulerChunk.IsSpan(), Is.True, "its neighbour stays a span: the carve-out is exact, not a widened range");
+            Assert.That(TraceEventKind.TransactionCommit.IsSpan(), Is.True);
+        });
+    }
+
+    /// <summary>
     /// The kinds with a hand-written codec and no <c>[TraceEvent]</c> struct cannot be covered by the reflection sweep
     /// above, so their classification is asserted explicitly. Listed here rather than silently uncovered.
     /// </summary>

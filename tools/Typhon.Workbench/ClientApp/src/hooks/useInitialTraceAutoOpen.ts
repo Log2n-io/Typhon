@@ -18,7 +18,7 @@ import { bundleOfCapture, captureFileName } from '@/libs/profiles/captureLocatio
  * database is what makes the correlation bridges available at all. The bundle is derived from the capture's own path
  * (D-1 co-location), so nothing is guessed or looked up.</p>
  *
- * <p>If that database is held by the running application, the open lands in a <b>paused</b> session and the capture
+ * <p>If that database is held by the running application, the open lands in a <b>released</b> session and the capture
  * still attaches — captures are files. That is precisely the case this launch path exists for: you ran your app, it
  * wrote a capture, and you want to look at it while the app is still running.</p>
  */

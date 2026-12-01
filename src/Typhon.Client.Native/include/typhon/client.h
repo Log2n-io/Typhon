@@ -49,7 +49,8 @@ typedef enum typhon_status
     /* A command above the message cap on its own. */
     TYPHON_ERROR_TOO_LARGE = 4,
     TYPHON_ERROR_OUT_OF_MEMORY = 5,
-    /* The local token bucket of the command's type is empty (a pre-check: the server's bucket decides). */
+    /* The local token bucket of the command's type is empty (a pre-check: the server's bucket decides), or 2^14 commands already wait for
+     * the server's SELF.lastSeq to settle them (a held server's stays frozen; serial seq comparison breaks at 2^15). Nothing was queued. */
     TYPHON_RATE_LIMITED = 6,
     TYPHON_ERROR_INTERNAL = 7
 } typhon_status;
@@ -301,6 +302,10 @@ TYPHON_API typhon_status typhon_clock_render_time(const typhon_client* client, i
  * one_way_delay_ms is the downlink delay taken off the anchor - half of typhon_client_round_trip's rtt_ms is the usual estimate, 0 leaves
  * the bias in. *out is NaN before the first frame. */
 TYPHON_API typhon_status typhon_clock_sub_tick_phase(const typhon_client* client, double at_ms, double one_way_delay_ms, double* out);
+/* Tick control (17-tick-control § 6.5 f): *paused is 1 while the server said it will not advance on its own (a TICK flagged PAUSED) - render
+ * time then stops at the newest frame - else 0; *time_scale is the catalog's nominal tick period over the current one (0.25 slow motion, 4 fast
+ * forward), the rate the server resumes at while paused. */
+TYPHON_API typhon_status typhon_clock_pause_state(const typhon_client* client, int32_t* paused, double* time_scale);
 /* The round trip measured from this session's PONGs, in ms: smoothed (TCP's estimator, a new sample weighted 1/8) and latest; both 0
  * before the first PONG. */
 TYPHON_API typhon_status typhon_client_round_trip(const typhon_client* client, double* rtt_ms, double* last_rtt_ms);
@@ -335,6 +340,8 @@ TYPHON_API typhon_status typhon_group_unsubscribe(typhon_client* client, uint32_
  * ended since. Valid until the next typhon_client_poll. */
 TYPHON_API typhon_status typhon_subscribe_results_get(const typhon_client* client, const typhon_subscribe_result** results, size_t* count);
 
+/* Queues one command for the next typhon_commands_flush; *seq is its sequence. TYPHON_RATE_LIMITED refuses it locally, nothing queued: *seq is -1
+ * when the type's token bucket is empty, -2 when 2^14 commands already wait for the server's SELF.lastSeq (the unsettled window). */
 TYPHON_API typhon_status typhon_command_enqueue(typhon_client* client, uint32_t command, const typhon_value* values, size_t count,
                                                 int32_t* seq);
 TYPHON_API typhon_status typhon_commands_flush(typhon_client* client, int32_t* messages);

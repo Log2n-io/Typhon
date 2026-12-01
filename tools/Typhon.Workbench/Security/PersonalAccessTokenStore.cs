@@ -71,7 +71,8 @@ public sealed class PersonalAccessTokenStore
         LoadFromDisk();
     }
 
-    public static string DefaultTokenDirectory() => BootstrapTokenGate.DefaultTokenDirectory();
+    // The persistent directory, never the bootstrap token's runtime one: a PAT must survive a logout.
+    public static string DefaultTokenDirectory() => BootstrapTokenGate.DataTokenDirectory();
 
     /// <summary>Absolute path of the directory where PAT files are stored (one JSON file per token).</summary>
     public string Directory => _directory;

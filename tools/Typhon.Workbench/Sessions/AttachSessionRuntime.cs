@@ -349,8 +349,10 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
     /// five seconds proving a timeout fires.
     /// </param>
     /// <param name="cacheLimits">What the session may retain (#822). Null means <see cref="LiveCacheLimits.Default"/>; the host passes its own explicitly.</param>
+    /// <param name="controlToken">A remote engine's control token, supplied out of band (ADR-078); null reads a loopback engine's token file.</param>
     public static async Task<AttachSessionRuntime> StartAsync(Guid sessionId, string endpointAddress, ILogger logger, CancellationToken ct,
-        CaptureMode captureMode = CaptureMode.Everything, TimeSpan initHandshakeTimeout = default, LiveCacheLimits cacheLimits = null)
+        CaptureMode captureMode = CaptureMode.Everything, TimeSpan initHandshakeTimeout = default, LiveCacheLimits cacheLimits = null,
+        LiveControlToken? controlToken = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(endpointAddress);
         var (host, port) = ParseEndpoint(endpointAddress);
@@ -396,6 +398,8 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
 
         var runtime = new AttachSessionRuntime(sessionId, endpointAddress, host, port, logger, captureMode);
         runtime._cacheLimits = cacheLimits ?? LiveCacheLimits.Default;
+        runtime._endpointIsLoopback = IPAddress.IsLoopback(ipv4);
+        runtime._suppliedControlToken = controlToken;
         runtime.LogStarting(host, port);
         runtime.SetConnectionStatus("connected");
         runtime.LogConnected(host, port);
@@ -405,6 +409,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
         runtime._trailingTickTimer = new Timer(runtime.OnTrailingTickTimer, null, TrailingTickTimerMs, TrailingTickTimerMs);
         runtime._globalMetricsTimer = new Timer(runtime.OnGlobalMetricsTimer, null, GlobalMetricsTimerMs, GlobalMetricsTimerMs);
         runtime._tickSummaryFlushTimer = new Timer(runtime.OnTickSummaryFlushTimer, null, TickSummaryFlushMs, TickSummaryFlushMs);
+        runtime.StartLeasePingTimer();
 
         _ = Task.Run(() => runtime.ReadLoopAsync(tcp))
             .ContinueWith(
@@ -420,7 +425,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
         // Init frame is processed (#WB-01). Returning the moment the socket connects meant `SessionsController` serialised the
         // DTO strictly before any frame had been read, so the created session ALWAYS advertised `profiler` alone — measured on
         // the wire as `profiler` at create and `schema, profiler` three seconds later. The SPA seeds its store from the create
-        // response and re-reads a session only on profile attach/detach and pause flips, none of which happen on a plain
+        // response and re-reads a session only on profile attach/detach and release flips, none of which happen on a plain
         // attach, so the Schema Explorer stayed hidden in exactly the remote-attach mode #WB-01 exists to serve.
         //
         // Init is the first thing the exporter writes on accept, so in practice this resolves in milliseconds. The timeout
@@ -759,7 +764,17 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
             {
                 using (socket)
                 {
-                    streamEnd = await ProcessStreamAsync(socket.GetStream(), ct);
+                    // The control channel writes to the CURRENT stream, which a reconnect replaces (ADR-078).
+                    var stream = socket.GetStream();
+                    OnControlStreamOpened(stream);
+                    try
+                    {
+                        streamEnd = await ProcessStreamAsync(stream, ct);
+                    }
+                    finally
+                    {
+                        OnControlStreamClosed(stream);
+                    }
                 }
             }
             catch (SocketException) when (!ct.IsCancellationRequested)
@@ -800,6 +815,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
                     var next = new TcpClient();
                     await next.ConnectAsync(ipv4, _port, ct);
                     next.NoDelay = true;
+                    _endpointIsLoopback = IPAddress.IsLoopback(ipv4);
                     socket = next;
                     SetConnectionStatus("connected");
                     LogConnected(_host, _port);
@@ -866,6 +882,11 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
 
                     case LiveFrameType.SourceLocationManifest:
                         HandleSourceLocationManifest(payload, length);
+                        break;
+
+                    case LiveFrameType.ControlState:
+                        // ADR-078: the engine's control state. An engine that predates control never sends it.
+                        await HandleControlStateAsync(payload, length, ct);
                         break;
 
                     case LiveFrameType.Shutdown:
@@ -1291,7 +1312,8 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
             MetronomeWaitUs: summary.MetronomeWaitUs,
             MetronomeIntentClass: summary.MetronomeIntentClass,
             ConsecutiveOverrun: summary.ConsecutiveOverrun,
-            ConsecutiveUnderrun: summary.ConsecutiveUnderrun);
+            ConsecutiveUnderrun: summary.ConsecutiveUnderrun,
+            HeldBeforeUs: summary.HeldBeforeUs);
         _tickSummaries.Add(dto);
         _metadataSnapshot = null;
         // The in-process event stays per-tick — CaptureHarness and the capture window logic count ticks, and a
@@ -1707,6 +1729,7 @@ public sealed partial class AttachSessionRuntime : IDisposable, IChunkProvider
         try { _trailingTickTimer?.Dispose(); } catch { }
         try { _globalMetricsTimer?.Dispose(); } catch { }
         try { _tickSummaryFlushTimer?.Dispose(); } catch { }
+        try { DisposeControl(); } catch { }
         try { _cts.Cancel(); } catch { }
 
         // Drain AFTER the read loop has been told to stop, not before. Draining first left a window — the loop was still live across the flush, the

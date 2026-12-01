@@ -86,4 +86,16 @@ public struct TickTelemetry
     /// count. Counted when caught, so a wake lost late in one tick lands in the next. Cumulative: <see cref="DagScheduler.LostWakeCount"/>.
     /// </summary>
     public int LostWakes;
+
+    /// <summary>
+    /// True on the first tick after the runtime was held (paused): <see cref="WallDeltaMs"/> includes the time held, and <see cref="TickIntervalMs"/> reads 0
+    /// so a rate computed from intervals does not count the hold as a slow tick (#1695).
+    /// </summary>
+    public bool HeldBefore;
+
+    /// <summary>The time scale requested when the tick ran: 1 at the configured pace, &lt; 1 slow motion, &gt; 1 fast forward, +∞ unpaced (#1695).</summary>
+    public float TimeScale;
+
+    /// <summary>Wall time from the previous tick's start to this one's, in milliseconds, the time held included; 0 on the first tick (#1695).</summary>
+    public float WallDeltaMs;
 }

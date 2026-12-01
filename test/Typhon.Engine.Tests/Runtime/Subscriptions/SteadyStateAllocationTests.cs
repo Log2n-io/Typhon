@@ -21,6 +21,14 @@ namespace Typhon.Engine.Tests.Runtime.Subscriptions;
 /// <b>The fence is measured beside it, not in it.</b> The engine's tick fence runs on the same thread in the runtime, and #1396 records that it allocates;
 /// it is the ECS's, not replication's, so it is counted separately and reported, and the assertion is on the track alone.
 /// </para>
+/// <para>
+/// <b>A dirty window is measured again, once.</b> The per-thread counter can move by up to one allocation quantum (8 KiB) inside a window in which the
+/// thread allocates nothing: the thread's allocation context is replaced and its unused tail counted (measured 2026-11-30, #1700 review 1 — an
+/// EventPipe trace with every sampled allocation shows none in the window, the process-wide counter moves by exactly one 8 200 B quantum, and the jump
+/// equals the old context's remainder; it lands once, around one moment of the run, in whatever phase is running, and reproduces at the same rate on
+/// the branch base b19b6c49). A steady-state allocation repeats — every tick, or every cycle of the pattern, which a window spans several times — so it
+/// shows in the second window too; the counter artefact, which does not repeat, does not. Only a second dirty window fails.
+/// </para>
 /// </remarks>
 [TestFixture]
 [NonParallelizable]
@@ -71,10 +79,10 @@ class SteadyStateAllocationTests : TestBase<SteadyStateAllocationTests>
     [VerifiesRule("SUB-07")]
     public void TheTrackAllocatesNothingInTheSteadyState()
     {
-        var (track, fence, ticks) = Measure(warmUp: 128, measured: 1000);
-        TestContext.Out.WriteLine($"track {track} B over {ticks} ticks ({(double)track / ticks:F2} B/tick); "
+        var (track, firstWindow, fence, ticks) = Measure(warmUp: 128, measured: 1000);
+        TestContext.Out.WriteLine($"track {track} B over {ticks} ticks ({(double)track / ticks:F2} B/tick){Remeasured(firstWindow)}; "
             + $"fence {fence} B ({(double)fence / ticks:F0} B/tick, #1396)");
-        Assert.That(track, Is.Zero, $"the replication track allocated {track} B over {ticks} ticks");
+        Assert.That(track, Is.Zero, $"the replication track allocated {track} B over {ticks} ticks{Remeasured(firstWindow)}");
     }
 
     /// <summary>
@@ -124,7 +132,9 @@ class SteadyStateAllocationTests : TestBase<SteadyStateAllocationTests>
 
         var sessions = harness.OpenSessions(6, GroupTestSchema.Profile);
         long track = 0;
-        for (long tick = 1; tick <= warmUp + measured; tick++)
+        long firstWindow = -1;
+        var end = warmUp + measured;
+        for (long tick = 1; tick <= end; tick++)
         {
             // Outside the measured window: the towns' regions shift (a re-file whenever they cross a cell) and the sessions change town every ten ticks.
             using (var tx = dbe.CreateQuickTransaction())
@@ -157,19 +167,29 @@ class SteadyStateAllocationTests : TestBase<SteadyStateAllocationTests>
                 harness.Drain(session);
             }
 
-            if (tick > warmUp)
+            if (tick > end - measured)
             {
                 track += after - before;
             }
+
+            // A dirty window is measured again, once: see the class remarks.
+            if (tick == end && track != 0 && firstWindow < 0)
+            {
+                firstWindow = track;
+                track = 0;
+                end += measured;
+            }
         }
 
-        TestContext.Out.WriteLine($"group track {track} B over {measured} ticks ({(double)track / measured:F2} B/tick)");
-        Assert.That(track, Is.Zero, $"the group paths allocated {track} B over {measured} ticks");
+        TestContext.Out.WriteLine($"group track {track} B over {measured} ticks ({(double)track / measured:F2} B/tick){Remeasured(firstWindow)}");
+        Assert.That(track, Is.Zero, $"the group paths allocated {track} B over {measured} ticks{Remeasured(firstWindow)}");
     }
 
     private static (float X, float Y) TownAt(int key) => ((float)(600d * Math.Cos(key * Math.PI / 6d)), (float)(600d * Math.Sin(key * Math.PI / 6d)));
 
-    private (long Track, long Fence, int Ticks) Measure(int warmUp, int measured)
+    private static string Remeasured(long firstWindow) => firstWindow > 0 ? $", re-measured after {firstWindow} B in the first window" : "";
+
+    private (long Track, long FirstWindow, long Fence, int Ticks) Measure(int warmUp, int measured)
     {
         using var harness = FrameHarness.Create(ProjectionTestSchema.SetupEngine(ServiceProvider), Declare, nameof(SteadyStateAllocationTests),
             new SubscriptionsOptions
@@ -195,7 +215,9 @@ class SteadyStateAllocationTests : TestBase<SteadyStateAllocationTests>
         var sessions = harness.OpenSessions(Sessions, Profile);
         long track = 0;
         long fence = 0;
-        for (long tick = 1; tick <= warmUp + measured; tick++)
+        long firstWindow = -1;
+        var end = warmUp + measured;
+        for (long tick = 1; tick <= end; tick++)
         {
             Move(harness, tick);
 
@@ -210,13 +232,22 @@ class SteadyStateAllocationTests : TestBase<SteadyStateAllocationTests>
                 harness.Drain(session);
             }
 
-            if (tick > warmUp)
+            if (tick > end - measured)
             {
                 fence += afterFence - before;
                 track += afterTrack - afterFence;
             }
+
+            // A dirty window is measured again, once: see the class remarks.
+            if (tick == end && track != 0 && firstWindow < 0)
+            {
+                firstWindow = track;
+                track = 0;
+                fence = 0;
+                end += measured;
+            }
         }
 
-        return (track, fence, measured);
+        return (track, firstWindow, fence, measured);
     }
 }

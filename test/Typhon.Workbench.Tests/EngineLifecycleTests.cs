@@ -63,21 +63,21 @@ public sealed class EngineLifecycleTests
     }
 
     /// <summary>
-    /// The pause/resume cycle for #621: pause is a <b>dispose</b> — there is no way to hold a mapped, write-open file "softly" — and resume is a fresh
-    /// <see cref="EngineLifecycle.OpenAsync"/>. This asserts the cycle is repeatable <i>with schema DLLs loaded</i>, which is the case that can leak.
+    /// The release/reacquire cycle for #621: release is a <b>dispose</b> — there is no way to hold a mapped, write-open file "softly" — and reacquire is a
+    /// fresh <see cref="EngineLifecycle.OpenAsync"/>. This asserts the cycle is repeatable <i>with schema DLLs loaded</i>, which is the case that can leak.
     ///
-    /// <para><b>Why this is the shape of resume, rather than re-opening an engine inside a surviving ALC.</b>
+    /// <para><b>Why this is the shape of reacquire, rather than re-opening an engine inside a surviving ALC.</b>
     /// <c>ArchetypeRegistry.UnregisterEngineUse</c> (called from <c>DatabaseEngine.Dispose</c>) clears every registry table entry for Types that came from a
     /// <i>collectible</i> ALC — precisely the Workbench's per-session schema DLLs. Repopulating them runs off the generated
-    /// <c>[ModuleInitializer]</c> barrier, and the CLR runs a module initializer <b>at most once per module per ALC</b>. So an ALC that survives the pause
-    /// could never re-register what dispose removed. A fresh ALC per resume is not a wasteful choice, it is the only correct one — and it is the same path
+    /// <c>[ModuleInitializer]</c> barrier, and the CLR runs a module initializer <b>at most once per module per ALC</b>. So an ALC that survives the release
+    /// could never re-register what dispose removed. A fresh ALC per reacquire is not a wasteful choice, it is the only correct one — and it is the same path
     /// close-and-reopen already exercises daily (<see cref="DisposeAndReopen_SamePath_Succeeds"/>).</para>
     ///
     /// <para>What would fail here if the refcounting were unbalanced: <c>State</c> falling out of <c>Ready</c>, <c>LoadedComponentTypes</c> dropping to 0 on
     /// a later cycle, or the cluster segment vanishing — each the signature of registry entries cleared without being restored.</para>
     /// </summary>
     [Test]
-    public async Task PauseResumeCycles_WithSchemaLoaded_StayStable()
+    public async Task ReleaseReacquireCycles_WithSchemaLoaded_StayStable()
     {
         var fixture = FixtureDatabase.CreateOrReuse(_tempDir, force: true);
 
@@ -109,7 +109,7 @@ public sealed class EngineLifecycleTests
             }
             finally
             {
-                lifecycle.Dispose(); // this IS pause — engine → ALC → ServiceProvider, releasing the file handle and db.lock
+                lifecycle.Dispose(); // this IS release — engine → ALC → ServiceProvider, releasing the file handle and db.lock
             }
         }
     }

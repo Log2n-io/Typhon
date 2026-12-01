@@ -149,6 +149,12 @@ public enum TyphonErrorCode
     /// </summary>
     RecoveryArchetypeSetChangeRefused = 7013,
 
+    /// <summary>
+    /// An open's index rebuild read back a temp-file block that failed its checks (see <see cref="IndexRebuildTempCorruptException"/>): the disk or the
+    /// OS returned bytes other than those written. The open fails; the next open rebuilds the indexes from the cluster data again.
+    /// </summary>
+    IndexRebuildTempCorrupt         = 7014,
+
     // 71xx — Backup (7101-7106: the store and restore, #1413; 7107-7108: online capture, #1412; 7109: lifecycle, #1415; 7110: ops, #1416;
     // 7111-7112: WAL archiving, #1418)
 
@@ -202,6 +208,9 @@ public enum TyphonErrorCode
 
     // 8xxx — Runtime / Scheduler
 
-    /// <summary>DEBUG-only: a system mutated a component it did not declare in its access set (see <see cref="InvalidAccessException"/>).</summary>
+    /// <summary>A system accessed a component or event queue it did not declare in its access set (rule DV-01, see <see cref="InvalidAccessException"/>).</summary>
     InvalidSystemAccess             = 8001,
+
+    /// <summary>The runtime's in-tick queue is full (see <see cref="TickQueueFullException"/>).</summary>
+    TickQueueFull                   = 8002,
 }

@@ -83,9 +83,10 @@ internal sealed class NetIdAllocator : ResourceNode, IMemoryResource
     /// <param name="parent">Resource-graph parent, typically the runtime node.</param>
     /// <param name="initialCapacity">Identities addressable before the first growth.</param>
     /// <param name="quarantineTicks">
-    /// How many ticks a released identity is held before it can be reissued. One is the minimum that keeps a leave and an enter out of the same frame;
-    /// <c>SubscriptionsOptions.CloseAfterSkips + 1</c> is what the runtime passes, so no identity can be reused while a session that might still be holding
-    /// it is alive (D1).
+    /// How many ageing drains a released identity is held before it can be reissued: ticks, when every drain ages it (the default), or credited periods of
+    /// the policy clock when the subscriptions runtime gates the ageing (<see cref="AgesOnDrain"/>). One is the minimum that keeps a leave and an enter out
+    /// of the same frame; <c>SubscriptionsRuntime.NetIdQuarantineFor</c> — the close bound plus one — is what the runtime passes, so no identity can be reused
+    /// while a session that might still be holding it is alive (D1, D11).
     /// </param>
     /// <remarks>
     /// <b>Why the window is the skip window and not one tick.</b> A session skipped for K ticks receives its next frame with everything that happened since
@@ -141,8 +142,22 @@ internal sealed class NetIdAllocator : ResourceNode, IMemoryResource
     /// <summary>Identities released and not yet reissuable, across every bucket of the quarantine ring.</summary>
     public int QuarantinedCount => _quarantineCount;
 
-    /// <summary>How many ticks a released identity is held before it can be reissued.</summary>
+    /// <summary>How many ageing drains a released identity is held before it can be reissued: see <see cref="AgesOnDrain"/>.</summary>
     public int QuarantineTicks => _bucketHeads.Length;
+
+    /// <summary>
+    /// Whether the next <see cref="DrainQuarantine"/> ages the quarantine by one bucket. True unless the subscriptions runtime says otherwise, which it does at
+    /// every tick's start: true exactly when that tick's skips count toward a session's skip run (<c>FrameAssembler.SkipsCountThisTick</c>).
+    /// </summary>
+    /// <remarks>
+    /// <b>D11: the quarantine ages in the skip run's unit.</b> The skip run advances at most once per period of the policy clock (SUB-15), so the ticks a
+    /// stalled metronome runs back to back to catch up, a few milliseconds apart, barely move it. A quarantine that aged one bucket per TICK drained through
+    /// that catch-up — 31 ticks at 10 Hz, 31 ms of clock — and reissued an identity while a session skipped since its release had advanced its run by one,
+    /// far from the close that SUB-06 relies on having happened first. Ageing on exactly the ticks that advance a run makes "the quarantine outlasts every
+    /// run that could still be served" hold by construction rather than by two clocks agreeing. Tick driver only: written at the tick's start, read by the
+    /// drain at its end.
+    /// </remarks>
+    public bool AgesOnDrain { get; set; } = true;
 
     /// <summary>Largest identity ever handed out. Tracks the PEAK live identity count, and never falls.</summary>
     public uint HighWaterMark => _highWaterMark;
@@ -275,11 +290,13 @@ internal sealed class NetIdAllocator : ResourceNode, IMemoryResource
     }
 
     /// <summary>
-    /// Makes every identity released before this call reissuable. Called once per tick, before the replication track dispatches.
+    /// Ages the quarantine by one bucket when <see cref="AgesOnDrain"/> says so, making the identities released a full ring of ageing drains ago reissuable.
+    /// Called once per tick, before the replication track dispatches.
     /// </summary>
     /// <remarks>
-    /// The one-tick delay is the whole point: an identity released during tick N becomes reissuable at the start of tick N+1, so no frame can carry both the
-    /// leave of its old holder and the enter of its new one. Calling this in the middle of a tick would reopen exactly the window it closes.
+    /// The delay of at least one tick is the whole point: an identity released during tick N becomes reissuable at the start of tick N+1 at the earliest, so
+    /// no frame can carry both the leave of its old holder and the enter of its new one. Calling this in the middle of a tick would reopen exactly the window
+    /// it closes. A drain that does not age changes nothing.
     /// </remarks>
     public void DrainQuarantine()
     {
@@ -291,7 +308,7 @@ internal sealed class NetIdAllocator : ResourceNode, IMemoryResource
             // the shutdown check still dispatching, so a throw here surfaces to the host as a fence failure on a tick that was merely being torn down — the
             // exact shape of the disposed-signal bug SchedulerDisposeRaceTests was written for. Allocate and Release keep their guards: they run only when the
             // track has work, so reaching them after disposal is genuine misuse worth hearing about.
-            if (_disposed)
+            if (_disposed || !AgesOnDrain)
             {
                 return;
             }
@@ -315,6 +332,22 @@ internal sealed class NetIdAllocator : ResourceNode, IMemoryResource
         {
             _affinity.Exit();
         }
+    }
+
+    /// <summary>Tests only: whether <paramref name="netId"/> is on the free list, i.e. the next <see cref="Allocate"/> calls could reissue it.</summary>
+    /// <param name="netId">The identity.</param>
+    /// <returns><see langword="true"/> when it is reissuable now.</returns>
+    internal bool IsReissuableForTest(uint netId)
+    {
+        for (var at = _freeHead; at != FreeListEnd; at = _nextFree[at])
+        {
+            if (at == netId)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>How many identities a bucket's chain holds, walked only when that bucket is being spliced out.</summary>

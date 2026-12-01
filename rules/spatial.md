@@ -584,6 +584,9 @@
   invariant ∀ active cluster C with ClusterAabbs[C.chunkId] = A:
     toCellRelative(union(∀ occupied entity E in C: E.spatialAABB), origin(C)) ⊆ A
     (degenerate entities with NaN/Inf bounds are excluded from the union)
+  invariant a non-finite position reaches a cluster through no validated write: Spawn, WriteSpatial, Teleport and EntityRefMut.Set refuse
+    it at the call and store nothing (Set since #1652, EntityRefMut.RefuseNonFinitePosition: it used to fail the next fence for good). A raw
+    write (a span over an unindexed spatial column) is caught at the fence, which names the entity and the cluster
     conversion rounds AWAY from the entity — min down, max up (ClusterSpatialAabb.ToCellRelativeMin/Max). The
     narrowing to f32 is where the error is: round-to-nearest can place a bound INSIDE the entity it must contain,
     which is this rule's own silent failure mode.
@@ -613,7 +616,11 @@
          ClusterRef.WriteSpatial / MaybeGrowAndFlagShrink / WriteSpatialSet (the concurrent writer class),
          ClusterRef.TryGetCellOrigin, ClusterSpatialAabb.ToCellRelativeMin, ClusterSpatialAabb.ToCellRelativeMax,
          SpatialGrid.CellOrigin (the frame the containment is expressed in — C15),
-         AabbClusterEnumerator.SetCellQueryFrame (the query half; without it the invariant is unobservable)
+         AabbClusterEnumerator.SetCellQueryFrame (the query half; without it the invariant is unobservable),
+         EntityRefMut.SetChecked, EntityRefMut.RefuseNonFinitePosition, ArchetypeMetadata.SpatialSlotMask
+  verified: FastPathChecksTests.Set_OfANonFinitePosition_IsRefusedAtTheCall [VerifiesRule] (strict mode off; NaN by handle, infinity by type,
+            the fence then runs), ClusterMigrationTests.NonFinitePosition_ThroughSet_IsRefusedAtTheCall_AndTheFenceRuns and
+            NonFinitePosition_ThroughARawWrite_ThrowsDescriptiveAtTheFence
   note the store is a blind `stored = fresh`, not a grow-merge (issue #573). Safe only under the barrier above; any
        overlap scheme must make it a union first. Neither ArchetypeClusterState nor TyphonRuntime contains a single
        Volatile, so the cluster-side read path is not a valid lock-free protocol on a weak memory model regardless of
@@ -632,9 +639,9 @@
     can observe, because ClusterAabbs is correct in that failure.
   invariant 🔴 the fence may NOT decide whether to write the index by comparing ClusterAabbs against itself.
     CA-01 names two writer classes for ClusterAabbs; the index has ONE, the fence. When writer class (a) — the
-    CAS-grow in ClusterRef.MaybeGrowAndFlagShrink — has already applied the grow, the fence's `stored == fresh`
+    CAS-grow in ArchetypeClusterState.MaybeGrowAndFlagShrink — has already applied the grow, the fence's `stored == fresh`
     test answers "the fence learned nothing", which is TRUE and not the question. The index is still a tick behind.
-    ClusterRef.MaybeGrowAndFlagShrink says so in its own summary: it returns true "in which case the cluster needs
+    ArchetypeClusterState.MaybeGrowAndFlagShrink says so in its own summary: it returns true "in which case the cluster needs
     a fence-time PerCellIndex.UpdateAt with the fresh AABB".
     On the SpatialBarrierOnly branch the comparison was worse than wrong, it was a TAUTOLOGY: `fresh` is assigned
     from `stored` when no shrink is pending, so a grow-only tick could never update the index at all — and both
@@ -673,7 +680,7 @@
     ArchetypeClusterState.ApplyOrDeferClusterUpdate, ArchetypeClusterState.UpdateClusterInPerCellIndex,
     ArchetypeClusterState.IsClusterIndexed, ArchetypeClusterState.WidenClusterInPerCellIndex,
     ArchetypeClusterState.AddClusterToPerCellIndexLocked, ArchetypeClusterState.PromoteCellHalf,
-    ClusterRef.MaybeGrowAndFlagShrink, ClusterRef.WriteSpatialSet, CellSpatialIndex.WidenAt
+    ArchetypeClusterState.MaybeGrowAndFlagShrink, ClusterRef.WriteSpatialSet, CellSpatialIndex.WidenAt
   verified: CellTreeParallelFenceTests.CellIndexTracksClusterAabbs_AfterAWriteTimeGrow (both slicing branches,
     50 serial fence ticks of rotation, queries compared against entity positions read straight out of cluster
     storage). Pre-fix it failed on both branches with the index one to two ticks inside ClusterAabbs on every axis.
@@ -701,6 +708,9 @@
             specialization, and must widen it the same way
   invariant a slot beyond the cluster or beyond values is refused before anything is written, in every build: a slot past the cluster would
             write into the next column
+  invariant both forms write only the [SpatialIndex] component, and only when it is not Versioned, in every build (#1652, one compare against
+            ArchetypeClusterState.WriteSpatialSlot): another component's bytes read as a position give garbage bounds, a Versioned one skips its
+            revision. Both refusals were strict-only
   invariant a slot whose position is not finite stops the call where the single write throws (WorldToCellKey refuses a non-finite centre):
             the slots before it and that slot's own grow are published, the slots after it are not written, and the same exception is thrown.
             The one difference: the process bit is set when that slot's grow changed the bound, which the single write leaves clear
@@ -711,8 +721,9 @@
         the migration flags cannot. A widening the call leaves unflagged is flagged or indexed by the writer that made it: a write sets the
         process bit itself, a spawn widens the index (CA-02), so neither the bound nor the index can end up too tight
   scope: ClusterRef.WriteSpatial, ClusterRef.WriteSpatialSet, AabbClusterEnumerator.IBoundsReader, ClusterSpatialAabb.ToCellRelativeMin,
-         ClusterSpatialAabb.ToCellRelativeMax
-  verified: SpatialSetWriteTests.ASetWrite_LeavesTheClusterAsItsSingleWrites (all eight field types: two engines from one seed, one written
+         ClusterSpatialAabb.ToCellRelativeMax, ClusterRef.ThrowWriteSpatialRefused, ArchetypeClusterState.WriteSpatialSlot
+  verified: FastPathChecksTests.WriteSpatial_WithANonSpatialOrVersionedComponent_IsRefused [VerifiesRule] (both forms, strict mode off);
+            SpatialSetWriteTests.ASetWrite_LeavesTheClusterAsItsSingleWrites (all eight field types: two engines from one seed, one written
             slot by slot, the other by slot set, with a cluster full to its last slot; every cluster's slot values, bound, flags and counters
             compared for equality before the fence, entity cells and CA-01 after it);
             SpatialSetWriteTests.ASetWriteThatChangesNothing_SetsNoProcessBit (every other slot rewritten unchanged: a partial mask, and a process
@@ -743,7 +754,7 @@
     ArchetypeClusterState.FlagShrinkAxes, ArchetypeClusterState.BeginWriteBookkeepingWrite,
     ArchetypeClusterState.WriteBookkeepingWriteLanded,
     ArchetypeClusterState.EnsureClusterWriteBookkeepingCapacityLocked, ArchetypeClusterState.FlagClusterShrinkAxesOnly,
-    ClusterRef.WriteSpatial, ClusterRef.WriteSpatialSet, ClusterRef.MaybeFlagMigration, ClusterRef.MaybeGrowAndFlagShrink
+    ClusterRef.WriteSpatial, ClusterRef.WriteSpatialSet, ArchetypeClusterState.MaybeFlagMigration, ArchetypeClusterState.MaybeGrowAndFlagShrink
   note the re-check is an ACQUIRE load, which orders nothing before it, so a helper whose writes end in a plain store must
     put its interlocked write last. FlagMigration therefore stomps the destination hint BEFORE it ORs the slot bits: with
     the OR first the key could still be in the store buffer when the re-check passes, and land in the abandoned array —
@@ -1668,7 +1679,7 @@
     drained the tick's crossings:
     SpatialGrid.WorldToCellKey(E.position) == k
       ∨ E.position lies within MigrationHysteresisRatio × CellSize of cell k on every axis
-    The second disjunct is the write barrier's dead zone (ClusterRef.MaybeFlagMigration): a write that lands in the
+    The second disjunct is the write barrier's dead zone (ArchetypeClusterState.MaybeFlagMigration): a write that lands in the
     band is absorbed on purpose and never becomes a crossing, so the entity legitimately sits a margin outside k.
     A test wanting the exact form sets the ratio to 0
   invariant this is decision C13 of the VDB cell-grid design: a cluster belongs to exactly one cell. It is what
@@ -1682,7 +1693,7 @@
     cell could overwrite each other's PerCellSpatialSlot (every cluster published into the loser invisible to the
     index), and every allocation site published a fresh cluster into the cell's pool BEFORE writing its occupancy
     word, so a concurrent claim's CAS could be clobbered — an entity lost with every counter still balancing
-  invariant a write-time crossing flag (ClusterRef.MaybeFlagMigration) names the SLOT that moved; the cell it
+  invariant a write-time crossing flag (ArchetypeClusterState.MaybeFlagMigration) names the SLOT that moved; the cell it
     records is a hint. Nothing un-flags a slot, so an entity written out and back within a tick, two writes to
     two cells, or a write that reached a spawn's slot before its data landed (the in-flight window NoteClusterBorn
     documents as a known residual) all leave a flag whose destination is not where the entity is. The drain
@@ -1723,6 +1734,10 @@
     (Transaction.PublishStagedEntry): the flag Teleport raised when the write was staged may have been consumed by a fence
     in between, against the old value. Without both, a barrier-only archetype — whose fence runs no dirty scan — never sees
     the move: the realm key says the new realm, the cluster stays in the old one (the SWG demo's lost portal crossings)
+  invariant on a barrier-only archetype, an in-place EntityRefMut.Set (or Enable with a value) of the spatial component does
+    WriteSpatial's bookkeeping (EntityRefMut.StoreSpatial → ArchetypeClusterState.ApplySpatialWrite): grow, shrink flag,
+    crossing flag, process bit, dormancy note. A staged one is flagged by its publish (above); a Versioned one is flagged as
+    Teleport flags it. Without it the entity stayed in its old cluster and no query found it at either place (#1651)
   invariant CellClusterPool's per-cell (head, count) pair and its backing array are published and read in a fixed
     order (release: pool → head → entry → count; acquire: count → head → pool). A reader pairing a new count with
     an old head runs past its cell's segment into the next cell's, and a claim lands in a cluster of another cell
@@ -1874,7 +1889,8 @@
       the clean branch (FenceBranchPath 1) publishes NO change list for a SpatialBarrierOnly archetype,
         because on that path nothing reads one:
           detection skips step (b) by construction — crossings come from step (a)'s drain of
-            ClusterMigrationPendingSlots, which SetSpatialBarrierOnly guarantees is exhaustive
+            ClusterMigrationPendingSlots, which every spatial write on such an archetype feeds: WriteSpatial, Set, Teleport,
+            and the Commit publish
           the AABB refresh takes the BITMAP arm of RecomputeDirtyClusterAabbsSlice, which iterates
             ClusterProcessBitmap and never consults the change list at all. It is the non-barrier arm that
             gates on ClusterNeedsAabbRecompute, and that helper's own remark says so
@@ -2442,14 +2458,16 @@
 ### RM-05: An invalid realm key is reverted at the fence, never thrown there `[fatal]`
   invariant validated paths (Spawn, WriteSpatial, Teleport, and EntityRefMut.Set when the value changes the key) throw at the call for an
     unregistered, closing or incompatible realm, a Static archetype or a non-finite position, and store nothing; Set then flags the slot as
-    Teleport does, so a barrier-only archetype's fence sees the move. An unvalidated write (ClusterRef.GetSpan / Get, or a key valid when
-    written whose realm is gone since) has no pre-store check, so the fence rewrites such a key to the cluster's realm, marks the page
+    Teleport does, so a barrier-only archetype's fence sees the move. ClusterRef.GetSpan / Get refuse the key's component in every build
+    (#1652): until then they were the unvalidated write path. A key that still escapes validation (valid when written, its realm gone since; bytes
+    a corrupted file holds) has no pre-store check, so the fence rewrites such a key to the cluster's realm, marks the page
     modified (the checkpoint writes it) and the slot dirty (the WAL carries it), counts
     LastTickRealmKeyReverts — and never throws (a throw would leave migrations and WAL publication half done). Decision D-2
   scope: ArchetypeClusterState.ResolveSlotRealmAtFence, ArchetypeClusterState.ValidateRealmEntry, EntityRefMut.Set,
-    ArchetypeMetadata.RealmKeySlotMask
+    ArchetypeMetadata.RealmKeySlotMask, ClusterRef.GetSpan, ClusterRef.Get, ArchetypeClusterState.HandOutRefusedSlotMask
   note: until #1199 Set handed out a `ref T`, so D-2 listed it among the unvalidated paths; since it takes the value it validates like Teleport
-  verified: CrossRealmMigrationTests.InvalidRealmThroughARawWrite_IsRevertedAtTheFence_NeverThrown (a raw span write),
+  verified: FastPathChecksTests.GetSpanAndGet_OnTheRealmKey_AreRefused [VerifiesRule] (strict mode off),
+    CrossRealmMigrationTests.InvalidRealmThroughARawWrite_IsRevertedAtTheFence_NeverThrown (a key planted in the bytes),
     CrossRealmMigrationTests.WriteSpatial_IntoAnUnregisteredRealm_Throws_AndStoresNothing,
     CrossRealmMigrationTests.Set_IntoAnUnregisteredRealm_Throws_AtTheCall_AndStoresNothing (by handle and by type),
     CrossRealmMigrationTests.ASetIntoAPendingSpawn_WithAnInvalidKey_Throws_AndTheSpawnKeepsItsRealm,
@@ -2520,30 +2538,44 @@
   known limit time is not conserved across a divisor CHANGE (1 -> N: the next visit may integrate up to N - 1 ticks too many; N -> 1: up to N - 1
     too few) — observer churn is where it shows; a per-cluster last-visit stamp would fix it at a per-cluster cost, not paid today
   invariant ctx.Realms.DeltaTime(realm) = AmortizedDeltaTime × the realm's divisor for a Divided system, AmortizedDeltaTime for a Full one
+    — a fixed step since #1695 (TC-04 in runtime-scheduling.md: DeltaTime is 1 / BaseTickRate on every executed tick, so AmortizedDeltaTime and
+    this are exact simulation time, whatever the time scale or the overload multiplier)
   invariant a change-filtered system and a RealmRate.Full system are not strided; an observed realm is at divisor 1; no divided realm ⇒ one branch
   scope: TyphonRuntime.SelectDispatchClusters, RealmTable.PhaseOf, RealmTable.DividedCount, RealmsAccessor.DeltaTime, SystemBuilder.RealmRate
   verified: RealmDivisorTests (exactly twice in 8 runs, parallel and not; no starvation under TickDivisor 2 — keying the stride on the tick fails it;
     Full and observed realms every run; per-realm delta time)
   on_violation: a planet's creatures integrated twice in some windows and never in others, or at the wrong delta time — visible as jumps
 
-### RLM-06: A realm leaves only empty, and its id returns only after an open proves it empty `[fatal][silent]`
+### RLM-06: A realm leaves only empty, and its id returns only once its emptiness is durable `[fatal][silent]`
   invariant a run-time Register grows every archetype's per-realm table, writes its catalog row synchronously (RLM-01) and marks the archetypes the
     realm cannot hold, all BEFORE publishing it — no entity can enter a half-built realm, nor one the next open would not know
   invariant Unregister marks the catalog row Closing synchronously, then the realm: from then on no entity may enter it (spawn and teleport throw; a
     raw key write naming it is reverted at the fence, D-2); entities already in it stay and still answer its queries
-  invariant the first fence that finds a Closing realm holding no cluster removes it: every archetype's state for it, then its table slot
-  invariant an id unregistered this session is not registrable again in it. Closing is never carried across an open: after recovery a Closing
+  invariant the first fence that finds a Closing realm holding no cluster removes it: every archetype's state for it, then its table slot, then records
+    the reuse gate — the first checkpoint cycle to start after that point and the last WAL LSN appended by then
+  invariant an id unregistered this session is registrable again in it only once that gate is passed: the cycle (or a later one) has written every page it
+    collected and CheckpointLSN has reached the LSN. The registration rewrites the Closing row to the new identity at generation + 1, one synchronous
+    write; a crash before it reopens the row Closing (below). (id, generation) is a realm's identity: the observer count is per incarnation, and a session
+    placed in an incarnation that is gone is told RealmClosed and moved to none, whatever now holds the id
+  invariant Closing is never carried across an open: after recovery a Closing
     realm that something still names — a cluster in it, ANY entity's [RealmKey] (replay claims slots cell- and realm-agnostically), or the
     application's registration at this open — is live again (row Live); one nothing names is retired (row Retired, id free, reused at the next
     generation). Kept Closing, a replayed entity's key would be refused as an entry and reverted into another realm
   invariant a spawn validated before Unregister and committed after it lands in the primary realm, its key rewritten (D-2); the commit never throws
   never remove a realm that holds a cluster, and never free its id on the strength of in-memory state alone: a crash before the destroys are
-    checkpointed leaves their entities in the data pages, and a realm id reused by then would receive them on replay
+    checkpointed leaves their entities in the data pages (or in the WAL past CheckpointLSN), and a realm id reused by then would receive them on replay.
+    A checkpoint that completed before the removal proves nothing: the pages the removal's fence dirtied are not in it
   scope: DatabaseEngine.RegisterRealmAtRuntime, DatabaseEngine.UnregisterRealm, DatabaseEngine.RemoveEmptyClosingRealms,
-    DatabaseEngine.ResolveClosingRealmsAtOpen, RealmTable.MarkClosing, RealmTable.Remove, ArchetypeClusterState.EnsureRealmSpatialCapacity
+    DatabaseEngine.CanRegisterRealm, DatabaseEngine.ReleaseQuarantinedId, DatabaseEngine.ResolveClosingRealmsAtOpen, CheckpointManager.CoverageTicket,
+    CheckpointManager.HasCovered, RealmTable.MarkClosing, RealmTable.Remove, RealmTable.AddObserver, RealmTable.RemoveObserver,
+    ArchetypeClusterState.EnsureRealmSpatialCapacity, FrameAssembler.PlacedRealm
   verified: RealmLifecycleTests (a run-time realm reopens from the catalog; a closing realm refuses entries and keeps its entities; an emptied one is
-    removed with its state and its id quarantined until an open retires it; a crash after unregistering never resurrects it — skipping the
-    synchronous Closing mark, or the entry refusal, fails them, run by hand 2026-09-26)
+    removed with its state and its id refused until a checkpoint started after the removal completes — one completed before it does not count — then
+    reused at generation 1; a crash after the reuse reopens the new incarnation only; a pin outliving its realm neither keeps nor releases the reused
+    id; a crash after unregistering never resurrects it — skipping the synchronous Closing mark, or the entry refusal, fails them, run by hand
+    2026-09-26; dropping the coverage check, the generation bump or the per-incarnation release fails them, run by hand 2026-11-11) and
+    RealmSessionTests.AnIdReusedBeforeTheFrameStageSeesTheRemoval_TheSessionIsToldItsRealmClosed_NotMovedIntoTheNewOne (red without the incarnation
+    check)
   on_violation: entities of a realm the application destroyed reappear in a new realm on the same id, or a realm vanishes with entities in it
 
 ### RLM-07: A QuerySystem narrowed to realms is dispatched their runnable clusters only, and a narrowed change filter their changes only `[fatal][silent]`

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { IDockviewPanelProps } from 'dockview-react';
-import { useSessionStore, useDatabasePaused } from '@/stores/useSessionStore';
-import DatabasePausedNotice from '@/shell/banners/DatabasePausedNotice';
+import { useSessionStore, useDatabaseReleased } from '@/stores/useSessionStore';
+import DatabaseReleasedNotice from '@/shell/banners/DatabaseReleasedNotice';
 import { useDbMapStore } from '@/stores/useDbMapStore';
 import { useSelectionStore } from '@/stores/useSelectionStore';
 import { isDbMapLeafType } from '@/libs/dbmap/dbMapSelection';
@@ -188,7 +188,7 @@ export default function DbMapPanel(_props: IDockviewPanelProps) {
   const renameBookmark = useDbMapStore((s) => s.renameBookmark);
 
   const { data, isLoading, isError, refetch } = useDbMap(sessionId);
-  const databasePaused = useDatabasePaused();
+  const databaseReleased = useDatabaseReleased();
 
   // Same smart short-name labeller the Query Console uses (common-prefix stripping over all registered components).
   // A segment's `typeName` is the FULL registered/CLR name of its owning component or archetype; this turns
@@ -1771,12 +1771,12 @@ export default function DbMapPanel(_props: IDockviewPanelProps) {
           {isLoading && <p className="absolute left-3 top-2 text-fs-sm text-muted-foreground">Loading map…</p>}
           {/* Inset, not flush: the notice carries a rounded background of its own now, and a rounded card jammed into
               the panel's corner reads as a rendering glitch rather than a deliberate overlay. */}
-          {databasePaused && (
+          {databaseReleased && (
             <div className="absolute left-2 top-2">
-              <DatabasePausedNotice subject="The file map" testId="dbmap-paused" />
+              <DatabaseReleasedNotice subject="The file map" testId="dbmap-released" />
             </div>
           )}
-          {!databasePaused && isError && (
+          {!databaseReleased && isError && (
             <p className="absolute left-3 top-2 text-fs-sm text-destructive">Failed to load the file map.</p>
           )}
           {hover && <HoverTooltip info={hover} />}

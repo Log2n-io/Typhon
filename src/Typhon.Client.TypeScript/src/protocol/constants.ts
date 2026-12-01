@@ -96,6 +96,12 @@ export const TickFlags = {
   Overload: 4,
   /** A `u32 periodUs` follows the flags: the duration of the interval that just elapsed, [N − 1, N]. */
   Period: 8,
+  /**
+   * The server will not advance on its own after this frame (17-tick-control § 6.2): on the last frame before a known
+   * hold, on every stepped frame, and on the header-only keepalives the server sends while held. The clock stops render
+   * time at the newest frame (`Clock.onPause`).
+   */
+  Paused: 16,
 } as const;
 
 /** The `caps` bits (W23): only server work a client may decline. Bits 2–31 are reserved, sent as 0 and ignored. */
@@ -135,6 +141,23 @@ export const AckReason = {
   RealmChanged: 5,
   /** The session's role may not send this command type (the catalog's `roles`). */
   Forbidden: 4,
+  /**
+   * The server is held (paused) and the command type declares `WhileHeld.Reject`: the command was not queued for the
+   * resume. Followed by a {@link AckReason.PausedThrough} record, it opens a run.
+   */
+  Paused: 6,
+  /**
+   * Closes a run: `(first, Paused)` then `(last, PausedThrough)` says every `WhileHeld.Reject` command the session sent
+   * with a seq in [first, last] (serial) was refused while the server was held. Commands of other types inside the range
+   * are not covered by it.
+   */
+  PausedThrough: 7,
+  /**
+   * Closes a run: `(first, RateLimited)` then `(last, RateLimitedThrough)` says every ring-bound command (a queued type —
+   * neither latest-wins nor off-tick) with a seq in [first, last] (serial) was not applied, unless it carries a more
+   * specific record. Precedence, all meaning "not applied": a per-seq record, then a `Paused` run, then this run.
+   */
+  RateLimitedThrough: 8,
   FirstApplicationReason: 128,
 } as const;
 

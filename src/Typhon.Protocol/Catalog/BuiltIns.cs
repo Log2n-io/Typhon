@@ -357,6 +357,22 @@ public static class AckReasons
     /// </summary>
     public const byte RealmChanged = 5;
 
+    /// <summary>The server is held (paused) and the command type declares <c>WhileHeld.Reject</c>: the command was not queued for the resume.</summary>
+    public const byte Paused = 6;
+
+    /// <summary>
+    /// Closes a run of <see cref="Paused"/> refusals: every <c>WhileHeld.Reject</c> command with a seq in [the preceding reason-6 seq of this session, this
+    /// seq] was not applied. The server answers one hold's refusals as that pair. A reader that does not know it sees a refusal of this seq, which is true.
+    /// </summary>
+    public const byte PausedThrough = 7;
+
+    /// <summary>
+    /// Closes a run of <see cref="RateLimited"/> refusals: every ring-bound command (a queued type — neither latest-wins nor off-tick) with a seq in [the
+    /// preceding reason-1 seq of this session, this seq] was not applied, unless it carries a more specific acknowledgement. Precedence, all meaning "not
+    /// applied": a per-seq acknowledgement, then a <see cref="Paused"/> run, then this run.
+    /// </summary>
+    public const byte RateLimitedThrough = 8;
+
     /// <summary>The first application-defined reason code.</summary>
     public const byte FirstApplicationReason = 128;
 }

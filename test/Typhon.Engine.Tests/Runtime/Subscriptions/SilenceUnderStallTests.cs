@@ -116,6 +116,10 @@ sealed class SilenceUnderStallTests : TestBase<SilenceUnderStallTests>
         {
             WorkerCount = 2,
             BaseTickRate = TickRateHz,
+            // The full catch-up this rule is about: since #1695 (D2) the metronome repays at most MaxCatchUpTicks of a stall (default BaseTickRate / 4,
+            // 12 ticks here), which no longer puts the bound's worth of ticks behind a PING — the mutant below would read green for the wrong reason. A
+            // cap above the stall keeps the burst, and SUB-15 must hold under any cap.
+            MaxCatchUpTicks = 1_000_000,
             Subscriptions = new SubscriptionsOptions { ReplicationCellM = ProjectionTestSchema.ReplicationCellFor(0) },
         });
 

@@ -1,0 +1,15 @@
+{
+  "description": "A header-only TICK announcing a dilated period: OVERLOAD, and PERIOD = 200 000 \u00B5s for [N \u2212 1, N].",
+  "catalog": "catalog-kitchen-sink",
+  "log": [
+    {
+      "call": "beginTick",
+      "tick": 70000,
+      "flags": 12,
+      "periodUs": 200000
+    },
+    {
+      "call": "endTick"
+    }
+  ]
+}

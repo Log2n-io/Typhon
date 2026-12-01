@@ -816,7 +816,8 @@ public sealed partial class TraceSessionRuntime : IDisposable, IChunkProvider
                 MetronomeWaitUs: ts.MetronomeWaitUs,
                 MetronomeIntentClass: ts.MetronomeIntentClass,
                 ConsecutiveOverrun: ts.ConsecutiveOverrun,
-                ConsecutiveUnderrun: ts.ConsecutiveUnderrun);
+                ConsecutiveUnderrun: ts.ConsecutiveUnderrun,
+                HeldBeforeUs: ts.HeldBeforeUs);
         }
 
         var manifest = new ChunkManifestEntryDto[reader.ChunkManifest.Count];

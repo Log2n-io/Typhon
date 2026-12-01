@@ -84,7 +84,7 @@ public sealed partial class ProfilesController : WorkbenchControllerBase
 
         // Co-location is not provenance (D-1): the bundle may have been copied or restored since the capture was written. #614 recorded the database id so
         // this is a check rather than an assumption.
-        // Empty while paused (#621) — BelongsToDatabase already treats an unknown id as "cannot answer" and allows the attach, which is the same allowance
+        // Empty while released (#621) — BelongsToDatabase already treats an unknown id as "cannot answer" and allows the attach, which is the same allowance
         // pre-#614 captures get. Attaching a capture is a file operation; it must not require the database the capture describes to be open.
         var databaseId = open.Engine?.Engine?.DatabaseId ?? Guid.Empty;
         if (!ProfileCatalog.BelongsToDatabase(path, databaseId, out var reason))

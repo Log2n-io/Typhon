@@ -63,7 +63,7 @@ class ClientRegionCommandTests : TestBase<ClientRegionCommandTests>
                 Subs.Profile("god", p => p.ClientRegion(MaxEdgeM).Of<ProjCreature>());
             }
 
-            var plans = ProjectionCompiler.Compile(Subs, engine, ProjectionTestSchema.TickPeriodSeconds, largestTickMultiplier: 1);
+            var plans = ProjectionCompiler.Compile(Subs, engine, ProjectionTestSchema.TickPeriodSeconds);
             var export = CatalogBuilder.Build(Subs, plans, CatalogBuilder.DefaultAppName, appRevision: 0, tickPeriodUs: 10_000, systemNames: []);
             Plan = CatalogPlan.Compile(export.Canonical);
 

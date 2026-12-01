@@ -368,7 +368,16 @@ public struct TickSummary
     /// </summary>
     public ushort ConsecutiveUnderrun;
 
-    // 3 bytes of reserved padding to keep the struct 8-byte-aligned (44 B total) and headroom for future v11.x additions
+    // ── v20 field (tick control, #1695) ─────────────────────────────────────────
+
+    /// <summary>
+    /// How long the engine was held (paused) right before this tick, in µs, saturating at <see cref="uint.MaxValue"/>; 0 when the tick did not follow a
+    /// hold. Folded by the builder from the <see cref="TraceEventKind.RuntimeControl"/> record that reported Paused to this tick's <c>TickStart</c>. Lets a
+    /// rate computed over a window exclude the time the engine was deliberately not ticking (the Workbench's tick rate, AC 3.7).
+    /// </summary>
+    public uint HeldBeforeUs;
+
+    // 3 bytes of reserved padding to keep the struct 8-byte-aligned (48 B total) and headroom for future additions
     // without a chunker version bump. Zero on disk.
     /// <summary>Reserved padding byte keeping the struct 8-byte-aligned; zero on disk.</summary>
     public byte _reservedByte;
@@ -595,7 +604,9 @@ public static class TraceFileCacheConstants
     // misparse rather than read a zero — the version bump is what forces those caches to be rebuilt instead.
     // 19: the ThreadTable section, and ThreadInfo records exempt from the pre-tick buffer's cap — a start-up writing more than the cap before the
     // first tick (the SWG demo: 20 MB) silently dropped most thread names. Older caches must rebuild to name their lanes.
-    public const ushort CurrentChunkerVersion = 19;
+    // 20: TickSummary grew from 44 B to 48 B with HeldBeforeUs (tick control, #1695), folded from RuntimeControl records. The rows are read at a fixed
+    // stride, so a v19 cache would misparse: it must rebuild.
+    public const ushort CurrentChunkerVersion = 20;
 
     /// <summary>Sidecar file extension, appended to the source path (e.g., <c>foo.typhon-trace</c> → <c>foo.typhon-trace-cache</c>).</summary>
     public const string CacheFileExtension = "-cache";

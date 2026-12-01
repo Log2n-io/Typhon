@@ -317,6 +317,40 @@ TEST(CApi_EvaluatesMotionAtTheClocksRenderTime)
              static_cast<int>(TYPHON_ERROR_OUT_OF_RANGE));
 }
 
+// 17-tick-control § 6.2, § 6.5 f: a PAUSED keepalive raises no frame and pauses the clock; the resumed frame releases it.
+TEST(CApi_APausedKeepaliveRaisesNoFrameAndPausesTheClock)
+{
+    CapiHarness h;
+    std::int32_t paused = -1;
+    double scale = 0;
+    CHECK_EQ(static_cast<int>(typhon_clock_pause_state(h.client, &paused, &scale)), static_cast<int>(TYPHON_ERROR_STATE));
+    h.OpenAndStream();
+    const std::size_t frames = h.seen.frames.size();
+    const std::uint32_t last = h.seen.frames.back();
+    const auto header = [](std::uint32_t tick, std::uint8_t flags)
+    {
+        return Bytes{0x02, static_cast<std::uint8_t>(tick), static_cast<std::uint8_t>(tick >> 8), static_cast<std::uint8_t>(tick >> 16),
+                     static_cast<std::uint8_t>(tick >> 24), flags};
+    };
+
+    h.links.back()->Deliver(header(last, typhon::client::TickFlags::Paused));
+    h.links.back()->Deliver(header(last, 0));
+    h.Pump();
+    CHECK_EQ(h.seen.frames.size(), frames);
+    CHECK_EQ(static_cast<int>(typhon_clock_pause_state(h.client, &paused, &scale)), static_cast<int>(TYPHON_OK));
+    CHECK_EQ(paused, 1);
+    // The kitchen-sink stream dilates its ticks x2 (PERIOD): the catalog's nominal period over the current one.
+    CHECK_EQ(scale, 0.5);
+    CHECK_EQ(static_cast<int>(typhon_clock_pause_state(h.client, nullptr, &scale)), static_cast<int>(TYPHON_ERROR_INVALID_ARGUMENT));
+
+    // A header-only TICK that advances is an empty frame, and it resumes.
+    h.links.back()->Deliver(header(last + 1, 0));
+    h.Pump();
+    CHECK_EQ(h.seen.frames.size(), frames + 1);
+    CHECK_EQ(static_cast<int>(typhon_clock_pause_state(h.client, &paused, &scale)), static_cast<int>(TYPHON_OK));
+    CHECK_EQ(paused, 0);
+}
+
 TEST(CApi_GivesThePhaseTheRoundTripAndTheInterpolations)
 {
     CapiHarness h;

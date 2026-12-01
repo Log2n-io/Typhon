@@ -55,14 +55,52 @@ internal sealed class SessionIngress
     /// <param name="session">The identity.</param>
     /// <param name="lease">Its ring.</param>
     /// <param name="commandTypeCount">How many command types the catalog declares, which sizes the token buckets.</param>
-    public SessionIngress(SessionId session, in IngressRingLease lease, int commandTypeCount)
+    /// <param name="commands">The bound command types, whose latest-wins types each get a slot; <see langword="null"/> for none.</param>
+    public SessionIngress(SessionId session, in IngressRingLease lease, int commandTypeCount, CommandRegistry commands = null)
     {
         Session = session;
         Lease = lease;
         Tokens = new double[commandTypeCount];
         BucketStamp = new long[commandTypeCount];
         BucketPrimed = new bool[commandTypeCount];
+
+        var latest = commands?.LatestTypes ?? [];
+        Slots = new LatestCommandSlot[latest.Length];
+        for (var i = 0; i < latest.Length; i++)
+        {
+            Slots[i] = new LatestCommandSlot(latest[i].PayloadSize);
+        }
     }
+
+    /// <summary>
+    /// How many refusals the side store holds between two drains: the drain places at most <see cref="SubscriptionsIngress.RefusalAcksPerTick"/> of a session's
+    /// refusals in a tick's log, so more would only be capped there.
+    /// </summary>
+    internal const int AckStoreCapacity = SubscriptionsIngress.RefusalAcksPerTick;
+
+    private const long SettledValid = 1L << 16;
+    private const int SettledStampShift = 17;
+
+    // The ACK side store (D7): refusals the ring had no room for — an ACK is a ring record, so it cannot travel in the ring that overflowed. SPSC: the
+    // transport thread writes an entry then releases _ackHead; the drain acquires _ackHead, reads, then releases _ackTail. An entry is
+    // (reason << 16) | seq, stamped with the ring position the transport had reached (IngressRing.ProducerPosition): the drain takes it only once the ring
+    // is drained that far, so an ACK never reaches a client in a frame whose lastSeq it does not settle, and lastSeq never covers a refusal whose ACK is
+    // still waiting here.
+    private readonly int[] _ackStore = new int[AckStoreCapacity];
+    private readonly long[] _ackStamp = new long[AckStoreCapacity];
+    private int _ackHead;
+    private int _ackTail;
+
+    // The highest seq settled outside any record — a refusal past the side store, an off-tick command — packed as (ring position << 17) | SettledValid | seq,
+    // 0 for none. Raised by the transport thread with a CAS, taken (and cleared) by the drain with a CAS once the ring is drained past the position: a value
+    // folded every tick for ever would, after 2¹⁵ more seqs, read as NEWER than lastSeq under serial arithmetic and move it backwards.
+    private long _settledSeq;
+
+    /// <summary>
+    /// The session's newest command of each latest-wins type, indexed by <see cref="CommandTypeInfo.LatestSlot"/>: written by the transport thread, taken by
+    /// the drain (<see cref="LatestCommandSlot"/>).
+    /// </summary>
+    public LatestCommandSlot[] Slots { get; }
 
     /// <summary>Whose row this is.</summary>
     public SessionId Session { get; }
@@ -102,13 +140,258 @@ internal sealed class SessionIngress
     public int RefusalAcksThisTick;
 
     /// <summary>
-    /// Transport-side refusals past <see cref="SubscriptionsIngress.RefusalAcksPerTick"/> in one tick: settled by <c>lastSeq</c>, not acknowledged, so one
-    /// session cannot take the whole shared log from the others. Tick owned.
+    /// Transport-side refusals that found the session's share of a drain used AND <see cref="DeferredRefusalCapacity"/> refusals already waiting for later
+    /// drains: settled by <c>lastSeq</c> alone, not acknowledged — a client refused far faster than it is answered, for many ticks. Tick owned.
     /// </summary>
     public long RefusalAcksCapped;
 
-    /// <summary>Commands the ring had no room for. Transport-thread owned.</summary>
+    /// <summary>
+    /// Ring-bound commands refused for the ring: the one it had no room for and every one after it while the RATE_LIMITED run is open. Each one is answered
+    /// by that run. Transport-thread owned.
+    /// </summary>
     public long DroppedCommands;
+
+    /// <summary>
+    /// Refusals — already decided, so not drops — whose ACK record the ring had no room for: each one travels in the side store instead. Transport-thread
+    /// owned.
+    /// </summary>
+    public long OverflowedRefusals;
+
+    /// <summary>
+    /// Refusals neither the side store nor the RATE_LIMITED run could hold (its run closed and its ready queue full): settled by <c>lastSeq</c> alone,
+    /// never acknowledged. Transport-thread owned.
+    /// </summary>
+    public long UnstoredAcks;
+
+    /// <summary>Transport side: where the session's ring has been framed up to, which stamps what is handed to the tick outside it.</summary>
+    private long ProducerStamp => Ring?.ProducerPosition ?? 0;
+
+    /// <summary>
+    /// Transport side: answers a record the ring refused. The refusal goes to the side store, or — when that is full too — is settled through
+    /// <c>lastSeq</c> and counted on <see cref="UnstoredAcks"/>.
+    /// </summary>
+    /// <param name="seq">The refused command's sequence number.</param>
+    /// <param name="reason">An <see cref="AckReasons"/> code.</param>
+    /// <returns><see langword="false"/> when the store was full and only <c>lastSeq</c> will settle it.</returns>
+    public bool StoreAck(ushort seq, byte reason)
+    {
+        var head = _ackHead;
+        if (unchecked(head - Volatile.Read(ref _ackTail)) >= AckStoreCapacity)
+        {
+            // Neither the ring nor the store can hold it: it joins the RATE_LIMITED run (its reason becomes RATE_LIMITED — "not applied" either way).
+            if (JoinRateLimitedRun(seq))
+            {
+                return true;
+            }
+
+            UnstoredAcks++;
+            NoteSettledSeq(seq);
+            return false;
+        }
+
+        var at = (int)((uint)head % AckStoreCapacity);
+        _ackStore[at] = (reason << 16) | seq;
+        _ackStamp[at] = ProducerStamp;
+
+        // Release: the entry is visible before the cursor that publishes it.
+        Volatile.Write(ref _ackHead, unchecked(head + 1));
+        return true;
+    }
+
+    /// <summary>Tick side: takes the oldest refusal the side store holds, once the ring has been drained past the point it was stored at.</summary>
+    /// <param name="drainedPosition">The ring's <see cref="IngressRing.ConsumerPosition"/> after this tick's ring drain.</param>
+    /// <param name="seq">Its sequence number.</param>
+    /// <param name="reason">Its <see cref="AckReasons"/> code.</param>
+    /// <returns><see langword="false"/> when the store is empty, or its oldest entry waits for the next tick.</returns>
+    public bool TryTakeStoredAck(long drainedPosition, out ushort seq, out byte reason)
+    {
+        seq = 0;
+        reason = 0;
+        var tail = _ackTail;
+        if (tail == Volatile.Read(ref _ackHead))
+        {
+            return false;
+        }
+
+        var at = (int)((uint)tail % AckStoreCapacity);
+        if (_ackStamp[at] > drainedPosition)
+        {
+            return false;
+        }
+
+        var entry = _ackStore[at];
+        seq = (ushort)entry;
+        reason = (byte)(entry >> 16);
+
+        // Release: the entry is read before the transport may reuse its place.
+        Volatile.Write(ref _ackTail, unchecked(tail + 1));
+        return true;
+    }
+
+    /// <summary>
+    /// Transport side: settles <paramref name="seq"/> through <c>lastSeq</c> at a coming drain, with no record — a refusal past the side store, an off-tick
+    /// command. Keeps the highest under RFC 1982 serial arithmetic.
+    /// </summary>
+    /// <param name="seq">The sequence number.</param>
+    public void NoteSettledSeq(ushort seq)
+    {
+        var stamped = (ProducerStamp << SettledStampShift) | SettledValid | seq;
+        while (true)
+        {
+            var current = Volatile.Read(ref _settledSeq);
+            if ((current & SettledValid) != 0 && (short)(seq - (ushort)current) <= 0)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _settledSeq, stamped, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Tick side: takes the highest seq settled outside any record, once the ring has been drained past the point it was settled at.</summary>
+    /// <param name="drainedPosition">The ring's <see cref="IngressRing.ConsumerPosition"/> after this tick's ring drain.</param>
+    /// <param name="seq">The sequence number.</param>
+    /// <returns><see langword="false"/> when none was, or it waits for the next tick.</returns>
+    public bool TryTakeSettledSeq(long drainedPosition, out ushort seq)
+    {
+        // One acquire load in the common case, where nothing was settled off the ring.
+        var current = Volatile.Read(ref _settledSeq);
+        seq = (ushort)current;
+        if ((current & SettledValid) == 0 || (current >> SettledStampShift) > drainedPosition)
+        {
+            return false;
+        }
+
+        // A transport raising it in between makes the exchange fail; the newer value is taken at a coming drain.
+        return Interlocked.CompareExchange(ref _settledSeq, 0, current) == current;
+    }
+
+    /// <summary>The widest a run may span, in seqs: a run reaching it is closed, so its range stays well inside RFC 1982's half-space.</summary>
+    /// <remarks>The client contract keeps a session's unsettled window below 2¹⁴ (every SDK refuses locally there); the server does not depend on it.</remarks>
+    internal const int MaxPausedRunSpan = 1 << 14;
+
+    /// <summary>
+    /// Closed runs of one kind waiting for a drain (review 2): a run closed while untaken moves here, so the next refusal starts a new run instead of
+    /// falling back to per-command ACKs.
+    /// </summary>
+    internal const int ReadyRunCapacity = 4;
+
+    /// <summary>
+    /// The transport-side refusals past a drain's share (<see cref="SubscriptionsIngress.RefusalAcksPerTick"/>) one session may have waiting for later drains
+    /// (review 3, item 3): acknowledged a frame later instead of settled silently. Past it, the rest settle through <c>lastSeq</c> and are counted.
+    /// </summary>
+    internal const int DeferredRefusalCapacity = 256;
+
+    /// <summary>The session's PAUSED run (WhileHeld(Reject) commands refused while the engine is held).</summary>
+    public AckRunRegister PausedRun { get; } = new();
+
+    /// <summary>
+    /// The session's RATE_LIMITED run: ring-bound commands the ring refused, sticky — once open, every later ring-bound command joins it unwritten until a
+    /// drain takes it — and refusals neither the ring nor the side store could hold.
+    /// </summary>
+    public AckRunRegister RateLimitedRun { get; } = new();
+
+    /// <summary>Transport side: adds a PAUSED refusal to the session's PAUSED run (<see cref="AckRunRegister.Extend"/>).</summary>
+    /// <returns><see langword="false"/> when the caller must acknowledge this refusal on its own.</returns>
+    public bool ExtendPausedRun(ushort seq) => PausedRun.Extend(seq, ProducerStamp);
+
+    /// <summary>
+    /// Transport side: closes the open PAUSED run — a WhileHeld(Reject) command is being framed, so it will be applied, and no later refusal may extend a
+    /// run across it.
+    /// </summary>
+    public void ClosePausedRun() => PausedRun.Close();
+
+    /// <summary>Transport side: adds a refused seq to the session's RATE_LIMITED run.</summary>
+    /// <returns><see langword="false"/> when the run is closed and its ready queue full.</returns>
+    public bool JoinRateLimitedRun(ushort seq) => RateLimitedRun.Extend(seq, ProducerStamp);
+
+    // Tick-owned FIFO of refusals past a drain's share, (reason << 16) | seq; allocated on first use.
+    private int[] _deferredRefusals;
+    private int _deferredRefusalHead;
+    private int _deferredRefusalCount;
+
+    /// <summary>Tick side: keeps a refusal past the drain's share for a later drain.</summary>
+    /// <returns><see langword="false"/> when <see cref="DeferredRefusalCapacity"/> are already waiting.</returns>
+    public bool TryDeferRefusal(ushort seq, byte reason)
+    {
+        _deferredRefusals ??= new int[DeferredRefusalCapacity];
+        if (_deferredRefusalCount == DeferredRefusalCapacity)
+        {
+            return false;
+        }
+
+        _deferredRefusals[(_deferredRefusalHead + _deferredRefusalCount) % DeferredRefusalCapacity] = (reason << 16) | seq;
+        _deferredRefusalCount++;
+        return true;
+    }
+
+    /// <summary>Tick side: the oldest deferred refusal, if any. Removed with <see cref="TakeDeferredRefusal"/>.</summary>
+    public bool TryPeekDeferredRefusal(out ushort seq, out byte reason)
+    {
+        if (_deferredRefusalCount == 0)
+        {
+            seq = 0;
+            reason = 0;
+            return false;
+        }
+
+        var entry = _deferredRefusals[_deferredRefusalHead];
+        seq = (ushort)entry;
+        reason = (byte)(entry >> 16);
+        return true;
+    }
+
+    /// <summary>Tick side: removes the refusal <see cref="TryPeekDeferredRefusal"/> returned.</summary>
+    public void TakeDeferredRefusal()
+    {
+        _deferredRefusalHead = (_deferredRefusalHead + 1) % DeferredRefusalCapacity;
+        _deferredRefusalCount--;
+    }
+
+    /// <summary>Tick side: refusals waiting for a later drain.</summary>
+    public int DeferredRefusalCount => _deferredRefusalCount;
+
+    /// <summary>
+    /// Tick side: whether something not yet acknowledged — a deferred refusal, or a PAUSED or RATE_LIMITED run not delivered — has a seq at or below
+    /// <paramref name="lastSeq"/>, and the oldest such seq: what <c>lastSeq</c> must stay below (review 3).
+    /// </summary>
+    public bool TryGetOldestUnacknowledged(ushort lastSeq, out ushort oldest)
+    {
+        var found = false;
+        oldest = 0;
+
+        // The whole FIFO, not its head (review 4): it is not in seq order — ring ACK records are drained before side-store entries, and a side-store
+        // refusal exists because the ring was full before the ring records after it were written. At most DeferredRefusalCapacity entries, and only for a
+        // session with refusals waiting.
+        for (var i = 0; i < _deferredRefusalCount; i++)
+        {
+            Consider((ushort)_deferredRefusals[(_deferredRefusalHead + i) % DeferredRefusalCapacity], lastSeq, ref found, ref oldest);
+        }
+
+        if (PausedRun.TryGetOldestUndelivered(out var first))
+        {
+            Consider(first, lastSeq, ref found, ref oldest);
+        }
+
+        if (RateLimitedRun.TryGetOldestUndelivered(out first))
+        {
+            Consider(first, lastSeq, ref found, ref oldest);
+        }
+
+        return found;
+
+        static void Consider(ushort candidate, ushort lastSeq, ref bool found, ref ushort oldest)
+        {
+            if ((short)(lastSeq - candidate) >= 0 && (!found || (short)(candidate - oldest) < 0))
+            {
+                oldest = candidate;
+                found = true;
+            }
+        }
+    }
 
     /// <summary>The session's footprint, once it has sent a valid one. Tick owned.</summary>
     public ClientRegionCommand Region;
@@ -121,6 +404,15 @@ internal sealed class SessionIngress
 
     /// <summary>Whether <see cref="LastSeq"/> means anything yet. Tick owned.</summary>
     public bool HasLastSeq;
+
+    /// <summary>
+    /// The highest seq drained that <see cref="LastSeq"/> was capped below, while an undelivered PAUSED run held it back (review 3); raised again by every
+    /// drain until the run is delivered. Tick owned.
+    /// </summary>
+    public ushort HeldBackSeq;
+
+    /// <summary>Whether <see cref="HeldBackSeq"/> holds a seq. Tick owned.</summary>
+    public bool HasHeldBackSeq;
 
     /// <summary>Commands drained into a tick for this session. Tick owned.</summary>
     public long DrainedCommands;
@@ -202,6 +494,19 @@ internal sealed class SubscriptionsIngress : IDisposable
     /// </summary>
     internal const int RefusalAcksPerTick = 8;
 
+    // Written by the runtime (tick control), read by transport threads: a number published with one release store, never session state (SUB-05).
+    private bool _held;
+
+    /// <summary>
+    /// Whether the engine is held: a command declared <see cref="CommandWhileHeld.Reject"/> is then refused on arrival with a
+    /// <see cref="AckReasons.Paused"/> <c>ACK</c>. Set by the runtime as it holds and releases the tick loop; read by transport threads.
+    /// </summary>
+    internal bool Held
+    {
+        get => Volatile.Read(ref _held);
+        set => Volatile.Write(ref _held, value);
+    }
+
     /// <summary>
     /// The per-archetype replication states, for diagnostics only. Set by the runtime once both exist, so <see cref="SubscriptionsCommands"/> can report
     /// projection and migration counts without the application reaching into an internal type. Nothing on the tick path reads it.
@@ -251,6 +556,7 @@ internal sealed class SubscriptionsIngress : IDisposable
     private int _tickSessionCount;
     private long _refusedRings;
     private long _drainFaults;
+    private long _offTickFaults;
 
     /// <summary>Creates the ingress path for a started runtime.</summary>
     /// <param name="sessions">The session table.</param>
@@ -321,6 +627,20 @@ internal sealed class SubscriptionsIngress : IDisposable
 
     /// <summary>Drains that threw. A non-zero value is a defect: the drain runs on an engine track whose failure is terminal, so it never propagates.</summary>
     public long DrainFaults => Interlocked.Read(ref _drainFaults);
+
+    /// <summary>Off-tick handlers that threw: each one answered <c>REJECTED</c>, its connection kept. A non-zero value is an application defect.</summary>
+    public long OffTickFaults => Interlocked.Read(ref _offTickFaults);
+
+    /// <summary>The last exception an off-tick handler threw, kept so a test or an operator can see what it was.</summary>
+    public Exception LastOffTickFault { get; private set; }
+
+    /// <summary>Records an off-tick handler's fault. Transport side.</summary>
+    /// <param name="fault">What it threw.</param>
+    internal void NoteOffTickFault(Exception fault)
+    {
+        Interlocked.Increment(ref _offTickFaults);
+        LastOffTickFault = fault;
+    }
 
     /// <summary>The last exception a drain swallowed, kept so a test or an operator can see what it was.</summary>
     public Exception LastDrainFault { get; private set; }
@@ -526,12 +846,47 @@ internal sealed class SubscriptionsIngress : IDisposable
         }
     }
 
+    /// <summary>
+    /// Hands one admitted command to the tick: a latest-wins type into its slot, where it replaces the session's previous one (D7); anything else into the
+    /// session's ring.
+    /// </summary>
+    /// <param name="row">The session's row.</param>
+    /// <param name="info">The command's type.</param>
+    /// <param name="wireIdx">The command's wire index, with its realm-framing flag.</param>
+    /// <param name="seq">The client's sequence number.</param>
+    /// <param name="clientTick">The client's tick.</param>
+    /// <param name="payload">The decoded command.</param>
+    internal static void Frame(SessionIngress row, CommandTypeInfo info, ushort wireIdx, ushort seq, uint clientTick, scoped ReadOnlySpan<byte> payload)
+    {
+        var slots = row.Slots;
+        if ((uint)info.LatestSlot >= (uint)slots.Length)
+        {
+            Publish(row, wireIdx, seq, clientTick, payload);
+            return;
+        }
+
+        // Read before the write publishes the record, as in Publish.
+        var receivedAt = TelemetryConfig.ProfilerCorrelationActive ? Stopwatch.GetTimestamp() : 0L;
+        var replaced = slots[info.LatestSlot].Write(wireIdx, seq, clientTick, payload, row.Ring?.ProducerPosition ?? 0, out var replacedSeq);
+        TyphonEvent.EmitIngressReceived(receivedAt, row.Session.Value, seq, (ushort)(wireIdx & ~FramedRecordFlag), payload.Length);
+        if (replaced)
+        {
+            // The newer one took its place before any drain read it: its trace ends here (#1517), and lastSeq settles it with the newer one.
+            TyphonEvent.EmitIngressDropped(row.Session.Value, replacedSeq, IngressDropReason.Coalesced);
+        }
+    }
+
     /// <summary>Frames one decoded command into the session's ring.</summary>
     /// <param name="row">The session's row.</param>
     /// <param name="wireIdx">The command's wire index, or <see cref="AckRecordMarker"/> for a rejection.</param>
     /// <param name="seq">The client's sequence number.</param>
     /// <param name="clientTick">The client's tick.</param>
     /// <param name="payload">The decoded command.</param>
+    /// <remarks>
+    /// <b>A record the ring has no room for is answered, never silently dropped</b> (D7, DEC-9). An ACK is itself a ring record, so the refusal goes to the
+    /// row's side store instead — <c>RATE_LIMITED</c> for a command, the refusal's own reason for an ACK — which the drain folds in under the session's
+    /// <see cref="RefusalAcksPerTick"/> share; past the store, the seq settles through <c>lastSeq</c> and is counted (SUB-27).
+    /// </remarks>
     internal static void Publish(SessionIngress row, ushort wireIdx, ushort seq, uint clientTick, scoped ReadOnlySpan<byte> payload)
     {
         Span<byte> record = stackalloc byte[RecordHeaderBytes + CommandRegistry.MaxPayloadBytes];
@@ -540,13 +895,31 @@ internal sealed class SubscriptionsIngress : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(record[4..], clientTick);
         payload.CopyTo(record[RecordHeaderBytes..]);
 
+        // Sticky overflow (item 3): once the ring refused a ring-bound command, every later one joins the RATE_LIMITED run unwritten until a drain takes
+        // it — ring records vary in size, so a smaller command could otherwise still fit and be applied inside the run's range, out of FIFO order.
+        if (wireIdx != AckRecordMarker && row.RateLimitedRun.HasRun)
+        {
+            RefuseOverflowed(row, seq);
+            return;
+        }
+
         // Read before the write publishes the record: once it is in the ring the drain may admit it, and its Admitted must not precede this Received.
         var receivedAt = TelemetryConfig.ProfilerCorrelationActive ? Stopwatch.GetTimestamp() : 0L;
         if (!row.Ring.TryWrite(record[..(RecordHeaderBytes + payload.Length)]))
         {
             // Never a throw and never a wait: the producer is a network thread, and the drop counter is the session's own backpressure signal (EQ-03's shape).
-            row.DroppedCommands++;
-            TyphonEvent.EmitIngressDropped(row.Session.Value, seq, IngressDropReason.RingFull);
+            if (wireIdx != AckRecordMarker)
+            {
+                RefuseOverflowed(row, seq);
+            }
+            else
+            {
+                // A refusal, not a drop: its command was refused for its own reason, which its ACK keeps, and its trace says (#1517).
+                var reason = payload.Length > 0 ? payload[0] : AckReasons.Rejected;
+                row.OverflowedRefusals++;
+                row.StoreAck(seq, reason);
+                TyphonEvent.EmitIngressDropped(row.Session.Value, seq, DropReasonOf(reason));
+            }
         }
         else if (wireIdx != AckRecordMarker)
         {
@@ -557,6 +930,21 @@ internal sealed class SubscriptionsIngress : IDisposable
         {
             TyphonEvent.EmitIngressDropped(row.Session.Value, seq, DropReasonOf(payload.Length > 0 ? payload[0] : AckReasons.Rejected));
         }
+    }
+
+    /// <summary>
+    /// A ring-bound command the ring refused, or one refused because the session's RATE_LIMITED run is open: it joins the run, acknowledged
+    /// (first, RATE_LIMITED) [+ (last, RATE_LIMITED_THROUGH)]. A run closed with its ready queue full falls back to the side store.
+    /// </summary>
+    private static void RefuseOverflowed(SessionIngress row, ushort seq)
+    {
+        row.DroppedCommands++;
+        if (!row.JoinRateLimitedRun(seq))
+        {
+            row.StoreAck(seq, AckReasons.RateLimited);
+        }
+
+        TyphonEvent.EmitIngressDropped(row.Session.Value, seq, IngressDropReason.RingFull);
     }
 
     /// <summary>The profiler's drop reason for a refusal the transport acknowledged with <paramref name="ackReason"/> (#1517).</summary>
@@ -603,7 +991,7 @@ internal sealed class SubscriptionsIngress : IDisposable
                 return null;
             }
 
-            var row = new SessionIngress(session, lease, Commands.WireIdxCount);
+            var row = new SessionIngress(session, lease, Commands.WireIdxCount, Commands);
 
             // Release: the row's fields are written above and must be visible to a drain that sees the reference.
             Volatile.Write(ref _rows[session.Slot], row);
@@ -722,13 +1110,19 @@ internal sealed class SubscriptionsIngress : IDisposable
         // Last tick's SubscribeRequests, now that last tick's session requests — a profile bound on Opened among them — are in force (14 § 4).
         GroupRequests?.DecideParked(row.Session, _sessions.ProfileName(row.Session));
 
+        var startHasSeq = row.HasLastSeq;
+        var startSeq = row.LastSeq;
+
+        // Refusals an earlier drain could not place within its share go first, oldest first: they are older than anything in the ring.
+        DeliverDeferredRefusals(row);
+
         var scratch = _scratch[segment];
         for (var pass = 0; pass < MaxDrainPassesPerTick; pass++)
         {
             var written = row.Ring.Drain(scratch, out var records);
             if (records == 0)
             {
-                return;
+                break;
             }
 
             var framed = new ReadOnlySpan<byte>(scratch, 0, written);
@@ -739,6 +1133,71 @@ internal sealed class SubscriptionsIngress : IDisposable
                 Apply(row, segment, record);
             }
         }
+
+        // Then what the transport handed the tick OUTSIDE the ring (D7): refusals the ring had no room for, seqs settled with no record, and the newest
+        // command of each latest-wins type. Each is stamped with the ring position the transport had reached, and taken only once the ring is drained that
+        // far — so every ring record framed before it is in this tick too, and lastSeq, the highest seq drained, covers nothing still waiting anywhere. The
+        // ring was acquired above, and every one of these was published before a ring record it precedes: having seen the record, the drain sees them.
+        var drained = row.Ring.ConsumerPosition;
+
+        DeliverRuns(row, row.PausedRun, AckReasons.Paused, AckReasons.PausedThrough, drained);
+        DeliverRuns(row, row.RateLimitedRun, AckReasons.RateLimited, AckReasons.RateLimitedThrough, drained);
+
+        while (row.TryTakeStoredAck(drained, out var storedSeq, out var storedReason))
+        {
+            AddRefusalAck(row, storedSeq, storedReason);
+        }
+
+        if (row.TryTakeSettledSeq(drained, out var settledSeq))
+        {
+            NoteSeq(row, settledSeq);
+        }
+
+        var slots = row.Slots;
+        for (var i = 0; i < slots.Length; i++)
+        {
+            if (slots[i].TryTake(drained, out var latest))
+            {
+                Apply(row, segment, latest);
+            }
+        }
+
+        CapLastSeqBelowUnacknowledged(row, startHasSeq, startSeq);
+    }
+
+    /// <summary>
+    /// Keeps <c>lastSeq</c> below the oldest seq this drain did not acknowledge — a refusal deferred past the share, or the first seq of a PAUSED or
+    /// RATE_LIMITED run deferred by a full log, waiting in a ready queue or in a register (review 3): a queued command drained in the same tick would
+    /// otherwise settle those seqs before their ACKs, which arrive later.
+    /// </summary>
+    /// <remarks>
+    /// Safe: a drained record whose seq reaches that seq was written after it was refused, so every seq below it is drained or settled. Never below the
+    /// <c>lastSeq</c> the drain started from, which a frame may already carry.
+    /// </remarks>
+    private static void CapLastSeqBelowUnacknowledged(SessionIngress row, bool startHasSeq, ushort startSeq)
+    {
+        // What an earlier cap held back is still drained: raised again, then held back again only if a run still stands in front of it.
+        if (row.HasHeldBackSeq)
+        {
+            NoteSeq(row, row.HeldBackSeq);
+            row.HasHeldBackSeq = false;
+        }
+
+        if (!row.HasLastSeq || !row.TryGetOldestUnacknowledged(row.LastSeq, out var first))
+        {
+            return;
+        }
+
+        row.HeldBackSeq = row.LastSeq;
+        row.HasHeldBackSeq = true;
+
+        var capped = unchecked((ushort)(first - 1));
+        if (startHasSeq && (short)(capped - startSeq) < 0)
+        {
+            capped = startSeq;
+        }
+
+        row.LastSeq = capped;
     }
 
     private void Apply(SessionIngress row, int segment, ReadOnlySpan<byte> record)
@@ -761,25 +1220,7 @@ internal sealed class SubscriptionsIngress : IDisposable
 
         if (wireIdx == AckRecordMarker)
         {
-            // Each session's share of the shared log (SUB-27): past it, the refusal settles through lastSeq alone and is counted, so a session flooding
-            // refusals cannot drop another session's acknowledgements.
-            if (row.RefusalAckTick != Buffers.Tick)
-            {
-                row.RefusalAckTick = Buffers.Tick;
-                row.RefusalAcksThisTick = 0;
-            }
-
-            if (row.RefusalAcksThisTick < RefusalAcksPerTick)
-            {
-                row.RefusalAcksThisTick++;
-                Buffers.Acks.Add(row.Session, seq, body.Length > 0 ? body[0] : AckReasons.Rejected);
-            }
-            else
-            {
-                row.RefusalAcksCapped++;
-            }
-
-            NoteSeq(row, seq);
+            AddRefusalAck(row, seq, body.Length > 0 ? body[0] : AckReasons.Rejected);
             return;
         }
 
@@ -842,6 +1283,104 @@ internal sealed class SubscriptionsIngress : IDisposable
 
         TyphonEvent.EmitIngressAdmitted(row.Session.Value, seq, wireIdx, unchecked((uint)Buffers.Tick));
         buffer.Append(segment, row.Session, seq, clientTick, built < 0 ? RealmId.NoneValue : (ushort)built, body);
+    }
+
+    /// <summary>
+    /// A kind of runs — PAUSED, or RATE_LIMITED — as (first, reason), then (last, reason-through) when a run spans more than one seq (design/Runtime/17
+    /// § 6.4): outside the session's share, in the frame whose lastSeq settles `last`. Oldest first: a run deferred by a full log, the ready queue's closed
+    /// runs, then the register's run. A pair is placed whole or not at all (<see cref="CommandAckLog.TryAddRun"/>); the first that does not fit stops the
+    /// rest, which wait for the next drain.
+    /// </summary>
+    private void DeliverRuns(SessionIngress row, AckRunRegister runs, byte reason, byte reasonThrough, long drained)
+    {
+        if (runs.TryGetDeferred(out var first, out var last))
+        {
+            if (!Buffers.Acks.TryAddRun(row.Session, first, last, reason, reasonThrough))
+            {
+                return;
+            }
+
+            runs.ClearDeferred();
+            NoteSeq(row, last);
+        }
+
+        // Read BEFORE the ready queue: a run installed after a hand-off is published after the closed run it follows was queued.
+        var snapshot = runs.Read();
+        while (runs.TryPeekReady(drained, out first, out last))
+        {
+            if (!Buffers.Acks.TryAddRun(row.Session, first, last, reason, reasonThrough))
+            {
+                return;
+            }
+
+            runs.TakeReady();
+            NoteSeq(row, last);
+        }
+
+        if (runs.TryTake(snapshot, drained, out first, out last))
+        {
+            if (!Buffers.Acks.TryAddRun(row.Session, first, last, reason, reasonThrough))
+            {
+                // Taken from the transport but not placed: kept tick-side, delivered first next drain — never a torn pair.
+                runs.Defer(first, last);
+                return;
+            }
+
+            NoteSeq(row, last);
+        }
+    }
+
+    /// <summary>Places the refusals an earlier drain deferred past its share, oldest first, within this drain's share.</summary>
+    private void DeliverDeferredRefusals(SessionIngress row)
+    {
+        while (row.TryPeekDeferredRefusal(out var seq, out var reason) && TakeShare(row))
+        {
+            row.TakeDeferredRefusal();
+            Buffers.Acks.Add(row.Session, seq, reason);
+            NoteSeq(row, seq);
+        }
+    }
+
+    /// <summary>Takes one place of the session's per-drain share of the shared log, if any is left.</summary>
+    private bool TakeShare(SessionIngress row)
+    {
+        if (row.RefusalAckTick != Buffers.Tick)
+        {
+            row.RefusalAckTick = Buffers.Tick;
+            row.RefusalAcksThisTick = 0;
+        }
+
+        if (row.RefusalAcksThisTick >= RefusalAcksPerTick)
+        {
+            return false;
+        }
+
+        row.RefusalAcksThisTick++;
+        return true;
+    }
+
+    /// <summary>
+    /// Places a transport-side refusal — a ring record or a side-store entry — in the tick's shared log, within the session's share, and settles its seq.
+    /// </summary>
+    /// <remarks>
+    /// Each session's share of the shared log (SUB-27), so a session flooding refusals cannot drop another session's acknowledgements. Past it the refusal
+    /// is deferred to a later drain (item 3) — acknowledged a frame later, never settled silently: lastSeq is kept below it meanwhile
+    /// (<see cref="CapLastSeqBelowUnacknowledged"/>). Only past <see cref="SessionIngress.DeferredRefusalCapacity"/> waiting refusals does one settle
+    /// through lastSeq alone, counted on <see cref="SessionIngress.RefusalAcksCapped"/>.
+    /// </remarks>
+    private void AddRefusalAck(SessionIngress row, ushort seq, byte reason)
+    {
+        // Behind refusals still deferred, a new one waits its turn: FIFO.
+        if (row.DeferredRefusalCount == 0 && TakeShare(row))
+        {
+            Buffers.Acks.Add(row.Session, seq, reason);
+        }
+        else if (!row.TryDeferRefusal(seq, reason))
+        {
+            row.RefusalAcksCapped++;
+        }
+
+        NoteSeq(row, seq);
     }
 
     // Per session slot: the session's realm as its client holds it, for the transport's command decode — written by the frame stage, read by transports.
@@ -1142,6 +1681,22 @@ internal ref struct IngressCommandSink : ICommandSink
         }
     }
 
+    /// <summary>
+    /// Refuses the command being decoded because the engine is held: it joins the session's PAUSED run, never the ring and never the side store — a hold can
+    /// refuse without bound and must cost one run. When the run is closed and untaken (a Reject command was applied after it), this refusal is acknowledged
+    /// on its own, under the session's share.
+    /// </summary>
+    private void RefusePaused()
+    {
+        _row.RefusedCommands++;
+        if (!_row.ExtendPausedRun(_seq))
+        {
+            _row.StoreAck(_seq, AckReasons.Paused);
+        }
+
+        TyphonEvent.EmitIngressDropped(_row.Session.Value, _seq, IngressDropReason.Rejected);
+    }
+
     /// <summary>Answers the command being decoded with a refusal <c>ACK</c> and counts it.</summary>
     /// <param name="reasonCode">An <see cref="AckReasons"/> code.</param>
     private void Refuse(byte reasonCode)
@@ -1322,8 +1877,59 @@ internal ref struct IngressCommandSink : ICommandSink
             return;
         }
 
-        SubscriptionsIngress.Publish(_row, (ushort)(_current.WireIdx | (_framed ? SubscriptionsIngress.FramedRecordFlag : 0)), _seq, _clientTick,
+        if (_current.OffTickAdapter != null)
+        {
+            RunOffTick();
+            return;
+        }
+
+        if (_current.WhileHeld == CommandWhileHeld.Reject)
+        {
+            if (_ingress.Held)
+            {
+                // Declared stale by the time the engine resumes: refused now, and answered with the first frame after the hold as part of the hold's run.
+                RefusePaused();
+                return;
+            }
+
+            // Framed, so applied: no later refusal may extend a run across it.
+            _row.ClosePausedRun();
+        }
+
+        SubscriptionsIngress.Frame(_row, _current, (ushort)(_current.WireIdx | (_framed ? SubscriptionsIngress.FramedRecordFlag : 0)), _seq, _clientTick,
             _payload[.._current.PayloadSize]);
+    }
+
+    /// <summary>
+    /// Hands an off-tick command to its handler, here on the transport thread, in place of the ring (design/Runtime/17 § 6.4): it must reach the application
+    /// while the engine is held, when no tick drains anything and the ring may be full.
+    /// </summary>
+    /// <remarks>
+    /// Its seq settles <c>lastSeq</c> through the row's settled seq, since no ring record carries it — "coalesced away" in the protocol's terms (03 § 8). A
+    /// handler that throws costs the client its command, answered <c>REJECTED</c>, never its connection: the throw is counted, not propagated into the
+    /// transport's message loop.
+    /// </remarks>
+    private void RunOffTick()
+    {
+        // The engine's hold treats a marked thread as in-tick (TC-05): a Pause from the handler answers Requested rather than blocking this thread, which holds
+        // its connection's gate.
+        OffTickHandlerScope.Enter();
+        try
+        {
+            _current.OffTickAdapter(_current.OffTick, _row.Session, _payload[.._current.PayloadSize]);
+        }
+        catch (Exception e)
+        {
+            _ingress.NoteOffTickFault(e);
+            Refuse(AckReasons.Rejected);
+            return;
+        }
+        finally
+        {
+            OffTickHandlerScope.Exit();
+        }
+
+        _row.NoteSettledSeq(_seq);
     }
 
     private void FlushRegion()
@@ -1337,7 +1943,7 @@ internal ref struct IngressCommandSink : ICommandSink
         }
 
         Span<byte> scratch = stackalloc byte[ClientRegionCommand.MaxRecordBytes];
-        SubscriptionsIngress.Publish(_row, (ushort)_current.WireIdx, _seq, _clientTick, region.Write(scratch));
+        SubscriptionsIngress.Frame(_row, _current, (ushort)_current.WireIdx, _seq, _clientTick, region.Write(scratch));
     }
 }
 

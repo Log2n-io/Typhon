@@ -2176,8 +2176,9 @@ internal sealed unsafe partial class ArchetypeClusterState
         LastTickMigrationExecuteMs + (Volatile.Read(ref LastTickMigrationApplyTicks) * 1000d / Stopwatch.Frequency);
 
     /// <summary>
-    /// Live accumulator for hysteresis-absorbed crossings on the <see cref="SpatialBarrierOnly"/> path, bumped by <c>ClusterRef.MaybeFlagMigration</c> as writes
-    /// happen and drained into <see cref="LastTickHysteresisAbsorbedCount"/> at the top of the next fence.
+    /// Live accumulator for hysteresis-absorbed crossings on the <see cref="SpatialBarrierOnly"/> path, bumped by
+    /// <c>ArchetypeClusterState.MaybeFlagMigration</c> as writes happen and drained into <see cref="LastTickHysteresisAbsorbedCount"/> at the top of the next
+    /// fence.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -3046,6 +3047,13 @@ internal sealed unsafe partial class ArchetypeClusterState
     public ClusterIndexSlot<PersistentStore>[] IndexSlots;
 
     /// <summary>
+    /// Set by the open's index init block when it created this archetype's persistent trees empty instead of loading them (an index added, a segment that
+    /// would not load, a migration's fresh segments, any crash open); cleared by <see cref="DatabaseEngine"/>'s one rebuild pass, which fills them from the
+    /// cluster data exactly once per open (RB-02, #1588).
+    /// </summary>
+    internal bool IndexRebuildPending;
+
+    /// <summary>
     /// <see cref="Transaction.EnumerateIndex{T,TKey}"/>'s source descriptors, [index slot][field], built on first use (#1514). Dropped by
     /// <see cref="InitializeIndexes"/>, the only place the slots they describe are rebuilt.
     /// </summary>
@@ -3192,6 +3200,19 @@ internal sealed unsafe partial class ArchetypeClusterState
     /// realm key (a realm change, RM-05).
     /// </summary>
     internal ushort SetRefusedSlotMask;
+
+    /// <summary>
+    /// The component slots <c>ClusterRef.GetSpan</c> and <c>Get</c> refuse, in every build (#1652), because a store through the memory they hand out would
+    /// skip what the slot needs: a fence-maintained indexed field (<see cref="FenceIndexedSlotMask"/>, IX-07), a text handle (TXT-02), a Versioned value
+    /// (its revision, ACCESS-01) or the realm key (its validation, RM-05). One load and one bit test per call.
+    /// </summary>
+    internal ushort HandOutRefusedSlotMask;
+
+    /// <summary>
+    /// The one slot <c>ClusterRef.WriteSpatial</c> accepts: the <c>[SpatialIndex]</c> component's, unless it is Versioned; -1 for none (CA-03, #1652). One
+    /// compare per write, in every build.
+    /// </summary>
+    internal int WriteSpatialSlot = -1;
 
     /// <summary>
     /// Approximate count of index mutations since the last statistics rebuild, and the threshold <see cref="StatisticsWorker"/> trips on (#665). The only such
@@ -7788,10 +7809,11 @@ internal sealed unsafe partial class ArchetypeClusterState
                     }
 
                     // The per-cell index is NOT a copy of ClusterAabbs, and deciding whether to write it by comparing ClusterAabbs against ITSELF was
-                    // an SQ-01 false negative. ClusterAabbs has TWO writers — the write-time CAS in ClusterRef.MaybeGrowAndFlagShrink, whose own summary says
-                    // a grow means "the cluster needs a fence-time PerCellIndex.UpdateAt with the fresh AABB" — while the index has ONE, this loop. When the
-                    // CAS has already applied the grow, `stored` and `fresh` agree and the old short-circuit skipped the index, leaving it holding the
-                    // previous tick's SMALLER box. A query whose edge fell in the gap pruned the cluster and lost every entity in it, with nothing raised.
+                    // an SQ-01 false negative. ClusterAabbs has TWO writers — the write-time CAS in ArchetypeClusterState.MaybeGrowAndFlagShrink, whose own
+                    // summary says a grow means "the cluster needs a fence-time PerCellIndex.UpdateAt with the fresh AABB" — while the index has ONE, this
+                    // loop. When the CAS has already applied the grow, `stored` and `fresh` agree and the old short-circuit skipped the index, leaving it
+                    // holding the previous tick's SMALLER box. A query whose edge fell in the gap pruned the cluster and lost every entity in it, with nothing
+                    // raised.
                     //
                     // On this branch it was not even a race: `fresh` is ASSIGNED from `stored` when no shrink is pending, so the comparison was a tautology
                     // and a grow-only tick could NEVER update the index at all. Both demos run barrier-only, so that was the shipped path.
@@ -10773,6 +10795,18 @@ internal sealed unsafe partial class ArchetypeClusterState
         }
 
         SetRefusedSlotMask = refused;
+
+        ushort handOut = FenceIndexedSlotMask;   // InitializeIndexes adds it too, whichever runs first
+        for (var slot = 0; slot < slotToTable.Length; slot++)
+        {
+            var table = slotToTable[slot];
+            if (table != null && (table.StorageMode == StorageMode.Versioned || table.HasText))
+            {
+                handOut |= (ushort)(1 << slot);
+            }
+        }
+
+        HandOutRefusedSlotMask = handOut;
     }
 
     /// <summary>
@@ -11014,6 +11048,7 @@ internal sealed unsafe partial class ArchetypeClusterState
         SvFenceIndexedSlotMask = svIndexed;
         TransientFenceIndexedSlotMask = transientIndexed;
         FenceIndexedSlotMask = (ushort)(svIndexed | transientIndexed);
+        HandOutRefusedSlotMask |= FenceIndexedSlotMask;
         FenceIndexedFieldCount = fenceIndexedFields;
         SvShadowBitmap = svIndexed != 0 && transientIndexed != 0 ? new DirtyBitmap(Math.Max(64, PrimarySegmentCapacity * 64)) : null;
 
@@ -11167,127 +11202,6 @@ internal sealed unsafe partial class ArchetypeClusterState
         };
     }
 
-
-    /// <summary>
-    /// Rebuild per-archetype B+Tree indexes from cluster data (scan all occupied entities).
-    /// Used on reopen when index segment is not persisted or is corrupted.
-    /// </summary>
-    /// <returns>
-    /// The number of index entries dropped because the recovered data could not satisfy a UNIQUE constraint (#710). Zero on every healthy rebuild.
-    /// </returns>
-    /// <param name="changeSet">The ChangeSet the index writes are tracked in.</param>
-    /// <param name="batchPoint">A crash open's batch point (<see cref="DatabaseEngine.RecoveryBatchPoint"/>), called between clusters; null elsewhere.</param>
-    public int RebuildIndexesFromData(ChangeSet changeSet, Action batchPoint = null)
-    {
-        if (IndexSlots == null || IndexSlots.Length == 0)
-        {
-            return 0;
-        }
-
-        var uniqueConflicts = 0;
-
-        // Index rebuild reads from primary segment (SV/V data — Transient excluded from IndexSlots)
-        var clusterAccessor = ClusterSegment.CreateChunkAccessor();
-        var idxAccessor = IndexSegment.CreateChunkAccessor(changeSet);
-        // A field's nodes live in whichever segment its stride requires, so rebuild needs an accessor per segment, not per archetype (#658).
-        var hasString64 = IndexSegmentString64 != null;
-        var idxAccessorS64 = hasString64 ? IndexSegmentString64.CreateChunkAccessor(changeSet) : default;
-        var sinceBatchPoint = 0;
-        try
-        {
-            for (var c = 0; c < ActiveClusterCount; c++)
-            {
-                // A crash open's batch point, between clusters (#1183, CK-08): the index accessors' writes committed first. Every address is taken again
-                // for the next cluster.
-                if (batchPoint != null && sinceBatchPoint >= DatabaseEngine.RecoveryBatchSize)
-                {
-                    idxAccessor.CommitChanges();
-                    if (hasString64)
-                    {
-                        idxAccessorS64.CommitChanges();
-                    }
-
-                    batchPoint();
-                    sinceBatchPoint = 0;
-                }
-
-                var chunkId = ActiveClusterIds[c];
-                var clusterBase = clusterAccessor.GetChunkAddress(chunkId);
-                var occupancy = *(ulong*)clusterBase;
-                var wroteElementIds = false;
-                sinceBatchPoint += BitOperations.PopCount(occupancy);
-
-                while (occupancy != 0)
-                {
-                    var slotIndex = BitOperations.TrailingZeroCount(occupancy);
-                    occupancy &= occupancy - 1;
-                    var clusterLocation = chunkId * 64 + slotIndex;
-
-                    for (var s = 0; s < IndexSlots.Length; s++)
-                    {
-                        ref var ixSlot = ref IndexSlots[s];
-                        var compBase = clusterBase + Layout.ComponentOffset(ixSlot.Slot);
-                        var compSize = Layout.ComponentSize(ixSlot.Slot);
-                        for (var f = 0; f < ixSlot.Fields.Length; f++)
-                        {
-                            ref var field = ref ixSlot.Fields[f];
-                            var fieldPtr = compBase + slotIndex * compSize + field.FieldOffset;
-
-                            int elementId;
-                            try
-                            {
-                                elementId = hasString64 && ReferenceEquals(field.Index.Segment, IndexSegmentString64)
-                                    ? field.Index.Add(fieldPtr, clusterLocation, ref idxAccessorS64)
-                                    : field.Index.Add(fieldPtr, clusterLocation, ref idxAccessor);
-                            }
-                            catch (UniqueConstraintViolationException)
-                            {
-                                // #710. RB-01 says derived structures are rebuilt from primary data; it has no clause for primary data that CANNOT satisfy
-                                // the constraint. That state is reachable and legitimate: a hard crash under TickFence loses up to one tick of SingleVersion
-                                // VALUES while keeping every lifecycle record, so an archetype can come back with all its entities and all their keys zeroed.
-                                // Rebuilding a unique index over N identical keys then threw out of InitializeArchetypes, uncatchably, and the state is on
-                                // disk — so the next open repeated it. Losing ≤1 tick of values is the documented trade; a database that will not open is not.
-                                //
-                                // Skipping the entry keeps the entity itself alive and reachable by scan, which is the honest outcome: the value the key was
-                                // derived from is gone, so there is no key to index. The caller logs the count — silence here would trade an unopenable
-                                // database for a quietly incomplete index, which is a worse bargain.
-                                //
-                                // The throw-per-conflict cost is accepted: this runs once, at open, only on a database that has already lost data.
-                                uniqueConflicts++;
-                                continue;
-                            }
-
-                            // Rebuild writes a fresh elementId into the cluster tail, overwriting any stale
-                            // value from the previous (torn-down) BTree state. Issue #229 Phase 3.
-                            if (field.AllowMultiple)
-                            {
-                                *(int*)(clusterBase + Layout.IndexElementIdOffset(field.MultiFieldIndex, slotIndex)) = elementId;
-                                wroteElementIds = true;
-                            }
-                        }
-                    }
-                }
-
-                // The element ids went in through a clean mapping: record the page, or an eviction reloads the stale ids (PS-10).
-                if (wroteElementIds)
-                {
-                    NoteClusterPageModified(chunkId);
-                }
-            }
-        }
-        finally
-        {
-            if (hasString64)
-            {
-                idxAccessorS64.Dispose();
-            }
-            idxAccessor.Dispose();
-            clusterAccessor.Dispose();
-        }
-
-        return uniqueConflicts;
-    }
-
     /// <summary>
     /// Initialize per-archetype spatial state (issue #230 Phase 3 Option B, Q10 multi-archetype resolution). Sets up the <see cref="SpatialSlot"/>
     /// metadata and the per-archetype <see cref="CellClusterPool"/>. The per-cell index itself is lazily populated
@@ -11405,19 +11319,7 @@ internal sealed unsafe partial class ArchetypeClusterState
         var mapAccessor = engineState.EntityMap.Segment.CreateChunkAccessor();
         var recordSize = meta._entityRecordSize;
         var recordBuf = stackalloc byte[recordSize];
-
-        // Pre-create accessors for each Versioned slot's tables (hoisted out of entity/slot loops)
-        var compRevAccessors = new ChunkAccessor<PersistentStore>[meta.ComponentCount];
-        var contentAccessors = new ChunkAccessor<PersistentStore>[meta.ComponentCount];
-        for (var slot = 0; slot < meta.ComponentCount; slot++)
-        {
-            if (slotToVi[slot] >= 0)
-            {
-                var table = engineState.SlotToComponentTable[slot];
-                compRevAccessors[slot] = table.CompRevTableSegment.CreateChunkAccessor();
-                contentAccessors[slot] = table.ComponentSegment.CreateChunkAccessor();
-            }
-        }
+        var copier = new VersionedHeadCopier(meta, Layout, engineState.SlotToComponentTable, enabledBitsTrusted, addedSlotMask);
 
         var sinceBatchPoint = 0;
         try
@@ -11444,18 +11346,7 @@ internal sealed unsafe partial class ArchetypeClusterState
 
                     // Read entity key from cluster
                     var entityPK = *(long*)(clusterBase + Layout.EntityIdsOffset + slotIndex * 8);
-
-                    // C3 (#680's review, applied here per #688): a LIVE cluster slot always carries a non-zero entity id, so a zero at an occupied slot proves
-                    // the geometry being read through is wrong — whatever the cause. Elsewhere (ClusterMigration) a zero here is a legitimate race with a
-                    // concurrent clear and is skipped; that defence does not apply on this path, which runs single-threaded at OPEN before any transaction
-                    // exists. Loud, because the alternative is serving a zeroed component from a reopened database as if it were committed state.
-                    if (entityPK == 0)
-                    {
-                        throw new CorruptionException(meta.Name, chunkId,
-                            $"cluster slot {slotIndex} is marked occupied but carries entity id 0 while rebuilding Versioned HEADs at open — "
-                            + "the cluster geometry being read does not match the occupancy bitmap");
-                    }
-
+                    ThrowIfZeroEntityId(meta, chunkId, slotIndex, entityPK);
                     var entityKey = EntityId.FromRaw(entityPK).EntityKey;
 
                     // Read ClusterEntityRecord from EntityMap to get compRevFirstChunkId
@@ -11464,70 +11355,19 @@ internal sealed unsafe partial class ArchetypeClusterState
                         // The entity is in the cluster but not in the EntityMap. Its Versioned slots keep whatever they held — zero on a fresh reopen — and
                         // that value is then served as committed state. RB-01's ordering caveat is the known way to get here: on the crash path the loaded
                         // EntityMap is not yet trusted, and a mixed cluster archetype runs this pass before the map is rebuilt.
-                        skips.EntityNotInMap++;
+                        copier.Skips.EntityNotInMap++;
                         continue;
                     }
 
                     // For each Versioned slot: walk chain → find HEAD → copy to cluster slot
+                    var enabledBits = EntityRecordAccessor.GetHeader(recordBuf).EnabledBits;
                     for (var slot = 0; slot < meta.ComponentCount; slot++)
                     {
                         int vi = slotToVi[slot];
-                        if (vi < 0)
+                        if (vi >= 0)
                         {
-                            continue;
+                            copier.CopySlot(slot, ClusterEntityRecordAccessor.GetCompRevFirstChunkId(recordBuf, vi), clusterBase, slotIndex, enabledBits);
                         }
-
-                        var compRevFirstChunkId = ClusterEntityRecordAccessor.GetCompRevFirstChunkId(recordBuf, vi);
-                        if (compRevFirstChunkId == 0)
-                        {
-                            // No chain root for this Versioned slot. The enabled bit says which of the two states this is, and they are not the same event:
-                            // bit CLEAR is a component the spawn never supplied — absent by design since #845, routine on any partially-spawned entity — while
-                            // bit SET means the component has a value whose pointer is gone. Only the latter is counted toward the warned Total; counting both
-                            // would fire a Warning on every healthy database and train operators to ignore the log #688 exists to produce.
-                            if ((addedSlotMask & (1 << slot)) != 0)
-                            {
-                                // A slot this open's set migration added: absent on every entity it carried across, which is the design, not a lost root.
-                                skips.AbsentByDesign++;
-                            }
-                            else if (!enabledBitsTrusted)
-                            {
-                                skips.RootlessUnclassifiable++;
-                            }
-                            else if ((EntityRecordAccessor.GetHeader(recordBuf).EnabledBits & (1 << slot)) != 0)
-                            {
-                                skips.ChainRootLost++;
-                            }
-                            else
-                            {
-                                skips.AbsentByDesign++;
-                            }
-
-                            continue;
-                        }
-
-                        // Walk chain to find HEAD (latest committed entry)
-                        ref var compRevAccessor = ref compRevAccessors[slot];
-                        var chainResult = RevisionChainReader.WalkChain(ref compRevAccessor, compRevFirstChunkId, long.MaxValue, cards: null);
-                        if (chainResult.IsFailure)
-                        {
-                            // A chain root exists and the walk failed. Never benign: the slot keeps its stale or zero value with no other signal.
-                            skips.ChainWalkFailed++;
-                            continue;
-                        }
-
-                        // Read HEAD value from content chunk and copy to cluster slot
-                        var headChunkId = chainResult.Value.CurCompContentChunkId;
-                        if ((uint)headChunkId >= (uint)engineState.SlotToComponentTable[slot].ComponentSegment.ChunkCapacity)
-                        {
-                            skips.HeadPastSegment++;
-                            continue;
-                        }
-
-                        ref var contentAccessor = ref contentAccessors[slot];
-                        var srcAddr = contentAccessor.GetChunkAddress(headChunkId);
-                        var compSize = Layout.ComponentSize(slot);
-                        var dstSlot = clusterBase + Layout.ComponentOffset(slot) + slotIndex * compSize;
-                        Unsafe.CopyBlockUnaligned(dstSlot, srcAddr + engineState.SlotToComponentTable[slot].ComponentOverhead, (uint)compSize);
                     }
                 }
 
@@ -11538,18 +11378,26 @@ internal sealed unsafe partial class ArchetypeClusterState
         }
         finally
         {
-            // Dispose all hoisted accessors
-            for (var slot = 0; slot < meta.ComponentCount; slot++)
-            {
-                if (slotToVi[slot] >= 0)
-                {
-                    compRevAccessors[slot].Dispose();
-                    contentAccessors[slot].Dispose();
-                }
-            }
-
+            skips = copier.Skips;
+            copier.Dispose();
             mapAccessor.Dispose();
             clusterAccessor.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// C3 (#680's review, applied here per #688): a LIVE cluster slot always carries a non-zero entity id, so a zero at an occupied slot proves the geometry
+    /// being read through is wrong — whatever the cause. Elsewhere (ClusterMigration) a zero here is a legitimate race with a concurrent clear and is
+    /// skipped; that defence does not apply to the open's HEAD rebuild, which runs single-threaded before any transaction exists. Loud, because the
+    /// alternative is serving a zeroed component from a reopened database as if it were committed state.
+    /// </summary>
+    internal static void ThrowIfZeroEntityId(ArchetypeMetadata meta, int clusterChunkId, int slotIndex, long entityPK)
+    {
+        if (entityPK == 0)
+        {
+            throw new CorruptionException(meta.Name, clusterChunkId,
+                $"cluster slot {slotIndex} is marked occupied but carries entity id 0 while rebuilding Versioned HEADs at open — "
+                + "the cluster geometry being read does not match the occupancy bitmap");
         }
     }
 }

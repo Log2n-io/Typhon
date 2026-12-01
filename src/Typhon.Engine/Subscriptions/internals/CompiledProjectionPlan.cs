@@ -405,12 +405,6 @@ internal sealed class CompiledPosition
     /// <summary>How long a moving entity may keep one segment, in seconds.</summary>
     public double MaxAgeSeconds { get; init; }
 
-    /// <summary>Whether the width was sized for the nominal tick period only, ignoring overload time dilation.</summary>
-    public bool IgnoresTickDilation { get; init; }
-
-    /// <summary>The tick multiplier the width was sized for: the runtime's largest allowed one, or <c>1</c> under the opt-out.</summary>
-    public int SizedForTickMultiplier { get; init; }
-
     /// <summary>The velocity component's slot when <c>VelocityFrom</c> named one, otherwise <c>0xFF</c>.</summary>
     public byte VelocityComponentSlot { get; init; }
 

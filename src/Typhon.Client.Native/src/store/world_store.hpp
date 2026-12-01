@@ -52,6 +52,8 @@ public:
 
     // Begins a frame. A tick at or below the previous frame's is an anomaly unless the frame is a RESET (a restarted server).
     void BeginFrame(std::uint32_t tick, bool reset = false);
+    // Clears the per-frame state (change lists, slots left last frame) without beginning a frame: what a keepalive does.
+    void ClearFrame();
     void EndFrame() { frames++; }
 
     // Adds an entering entity and returns its slot. Throws std::out_of_range for a netId outside 1..maxNetId.

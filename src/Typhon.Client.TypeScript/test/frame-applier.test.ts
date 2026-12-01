@@ -317,7 +317,8 @@ describe('FrameApplier', () => {
   it('counts a tick that does not advance as an anomaly, except in a RESET frame', () => {
     const applier = new FrameApplier(plan, { initialRealm: KITCHEN });
     applier.apply(beacons(100, [1]));
-    applier.apply(frame({ tick: 100, write: () => {} }));
+    // Not header-only: a header-only TICK that does not advance is a keepalive (17-tick-control § 6.2), not a repeat.
+    applier.apply(beacons(100, []));
     expect(applier.world.anomalies).toBe(1);
     applier.apply(frame({ tick: 5, flags: TickFlags.Reset, write: () => {} }));
     expect(applier.world.anomalies).toBe(1);
@@ -912,7 +913,8 @@ describe('FrameApplier', () => {
     const applier = new FrameApplier(plan, { initialRealm: KITCHEN, clock });
     let now = 0;
     for (let tick = 100_000; tick < 100_200; tick++, now += 50) {
-      applier.apply(frame({ tick, write: () => {} }), now);
+      // The session's first frame resets: a header-only TICK before it would be a keepalive (17-tick-control § 6.2).
+      applier.apply(frame({ tick, flags: tick === 100_000 ? TickFlags.Reset : 0, write: () => {} }), now);
       clock.update(now);
     }
 

@@ -13,4 +13,9 @@ namespace Typhon.Workbench.Dtos.Sessions;
 /// right answer is not sticky: "show me everything this run does" and "let me grab the 100 ticks around that spike"
 /// are both legitimate on the same engine minutes apart.
 /// </remarks>
-public record CreateAttachSessionRequest(string EndpointAddress, bool CherryPick = false);
+/// <param name="ControlToken">
+/// The engine's control token (ADR-078), 64 hexadecimal characters, for an engine on a routable bind: such an engine is configured with
+/// <c>Typhon:Profiler:ControlToken</c>, and the operator hands the same value to the Workbench out of band. Optional — omitted, a loopback engine is
+/// authenticated with the per-start token it writes to the local runtime directory, and a remote one stays read-only. Never echoed back or logged.
+/// </param>
+public record CreateAttachSessionRequest(string EndpointAddress, bool CherryPick = false, string ControlToken = null);

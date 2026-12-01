@@ -24,6 +24,23 @@ public enum CommandCoalesce
 }
 
 /// <summary>
+/// What happens to a command that arrives while the engine is held (paused, see <c>TyphonRuntime.Pause</c>).
+/// </summary>
+[PublicAPI]
+public enum CommandWhileHeld
+{
+    /// <summary>It waits for the next executed tick, like any command sent between two ticks. The default.</summary>
+    Queue = 0,
+
+    /// <summary>
+    /// It is refused on arrival, and the client receives the refusal with the first frame after the hold: one hold's refusals are acknowledged as one run,
+    /// <see cref="AckReasons.Paused"/> on the first seq and <see cref="AckReasons.PausedThrough"/> on the last. For an intent that would be stale by the
+    /// time the engine resumes.
+    /// </summary>
+    Reject = 1,
+}
+
+/// <summary>
 /// A stateless, syntactic check run on the transport thread before a command ever reaches the tick.
 /// </summary>
 /// <typeparam name="T">The command type.</typeparam>
@@ -35,6 +52,27 @@ public enum CommandCoalesce
 /// </remarks>
 [PublicAPI]
 public delegate bool CommandPrecheck<T>(in T command) where T : unmanaged;
+
+/// <summary>
+/// Handles a command on the transport thread that received it, instead of delivering it to a tick: the control plane of an application — the "resume"
+/// a client sends to a paused engine, which no tick would ever drain.
+/// </summary>
+/// <typeparam name="T">The command type.</typeparam>
+/// <param name="session">The session that sent it, already checked against the declaration's roles, rate and pre-check.</param>
+/// <param name="command">The decoded command.</param>
+/// <remarks>
+/// <para>
+/// <b>It runs on a receive thread, outside any tick, while the engine may be held.</b> It may call <c>TyphonRuntime.RequestPause</c>, <c>Resume</c>,
+/// <c>Step</c> (without awaiting it) and set <c>TimeScale</c> — the calls that never block. It must not block, must not touch session state, and must not
+/// read or write the database (EW-02): anything that needs the world is a tick's job, queued with <c>WriteInTick</c> or sent as an ordinary command.
+/// </para>
+/// <para>
+/// <b>Its sequence number settles <c>lastSeq</c></b> with the next frame. A handler that throws is answered with a <c>REJECTED</c> ACK and counted; the
+/// connection stays open.
+/// </para>
+/// </remarks>
+[PublicAPI]
+public delegate void CommandOffTick<T>(SessionId session, in T command) where T : unmanaged;
 
 /// <summary>
 /// Declares a command type: what it is called on the wire, how fast a session may send it, who may send it, and what it must look like to be worth decoding.
@@ -76,6 +114,24 @@ public sealed class CommandBuilder<T> where T : unmanaged
     public CommandBuilder<T> Coalesce(CommandCoalesce mode)
     {
         _command.Coalesce = mode;
+        return this;
+    }
+
+    /// <summary>Sets what happens to this command when it arrives while the engine is held.</summary>
+    /// <param name="mode">Queued for the next executed tick (the default), or refused with a <see cref="AckReasons.Paused"/> <c>ACK</c>.</param>
+    /// <returns>This builder.</returns>
+    /// <remarks>
+    /// Decided on the transport thread when the command arrives, so a refused command never takes room in the session's inbound ring. A latest-wins type
+    /// (<see cref="CommandCoalesce.LatestPerSession"/>) needs no refusal to stay fresh across a hold — only its newest is kept — but may still declare one.
+    /// </remarks>
+    public CommandBuilder<T> WhileHeld(CommandWhileHeld mode)
+    {
+        if (mode is not (CommandWhileHeld.Queue or CommandWhileHeld.Reject))
+        {
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "A command is either queued or rejected while the engine is held.");
+        }
+
+        _command.WhileHeld = mode;
         return this;
     }
 
@@ -127,6 +183,34 @@ public sealed class CommandBuilder<T> where T : unmanaged
         ArgumentNullException.ThrowIfNull(precheck);
         _command.Precheck = precheck;
         _command.PrecheckAdapter = static (check, payload) => ((CommandPrecheck<T>)check)(in MemoryMarshal.AsRef<T>(payload));
+        return this;
+    }
+
+    /// <summary>
+    /// Handles this command on the transport thread that receives it — after its role, rate and pre-check — instead of delivering it to a tick.
+    /// </summary>
+    /// <param name="handler">The handler; see <see cref="CommandOffTick{T}"/> for what it may do.</param>
+    /// <returns>This builder.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>For the commands a held engine must still hear</b> (design/Runtime/17 § 6.4): a tick drains commands, so under a pause a client's "resume" would
+    /// wait for a tick that never comes. An off-tick command never enters the session's ring, so a ring a hold has filled cannot refuse it either.
+    /// </para>
+    /// <para>
+    /// <b>It requires an explicit <see cref="Roles"/></b>, refused at the end of the declaring call otherwise: a handler that can pause a whole world is not a
+    /// command every role may send by default. It cannot be combined with <see cref="CommandWhileHeld.Reject"/>, which would refuse it exactly when it is
+    /// needed, nor with <see cref="CommandCoalesce.LatestPerSession"/>: it never reaches a tick, so there is nothing to coalesce.
+    /// </para>
+    /// <para>
+    /// The adapter is captured here, where <typeparamref name="T"/> is a compile-time argument, for the same reason as <see cref="Precheck"/>'s: no
+    /// <c>MakeGenericType</c>, so the AOT constraint of #409 holds.
+    /// </para>
+    /// </remarks>
+    public CommandBuilder<T> OffTick(CommandOffTick<T> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        _command.OffTick = handler;
+        _command.OffTickAdapter = static (h, session, payload) => ((CommandOffTick<T>)h)(session, in MemoryMarshal.AsRef<T>(payload));
         return this;
     }
 
@@ -215,6 +299,9 @@ public sealed class CommandDeclaration
     /// <summary>How arrivals are delivered into a tick.</summary>
     public CommandCoalesce Coalesce { get; internal set; }
 
+    /// <summary>What happens to it when it arrives while the engine is held.</summary>
+    public CommandWhileHeld WhileHeld { get; internal set; }
+
     /// <summary>The sustained per-session rate; 0 when the declaration left it to the engine.</summary>
     public int RatePerSecond { get; internal set; }
 
@@ -255,6 +342,17 @@ public sealed class CommandDeclaration
     /// declaration attached no check.
     /// </remarks>
     internal CommandPrecheckAdapter PrecheckAdapter { get; set; }
+
+    /// <summary>Whether the command is handled off-tick, on the transport thread, rather than delivered to a tick.</summary>
+    public bool HasOffTick => OffTick != null;
+
+    /// <summary>The off-tick handler, kept as a delegate the transport thread calls; <see langword="null"/> for a command delivered to a tick.</summary>
+    internal Delegate OffTick { get; set; }
+
+    /// <summary>
+    /// Calls <see cref="OffTick"/> against raw payload bytes; captured by <see cref="CommandBuilder{T}.OffTick"/>, <see langword="null"/> without one.
+    /// </summary>
+    internal CommandOffTickAdapter OffTickAdapter { get; set; }
 
     /// <inheritdoc/>
     public override string ToString() => $"{Name} ({Coalesce})";
@@ -304,8 +402,35 @@ public sealed class CommandDeclaration
         _ignored.Add(sourceFieldName);
     }
 
-    /// <summary>Materializes the field set at the end of the declaring call, so a field with no default codec is refused where it was written.</summary>
-    internal void CompleteDeclaration() => Complete();
+    /// <summary>
+    /// Materializes the field set at the end of the declaring call, so a field with no default codec is refused where it was written — and refuses an
+    /// off-tick handler with no explicit role, or one declared rejected while held.
+    /// </summary>
+    internal void CompleteDeclaration()
+    {
+        if (OffTick != null && _roles.Length == 0)
+        {
+            throw new InvalidOperationException(
+                $"Command '{Name}' is handled off-tick, which can act on a held engine, and declares no roles. Declare who may send it with " +
+                ".Roles(...): an off-tick command is never open to every role by default.");
+        }
+
+        if (OffTick != null && Coalesce == CommandCoalesce.LatestPerSession)
+        {
+            throw new InvalidOperationException(
+                $"Command '{Name}' is handled off-tick and declared LatestPerSession. An off-tick command is handled as it arrives and never reaches a tick, " +
+                "so there is nothing to coalesce; one of the two is a mistake, and the engine cannot tell which.");
+        }
+
+        if (OffTick != null && WhileHeld == CommandWhileHeld.Reject)
+        {
+            throw new InvalidOperationException(
+                $"Command '{Name}' is handled off-tick and declared rejected while the engine is held. An off-tick command exists to be heard during a hold; " +
+                "one of the two is a mistake, and the engine cannot tell which.");
+        }
+
+        Complete();
+    }
 
     private ProjectedField[] Complete()
         => _fields ??= MessageContract.Complete(CommandType, "Command", Name, _overrides, _ignored, Attributed, out _enumTypes);

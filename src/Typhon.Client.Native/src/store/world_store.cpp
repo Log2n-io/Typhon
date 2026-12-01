@@ -65,6 +65,11 @@ void WorldStore::BeginFrame(std::uint32_t frameTick, bool reset)
     }
 
     tick = frameTick;
+    ClearFrame();
+}
+
+void WorldStore::ClearFrame()
+{
     resetThisFrame = false;
     for (const auto& a : archetypes_)
     {

@@ -27,6 +27,20 @@ namespace Typhon.Engine.Internals;
 [TraceEvent(TraceEventKind.TickStart, Shape = TraceEventShape.Instant)]
 internal ref partial struct TickStartEvent { }
 
+/// <summary>
+/// A run-state transition or a time-scale change (#1695). Payload: u8 action (<see cref="RuntimeControlAction"/>), u8 newState, u8 source, i32 steps,
+/// f64 scale (15 B). Default gate (<c>ProfilerActive</c>): always on while the profiler is active, folded away when it is not.
+/// </summary>
+[TraceEvent(TraceEventKind.RuntimeControl, Shape = TraceEventShape.Instant)]
+internal ref partial struct RuntimeControlEvent
+{
+    [BeginParam] public byte Action;
+    [BeginParam] public byte NewState;
+    [BeginParam] public byte Source;
+    [BeginParam] public int Steps;
+    [BeginParam] public double Scale;
+}
+
 /// <summary>Tick boundary. Payload: u8 overloadLevel, u8 tickMultiplier (2 B).</summary>
 [TraceEvent(TraceEventKind.TickEnd, Shape = TraceEventShape.Instant)]
 internal ref partial struct TickEndEvent

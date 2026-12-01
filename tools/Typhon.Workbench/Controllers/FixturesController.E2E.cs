@@ -1,6 +1,7 @@
 #if DEBUG
 using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Mvc;
+using Typhon.Profiler;
 using Typhon.Workbench.Fixtures;
 
 namespace Typhon.Workbench.Controllers;
@@ -81,6 +82,11 @@ public sealed partial class FixturesController
             // #376 Stage-3 4A — query definitions + executions + phases; drives the Query Analyzer (4B–4D).
             path = TraceFixtureBuilder.BuildTraceWithQueries(outDir);
         }
+        else if (string.Equals(req?.Variant, "with-holds", StringComparison.OrdinalIgnoreCase))
+        {
+            // #1695 tick control — two engine holds; drives the replay's read-only held bands.
+            path = TraceFixtureBuilder.BuildTraceWithHolds(outDir);
+        }
         else if (string.Equals(req?.Variant, "with-anomalies", StringComparison.OrdinalIgnoreCase))
         {
             // #377 Stage-4 Phase 3 — deterministic tick-duration outliers + GC-pause spikes at known
@@ -107,8 +113,16 @@ public sealed partial class FixturesController
         {
             BlockInterval = TimeSpan.FromMilliseconds((req?.BlockIntervalMs).GetValueOrDefault(50)),
             MaxBlocks = (req?.MaxBlocks).GetValueOrDefault(200),
+            // Tick-control canary (ADR-078): an engine stand-in that answers control frames and writes its token where an engine would.
+            ControlResponder = req?.Control == true,
+            WriteControlTokenFile = req?.Control == true,
         };
         server.Start();
+        if (req?.WrongControlToken == true)
+        {
+            // The token file the Workbench reads is not the one the mock now requires: what a tunnel to another machine's engine looks like.
+            server.ControlToken = System.Security.Cryptography.RandomNumberGenerator.GetBytes(LiveControlProtocol.TokenBytes);
+        }
         MockServers[server.Port] = server;
         return Ok(new StartMockProfilerResponseDto(Port: server.Port));
     }
@@ -136,7 +150,9 @@ public sealed record CreateTraceFixtureRequestDto(int? TickCount, int? InstantsP
 public sealed record CreateTraceFixtureResponseDto(string TraceFilePath, int TickCount);
 
 /// <summary>Request body for <see cref="FixturesController.StartMockProfiler"/>.</summary>
-public sealed record StartMockProfilerRequestDto(int? BlockIntervalMs, int? MaxBlocks);
+/// <param name="WrongControlToken">With <c>Control</c>: the mock requires a token other than the one it wrote to the token file, so the Workbench's hello
+/// is refused ("token refused").</param>
+public sealed record StartMockProfilerRequestDto(int? BlockIntervalMs, int? MaxBlocks, bool? Control = null, bool? WrongControlToken = null);
 
 /// <summary>Response body for <see cref="FixturesController.StartMockProfiler"/>.</summary>
 public sealed record StartMockProfilerResponseDto(int Port);

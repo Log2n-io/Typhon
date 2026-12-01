@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import { useProfilerSessionStore } from '@/stores/useProfilerSessionStore';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { useLiveStreamSession, useSessionStore } from '@/stores/useSessionStore';
 import { useLiveGaugeData } from '@/hooks/profiler/useLiveGaugeData';
+import { heldUsInWindow, tickRateHz } from './tickRate';
 
 /**
  * Engine-runtime scalar tiles (#377 Stage 4 Phase 2). DOM tiles — NOT canvas — since these are
@@ -38,9 +39,10 @@ interface ScalarTile {
 
 export default function EngineHealthScalars({ windowMs = 60_000 }: EngineHealthScalarsProps) {
   const sessionId = useSessionStore((s) => s.sessionId);
-  const sessionKind = useSessionStore((s) => s.kind);
-  const isLive = sessionKind === 'attach';
+  // Live = an Attach session OR an Open session watching its holder (`isWatchingLive || kind === 'attach'`, design Runtime/17 §7.5): both stream.
+  const isLive = useLiveStreamSession();
   const globalMetrics = useProfilerSessionStore((s) => s.metadata?.globalMetrics ?? null);
+  const tickSummaries = useProfilerSessionStore((s) => s.metadata?.tickSummaries ?? null);
 
   const { windowedTicks, gaugeData, hasData, windowStartUs, windowEndUs } = useLiveGaugeData(
     isLive ? sessionId : null,
@@ -59,9 +61,10 @@ export default function EngineHealthScalars({ windowMs = 60_000 }: EngineHealthS
     }
 
     // Tick rate — ticks per second over the actual window covered (uses tick endUs span, not the
-    // nominal 60 s, so the rate is honest when the session is younger than the window).
-    const windowSpanUs = Math.max(1, windowEndUs - windowStartUs);
-    const tickRate = (windowedTicks.length * 1_000_000) / windowSpanUs;
+    // nominal 60 s, so the rate is honest when the session is younger than the window), the time the
+    // engine was held excluded (tick control, AC 3.7): a pause is not a slow engine.
+    const heldUs = heldUsInWindow(tickSummaries ?? [], windowStartUs, windowEndUs);
+    const tickRate = tickRateHz(windowedTicks.length, windowStartUs, windowEndUs, heldUs);
 
     // p95 + max tick duration — sort copy, no in-place mutation of the cached array.
     const durations = windowedTicks.map((t) => t.durationUs).sort((a, b) => a - b);
@@ -85,7 +88,7 @@ export default function EngineHealthScalars({ windowMs = 60_000 }: EngineHealthS
         testId: 'tile-tick-rate',
         label: 'Tick rate',
         value: formatHz(tickRate),
-        sub: 'Hz · last 60 s',
+        sub: heldUs > 0 ? 'Hz · 60 s, held time excluded' : 'Hz · last 60 s',
         tone: 'normal',
       },
       {
@@ -117,7 +120,7 @@ export default function EngineHealthScalars({ windowMs = 60_000 }: EngineHealthS
         tone: 'normal',
       },
     ];
-  }, [hasData, windowedTicks, windowStartUs, windowEndUs, gaugeData.gcSuspensions, globalMetrics]);
+  }, [hasData, windowedTicks, windowStartUs, windowEndUs, gaugeData.gcSuspensions, globalMetrics, tickSummaries]);
 
   return (
     <div

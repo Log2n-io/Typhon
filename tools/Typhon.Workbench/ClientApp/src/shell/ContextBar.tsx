@@ -5,6 +5,9 @@ import { useSessionStore, useSessionCapability } from '@/stores/useSessionStore'
 import { useHeartbeat } from '@/hooks/streams/useHeartbeat';
 import { useProfilerViewStore } from '@/stores/useProfilerViewStore';
 import RealmScopeChip from './components/RealmScopeChip';
+import RuntimeTransport from './components/RuntimeTransport';
+import { useRuntimeControlStream } from '@/hooks/runtime/useRuntimeControlStream';
+import { useRuntimeControlStore } from '@/stores/useRuntimeControlStore';
 import { useSelectionStore } from '@/stores/useSelectionStore';
 import { resolveChain, selectionRefLabel, type SelectionRef } from '@/stores/selectionChain';
 import { useEnvTagStore, ENV_TAG_STYLE, type EnvTag } from '@/stores/useEnvTagStore';
@@ -65,6 +68,9 @@ export default function ContextBar() {
   // Telemetry populates the realm scope picker on a session with no readable catalog — an attach — which is exactly
   // where the two panels it scopes live.
   const { hasTelemetry } = useTelemetrySession();
+  // Runtime control (ADR-078): the engine's echoed state, for the transport below. Mounted here because the bar is always on screen.
+  useRuntimeControlStream();
+  const controlKnown = useRuntimeControlStore((s) => s.state !== null);
 
   // The drift readout. Only an open database with a capture attached has both coordinates to compare — a standalone
   // trace has no database to be behind, and a bare database has no capture. The hook no-ops without a database.
@@ -84,7 +90,8 @@ export default function ContextBar() {
     <div
       className={
         'flex h-[26px] shrink-0 items-center gap-2 border-b border-border bg-card px-3 ' +
-        'text-fs-base text-muted-foreground ' + tone.barTint
+        'text-fs-base text-muted-foreground ' +
+        tone.barTint
       }
     >
       {/* Identity */}
@@ -94,11 +101,7 @@ export default function ContextBar() {
       </span>
 
       {/* Environment tag */}
-      <EnvTagPicker
-        value={envTag}
-        disabled={!filePath}
-        onChange={(t) => filePath && setEnvTag(filePath, t)}
-      />
+      <EnvTagPicker value={envTag} disabled={!filePath} onChange={(t) => filePath && setEnvTag(filePath, t)} />
 
       <span aria-hidden="true">·</span>
       <span>{KIND_LABEL[kind] ?? kind}</span>
@@ -136,10 +139,12 @@ export default function ContextBar() {
         <>
           <span aria-hidden="true">·</span>
           <span
-            className={driftLabel(activeProfile) === 'current' ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400'}
+            className={
+              driftLabel(activeProfile) === 'current' ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400'
+            }
             title={
-              `This profile closed at transaction ${activeProfile.tsnMax}; the database is at ${databaseTsn}. `
-              + 'Everything the profile shows is from that earlier state.'
+              `This profile closed at transaction ${activeProfile.tsnMax}; the database is at ${databaseTsn}. ` +
+              'Everything the profile shows is from that earlier state.'
             }
             data-testid="context-drift"
           >
@@ -168,18 +173,28 @@ export default function ContextBar() {
             aria-label={scopeLinked ? 'Scope linked — click to unlink' : 'Scope unlinked — click to re-link'}
             title={
               scopeLinked
-                ? 'Scope linked — the scheduling panels (System DAG / Critical Path / Data Flow) follow this window. '
-                  + 'Click to unlink and freeze them at the current window.'
-                : 'Scope unlinked — the scheduling panels are frozen; move the timeline freely without disturbing them. '
-                  + 'Click to re-link.'
+                ? 'Scope linked — the scheduling panels (System DAG / Critical Path / Data Flow) follow this window. ' +
+                  'Click to unlink and freeze them at the current window.'
+                : 'Scope unlinked — the scheduling panels are frozen; move the timeline freely without disturbing them. ' +
+                  'Click to re-link.'
             }
             className={
-              'flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-muted/60 '
-              + (scopeLinked ? 'text-muted-foreground hover:text-foreground' : 'text-amber-500')
+              'flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-muted/60 ' +
+              (scopeLinked ? 'text-muted-foreground hover:text-foreground' : 'text-amber-500')
             }
           >
             {scopeLinked ? <Link2 className="h-3.5 w-3.5" /> : <Unlink2 className="h-3.5 w-3.5" />}
           </button>
+        </span>
+      )}
+
+      {/* Runtime transport — pause / step / speed of the live engine, beside the capture's coordinate it moves; or, without the `control`
+          capability, why not ("token refused", "control unavailable: <reason>"). Shown whenever the engine reported a state (ADR-078, design
+          Runtime/17 §7.5): RuntimeTransport decides what that state allows. */}
+      {controlKnown && (
+        <span className="flex items-center gap-1.5">
+          <span aria-hidden="true">·</span>
+          <RuntimeTransport />
         </span>
       )}
 

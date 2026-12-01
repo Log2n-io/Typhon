@@ -44,9 +44,6 @@ class CatalogBuilderTests : TestBase<CatalogBuilderTests>
     /// <summary>The nominal tick period the vector declares: 10 Hz, as the demo's catalog does.</summary>
     private const int TickPeriodUs = 100_000;
 
-    /// <summary>The largest allowed tick multiplier the velocity codec is sized against — the ladder's ceiling, which is 6.</summary>
-    private const int LargestTickMultiplier = 6;
-
     private static readonly string[] SystemNames = ["Movement", "Combat", "Spawning"];
 
     private DatabaseEngine SetupEngine() => ProjectionTestSchema.SetupEngine(ServiceProvider);
@@ -104,7 +101,7 @@ class CatalogBuilderTests : TestBase<CatalogBuilderTests>
     {
         var subs = new SubscriptionsRegistry();
         declare(subs);
-        var plans = ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds, LargestTickMultiplier);
+        var plans = ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds);
         return (CatalogBuilder.Build(subs, plans, CatalogBuilder.DefaultAppName, appRevision: 0, TickPeriodUs, SystemNames), plans);
     }
 
@@ -346,7 +343,7 @@ class CatalogBuilderTests : TestBase<CatalogBuilderTests>
         using var dbe = SetupEngine();
         var subs = new SubscriptionsRegistry();
         DeclareAll(subs);
-        var plans = ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds, LargestTickMultiplier);
+        var plans = ProjectionCompiler.Compile(subs, dbe, ProjectionTestSchema.TickPeriodSeconds);
         var export = CatalogBuilder.Build(subs, plans, CatalogBuilder.DefaultAppName, appRevision: 0, TickPeriodUs, SystemNames);
 
         var offsets = new HashSet<double>();

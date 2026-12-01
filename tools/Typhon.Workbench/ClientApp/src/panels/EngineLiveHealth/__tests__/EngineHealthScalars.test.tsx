@@ -157,3 +157,40 @@ describe('UC-OBS-02b — scalars derive correctly from live data (AC4.4)', () =>
     expect(screen.getByTestId('tile-p95-duration').getAttribute('data-tone')).toBe('bad');
   });
 });
+
+describe('tick control — held time excluded, watching sessions included (AC 3.7)', () => {
+  it('30 s held in a 60 s window: the tick rate is the base rate', () => {
+    // 1 800 ticks at 60 Hz over the first 30 s, then a 30 s hold before the tick that closes the window.
+    liveData.state = {
+      windowedTicks: Array.from({ length: 1_800 }, () => makeTick(100)),
+      gaugeData: { gaugeSeries: new Map(), gaugeCapacities: new Map(), memoryAllocEvents: [], gcEvents: [], gcSuspensions: [], offCpuBySlot: new Map() },
+      windowStartUs: 0,
+      windowEndUs: 60_000_000,
+      hasData: true,
+    };
+    useSessionStore.setState({ kind: 'attach', sessionId: 'sess-A', filePath: 'localhost:9100', isWatchingLive: false });
+    useProfilerSessionStore.setState({
+      metadata: { tickSummaries: [{ startUs: 60_000_000, heldBeforeUs: 30_000_000 }] } as never,
+    });
+
+    render(<EngineHealthScalars />);
+    const rate = Number(screen.getByTestId('tile-tick-rate-value').textContent);
+    expect(Math.abs(rate - 60) / 60).toBeLessThan(0.05);
+    expect(screen.getByTestId('tile-tick-rate').textContent).toContain('held time excluded');
+  });
+
+  it('an Open session watching its holder reads live data too', () => {
+    liveData.state = {
+      windowedTicks: [makeTick(100), makeTick(100)],
+      gaugeData: { gaugeSeries: new Map(), gaugeCapacities: new Map(), memoryAllocEvents: [], gcEvents: [], gcSuspensions: [], offCpuBySlot: new Map() },
+      windowStartUs: 0,
+      windowEndUs: 1_000_000,
+      hasData: true,
+    };
+    useSessionStore.setState({ kind: 'open', sessionId: 'sess-O', filePath: 'C:/w.typhon', isWatchingLive: true });
+    useProfilerSessionStore.setState({ metadata: null });
+
+    render(<EngineHealthScalars />);
+    expect(screen.getByTestId('tile-tick-rate-value').textContent).toBe('2.00');
+  });
+});

@@ -476,11 +476,10 @@ class TierDispatchTests : TestBase<TierDispatchTests>
         SpinWait.SpinUntil(() => ticksSeen >= 15, TimeSpan.FromSeconds(5));
         runtime.Shutdown();
 
-        // AmortizedDeltaTime = DeltaTime * cellAmortize (10).
-        if (lastDeltaTime > 0)
-        {
-            Assert.That(lastAmortizedDt, Is.EqualTo(lastDeltaTime * 10f).Within(1e-5f));
-        }
+        // AmortizedDeltaTime = DeltaTime * cellAmortize (10). DeltaTime is the fixed step (#1695, TC-04), so this is exact and never vacuous: the old
+        // `if (lastDeltaTime > 0)` guard let a run that only saw tick 0 assert nothing.
+        Assert.That(lastDeltaTime, Is.EqualTo(1f / 1000), "DeltaTime is the fixed step");
+        Assert.That(lastAmortizedDt, Is.EqualTo(lastDeltaTime * 10f).Within(1e-5f));
 
         view.Dispose();
     }

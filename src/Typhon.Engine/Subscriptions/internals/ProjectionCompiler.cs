@@ -48,15 +48,11 @@ internal static class ProjectionCompiler
     /// <param name="registry">The frozen registry.</param>
     /// <param name="engine">The engine whose archetypes, component layouts and spatial grid the declarations are resolved against.</param>
     /// <param name="nominalTickPeriodSeconds">The runtime's nominal tick period, <c>1 / BaseTickRate</c>.</param>
-    /// <param name="largestTickMultiplier">
-    /// The largest tick multiplier the runtime may fall back to, from <see cref="OverloadDetector.MaxTickMultiplier"/> — the last entry of the allowed ladder,
-    /// not the raw <c>BaseTickRate / MinTickRateHz</c> ratio, which the ladder caps.
-    /// </param>
     /// <returns>One plan per declared archetype, in declaration order.</returns>
     /// <param name="replicationCellM">The replication cell side; the visibility slack is capped at half of it. Zero or less: no cap.</param>
     /// <param name="visibilitySlackOverrideM">Tests only: every Sphere-observed moving archetype's slack; <see cref="double.NaN"/> applies the rule.</param>
     public static CompiledProjectionPlan[] Compile(SubscriptionsRegistry registry, DatabaseEngine engine, double nominalTickPeriodSeconds,
-        int largestTickMultiplier, double replicationCellM = 0, double visibilitySlackOverrideM = double.NaN)
+        double replicationCellM = 0, double visibilitySlackOverrideM = double.NaN)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(engine);
@@ -66,17 +62,11 @@ internal static class ProjectionCompiler
                 "The nominal tick period is 1 / RuntimeOptions.BaseTickRate and has to be positive.");
         }
 
-        if (largestTickMultiplier < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(largestTickMultiplier), largestTickMultiplier,
-                "The largest allowed tick multiplier is at least 1; read it from OverloadDetector.MaxTickMultiplier.");
-        }
-
         var plans = new CompiledProjectionPlan[registry.Archetypes.Count];
         for (var i = 0; i < plans.Length; i++)
         {
             var slack = VisibilitySlackOf(registry, registry.Archetypes[i].ArchetypeType, replicationCellM, visibilitySlackOverrideM);
-            plans[i] = CompileArchetype(registry.Archetypes[i], engine, nominalTickPeriodSeconds, largestTickMultiplier, slack, registry.Options.FrameBytes);
+            plans[i] = CompileArchetype(registry.Archetypes[i], engine, nominalTickPeriodSeconds, slack, registry.Options.FrameBytes);
         }
 
         // Band motion heads (#1615): one segment per distinct band tolerance, in every moving archetype's hot entry, each refit at its multiple of the
@@ -110,7 +100,6 @@ internal static class ProjectionCompiler
     /// </summary>
     /// <param name="maxSpeedMps">The teleport threshold, in metres per second.</param>
     /// <param name="nominalTickPeriodSeconds">The nominal tick period.</param>
-    /// <param name="tickMultiplier">The tick multiplier the width must cover: the runtime's largest allowed one, or 1 under the per-archetype opt-out.</param>
     /// <param name="toleranceMetres">The motion rule's tolerance (<c>MotionBuilder.Tolerance</c>).</param>
     /// <param name="maxAgeSeconds">The motion rule's heartbeat (<c>MotionBuilder.MaxAge</c>).</param>
     /// <returns>The width in bits and the unit's exponent, which travel together in the catalog.</returns>
@@ -124,18 +113,18 @@ internal static class ProjectionCompiler
     /// move re-encodes only the position.
     /// </para>
     /// <para>
-    /// <b>The multiplier is in the width because the teleport test uses the CURRENT tick period.</b> Under overload the engine ticks less often and each
-    /// tick covers more ground, so a displacement-per-tick codec sized for the nominal rate would saturate exactly while the server is overloaded. An
-    /// archetype whose movement is bounded per tick rather than per second says so with <see cref="MotionBuilder.IgnoreTickDilation"/>.
+    /// <b>No overload multiplier in the width</b> (design Runtime/17 § 5.2, T2-A, D8). The simulation step is the nominal period whatever the overload
+    /// multiplier or the time scale — a dilated tick simulates one step, later — so one tick's displacement is bounded by the nominal period, and the teleport
+    /// test reads the same period. The width used to cover the overload ladder's last rung, up to 2.5 bits on every segment, for a state the step model
+    /// never reaches.
     /// </para>
     /// </remarks>
-    internal static (int Bits, int UnitExp) VelocityCodec(double maxSpeedMps, double nominalTickPeriodSeconds, int tickMultiplier, double toleranceMetres,
-        double maxAgeSeconds)
+    internal static (int Bits, int UnitExp) VelocityCodec(double maxSpeedMps, double nominalTickPeriodSeconds, double toleranceMetres, double maxAgeSeconds)
     {
         var ageTicks = Math.Max(1d, Math.Round(maxAgeSeconds / nominalTickPeriodSeconds, MidpointRounding.AwayFromZero));
         var exp = Math.ILogB(toleranceMetres / ageTicks);   // floor(log2): 2^exp <= tolerance / ageTicks
         exp = Math.Clamp(exp, ProtocolConstants.MinVelocityUnitExp, ProtocolConstants.MaxVelocityUnitExp);
-        var range = maxSpeedMps * nominalTickPeriodSeconds * tickMultiplier;
+        var range = maxSpeedMps * nominalTickPeriodSeconds;
         var codes = Math.Ceiling(Math.ScaleB(range, -exp));
         foreach (var bits in CodecWidths)
         {
@@ -154,7 +143,7 @@ internal static class ProjectionCompiler
         }
 
         throw new InvalidOperationException(
-            $"A teleport threshold of {maxSpeedMps} m/s over a {nominalTickPeriodSeconds} s tick at multiplier {tickMultiplier} needs {codes} velocity codes "
+            $"A teleport threshold of {maxSpeedMps} m/s over a {nominalTickPeriodSeconds} s tick needs {codes} velocity codes "
             + $"at a 2^{exp} m unit (tolerance {toleranceMetres} m over {ageTicks} ticks), and 32 bits carries {WireMath.SymmetricLimit(32)}. Lower the "
             + "threshold, or raise the tolerance or shorten MaxAge.");
     }
@@ -205,7 +194,7 @@ internal static class ProjectionCompiler
     }
 
     private static CompiledProjectionPlan CompileArchetype(ArchetypeProjection projection, DatabaseEngine engine, double nominalTickPeriodSeconds,
-        int largestTickMultiplier, double visibilitySlackM, int frameBytes)
+        double visibilitySlackM, int frameBytes)
     {
         var meta = ResolveArchetype(projection);
         var layout = meta.ClusterLayout;
@@ -231,7 +220,7 @@ internal static class ProjectionCompiler
             }
         }
 
-        var position = CompilePosition(projection, meta, layout, engine, nominalTickPeriodSeconds, largestTickMultiplier);
+        var position = CompilePosition(projection, meta, layout, engine, nominalTickPeriodSeconds);
         var motionTickSlots = position != null && position.Moving ? 1 : 0;
         if (groupNames.Length + motionTickSlots > TickSlots)
         {
@@ -676,7 +665,7 @@ internal static class ProjectionCompiler
     // ── Position ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     private static CompiledPosition CompilePosition(ArchetypeProjection projection, ArchetypeMetadata meta, ArchetypeClusterInfo layout, DatabaseEngine engine,
-        double nominalTickPeriodSeconds, int largestTickMultiplier)
+        double nominalTickPeriodSeconds)
     {
         var declared = projection.Position;
         if (declared == null)
@@ -713,7 +702,6 @@ internal static class ProjectionCompiler
         var moving = declared.IsMotion;
         var motion = declared.Motion;
         CatalogCodec vel = null;
-        var multiplier = 1;
         if (moving)
         {
             if (motion == null || motion.TeleportMaxSpeedMps <= 0)
@@ -724,10 +712,9 @@ internal static class ProjectionCompiler
                     "1.5x the fastest thing that legitimately moves.");
             }
 
-            multiplier = motion.IgnoresTickDilation ? 1 : largestTickMultiplier;
             var tolerance = motion.ToleranceMetres <= 0 ? DefaultToleranceMetres : motion.ToleranceMetres;
             var maxAge = motion.MaxAgeSeconds <= 0 ? DefaultMaxAgeSeconds : motion.MaxAgeSeconds;
-            var (velBits, unitExp) = VelocityCodec(motion.TeleportMaxSpeedMps, nominalTickPeriodSeconds, multiplier, tolerance, maxAge);
+            var (velBits, unitExp) = VelocityCodec(motion.TeleportMaxSpeedMps, nominalTickPeriodSeconds, tolerance, maxAge);
             vel = new CatalogCodec { Kind = dims == 3 ? CodecKind.Vel3 : CodecKind.Vel2, Bits = velBits, UnitExp = unitExp };
         }
 
@@ -794,8 +781,6 @@ internal static class ProjectionCompiler
             ToleranceMetres = motion == null || motion.ToleranceMetres <= 0 ? DefaultToleranceMetres : motion.ToleranceMetres,
             TeleportMaxSpeedMps = motion?.TeleportMaxSpeedMps ?? 0d,
             MaxAgeSeconds = motion == null || motion.MaxAgeSeconds <= 0 ? DefaultMaxAgeSeconds : motion.MaxAgeSeconds,
-            IgnoresTickDilation = motion?.IgnoresTickDilation ?? false,
-            SizedForTickMultiplier = multiplier,
             VelocityComponentSlot = velocitySlot,
             VelocityComponentOffsetInCluster = velocityComponentOffset,
             VelocityComponentSize = velocityComponentSize,

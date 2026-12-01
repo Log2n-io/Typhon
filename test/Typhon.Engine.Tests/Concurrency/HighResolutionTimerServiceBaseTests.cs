@@ -11,7 +11,7 @@ namespace Typhon.Engine.Tests;
 /// Covers: calibration, thread lifecycle, timing metrics, dispose.
 /// </summary>
 [TestFixture]
-public class HighResolutionTimerServiceBaseTests
+public partial class HighResolutionTimerServiceBaseTests
 {
     private ResourceRegistry _registry;
 

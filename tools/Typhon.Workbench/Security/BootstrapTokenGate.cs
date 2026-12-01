@@ -34,6 +34,31 @@ public sealed class BootstrapTokenGate
 
     public BootstrapTokenGate() : this(DefaultTokenDirectory())
     {
+        // A token left in the other candidate directory would shadow this one for a reader that looks there first (the Vite proxy reads the runtime
+        // directory before the data directory): a Workbench that crashed under a session with $XDG_RUNTIME_DIR, restarted without it (review 3).
+        foreach (var directory in CandidateTokenDirectories())
+        {
+            var other = Path.Combine(directory, "bootstrap.token");
+            if (!string.Equals(Path.GetFullPath(other), Path.GetFullPath(TokenFilePath), StringComparison.Ordinal))
+            {
+                try
+                {
+                    File.Delete(other);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Best effort: a reader then still finds a token, only a stale one, and says so with a 401.
+                }
+            }
+        }
+    }
+
+    /// <summary>Every directory a reader looks in, in its order: the POSIX runtime directory when set, then the data directory.</summary>
+    public static string[] CandidateTokenDirectories()
+    {
+        var data = DataTokenDirectory();
+        var preferred = DefaultTokenDirectory();
+        return string.Equals(preferred, data, StringComparison.Ordinal) ? [data] : [preferred, data];
     }
 
     /// <summary>
@@ -50,17 +75,38 @@ public sealed class BootstrapTokenGate
         Token = Convert.ToHexString(raw);
         _tokenBytes = Encoding.UTF8.GetBytes(Token);
 
-        Directory.CreateDirectory(tokenDirectory);
         TokenFilePath = Path.Combine(tokenDirectory, "bootstrap.token");
 
-        // Atomic write: same volume, File.Move overwrites in one syscall on Windows/POSIX.
-        var tmp = TokenFilePath + ".tmp";
-        File.WriteAllText(tmp, Token);
-        File.Move(tmp, TokenFilePath, overwrite: true);
+        // Atomic write (temporary file, then a move) readable by the user alone: on POSIX the directory is 0700 and the file 0600 from its creation.
+        // File.WriteAllText would create it 0644 under the default umask — any local account could read the token and drive the Workbench.
+        Typhon.Profiler.LiveControlTokenFile.WriteOwnerOnly(TokenFilePath, Token);
     }
 
-    public static string DefaultTokenDirectory() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    /// <summary>
+    /// Where the per-start token is written: on POSIX <c>$XDG_RUNTIME_DIR/typhon/workbench</c> when the variable is set (per-user, 0700, tmpfs, cleared at
+    /// logout), otherwise <see cref="DataTokenDirectory"/>. The Vite dev proxy reads the same two places in the same order (<c>vite.config.ts</c>).
+    /// </summary>
+    public static string DefaultTokenDirectory()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+            if (!string.IsNullOrWhiteSpace(runtimeDir))
+            {
+                return Path.Combine(runtimeDir, "typhon", "workbench");
+            }
+        }
+        return DataTokenDirectory();
+    }
+
+    /// <summary>
+    /// <c>&lt;LocalApplicationData&gt;/Typhon/Workbench</c> — <c>%LOCALAPPDATA%</c> on Windows, <c>$XDG_DATA_HOME</c> or <c>~/.local/share</c> on POSIX.
+    /// Persistent: the personal access tokens live here, never in the runtime directory a logout clears.
+    /// </summary>
+    public static string DataTokenDirectory() => Path.Combine(
+        // DoNotVerify: the default option returns "" when the folder does not exist yet (a fresh POSIX account without ~/.local/share), which would put
+        // the token in a path relative to the working directory.
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
         "Typhon",
         "Workbench");
 

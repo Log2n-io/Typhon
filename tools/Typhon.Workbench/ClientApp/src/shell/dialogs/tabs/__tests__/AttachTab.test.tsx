@@ -116,3 +116,58 @@ describe('AttachTab remote endpoints', () => {
     expect(screen.queryByTestId('attach-saved')).toBeNull();
   });
 });
+
+describe('AttachTab control token (ADR-078)', () => {
+  afterEach(cleanup);
+  const TOKEN = 'ab'.repeat(32);
+
+  it('is offered for every endpoint, with a loopback hint about the token file and the tunnel', () => {
+    render(<AttachTab onAttach={vi.fn()} />);
+    expect(screen.getByTestId('attach-control-token')).toBeTruthy();
+    expect(screen.getByTestId('attach-control-token-hint').textContent).toContain(
+      'leave empty to use this machine’s token file',
+    );
+    expect(screen.getByTestId('attach-control-token-hint').textContent).toContain('required through a tunnel');
+    fireEvent.change(screen.getByPlaceholderText('localhost:9100'), { target: { value: 'tatooine.example:9100' } });
+    expect(screen.getByTestId('attach-control-token')).toBeTruthy();
+    expect(screen.getByTestId('attach-control-token-hint').textContent).toContain('Typhon:Profiler:ControlToken');
+  });
+
+  it('sends a token supplied for a loopback endpoint (the tunnel case)', () => {
+    const onAttach = vi.fn();
+    render(<AttachTab onAttach={onAttach} />);
+    fireEvent.change(screen.getByPlaceholderText('localhost:9100'), { target: { value: '127.0.0.1:9100' } });
+    fireEvent.change(screen.getByTestId('attach-control-token'), { target: { value: TOKEN } });
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }));
+    expect(onAttach).toHaveBeenCalledWith('127.0.0.1:9100', false, TOKEN);
+  });
+
+  it('a loopback attach without a token passes none (the engine’s token file is used)', () => {
+    const onAttach = vi.fn();
+    render(<AttachTab onAttach={onAttach} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }));
+    expect(onAttach).toHaveBeenCalledWith('localhost:9100', false);
+  });
+
+  it('passes a well-formed token, and blocks a malformed one', () => {
+    const onAttach = vi.fn();
+    render(<AttachTab onAttach={onAttach} />);
+    fireEvent.change(screen.getByPlaceholderText('localhost:9100'), { target: { value: 'tatooine.example:9100' } });
+
+    fireEvent.change(screen.getByTestId('attach-control-token'), { target: { value: 'nope' } });
+    expect(screen.getByTestId('attach-control-token-invalid')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Attach' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(screen.getByTestId('attach-control-token'), { target: { value: TOKEN } });
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }));
+    expect(onAttach).toHaveBeenCalledWith('tatooine.example:9100', false, TOKEN);
+  });
+
+  it('a remote attach without a token still works, read-only', () => {
+    const onAttach = vi.fn();
+    render(<AttachTab onAttach={onAttach} />);
+    fireEvent.change(screen.getByPlaceholderText('localhost:9100'), { target: { value: 'tatooine.example:9100' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }));
+    expect(onAttach).toHaveBeenCalledWith('tatooine.example:9100', false);
+  });
+});

@@ -396,6 +396,9 @@ public class DatabaseEngineOptions
     /// </summary>
     public SpatialOptions Spatial { get; set; } = new();
 
+    /// <summary>How an open rebuilds the secondary indexes it cannot trust or load: a sorted bulk build in a fixed memory budget (#1588).</summary>
+    public IndexRebuildOptions IndexRebuild { get; set; } = new();
+
     /// <summary>
     /// The engine's own backups (#1416): store, schedule, retention, requests, archiving. Null: off — no schedule, no status file, and
     /// <see cref="DatabaseEngine.Backup"/> takes points only into a store the caller names.
@@ -861,7 +864,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// </summary>
     /// <remarks>
     /// Replaces <c>ComponentTable.PopulateNewIndexes</c>, which backfilled the shared per-ComponentTable tree that no longer exists (#629). The per-archetype
-    /// equivalent is a full <see cref="ArchetypeClusterState.RebuildIndexesFromData"/> scan: adding an index is rare, the scan is the same one crash recovery
+    /// equivalent is a full <see cref="SortedIndexRebuild.Run"/> scan: adding an index is rare, the scan is the same one crash recovery
     /// already runs, and it cannot disagree with the write path the way a second bespoke backfill could.
     /// </remarks>
     private HashSet<string> _componentsWithNewIndexes;
@@ -911,7 +914,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     public long NextWorldTick => WorldClock.Next;
 
     /// <summary>
-    /// Records that world tick <paramref name="worldTick"/> completed (#1495): the runtime calls it at every tick end, and <see cref="WriteTickFence"/> for a
+    /// Records that world tick <paramref name="worldTick"/> completed (#1495): the runtime calls it at every tick end, and <see cref="WriteTickFence(long, ChangeSet)"/> for a
     /// host that drives the fence itself. Never lowers the clock.
     /// </summary>
     internal void NoteTickCompleted(long worldTick) => WorldClock.Raise(worldTick + 1);
@@ -935,6 +938,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// <see cref="InitializeArchetypes"/> instead of being loaded from the persisted chunk-0 directory. 0 when every index segment reloaded. Lets a test
     /// assert it is exercising the LOAD path (<c>FindInDirectory</c>) and not the create-and-rebuild path, which resolves keys differently (#657).</summary>
     internal int LastOpenClusterIndexRebuildCount;
+
+    /// <summary>Diagnostic + test oracle: what the last open's sorted index rebuilds did, summed over archetypes (#1588); null when none ran.</summary>
+    internal IndexRebuildStats LastOpenIndexRebuild;
 
     /// <summary>True when the previous session did not close cleanly and left WAL segment files: a crash left a recovery window. WAL files alone are not
     /// enough — they survive a clean close, and treating them as a crash ran the whole recovery pipeline on every open (#1143). Captured ONCE in the
@@ -1668,9 +1674,11 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// legacy scan for this archetype — both <c>DetectClusterMigrations</c>'s dirtyBits sweep and <c>RecomputeDirtyClusterAabbs</c>'s <c>ActiveClusterIds</c>
     /// iteration are replaced with sparse iteration over <see cref="ArchetypeClusterState.ClusterProcessBitmap"/>.
     /// <para>
-    /// Only set when EVERY spatial-field write on this archetype goes through <c>WriteSpatial</c>. Mutations via raw <c>GetSpan</c> or <c>OpenMut + Write</c>
-    /// will be invisible to the engine's spatial maintenance after this is enabled. The <c>TYPHON009</c> analyzer flags non-WriteSpatial mutation sites — once
-    /// those are zero, it's safe to opt in.
+    /// Only set when every spatial-field write on this archetype goes through <c>WriteSpatial</c>, an <c>EntityRefMut.Set</c> (or <c>Enable</c> with a
+    /// value) of the spatial component, or <c>Teleport</c>: a <c>Set</c> does the barrier's bookkeeping itself, and <c>Teleport</c> flags its slot. A
+    /// mutation via a raw <c>GetSpan</c> is invisible to the engine's spatial maintenance after this is enabled. The <c>TYPHON009</c> analyzer flags
+    /// non-WriteSpatial mutation sites. <c>WriteSpatial</c> stays the writer for a system moving many entities: it resolves the cluster's cell frame once
+    /// per cluster, where a <c>Set</c> resolves it per write.
     /// </para>
     /// </summary>
     [PublicAPI]
@@ -5181,11 +5189,14 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         try
         {
             InitializeArchetypesCore();
+            EndOpenPhases();
         }
         finally
         {
             // The summary describes the file only as the last close left it: nothing after this open may use it, whether the open completed or not.
             MMF.ReleaseChunkSummary();
+            _crashChainHeads = null;    // the reservation drops it; an open that never reached it must not keep every root
+            _crashRecordRoots = null;
         }
 
         _archetypeInitIncomplete = false;
@@ -5279,6 +5290,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // per-archetype loop and log one summary at the end, so a slow open shows exactly where the time went. The
         // Stopwatch.GetTimestamp() reads are ~nanoseconds — negligible against the work they bracket.
         var initStart = Stopwatch.GetTimestamp();
+        BeginOpenPhases("Archetypes");
         long cellStateTicks = 0;
         long clusterAabbTicks = 0;
         long versionedHeadTicks = 0;
@@ -5291,6 +5303,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         LastOpenVersionedHeadRebuildCount = 0;
         LastOpenVersionedHeadRebuildSkips = default;
         LastOpenClusterIndexRebuildCount = 0;
+        LastOpenIndexRebuild = null;
         LastOpenRebuildPlacementMap = null;
         LastOpenMigrationOrphanChainEntities = 0;
         _lastOpenArchetypeSetMigrations = null;
@@ -5791,8 +5804,8 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                         // component, and a field indexed for the first time has no entry in the persisted B+Tree directory — FindInDirectory throws rather
                         // than creating it. The deleted ComponentTable.BuildIndexedFieldInfo had per-field granularity (`useLoad = load &&
                         // !newIndexFieldIds.Contains(...)`); this home does not, so every tree is rebuilt from cluster data instead. That is also the only
-                        // correct choice: RebuildIndexesFromData does bare Adds with no clear, so running it over loaded trees would double-insert every
-                        // existing key and overwrite the AllowMultiple element-id tail, orphaning the original entries (#629).
+                        // correct choice: the rebuild (SortedIndexRebuild) fills empty trees with no clear, so running it over loaded trees would double-insert
+                        // every existing key and overwrite the AllowMultiple element-id tail, orphaning the original entries (#629).
                         //
                         // The SEGMENT is a different question, and conflating the two used to leak it: `hasNewIndex` sat in the load condition below, so the
                         // persisted segment was never even registered and a fresh one was allocated beside it — occupancy bits set, no claimant, gone for
@@ -5812,6 +5825,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                                 out var loadedIdx, TolerateTornSegmentsAtOpen))
                         {
                             indexSegment = loadedIdx;
+                            // A clean open's rebuild may flush half-built trees through its batch points' cycles (#1588). An open that dies then leaves
+                            // an unclean close with the WAL's segments in place (they survive every close), so the next open is a crash open, which
+                            // rebuilds. The failed-open marker cannot stand in for that: an open that never reached InitializeArchetypes sets it too.
                             loadIndexes = !crashPath && !hasNewIndex;
                         }
                         else
@@ -5880,15 +5896,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                         clusterState.InitializeIndexes(slotToTable, indexSegment, string64IndexSegment, transientIndexSegment,
                             transientString64IndexSegment, loadIndexes, changeSet);
 
-                        // Fresh indexes over a reopened database's existing cluster data ⇒ rebuild from scan. NOT on the crash path: there the cluster SoA is
-                        // still pre-apply at this point, so RebuildClusterIndexes (Phase 5) owns the rebuild. Exactly one of the two runs — RunWalV2Recovery
-                        // returns immediately when no WAL window exists.
-                        if (!loadIndexes && !crashPath && !isFreshAllocation && clusterState.ActiveClusterCount > 0)
-                        {
-                            using var idxEpoch = EpochGuard.Enter(EpochManager);
-                            NoteUniqueIndexRebuildConflicts(meta, clusterState.RebuildIndexesFromData(changeSet));
-                            LastOpenClusterIndexRebuildCount++;
-                        }
+                        // Trees created empty are filled later, once, by RebuildPendingClusterIndexes (RB-02, #1588): not here, where the cluster data is not
+                        // final yet — a crash open has its replay to apply, a clean one its HEAD rebuild and a migration its placement.
+                        clusterState.IndexRebuildPending = !loadIndexes;
                     }
                     finally
                     {
@@ -5976,10 +5986,17 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                         // Issue #229 Q10: InitializeSpatial now also allocates this archetype's own CellClusterPool sized to the grid's cell count.
                         clusterState.InitializeSpatial(slotToTable, _realms, meta.ArchetypeId);
                         meta.RealmKeySlotMask = clusterState.SpatialSlot.HasRealmKey ? (ushort)(1 << clusterState.SpatialSlot.RealmKeySlot) : (ushort)0;
+                        meta.SpatialSlotMask = 0;   // the metadata is process-wide: another engine's spatial slot must not leak in
                         // ClusterRef.Set stores neither: a position goes through WriteSpatial, a realm key through OpenMut (#1187).
                         if (clusterState.SpatialSlot.HasSpatialIndex)
                         {
                             clusterState.SetRefusedSlotMask |= (ushort)((1 << clusterState.SpatialSlot.Slot) | meta.RealmKeySlotMask);
+                            clusterState.HandOutRefusedSlotMask |= meta.RealmKeySlotMask;
+                            meta.SpatialSlotMask = (ushort)(1 << clusterState.SpatialSlot.Slot);
+                            if ((meta.VersionedSlotMask & meta.SpatialSlotMask) == 0)
+                            {
+                                clusterState.WriteSpatialSlot = clusterState.SpatialSlot.Slot;
+                            }
                         }
 
                         // Register with the per-table spatial state, which the trigger system reads
@@ -6012,9 +6029,11 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                             // Both timers still exist and are still reported separately, but they now split one walk rather than two passes: cellStateTicks is
                             // zero and the whole cost lands in clusterAabbTicks. Kept as two fields rather than collapsed to one so the open-time log line and
                             // the step-1 telemetry accessors keep their shape.
+                            MarkOpenPhase("Archetypes.Spatial");
                             var rebuildStart = Stopwatch.GetTimestamp();
                             clusterState.RebuildSpatialStateFromData(Realm0Grid, EpochManager);
                             clusterAabbTicks += Stopwatch.GetTimestamp() - rebuildStart;
+                            MarkOpenPhase("Archetypes");
                         }
                     }
                     finally
@@ -6071,11 +6090,23 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // Rebuild entity maps from persisted ComponentTable data (entities from prior database sessions). On a clean
         // reopen this is the O(1) persisted-EntityMap fast path; it only walks entities for legacy / migrated DBs.
         var entityMapStart = Stopwatch.GetTimestamp();
+        MarkOpenPhase("EntityMap");
+        LastOpenEntityMapBuildPartitions = LastOpenEntityMapRangesHalved = ChainHeadScansReusedAtOpen = RecordRootsReusedAtOpen = 0;
         RebuildEntityMapsFromPersistedData();
+        CompactCrashChainHeadsForReservation();
         var entityMapTicks = Stopwatch.GetTimestamp() - entityMapStart;
 
         // Drain the cluster head rebuilds deferred above — the EntityMap they read is now freshly derived, not the untrusted loaded one.
+        MarkOpenPhase("VersionedHeads");
         versionedHeadTicks += DrainDeferredVersionedHeadRebuilds();
+        MarkOpenPhase("Archetypes.Finish");
+
+        // A clean open's index rebuild (RB-02): the trees the init block created empty, filled now that the migration's placement and every HEAD rebuild are
+        // done. A crash open's waits for Phase 5, after the replay. Nothing between the init block and here reads a cluster tree.
+        if (!CrashRecoveryAtOpen)
+        {
+            RebuildPendingClusterIndexes();
+        }
 
         // Give back the pages of every segment a schema migration replaced. Last legal moment: the rebuild above is the only reader of a pre-migration cluster
         // (review M9). Not while a migration is uncommitted: the persisted catalog still names these segments, and an open that fails before the commit must
@@ -6155,6 +6186,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // WAL v2 crash recovery (P1.2): replay committed records that postdate the last checkpoint, now that archetypes,
         // EntityMaps, and the page cache are online — the correct place, unlike the never-wired in-ctor WalRecovery(dbe:null)
         // that runs before component metadata exists (TXW-1). No-op on a clean reopen (the WAL window is empty).
+        MarkOpenPhase("Archetypes.Finish");
         RunWalV2Recovery();
 
         // The clusters the replay's destroys emptied, and the empty ones the open's scan found allocated — a drain pending when the engine stopped — are only
@@ -6229,7 +6261,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         }
 
         // Before the replay allocates anything: every chunk the on-disk chains name is taken, so the replay never hands one out again (#1251).
+        MarkOpenPhase("Reserve.LiveRoots");
         ReserveChainChunksAfterCrash();
+        MarkOpenPhase("Reserve.Text");
 
         // Likewise every text chunk a handle in the file names, the content chunks the line above took included (#1094, TXT-03).
         ReserveTextChunksAfterCrash();
@@ -6243,6 +6277,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // Read with a throwaway IO when no backend is injected; the WAL writer's handles coexist (segments open with sharing).
         var walIO = _injectedWalIo ?? new WalFileIO();
         RecoveryDriver.Result result;
+        MarkOpenPhase("Replay");
         try
         {
             result = new RecoveryDriver().Run(walIO, walDir, this, checkpointLsn);
@@ -6296,37 +6331,44 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // Phase 4 — SCRUB (03-recovery.md §6, D1): now that the WAL window is applied, collapse every Versioned revision chain
         // to its HEAD so the consolidated base carries no pre-crash MVCC history. Runs before the seal so its mutations are
         // consolidated into the data file by the same checkpoint.
+        MarkOpenPhase("Scrub");
         ScrubVersionedChains();
 
         // Phase 4b — the component-collection segments' orphans (#1307, REAP-02): a buffer named by nothing once the chains are their heads — one whose free a
         // checkpoint had not written, one a swept orphan named — is freed. After the scrub, which releases what dropped revisions named.
+        MarkOpenPhase("Sweep.Collections");
         SweepCollectionOrphans();
 
         // Phase 4b' — the text segment's orphans (#1094, TXT-03): the chunk a replayed row held before the replay gave it a fresh one, a dropped revision's.
+        MarkOpenPhase("Sweep.Text");
         SweepTextOrphans();
 
         // Phase 4c — the slots hidden when the process died (VIS-09, RB-08): free on disk with their entity ids in place, their claims and cleanups lost.
         // Before
         // the seal, so the same checkpoint writes them.
+        MarkOpenPhase("ClearFreeSlots");
         ClearFreeSlotsAfterCrash();
 
         // Phase 5 — REBUILD (03-recovery.md §7, RB-01): repopulate every archetype's secondary indexes from the now-final chain HEADs. The indexes were emptied
         // at open on the crash path; this rebuild replaces FPI repair of torn checkpointed index pages. Before the seal so the same checkpoint consolidates the
         // rebuilt index pages.
+        MarkOpenPhase("IndexRebuild");
         //
         // The per-ComponentTable half of this walk is gone (#629). Every archetype is cluster-backed, so that home receives no entries and nothing reads it —
         // rebuilding it meant enumerating every Versioned chain head in the database on every crash reopen to populate a tree no query consults. RB-01 is still
         // satisfied, by the per-archetype rebuild below, which is now the only home there is.
         // they were loaded from disk at open and never rebuilt, which left RB-04's "a derived page was discarded and rebuilt" premise false for this home —
         // a torn cluster-index node page was neither loud-failed nor rebuilt, but silently served.
-        RebuildClusterIndexes();
+        RebuildPendingClusterIndexes();
 
         // Phase 5b — SPATIAL (RB-01, #1054). The cell layer is derived exactly like the indexes, and the only rebuild so far — InitializeArchetypes' — saw
         // the clusters as they were BEFORE this window was applied. Replayed spawns claim cell-agnostic slots (RecoveryApplier), often into clusters that
         // rebuild never saw at all (a crash before the first checkpoint leaves the cluster segment empty at open), so the reopened database answered every
         // spatial query with nothing. Rebuilt from scratch now that cluster data is final; its per-slot check files any mixed-cell cluster's strays for
         // the first fence (Realms P0.2).
+        MarkOpenPhase("Spatial.Recovery");
         RebuildSpatialLayerAfterRecovery();
+        MarkOpenPhase("Suspects");
 
         // Phase 6 — SUSPECT RESOLUTION (03-recovery.md §9, RB-04): now that derived structures are rebuilt and chains scrubbed, classify every page that failed
         // CRC during recovery (RecoverySuspect mode). Derived/orphaned suspects are already healed (rebuilt / freed by scrub); a suspect page still holding a live
@@ -6340,6 +6382,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             PrepareSchemaCommit();
         }
 
+        MarkOpenPhase("Seal");
         SealRecovery(result.MaxLsn, checkpointLsn);
 
         if (_pendingSchemaCommit != null)
@@ -6371,7 +6414,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // AFTER the seal because the seal checkpoint can still grow segments (e.g. EntityMap bucket pages allocated as it flushes deferred work), so page ownership is
         // final only afterwards. The corrected bitmap is held dirty (DC > 0, so it can't be evicted stale) and consolidated by the next checkpoint / clean shutdown;
         // if this session crashes again first, recovery simply re-derives (idempotent).
+        MarkOpenPhase("Occupancy");
         RederiveOccupancyOnCrash();
+        MarkOpenPhase("Finish");
     }
 
     /// <summary>
@@ -6590,25 +6635,46 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         => kind is StorageSegmentKind.Index or StorageSegmentKind.Spatial or StorageSegmentKind.Occupancy;
 
     /// <summary>
-    /// Phase 5, per-archetype half (RB-01 / RB-02, #656). Repopulates every cluster-backed archetype's own B+Trees from the cluster SoA, which the apply and
-    /// scrub phases have just brought to its final state.
+    /// The open's one index rebuild pass (RB-01 / RB-02, #656, #1588): fills, from the cluster SoA, every archetype's B+Trees the init block created empty
+    /// (<see cref="ArchetypeClusterState.IndexRebuildPending"/>), and clears the flag, so no tree is filled twice in one open.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Crash path only — the trees were cleared and left empty by the cluster-index init block, which no longer trusts a persisted index segment after a
-    /// crash. On a clean reopen this method never runs (<see cref="RunWalV2Recovery"/> returns immediately with no WAL window) and the init block does the
-    /// rebuild itself, over data that is already final.
+    /// Runs once per open, where the cluster data is final: in Phase 5 of a crash open, after the replay and the scrub; on a clean open after
+    /// <see cref="DrainDeferredVersionedHeadRebuilds"/>, once a migration has placed its entities and every Versioned HEAD is rebuilt. A crash open that
+    /// also migrated used to fill the migrating archetype's trees in the placement and again here, over trees nothing had cleared: every unique key a
+    /// conflict, every multi-value location twice.
     /// </para>
     /// <para>
     /// Rebuilding from the cluster SoA rather than from chain heads is what makes this correct for a cluster archetype whatever its slots' storage modes: the
     /// cluster slot IS the head for SingleVersion, and holds the published head for Versioned (D1). <c>ActiveClusterCount == 0</c> — an archetype whose
     /// entities were all in the lost window — leaves the empty trees alone, which is the right answer, not a skipped rebuild.
     /// </para>
+    /// <para>
+    /// Batch points on every open, clean ones included (CK-08): the scan holds one epoch scope, and without them every page it touches stays epoch-held, so a
+    /// rebuild over more clusters than the cache stalls on back-pressure (#1183).
+    /// </para>
     /// </remarks>
-    private void RebuildClusterIndexes()
+    private void RebuildPendingClusterIndexes()
     {
-        using var guard = EpochGuard.Enter(EpochManager);
-        var changeSet = MMF.CreateChangeSet();
+        // No scope check here: RebuildWorkers.Run refuses a coordinator that holds one, and only when an archetype has work for the workers. An open with
+        // nothing pending must not fail because a transaction a closed engine left alive still holds its scope on this thread (#1268's test does that).
+        // A directory of this database's own (inside the bundle, or named after it): the bundle lock makes every file in it this database's, and no rebuild
+        // of this open has started, so whatever a previous process left there goes (RB-10).
+        var tempDirectory = SortedIndexRebuild.TempDirectoryOf(_options.IndexRebuild, MMF.BundleDirectory);
+        RebuildTempFile.Sweep(tempDirectory);
+        _indexRebuildNode ??= new ResourceNode("IndexRebuild", ResourceType.Node, this);
+
+        // The workers own their scopes and ChangeSets, saved when each phase ends and released when it fails (CK-08, RB-09); this thread holds no scope
+        // while they run, or every page they touch would stay held.
+        var environment = new RebuildEnvironment
+        {
+            Epochs = EpochManager,
+            CreateChangeSet = () => MMF.CreateChangeSet(),
+            BatchPoint = RecoveryBatchPoint,
+            OtherFailure = ex => LogIndexRebuildWorkerFailure(ex),
+            Workers = IndexRebuildWorkers(_options.IndexRebuild, MMF.CacheSlotCount),
+        };
         try
         {
             foreach (var meta in OwnArchetypes())
@@ -6619,18 +6685,69 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                 }
 
                 var clusterState = _archetypeStates[meta.ArchetypeId]?.ClusterState;
-                if (clusterState?.IndexSlots == null || clusterState.ActiveClusterCount == 0)
+                if (clusterState is not { IndexRebuildPending: true })
                 {
                     continue;
                 }
 
-                NoteUniqueIndexRebuildConflicts(meta, clusterState.RebuildIndexesFromData(changeSet, () => RecoveryBatchPoint(changeSet, RecoveryPass.Indexes)));
+                clusterState.IndexRebuildPending = false;
+                if (clusterState.IndexSlots == null || clusterState.ActiveClusterCount == 0)
+                {
+                    continue;
+                }
+
+                var context = new SortedIndexRebuild.Context
+                {
+                    State = clusterState,
+                    Options = _options.IndexRebuild,
+                    Owner = new BufferOwner(MemoryAllocator, _indexRebuildNode),
+                    TempDirectory = tempDirectory,
+                    TempFileName = $"{RebuildTempFile.FilePrefix}{meta.ArchetypeId}{RebuildTempFile.Extension}",
+                    Environment = environment,
+                    Stats = LastOpenIndexRebuild ??= new IndexRebuildStats(),
+                    Logger = _logger,
+                    ArchetypeName = meta.ArchetypeType?.Name ?? meta.ArchetypeId.ToString(),
+                    ArchetypeId = (ushort)Math.Min(meta.ArchetypeId, ushort.MaxValue),
+                    DataFilePagesRead = () => MMF.DataFilePagesRead,
+                    DataFilePagesWritten = () => MMF.DataFilePagesWritten,
+                };
+                NoteUniqueIndexRebuildConflicts(meta, SortedIndexRebuild.Run(context));
                 LastOpenClusterIndexRebuildCount++;
             }
         }
         finally
         {
-            changeSet.SaveChanges();
+            TryRemoveEmptyDirectory(tempDirectory);
+        }
+    }
+
+    /// <summary>
+    /// The index rebuild's worker threads (design §D8): <see cref="IndexRebuildOptions.Workers"/>, or <c>min(ProcessorCount, 8)</c> when 0, and never more
+    /// than one per 256 cache pages, so the pages all workers hold in flight stay a small part of the cache; at least one.
+    /// </summary>
+    internal static int IndexRebuildWorkers(IndexRebuildOptions options, int cachePages)
+    {
+        var wanted = options.Workers > 0 ? options.Workers : Math.Min(Environment.ProcessorCount, 8);
+        return Math.Max(1, Math.Min(wanted, cachePages / 256));
+    }
+
+    /// <summary>The resource node the index rebuild's native buffers are children of, created at the first rebuild pass (#1588).</summary>
+    private ResourceNode _indexRebuildNode;
+
+    private static void TryRemoveEmptyDirectory(string directory)
+    {
+        try
+        {
+            if (Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).GetEnumerator().MoveNext())
+            {
+                Directory.Delete(directory);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 
@@ -7353,8 +7470,8 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// </para>
     /// <para>
     /// Only positions, chain roots, enabled bits and SingleVersion bytes are written here. The HEAD bytes of each Versioned slot are filled by
-    /// <see cref="ArchetypeClusterState.RebuildVersionedHeadFromChain"/>, then the per-archetype B+Trees by
-    /// <see cref="ArchetypeClusterState.RebuildIndexesFromData"/>, then the spatial layer with each new cluster's realm hint — each over the previous one's
+    /// <see cref="ArchetypeClusterState.RebuildVersionedHeadFromChain"/>, then the spatial layer with each new cluster's realm hint, the per-archetype
+    /// B+Trees later, once, by <see cref="RebuildPendingClusterIndexes"/> (#1588) — each over the previous one's
     /// output.
     /// </para>
     /// </remarks>
@@ -7565,14 +7682,10 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         clusterState.RebuildVersionedHeadFromChain(meta, state, cs, false, out var headSkips, addedSlotMask: set?.Diff.AddedMask ?? 0);
         NoteVersionedHeadRebuildSkips(meta, in headSkips);
 
-        // Every entity just moved to a new (clusterChunkId, slotIndex), and a per-archetype index entry IS a cluster position, so any tree that survived the
-        // reopen now points at the old geometry. This scan also covers a component that merely GAINED an index: its tree is created empty, and this fills it —
-        // the per-archetype replacement for ComponentTable.PopulateNewIndexes.
-        if (clusterState.IndexSlots != null && clusterState.ActiveClusterCount > 0)
-        {
-            NoteUniqueIndexRebuildConflicts(meta, clusterState.RebuildIndexesFromData(cs));
-            LastOpenClusterIndexRebuildCount++;
-        }
+        // No index rebuild here. Every entity just moved to a new (clusterChunkId, slotIndex), and a per-archetype index entry IS a cluster position, but this
+        // open allocated the archetype fresh segments, so its trees were created empty and are pending: RebuildPendingClusterIndexes fills them once, after
+        // this HEAD rebuild on a clean open and after the replay on a crash one. Rebuilt here too, a crash open indexed every entity twice (#1588).
+        Debug.Assert(clusterState.IndexSlots == null || clusterState.IndexRebuildPending, "a re-placed archetype's trees are pending a rebuild");
 
         // Spatial state is the third derived structure over cluster data, and its normal rebuild runs inside InitializeArchetypes — before this method has
         // placed anything, so it would have seen an empty cluster. Redo it here or the archetype reopens with entities present and every spatial query empty.
@@ -8315,7 +8428,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
     /// <summary>
     /// AP-03: whether a fence must log nothing — the engine stopped committing over a partial publish. Logged once. Both fence paths call it before they
-    /// append: the serial <see cref="WriteTickFence"/>, and the runtime's parallel fence, whose table and archetype appends never pass through it. A tick
+    /// append: the serial <see cref="WriteTickFence(long, ChangeSet)"/>, and the runtime's parallel fence, whose table and archetype appends never pass through it. A tick
     /// path must not throw, so the fence returns instead of meeting <see cref="DurabilityLog"/>'s refusal.
     /// </summary>
     private bool FenceMustNotAppend(long tickNumber)
@@ -8559,15 +8672,22 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             // cluster holds them. They used to be snapshotted from the map first, as the one value the rebuild could not derive: a walk of the whole map
             // and a dictionary of every entity, which could only agree with the cluster or be wrong — a tear handed it garbage bits, and a crash during this
             // pass left a partial map for the next open to snapshot (#398, #1306).
-            state.EntityMap.ClearForRebuild(cs);
-
-            if (meta.IsClusterEligible)
+            if (meta.IsClusterEligible && state.ClusterState?.ClusterSegment != null)
             {
+                // Emptied at its final size and filled in bucket order (#1665).
                 RebuildClusterEntityMapEntries(meta, state, cs);
+                MarkOpenPhase("EntityMap");
             }
             else
             {
-                BuildFlatEntityMapEntries(meta, state, cs, true);
+                MarkOpenPhase("EntityMap.Clear");
+                state.EntityMap.ClearForRebuild(cs);
+
+                // A pure-Transient cluster archetype has no persistent data to rebuild from: its map stays empty.
+                if (!meta.IsClusterEligible)
+                {
+                    BuildFlatEntityMapEntries(meta, state, cs, true);
+                }
             }
 
             _crashRebuiltEntityMapSegments.Add(state.EntityMap.Segment.RootPageIndex);
@@ -8611,148 +8731,6 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         }
     }
 
-    /// <summary>
-    /// Re-derive a cluster archetype's EntityMap from the cluster segment alone. Walks every live slot of every active cluster (the same occupancy-bit walk
-    /// as <see cref="ArchetypeClusterState.RebuildIndexesFromData"/>) and rebuilds the <c>ClusterEntityRecord</c> from self-describing cluster state: the
-    /// EntityKey from <c>EntityKeys[slot]</c>, the per-entity enabled mask reconstructed from the per-component <c>EnabledBits[C]</c> bitmaps, and each
-    /// Versioned slot's compRevFirstChunkId from the chain-head scan. BornTSN/DiedTSN = 0 (live, committed before checkpoint — same convention as the flat
-    /// rebuild). Inserted via the split-aware <c>InsertDuringRebuild</c> into the just-cleared map.
-    /// </summary>
-    private unsafe void RebuildClusterEntityMapEntries(ArchetypeMetadata meta, ArchetypeEngineState state, ChangeSet cs)
-    {
-        var clusterState = state.ClusterState;
-        if (clusterState?.ClusterSegment == null)
-        {
-            return; // pure-Transient cluster — no persistent data to rebuild from
-        }
-
-        var layout = clusterState.Layout;
-        var slotToVi = layout.SlotToVersionedIndex;
-
-        // Versioned chain heads per slot (compRevFirstChunkId keyed by EntityPK) — the same source the flat rebuild uses for the per-slot location.
-        var chainHeads = new Dictionary<long, int>[meta.ComponentCount];
-        var namedHeads = new HashSet<int>[meta.ComponentCount];
-        if (meta.VersionedSlotMask != 0 && slotToVi != null)
-        {
-            for (var slot = 0; slot < meta.ComponentCount; slot++)
-            {
-                if (slotToVi[slot] < 0)
-                {
-                    continue;
-                }
-
-                var table = state.SlotToComponentTable[slot];
-                if (table?.CompRevTableSegment != null && table.StorageMode == StorageMode.Versioned
-                    && table.CompRevTableSegment.ChunkCapacity > 0 && table.CompRevTableSegment.AllocatedChunkCount > 0)
-                {
-                    namedHeads[slot] = [];
-                    chainHeads[slot] = ComponentRevisionManager.EnumerateVersionedChainHeads(table, RoutingIdOf(meta), acceptNamedRoots: true,
-                        namedHeads[slot]);
-                }
-            }
-        }
-
-        var recordBuf = stackalloc byte[ClusterEntityRecordAccessor.RecordSize(meta.VersionedSlotCount)];
-
-        // The clusters read and released page by page (EP-02): the segment can be larger than the cache, and an epoch-tagged walk of it pinned all of it
-        // (#1183). A cluster's address holds until this accessor's next miss — the next cluster's.
-        var clusterAccessor = clusterState.ClusterSegment.CreateScanAccessor();
-        long maxEntityKey = 0;
-        var sinceBatchPoint = 0;
-        try
-        {
-            for (var c = 0; c < clusterState.ActiveClusterCount; c++)
-            {
-                // Between clusters, every RecoveryBatchSize entities: the map's pages written so far saved, the batch's pages unpinned (#1183, CK-08). The
-                // map accessor lives for one insert, the cluster accessor is a scan one: nothing here holds an epoch-protected address across it.
-                if (sinceBatchPoint >= RecoveryBatchSize)
-                {
-                    RecoveryBatchPoint(cs, RecoveryPass.EntityMap);
-                    sinceBatchPoint = 0;
-                }
-
-                var chunkId = clusterState.ActiveClusterIds[c];
-                byte* clusterBase = clusterAccessor.GetChunkAddress(chunkId);
-                sinceBatchPoint += BitOperations.PopCount(*(ulong*)clusterBase);
-                ulong occupancy = *(ulong*)clusterBase;
-
-                while (occupancy != 0)
-                {
-                    var slotIndex = BitOperations.TrailingZeroCount(occupancy);
-                    occupancy &= occupancy - 1;
-
-                    var entityPK = *(long*)(clusterBase + layout.EntityIdsOffset + slotIndex * 8);
-                    var entityKey = EntityId.FromRaw(entityPK).EntityKey;
-
-                    ClusterEntityRecordAccessor.InitializeRecord(recordBuf, meta.VersionedSlotCount);
-                    ref var header = ref ClusterEntityRecordAccessor.GetHeader(recordBuf);
-                    header.BornTSN = 0; // committed before checkpoint → always visible
-                    header.DiedTSN = 0; // live (occupancy bit set)
-                    clusterState.NoteClusterBorn(chunkId, 0);   // H1: reopened clusters are all-genesis, so seed the summary rather than leaving it unknown
-
-                    // The per-entity 16-bit mask from the cluster's per-component EnabledBits[c] (bit slotIndex set ⇒ component c enabled), which every
-                    // commit keeps equal to the committed record and dirties with the cluster page (ENABLE-01).
-                    ushort enabledMask = 0;
-                    for (var comp = 0; comp < meta.ComponentCount; comp++)
-                    {
-                        var compEnabled = *(ulong*)(clusterBase + layout.EnabledBitsOffset(comp));
-                        if ((compEnabled & (1UL << slotIndex)) != 0)
-                        {
-                            enabledMask |= (ushort)(1 << comp);
-                        }
-                    }
-
-                    header.EnabledBits = enabledMask;
-
-                    ClusterEntityRecordAccessor.SetClusterChunkId(recordBuf, chunkId);
-                    ClusterEntityRecordAccessor.SetSlotIndex(recordBuf, (byte)slotIndex);
-
-                    if (slotToVi != null)
-                    {
-                        for (var slot = 0; slot < meta.ComponentCount; slot++)
-                        {
-                            var vi = slotToVi[slot];
-                            if (vi < 0)
-                            {
-                                continue;
-                            }
-
-                            var head = 0;
-                            chainHeads[slot]?.TryGetValue(entityPK, out head);
-                            ClusterEntityRecordAccessor.SetCompRevFirstChunkId(recordBuf, vi, head);
-
-                            // A root adopted from the named chunks: the lock reset at the table's load leaves named chunks as they are (#1251).
-                            if (head != 0 && namedHeads[slot] != null && namedHeads[slot].Contains(head))
-                            {
-                                ComponentRevisionManager.ResetChainLocks(state.SlotToComponentTable[slot].CompRevTableSegment, this, [head]);
-                            }
-                        }
-                    }
-
-                    var mapAccessor = state.EntityMap.Segment.CreateChunkAccessor(cs);
-                    state.EntityMap.InsertDuringRebuild(entityKey, recordBuf, ref mapAccessor, cs);
-                    mapAccessor.Dispose();
-
-                    if (entityKey > maxEntityKey)
-                    {
-                        maxEntityKey = entityKey;
-                    }
-                }
-            }
-        }
-        finally
-        {
-            clusterAccessor.Dispose();
-        }
-
-        // A max, never an assignment: the persisted counter may be above every occupied key — the top-key entity destroyed — and keys are never
-        // recycled (RB-06). Assigned, the next spawn was handed the dead entity's key (#1164).
-        if (maxEntityKey > state.NextEntityKey)
-        {
-            state.NextEntityKey = maxEntityKey;
-        }
-    }
-
     /// <summary>Recovery, before the log replay: marks allocated every chunk a Versioned chain names (#1251; see the per-table method).</summary>
     private void ReserveChainChunksAfterCrash()
     {
@@ -8768,29 +8746,37 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         var changeSet = MMF.CreateChangeSet();
         try
         {
-            foreach (var (table, roots) in CollectLiveChainRoots())
+            foreach (var (table, roots) in CollectLiveChainRoots(takeRecordRoots: true))
             {
                 // Before the union: only the chains the records name (a flat archetype's, as its scan finds them) — a named chunk the scan accepts can be a
                 // live overflow chunk.
-                ChainsCollapsedAtOpen += ComponentRevisionManager.CollapseTornChainsBeforeReplay(table, roots, changeSet);
+                MarkOpenPhase("Reserve.Collapse");
+                var collapsed = ComponentRevisionManager.CollapseTornChainsBeforeReplay(table, roots, changeSet);
+                ChainsCollapsedAtOpen += collapsed;
                 var reserved = _reservedContentChunks[table] = [];
-                roots.UnionWith(ComponentRevisionManager.EnumerateVersionedChainHeads(table, null, acceptNamedRoots: true).Values);
+                MarkOpenPhase("Reserve.ChainHeads");
+                roots.UnionWith(ChainHeadsForReservation(table, collapsed > 0));
+                MarkOpenPhase("Reserve.Walk");
                 ChainChunksReservedAtOpen += ComponentRevisionManager.ReserveChainChunksAfterCrash(table, roots, reserved);
+                MarkOpenPhase("Reserve.LiveRoots");
             }
         }
         finally
         {
             changeSet.SaveChanges();
+            _crashChainHeads = null;
+            _crashRecordRoots = null;
         }
     }
 
     /// <summary>
-    /// Between bounded batches of a crash open's pass (#1183, CK-08): the batch's <paramref name="changeSet"/>, if any, has its marks released — its pages
-    /// stay owed (PS-10), unevictable until written — the pages the batch touched stop being epoch-held (the thread's pin moves to a new epoch), and once
-    /// the owed pages pass the dirty-page threshold a flush-only cycle writes them. Released, not saved (#1588): saved, every batch of 1,024 entities wrote
-    /// the pages it dirtied, and the index rebuild's random inserts re-dirtied the same B+Tree pages batch after batch — a 7 GB world's crash open at
-    /// 512 MiB wrote more than 91 GB in 5.5 min without finishing; released, it recovered in 95 s writing 15.3 GB. A pass calls it only where it holds no
-    /// page address across the call: the refresh moves the pin of every scope on this thread. Samples the epoch-held pages first.
+    /// Between bounded batches of a crash open's pass, or of the index rebuild on any open (#1183, CK-08): the batch's <paramref name="changeSet"/>, if
+    /// any, has its marks released — its pages stay owed (PS-10), unevictable until written — the pages the batch touched stop being epoch-held (the
+    /// thread's pin moves to a new epoch), and once the owed pages pass the dirty-page threshold a flush-only cycle writes them. Released, not saved
+    /// (#1588): saved, every batch of 1,024 entities wrote the pages it dirtied, and the index rebuild's random inserts re-dirtied the same B+Tree pages
+    /// batch after batch — a 7 GB world's crash open at 512 MiB wrote more than 91 GB in 5.5 min without finishing; released, it recovered in 95 s writing
+    /// 15.3 GB. A pass calls it only where it holds no page address across the call: the refresh moves the pin of every scope on this thread. Samples the
+    /// epoch-held pages first.
     /// </summary>
     internal void RecoveryBatchPoint(ChangeSet changeSet, RecoveryPass pass)
     {
@@ -8800,28 +8786,46 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             return;
         }
 
-        RecoveryBatchPointProbe?.Invoke(pass, RecoveryBatchPoints);
+        // Counted first, so the number the probe sees is this batch point's own when several threads make them at once (the sorted index rebuild's
+        // workers, #1588); the probe is serialised, so a test's counting closure stays exact.
+        var made = Interlocked.Increment(ref _recoveryBatchPoints) - 1;
+        var probe = RecoveryBatchPointProbe;
+        if (probe != null)
+        {
+            lock (RecoveryBatchPointProbeLock)
+            {
+                probe(pass, made);
+            }
+        }
+
         ThrowIfRecoveryCheckpointerFailed();
 
         // Sampled: the census reads every slot, and a large database with a large cache makes tens of thousands of batch points (review).
-        if ((RecoveryBatchPoints & (RecoveryEpochHeldSampleEvery - 1)) == 0)
+        if ((made & (RecoveryEpochHeldSampleEvery - 1)) == 0)
         {
             var held = MMF.CountEpochProtectedPages();
-            if (held > PeakRecoveryEpochHeldPages)
+            var peak = Volatile.Read(ref _peakRecoveryEpochHeldPages);
+            while (held > peak)
             {
-                PeakRecoveryEpochHeldPages = held;
+                var seen = Interlocked.CompareExchange(ref _peakRecoveryEpochHeldPages, held, peak);
+                if (seen == peak)
+                {
+                    break;
+                }
+
+                peak = seen;
             }
         }
 
         changeSet?.ReleaseDirtyMarks();
         EpochManager.RefreshScope();
-        RecoveryBatchPoints++;
         var threshold = _options.Resources.CheckpointDirtyPageThresholdPercent;
         var limit = RecoveryFlushThresholdPercentForTest >= 0 ? RecoveryFlushThresholdPercentForTest
             : threshold > 0 ? Math.Min(threshold, RecoveryFlushMaxThresholdPercent) : RecoveryFlushMaxThresholdPercent;
         if (CheckpointManager != null && MMF.WritebackDebtPercent() >= limit)
         {
-            CheckpointManager.RunFlushOnlyCycle();
+            // The debt is read again under the cycle lock: index rebuild workers queued behind one flush find it paid and run no empty cycle.
+            CheckpointManager.RunFlushOnlyCycle(() => MMF.WritebackDebtPercent() >= limit);
             ThrowIfRecoveryCheckpointerFailed();
         }
     }
@@ -8838,7 +8842,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         if (fatal != null)
         {
             throw new DurabilityException(TyphonErrorCode.RecoveryCheckpointFailed,
-                $"Crash recovery failed: the checkpointer hit a fatal failure before the recovery was sealed ({fatal.Message})", fatal);
+                $"The open failed: the checkpointer hit a fatal failure before the open's recovery or index rebuild completed ({fatal.Message})", fatal);
         }
     }
 
@@ -8849,11 +8853,18 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     // Every how many batch points the epoch-held census is taken (a power of two).
     private const int RecoveryEpochHeldSampleEvery = 16;
 
-    /// <summary>The most pages an epoch scope held at the last crash open's batch points, sampled every 16th (<see cref="RecoveryBatchPoint"/>). Diagnostic.</summary>
-    internal int PeakRecoveryEpochHeldPages { get; private set; }
+    /// <summary>The most pages an epoch scope held at this engine's open batch points, sampled every 16th (<see cref="RecoveryBatchPoint"/>).
+    /// Diagnostic.</summary>
+    internal int PeakRecoveryEpochHeldPages => Volatile.Read(ref _peakRecoveryEpochHeldPages);
 
-    /// <summary>Batch points the last crash open's passes made. Diagnostic.</summary>
-    internal int RecoveryBatchPoints { get; private set; }
+    private int _peakRecoveryEpochHeldPages;
+
+    /// <summary>Batch points this engine's open passes made, the index rebuild's on a clean open included. Diagnostic.</summary>
+    internal int RecoveryBatchPoints => Volatile.Read(ref _recoveryBatchPoints);
+
+    private int _recoveryBatchPoints;
+
+    private static readonly Lock RecoveryBatchPointProbeLock = new();
 
     /// <summary>Entities, records or chains a recovery pass handles between two batch points. A test lowers it, [NonParallelizable], and restores it.</summary>
     internal static int RecoveryBatchSize { get; set; } = DefaultRecoveryBatchSize;
@@ -8872,12 +8883,21 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         VersionedHeads,
         Replay,
         Scrub,
-        Indexes,
+
+        /// <summary>The index rebuild's stage: the cluster walk that copies the keys out (#1588).</summary>
+        IndexStage,
+
+        /// <summary>The index rebuild's build: the merge of each tree's runs and its bottom-up build.</summary>
+        IndexBuild,
+
+        /// <summary>The index rebuild's write-back of the multi-value element ids to the cluster tails.</summary>
+        IndexWriteBack,
     }
 
     /// <summary>
     /// Called at each batch point with the pass and the batch points made so far, before the batch is saved: a test throws from it to stop a crash open
-    /// in the middle of a pass, as a crash would, and reopens (#1183, AP-12). Test seam.
+    /// in the middle of a pass, as a crash would, and reopens (#1183, AP-12). Test seam. Invoked under one static lock, so a probe must never wait on
+    /// another thread that makes batch points: that thread would block on the lock the probe holds.
     /// </summary>
     internal static Action<RecoveryPass, int> RecoveryBatchPointProbe { get; set; }
 
@@ -8898,12 +8918,12 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// replay, the chains it walks and grows; after it, those the scrub keeps. A table is shared by the archetypes that hold its component, so its roots are
     /// the union of theirs. The records, not the chain-head scan: the scan keeps one root per entity, and an entity whose spawn the replay re-applied has two
     /// — the scrub kept the old and swept the one its record names; a destroyed entity's chain has no record, so it is no root and the sweep frees it
-    /// (#1251).
+    /// (#1251). Before the replay (<paramref name="takeRecordRoots"/>), a cluster archetype whose map this open re-derived takes the roots its rebuild wrote
+    /// into the records (#1665): nothing rewrites a record between the two, and those roots are what the walk would read back.
     /// </summary>
-    private unsafe Dictionary<ComponentTable, HashSet<int>> CollectLiveChainRoots()
+    private Dictionary<ComponentTable, HashSet<int>> CollectLiveChainRoots(bool takeRecordRoots = false)
     {
         var byTable = new Dictionary<ComponentTable, HashSet<int>>();
-        var record = stackalloc byte[ClusterEntityRecordAccessor.MaxRecordSize];
         foreach (var meta in OwnArchetypes())
         {
             var state = _archetypeStates[meta.ArchetypeId];
@@ -8930,6 +8950,27 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
             var clusterState = state.ClusterState;
             var slotToVi = clusterState?.Layout.SlotToVersionedIndex;
+            if (takeRecordRoots && _crashRecordRoots != null && _crashRecordRoots.Remove(meta.ArchetypeId, out var recorded))
+            {
+                for (var slot = 0; slot < meta.ComponentCount; slot++)
+                {
+                    var table = state.SlotToComponentTable[slot];
+                    if (recorded[slot] != null && table != null && byTable.TryGetValue(table, out var taken))
+                    {
+                        taken.EnsureCapacity(taken.Count + recorded[slot].Count);
+                        taken.UnionWith(recorded[slot]);
+                    }
+                }
+
+                if (VerifyRecordRootsForTest)
+                {
+                    VerifyRecordRoots(meta, state, recorded);
+                }
+
+                RecordRootsReusedAtOpen++;
+                continue;
+            }
+
             if (clusterState?.ClusterSegment == null || slotToVi == null)
             {
                 // A flat archetype: its records hold no cluster to walk — its chains are found by the scan, as its map rebuild finds them.
@@ -8945,47 +8986,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                 continue;
             }
 
-            var layout = clusterState.Layout;
-            var clusterAccessor = clusterState.ClusterSegment.CreateScanAccessor();
-            var mapAccessor = state.EntityMap.Segment.CreateScanAccessor();
-            try
-            {
-                for (var c = 0; c < clusterState.ActiveClusterCount; c++)
-                {
-                    var clusterChunkId = clusterState.ActiveClusterIds[c];
-                    var clusterBase = clusterAccessor.GetChunkAddress(clusterChunkId);
-                    var occupancy = *(ulong*)clusterBase;
-                    while (occupancy != 0)
-                    {
-                        var slotIndex = BitOperations.TrailingZeroCount(occupancy);
-                        occupancy &= occupancy - 1;
-                        var entityPk = *(long*)(clusterBase + layout.EntityIdsOffset + slotIndex * 8);
-                        if (!state.EntityMap.TryGet(EntityId.FromRaw(entityPk).EntityKey, record, ref mapAccessor))
-                        {
-                            continue;
-                        }
-
-                        for (var slot = 0; slot < meta.ComponentCount; slot++)
-                        {
-                            var vi = slotToVi[slot];
-                            var table = state.SlotToComponentTable[slot];
-                            var chainRoot = vi >= 0 ? ClusterEntityRecordAccessor.GetCompRevFirstChunkId(record, vi) : 0;
-                            if (chainRoot != 0 && table != null && byTable.TryGetValue(table, out var roots))
-                            {
-                                roots.Add(chainRoot);
-                            }
-                        }
-
-                        // The record buffer is reused: the scan accessor may have moved since, so the cluster's base is re-read.
-                        clusterBase = clusterAccessor.GetChunkAddress(clusterChunkId);
-                    }
-                }
-            }
-            finally
-            {
-                clusterAccessor.Dispose();
-                mapAccessor.Dispose();
-            }
+            AddWalkedLiveRoots(meta, state, byTable);
         }
 
         // The chains of archetypes the file holds and this open did not load — a tool opening with part of the schema — have no record here: taken as the
@@ -9024,6 +9025,91 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         return byTable;
     }
 
+    /// <summary>The chain roots the records of a cluster archetype's live entities name, added to their tables' sets: a cluster walk and a map lookup per
+    /// entity.</summary>
+    private unsafe void AddWalkedLiveRoots(ArchetypeMetadata meta, ArchetypeEngineState state, Dictionary<ComponentTable, HashSet<int>> byTable)
+    {
+        var record = stackalloc byte[ClusterEntityRecordAccessor.MaxRecordSize];
+        var clusterState = state.ClusterState;
+        var layout = clusterState.Layout;
+        var slotToVi = layout.SlotToVersionedIndex;
+        var clusterAccessor = clusterState.ClusterSegment.CreateScanAccessor();
+        var mapAccessor = state.EntityMap.Segment.CreateScanAccessor();
+        try
+        {
+            for (var c = 0; c < clusterState.ActiveClusterCount; c++)
+            {
+                var clusterChunkId = clusterState.ActiveClusterIds[c];
+                var clusterBase = clusterAccessor.GetChunkAddress(clusterChunkId);
+                var occupancy = *(ulong*)clusterBase;
+                while (occupancy != 0)
+                {
+                    var slotIndex = BitOperations.TrailingZeroCount(occupancy);
+                    occupancy &= occupancy - 1;
+                    var entityPk = *(long*)(clusterBase + layout.EntityIdsOffset + slotIndex * 8);
+                    if (!state.EntityMap.TryGet(EntityId.FromRaw(entityPk).EntityKey, record, ref mapAccessor))
+                    {
+                        continue;
+                    }
+
+                    for (var slot = 0; slot < meta.ComponentCount; slot++)
+                    {
+                        var vi = slotToVi[slot];
+                        var table = state.SlotToComponentTable[slot];
+                        var chainRoot = vi >= 0 ? ClusterEntityRecordAccessor.GetCompRevFirstChunkId(record, vi) : 0;
+                        if (chainRoot != 0 && table != null && byTable.TryGetValue(table, out var roots))
+                        {
+                            roots.Add(chainRoot);
+                        }
+                    }
+
+                    // The record buffer is reused: the scan accessor may have moved since, so the cluster's base is re-read.
+                    clusterBase = clusterAccessor.GetChunkAddress(clusterChunkId);
+                }
+            }
+        }
+        finally
+        {
+            clusterAccessor.Dispose();
+            mapAccessor.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// When set, a crash open's reservation also walks each archetype whose roots it takes from the EntityMap rebuild, and throws when the two differ. Test
+    /// seam.
+    /// </summary>
+    internal static bool VerifyRecordRootsForTest { get; set; }
+
+    private void VerifyRecordRoots(ArchetypeMetadata meta, ArchetypeEngineState state, List<int>[] recorded)
+    {
+        var walked = new Dictionary<ComponentTable, HashSet<int>>();
+        var expected = new Dictionary<ComponentTable, HashSet<int>>();
+        for (var slot = 0; slot < meta.ComponentCount; slot++)
+        {
+            var table = state.SlotToComponentTable[slot];
+            if (table?.StorageMode == StorageMode.Versioned && table.CompRevTableSegment != null)
+            {
+                walked.TryAdd(table, []);
+                expected.TryAdd(table, []);
+                if (recorded[slot] != null)
+                {
+                    expected[table].UnionWith(recorded[slot]);
+                }
+            }
+        }
+
+        AddWalkedLiveRoots(meta, state, walked);
+        foreach (var (table, roots) in walked)
+        {
+            if (!roots.SetEquals(expected[table]))
+            {
+                ThrowHelper.ThrowInvalidOp(
+                    $"{meta.Name}: the rebuild's record roots of {table} differ from the walk's ({expected[table].Count} vs {roots.Count}).");
+            }
+        }
+    }
+
     /// <summary>
     /// Recovery Phase-4 SCRUB (03-recovery.md §6, D1): after the WAL window has been applied, collapse every Versioned revision chain to its HEAD — the
     /// highest-TSN committed element — freeing all older revisions' content chunks and the chain's overflow table chunks. The history horizon resets at
@@ -9047,8 +9133,10 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         long maxRecoveredTsn = 0;
         try
         {
+            MarkOpenPhase("Scrub.LiveRoots");
             foreach (var (table, roots) in CollectLiveChainRoots())
             {
+                MarkOpenPhase("Scrub.Chains");
                 var revAccessor = table.CompRevTableSegment.CreateChunkAccessor(changeSet);
                 var contentAccessor = table.ComponentSegment.CreateChunkAccessor(changeSet);
                 Action batchPoint = () => RecoveryBatchPoint(changeSet, RecoveryPass.Scrub);
@@ -9083,11 +9171,13 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                         stale.UnionWith(reserved);
                     }
 
+                    MarkOpenPhase("Scrub.FreeDropped");
                     ComponentRevisionManager.FreeDroppedContent(table, roots, dropped, stale, ref revAccessor, ref contentAccessor, batchPoint);
 
                     // Orphan sweep (§6): every chain is now collapsed to its root, so reclaim any chunk leaked by an interrupted pre-crash op — allocated but
                     // unreachable from a chain root or a surviving head's content. A chain no live record names is no root: the replay's destroys, the old
                     // roots of the spawns it re-applied.
+                    MarkOpenPhase("Scrub.Sweep");
                     ComponentRevisionManager.SweepTableOrphans(table, roots, ref revAccessor, ref contentAccessor, batchPoint);
                 }
                 finally
@@ -9097,6 +9187,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                 }
             }
 
+            MarkOpenPhase("Scrub.Finish");
             _reservedContentChunks = null;
 
             // Advance the TSN allocator past the newest committed revision found in the persisted chains, so post-recovery readers can see a consolidated
@@ -10368,7 +10459,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// </summary>
     /// <remarks>
     /// Kept as one call rather than inlined at each rebuild site so that "the rebuild dropped something" cannot be discarded silently by the next site
-    /// somebody adds — the ignorable <c>int</c> return of <see cref="ArchetypeClusterState.RebuildIndexesFromData"/> makes that easy to do by accident.
+    /// somebody adds — the ignorable <c>int</c> return of <see cref="SortedIndexRebuild.Run"/> makes that easy to do by accident.
     /// </remarks>
     private void NoteUniqueIndexRebuildConflicts(ArchetypeMetadata meta, int conflicts)
     {

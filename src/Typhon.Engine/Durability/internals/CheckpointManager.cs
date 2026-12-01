@@ -542,6 +542,30 @@ internal sealed partial class CheckpointManager : ResourceNode, IMetricSource
     private bool Covers(long ticket, long minCheckpointLsn) => _lastCoveredCycle >= ticket && Interlocked.Read(ref _checkpointLsn) >= minCheckpointLsn;
 
     /// <summary>
+    /// The number of the first cycle to start after this call, without requesting one: <see cref="HasCovered"/> answers once that cycle or a later one has
+    /// written every page it collected (CK-12's ticket, for a caller that waits on the periodic cycle rather than forcing one).
+    /// </summary>
+    /// <remarks>The full fence pairs with the cycle's own numbering, as in <see cref="RequestCycle"/>: the cycle that takes this number collects after every
+    /// write this thread made before the call.</remarks>
+    internal long CoverageTicket()
+    {
+        Interlocked.MemoryBarrier();
+        return Volatile.Read(ref _cyclesStarted) + 1;
+    }
+
+    /// <summary>
+    /// Whether cycle <paramref name="ticket"/> (from <see cref="CoverageTicket"/>) or a later one has finished having written every page it collected, with
+    /// <see cref="CheckpointLsn"/> at <paramref name="minCheckpointLsn"/> or past it. Any thread; never blocks on a cycle.
+    /// </summary>
+    internal bool HasCovered(long ticket, long minCheckpointLsn)
+    {
+        lock (_cycleFinished)
+        {
+            return Covers(ticket, minCheckpointLsn);
+        }
+    }
+
+    /// <summary>
     /// Milliseconds a forced waiter may sleep: until the deadline or until <paramref name="until"/> (a Stopwatch timestamp,
     /// <see cref="long.MaxValue"/> for none), whichever comes first. The end of a cycle wakes it sooner.
     /// </summary>
@@ -849,7 +873,7 @@ internal sealed partial class CheckpointManager : ResourceNode, IMetricSource
     /// </summary>
     internal static long WorldTickToPersist(long sampled, long frontier, long barrierLsn) => barrierLsn >= frontier ? sampled : 0;
 
-    /// <summary>Flush-only cycles run (<see cref="RunFlushOnlyCycle"/>, and every cycle during recovery). Diagnostic.</summary>
+    /// <summary>Flush-only cycles run (<see cref="RunFlushOnlyCycle()"/>, and every cycle during recovery). Diagnostic.</summary>
     public long TotalFlushOnlyCycles => Interlocked.Read(ref _totalFlushOnlyCycles);
 
     /// <summary>
@@ -859,10 +883,22 @@ internal sealed partial class CheckpointManager : ResourceNode, IMetricSource
     /// torn bytes were checksummed again and the next open served them, whatever the suspect resolution then decided (#1304). Serialized with the cycles.
     /// Returns the pages written.
     /// </summary>
-    internal int RunFlushOnlyCycle()
+    internal int RunFlushOnlyCycle() => RunFlushOnlyCycle(null);
+
+    /// <summary>
+    /// <see cref="RunFlushOnlyCycle()"/>, unless <paramref name="stillNeeded"/>, asked once the cycle lock is held, says the debt that called for it was
+    /// paid by a cycle this one waited behind: several threads making batch points at once (the index rebuild's workers, #1588) then run one cycle, not one
+    /// each.
+    /// </summary>
+    internal int RunFlushOnlyCycle(Func<bool> stillNeeded)
     {
         lock (_cycleLock)
         {
+            if (stillNeeded != null && !stillNeeded())
+            {
+                return 0;
+            }
+
             // Classified as a cycle's failure is (CK-06): a transient one is retried by the next call, a fatal one latches and the crash open fails at its
             // next check (DatabaseEngine.RecoveryBatchPoint).
             try

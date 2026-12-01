@@ -350,4 +350,44 @@ class OverloadThrottleTests : TestBase<OverloadThrottleTests>
         // B should execute every tick regardless — successors are dispatched when predecessors are skipped
         Assert.That(bCount, Is.EqualTo(ticksSeen), "B should execute every tick even when A is skipped");
     }
+
+    /// <summary>
+    /// Fast forward is not overload (#1695, design Runtime/17 §4.4): at scale 8 the 2.5 ms interval is shorter than each 4 ms tick, so the ticks run
+    /// back-to-back — and the level stays Normal, because each tick is measured against the base budget (20 ms at 50 Hz), which it fits. The scale the
+    /// CPU sustains is reported instead: about 5, not 8. Unpaced too.
+    /// </summary>
+    [Test]
+    [Category("Sensitive")]
+    public void FastForwardBeyondWhatTheCpuSustains_NeverEscalates_AndReportsTheAchievedScale([Values] bool unpaced)
+    {
+        using var dbe = SetupEngine();
+        using var runtime = TyphonRuntime.Create(dbe, schedule =>
+        {
+            schedule.PublicTrack.DeclareDag("Test").CallbackSystem("Busy", _ =>
+            {
+                var until = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency / 250;   // 4 ms of CPU
+                while (System.Diagnostics.Stopwatch.GetTimestamp() < until)
+                {
+                    Thread.SpinWait(20);
+                }
+            });
+        }, new RuntimeOptions { WorkerCount = 1, BaseTickRate = 50 });
+        var scale = unpaced ? double.PositiveInfinity : 8.0;
+        runtime.TimeScale = scale;
+        runtime.Start();
+
+        Assert.That(SpinWait.SpinUntil(() => runtime.CurrentTickNumber >= 120, TimeSpan.FromSeconds(10)), Is.True, "precondition: it ticks");
+        var level = runtime.CurrentOverloadLevel;
+        var multiplier = runtime.Telemetry.GetTick(runtime.Telemetry.NewestTick).TickMultiplier;
+        var achieved = runtime.AchievedTimeScale;
+        runtime.Shutdown();
+
+        TestContext.Out.WriteLine($"scale {scale}: achieved {achieved:F2}, level {level}, multiplier {multiplier}");
+        Assert.Multiple(() =>
+        {
+            Assert.That(level, Is.EqualTo(OverloadLevel.Normal), "fast forward escalated the overload response");
+            Assert.That(multiplier, Is.EqualTo(1));
+            Assert.That(achieved, Is.InRange(2.0, 6.5), "the achieved scale is what a 4 ms tick sustains (~5), not the request");
+        });
+    }
 }

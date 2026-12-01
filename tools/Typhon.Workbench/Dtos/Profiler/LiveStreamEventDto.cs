@@ -18,6 +18,8 @@ namespace Typhon.Workbench.Dtos.Profiler;
 ///   <item><c>globalMetricsUpdated</c> — <see cref="GlobalMetrics"/> non-null. ~1 Hz coalesced.</item>
 ///   <item><c>heartbeat</c> — <see cref="Status"/> non-null. Connection-state change or 5 s idle pulse.</item>
 ///   <item><c>shutdown</c> — emitted when the engine sends a Shutdown frame; clients render a final state.</item>
+///   <item><c>control</c> — <see cref="Control"/> is the engine's echoed control state (ADR-078), or null when it is unknown (not connected, or
+///     an engine that predates control). Sent on connect, on every change and with the engine's ~1 s resend.</item>
 /// </list>
 /// </summary>
 public record LiveStreamEventDto(
@@ -28,7 +30,8 @@ public record LiveStreamEventDto(
     GlobalMetricsDto GlobalMetrics = null,
     ThreadInfoDto ThreadInfo = null,
     string Status = null,
-    CaptureStateDto CaptureState = null);
+    CaptureStateDto CaptureState = null,
+    ControlStateDto Control = null);
 
 /// <summary>
 /// One (slot → thread name + kind) mapping. Emitted via <c>threadInfoAdded</c> SSE delta as the engine's worker

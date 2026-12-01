@@ -75,19 +75,19 @@ describe('QueryAnalyzerPanel — capability gate (#621 AC10)', () => {
     expect(screen.queryByTestId('query-analyzer')).toBeNull();
   });
 
-  it('refuses a PAUSED session that never had a capture attached', () => {
-    // Pausing drops `database` and keeps `profiler` only when a profile is attached. With none, there is nothing to
+  it('refuses a RELEASED session that never had a capture attached', () => {
+    // Releasing drops `database` and keeps `profiler` only when a profile is attached. With none, there is nothing to
     // analyse and the panel must say so rather than render an empty analyzer.
-    useSessionStore.setState({ kind: 'open', capabilities: [], isPaused: true });
+    useSessionStore.setState({ kind: 'open', capabilities: [], isReleased: true });
     renderPanel();
 
     expect(screen.getByText(REFUSAL)).toBeTruthy();
   });
 
-  it('renders for a PAUSED session that still has its capture — the dev-loop case', () => {
+  it('renders for a RELEASED session that still has its capture — the dev-loop case', () => {
     // The database is released to the running application, but the capture is a file on disk and stays fully usable.
-    // This is the whole point of pausing rather than closing.
-    useSessionStore.setState({ kind: 'open', capabilities: ['profiler'], isPaused: true });
+    // This is the whole point of releasing rather than closing.
+    useSessionStore.setState({ kind: 'open', capabilities: ['profiler'], isReleased: true });
     renderPanel();
 
     expect(screen.queryByText(REFUSAL)).toBeNull();

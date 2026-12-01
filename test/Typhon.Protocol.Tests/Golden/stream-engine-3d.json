@@ -4,7 +4,7 @@
   "frames": [
     {
       "tick": 1,
-      "flags": 3,
+      "flags": 11,
       "calls": [
         "beginTick 1",
         "realm 0",

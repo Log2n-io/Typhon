@@ -162,7 +162,9 @@ The struct handed to every `CallbackSystem` / `QuerySystem` body:
 public struct TickContext {   // init-only properties, shown as fields for brevity
     public long          TickNumber;
     public long          WorldTick;
-    public float         DeltaTime;
+    public float         DeltaTime;        // the fixed simulation step, 1 / BaseTickRate, on every tick
+    public float         WallDeltaTime;    // measured wall time since the previous tick (held time included)
+    public bool          HeldBefore;       // first tick after a pause
     public Transaction   Transaction;
     public EntityAccessor Accessor;        // per-worker, non-Versioned parallel path
     public IReadOnlyCollection<EntityId> Entities;
@@ -171,7 +173,7 @@ public struct TickContext {   // init-only properties, shown as fields for brevi
     public int WorkerId, ChunkIndex, ChunkCount;
     public int StartClusterIndex, EndClusterIndex;
     public int[] ClusterIds;
-    public float AmortizedDeltaTime;
+    public float AmortizedDeltaTime;      // DeltaTime × the system's divisor × cellAmortize: the step one pass covers
     public TierBudgetMetrics TierBudgetMetrics;
     public SpatialGridAccessor SpatialGrid;
     public RealmsAccessor Realms;

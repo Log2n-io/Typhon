@@ -47,7 +47,7 @@ namespace Typhon.Workbench.Fixtures;
 /// behaviour is exercised without launching a process.
 /// </para>
 /// </remarks>
-public sealed class MockTcpProfilerServer : IAsyncDisposable
+public sealed partial class MockTcpProfilerServer : IAsyncDisposable
 {
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
@@ -126,6 +126,7 @@ public sealed class MockTcpProfilerServer : IAsyncDisposable
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _acceptTask = Task.Run(AcceptLoopAsync);
+        StartControlTimer();
     }
 
     /// <summary>
@@ -170,7 +171,8 @@ public sealed class MockTcpProfilerServer : IAsyncDisposable
                 if (!SuppressInit)
                 {
                     var initPayload = BuildInitPayload(CreatedUtcTicks, IncludeSchema);
-                    await WriteFrameAsync(stream, LiveFrameType.Init, initPayload, _cts.Token).ConfigureAwait(false);
+                    await WriteLockedAsync(stream, LiveFrameType.Init, initPayload, _cts.Token).ConfigureAwait(false);
+                    OnControlConnectionStarted(accepted, stream);
                 }
 
                 lock (_clientLock)
@@ -205,7 +207,7 @@ public sealed class MockTcpProfilerServer : IAsyncDisposable
                         break;
                     }
                     var blockPayload = BuildBlockPayload(tickIndex: i + 1);
-                    await WriteFrameAsync(stream, LiveFrameType.Block, blockPayload, _cts.Token).ConfigureAwait(false);
+                    await WriteLockedAsync(stream, LiveFrameType.Block, blockPayload, _cts.Token).ConfigureAwait(false);
                 }
 
                 await WaitForDisconnectAsync(accepted).ConfigureAwait(false);
@@ -262,6 +264,12 @@ public sealed class MockTcpProfilerServer : IAsyncDisposable
         await SendFrameAsync(LiveFrameType.Block, payload, ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Push one frame of any type, unknown ones included — the shape of a newer engine's frame reaching an older Workbench, which must skip it and carry on.
+    /// </summary>
+    public Task SendRawFrameAsync(byte frameType, byte[] payload, CancellationToken ct = default)
+        => SendFrameAsync((LiveFrameType)frameType, payload ?? [], ct);
+
     /// <summary>Send the clean-quit <see cref="LiveFrameType.Shutdown"/> envelope, as a real engine does on orderly teardown.</summary>
     public Task SendShutdownAsync(CancellationToken ct = default) => SendFrameAsync(LiveFrameType.Shutdown, [], ct);
 
@@ -298,6 +306,20 @@ public sealed class MockTcpProfilerServer : IAsyncDisposable
         try
         {
             await WriteFrameAsync(client.GetStream(), type, payload, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    /// <summary>Every write to the client goes through the send lock: blocks, Init and control-state frames must never interleave on the wire.</summary>
+    private async Task WriteLockedAsync(NetworkStream stream, LiveFrameType type, byte[] payload, CancellationToken ct)
+    {
+        await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await WriteFrameAsync(stream, type, payload, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -450,6 +472,7 @@ public sealed class MockTcpProfilerServer : IAsyncDisposable
             try { await _acceptTask.ConfigureAwait(false); }
             catch { /* already observed */ }
         }
+        DeleteControlTokenFile();
         _sendLock.Dispose();
         _cts.Dispose();
     }

@@ -70,9 +70,10 @@ using var debugRuntime = TyphonRuntime.Create(engine, configureSchedule,
 - Request/response workloads (turn-based, card, idle games) must currently be modeled as work
   processed inside a tick (e.g. drain a queued-actions buffer from a `CallbackSystem`) rather than
   through a dedicated event-driven dispatch path.
-- The tick rate is fixed at `BaseTickRate` for the runtime's lifetime; only the *internal* multiplier
-  the overload detector applies under load (1×-6×) changes effective cadence — see
-  [Worker Pool & Threading Model](./worker-pool-threading.md).
+- `BaseTickRate` is fixed for the runtime's lifetime — it is the simulation step, `ctx.DeltaTime = 1 / BaseTickRate`. The *wall* cadence
+  is not: the overload detector's multiplier (1×-6×, see [Worker Pool & Threading Model](./worker-pool-threading.md)) and the application's
+  `TimeScale` (slow motion, fast forward, unpaced) stretch or compress the interval between ticks, and `Pause` / `Step` hold the loop or advance
+  it by an exact number of ticks — see [Tick Control](../tick-control.md). Neither changes the step.
 - `WorkerCount = 1` still runs the full DAG (all phases, all tracks) — it changes *where* systems
   run (one thread, in topological order), not *what* runs.
 
@@ -85,5 +86,6 @@ using var debugRuntime = TyphonRuntime.Create(engine, configureSchedule,
 
 - Parent feature: [Tick-Based Execution Engine](./README.md)
 - Sibling: [Worker Pool & Threading Model](./worker-pool-threading.md)
+- Related feature: [Tick Control: Pause, Step, Time Scale](../tick-control.md)
 
 <!-- Deep dive: claude/design/Runtime/04-threading-and-modes.md (§Execution Modes — covers the designed-but-unbuilt Event-Driven/Hybrid modes), claude/overview/13-runtime.md -->

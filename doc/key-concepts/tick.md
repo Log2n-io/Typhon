@@ -8,7 +8,7 @@ description: 'A tick is one iteration of the runtime''s loop — a single step o
 
 > **In one line:** one iteration of the runtime's loop — a single **step of your simulation** (a game frame). Each tick runs every [system](xref:concept-system) once, then advances.
 
-The [runtime](xref:concept-runtime) drives a **metronome**: it fires a tick at a fixed rate (60 Hz by default) on a dedicated thread, runs your [systems](xref:concept-system) over the world, and repeats — the classic game/simulation loop, but with the transaction plumbing handled for you. `ctx.DeltaTime` is the seconds elapsed since the previous tick; multiply rates by it and your logic runs at the same speed regardless of tick rate.
+The [runtime](xref:concept-runtime) drives a **metronome**: it fires a tick at a fixed rate (60 Hz by default) on a dedicated thread, runs your [systems](xref:concept-system) over the world, and repeats — the classic game/simulation loop, but with the transaction plumbing handled for you. `ctx.DeltaTime` is the simulation step in seconds — `1 / BaseTickRate` on every tick, a fixed step rather than a measurement; multiply rates by it and your logic runs at the same speed regardless of tick rate. The wall time since the previous tick is `ctx.WallDeltaTime`. The loop can be held, stepped tick by tick, slowed down or run unpaced ([tick control](xref:feature-runtime-tick-control)); the step stays the same, so everything slows or speeds up together.
 
 The fixed cadence is a *choice*. For pure parallel computation (no real-time pacing) you run ticks as fast as the work completes — each tick is simply "one parallel pass" over your systems. Either way, a tick is the atomic unit of progress.
 

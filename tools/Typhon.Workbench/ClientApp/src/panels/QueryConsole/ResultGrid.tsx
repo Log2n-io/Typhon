@@ -4,8 +4,8 @@ import { useQueryConsoleStore } from '@/stores/useQueryConsoleStore';
 import { useComponentNames } from '@/hooks/queryConsole/useComponentNames';
 import type { QueryResultDto } from '@/api/generated/model/queryResultDto';
 import type { QueryCellDto } from '@/api/generated/model/queryCellDto';
-import { useDatabasePaused } from '@/stores/useSessionStore';
-import DatabasePausedNotice from '@/shell/banners/DatabasePausedNotice';
+import { useDatabaseReleased } from '@/stores/useSessionStore';
+import DatabaseReleasedNotice from '@/shell/banners/DatabaseReleasedNotice';
 
 const ROW_HEIGHT_PX = 22; // Workbench convention — matches Data Browser grid
 const ENTITY_ID_WIDTH_PX = 128; // fixed; entityId is always a decimal long, no need to flex
@@ -24,16 +24,16 @@ export function ResultGrid() {
   const runState = useQueryConsoleStore((s) => s.runState);
   const errorCode = useQueryConsoleStore((s) => s.runErrorCode);
   const errorMessage = useQueryConsoleStore((s) => s.runErrorMessage);
-  const databasePaused = useDatabasePaused();
+  const databaseReleased = useDatabaseReleased();
 
-  // Ahead of every other state, including idle. A run against a released database comes back 409 `database_paused`,
+  // Ahead of every other state, including idle. A run against a released database comes back 409 `database_released`,
   // which the store records like any other failure — so the console would frame a routine handoff as a red query
-  // error beside a code the user cannot act on. And the idle prompt is no better while paused: "Press Run" invites
+  // error beside a code the user cannot act on. And the idle prompt is no better while released: "Press Run" invites
   // an action that is guaranteed to fail (#621).
-  if (databasePaused) {
+  if (databaseReleased) {
     return (
       <div className="flex h-full items-center justify-center">
-        <DatabasePausedNotice subject="Query results" testId="query-console-paused" />
+        <DatabaseReleasedNotice subject="Query results" testId="query-console-released" />
       </div>
     );
   }

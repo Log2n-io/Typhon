@@ -321,6 +321,9 @@ lock ordering and deadlock prevention are still to come.
             One such walk writes: ChunkBasedSegment.FreeAllChunksFrom clears bitmap words through the read pin, with nothing allocating or freeing
             concurrently, and records the page modified (CP-04) before it releases it. It clears and counts only the bits that name a chunk: a
             torn page's padding bits past its last chunk, which the load's count masks, would drive the allocated count below the bitmap's
+  invariant a second writes: the crash open's EntityMap rebuild copies each Versioned HEAD into the cluster through its cluster walk's scan
+            accessor (DatabaseEngine.RebuildClusterEntityMapEntries, #1665), single-threaded at open, and records each cluster's page modified
+            (ArchetypeClusterState.NoteClusterPageModifiedAt) while the window still holds it, before the walk moves to the next cluster
   invariant an open's clear of a shared index segment (BTreeBase.ClearSharedSegment) — a crash open's, and a clean open's when a component gained
             an index — frees its node chunks through ChunkBasedSegment.FreeAllChunksFrom(DirectoryChunkCount), keeping the directory chunks, and
             checks chunk 0 with IsChunkAllocatedUnpinned. The pages it frees are owed a write, not held by dirty marks: the checkpoint cycle that
@@ -331,8 +334,11 @@ lock ordering and deadlock prevention are still to come.
             range enumeration and Path A's cluster walk, and the spatial query's visibility probes — read through a scan accessor
             (ChunkBasedSegment.CreateScanAccessor): its 32-slot window pins each page by SlotRefCount, taken with AcquirePageForRead, and releases
             it the moment it leaves the window. It marks the page recently used, as the epoch path does — for a page on probation, a request
-            from another operation promotes it (PS-25) — so the change is only in what holds the page. Every exit disposes it, a fault included — the entity-map scans in a finally, the range enumerator's constructor if
-            positioning faults: a window's pins are slot references, and nothing else releases them
+            from another operation promotes it (PS-25) — so the change is only in what holds the page. Every exit disposes it, a fault included —
+            the entity-map scans in a finally: a window's pins are slot references, and nothing else releases them
+  invariant a range enumerator is never copied once it has taken a step: it takes nothing until its first MoveNext (BTree.RangeEnumerator.Start), so
+            the copy `using` + `foreach` makes (GetEnumerator hands the loop one, the original is disposed too) owns nothing. A window is a fixed
+            buffer: a pin taken before the copy was owned by both and released twice, the page's SlotRefCount under the readers it had
   invariant so do the reads no query plan chooses to bound: a cluster walk (ClusterEnumerator: a transaction's, and any of LongWalkClusters or more; a
             shorter walk on a lease is bounded by the lease; a ClusterRef is valid for its step, EP-03, and MoveNext records a page handed out before it
             moves), an ordered query's merge streams (ArchetypeSortedStream, tree and clusters, their windows narrowed to share a quarter of the cache, down to
@@ -500,7 +506,10 @@ lock ordering and deadlock prevention are still to come.
             PublishLargerThanTheCacheRecoveryTests.APublishThatGaveBackItsMarks_IsRecoveredWhole_AfterAHardCrash [VerifiesRule] — the crash open of
             an index segment larger than its 8 MiB cache completes, every key and value the committed one (timed out on back-pressure before).
             ChunkBasedSegmentBitmapL3Tests.FreeAllChunksFrom_IgnoresTheBitsPastAPagesLastChunk [VerifiesRule] — padding bits set on two pages:
-            the reset leaves the count at chunk 0's alone, equal to the bitmap's, and the padding bits as they were
+            the reset leaves the count at chunk 0's alone, equal to the bitmap's, and the padding bits as they were.
+            BTreeRangeScanRestartTests.UsingAndForeach_DisposeTwoCopies_ReleaseEachPinOnce [VerifiesRule] — forward, reverse and unbounded scans
+            under `using` + `foreach`: every page's SlotRefCount is back where it was (red before the lazy start: 2 pins lost per bounded scan);
+            …_OverAMultiValueScan_OrLeftEarly_… [VerifiesRule] — the multi-value wrapper, and a loop left by `break` (both red before)
   verified: QueryScanCacheBoundTests.PagesAWriterTagsDuringALongWalk_AreNotHeldByTheWalksEpoch [VerifiesRule] — a writer commits 8 000 updates at
             a walk's second yield; by its fourth, fewer than 16 pages are epoch-protected, the entity-map count and the SoA scan alike (604 with the
             yield's refresh removed). AWalkWaitingOnBackpressure_DoesNotHoldTheCacheWithItsEpoch [VerifiesRule] — the yield refresh off, a writer
@@ -553,8 +562,9 @@ lock ordering and deadlock prevention are still to come.
             it kept (EntityRef.ClusterBase) once the generation has moved. Transient pages never move: their accessors report nothing
   invariant a fast-path reference — a ClusterRef and every span or ref it hands out, an index enumerator's CurrentComponent, a WalkBatch and every
             span it hands out — is valid until its enumerator's next MoveNext or Dispose; the enumerator's own accessor holds the current page for
-            that long, or the walk's own buffer the values. Under strict mode (CheckConfig.Enabled) a ClusterRef used after its step throws, from
-            every data member; a WalkBatch throws in every build
+            that long, or the walk's own buffer the values. A ClusterRef used after its step throws, from every data member, in every build since #1652:
+            it holds a reference to its enumerator's step counter (a field of the enumerator, no allocation) and compares it with its own step; a
+            WalkBatch throws in every build
   invariant so the epoch may be refreshed at any call boundary: a transaction refreshes it every 128 entity opens
             (EntityAccessor.NoteEntityOpen, read-only transactions included), every 128 spawns, every 128 destroys, every 128 cluster walks, every 128
             archetypes a spatial query reads, every 128 entries of a view's refresh, every 128 index lookups and every 128 index entries examined, whether the snapshot sees them or not: a walk of rows newer than its snapshot reads the same pages and emits
@@ -621,7 +631,8 @@ lock ordering and deadlock prevention are still to come.
             PTA worker's; a Transient Set captures the entity's own index key and a Commit-discipline partial write seeds from it. With
             ClusterBase trusting the cached pointer, all nine fail [VerifiesRule]; one read-only transaction opens 45 000 entities over a
             512-page cache and peaks at 45 epoch-protected pages (sampled every 1 024 opens), and without the open refresh times out with
-            510 [VerifiesRule]; a ClusterRef used after its enumerator's next MoveNext or Dispose throws under strict mode [VerifiesRule];
+            510 [VerifiesRule]; a ClusterRef used after its enumerator's next MoveNext or Dispose throws under strict mode [VerifiesRule],
+            and with it off (FastPathChecksTests.AClusterRef_UsedAfterItsEnumeratorMovedOn_Throws [VerifiesRule]);
             handles of two archetypes used in turn leave the generation unmoved, which a one-entry cluster cache fails
   verified: EpochRefreshCadenceTests — a transaction refreshes every 8 opens while the cache is under pressure and every 128 once the hold has
             passed and an allocation found a slot; red with the cadence fixed at 128 [VerifiesRule]; the timeout message names the pinned
@@ -658,6 +669,11 @@ lock ordering and deadlock prevention are still to come.
             and every entry point that hands out a walker over pages, For and GetClusterEnumerator (RequireLeaseIfPointInTime): a per-call guard
             would cover the entity-map lookup but not the reads after it. The runtime takes one lease per parallel chunk (RT-01), so a worker
             that is parked, between ticks or in a stalled tick holds no pin
+  invariant a Transaction is committed, rolled back and disposed only on the thread that created it, in every build (#1653): Commit, Rollback and
+            Dispose compare the creating thread's id first, and a mismatch throws before any epoch state is touched (Transaction.CheckLifetime,
+            CheckOwnerThread) — one thread-id read per call. Ended elsewhere, typically after an `await` inside its `using` scope, ExitScopeUnordered
+            ran on the wrong thread: an underflow, or the silent unpinning of that thread's own scope, and the creator pinned for good. Analyzer
+            TYPHON016 (TransactionAcrossAwaitAnalyzer) reports the `await` at build time
   note a lease exits in order (ExitScope with its depth), a Transaction unordered: a transaction opened before a lease and disposed inside it makes
        the lease's exit throw its depth mismatch, loudly, as RT-01 accepts for a body that leaks a scope
   invariant a walk step leaves its transaction's scope only when that scope is the thread's only depth (EpochManager.CurrentThreadDepth == 1): an
@@ -677,8 +693,11 @@ lock ordering and deadlock prevention are still to come.
          NeedsEpochGuard, RequireLeaseIfPointInTime, BeginLease, EndLease, FlushAtSystemEnd), EntityAccessor.ECS.cs (For, GetClusterEnumerator),
          ComponentInfo.cs (ReleaseWindows), PagedMMF.cs (CountPagesWithSlotReferences),
          TyphonRuntime.cs (ExecuteChunkWithAccessor, OnParallelQueryCleanup), EntityAccessor.TrySuspendEpochAtWalkStep, EntityAccessor.ResumeEpoch,
-         Transaction.ExitEpochAndRemove, EpochManager.CurrentThreadDepth
-  verified: WorkerEpochPinTests.ParkedWorkers_HoldNoEpochPin_BetweenTicks [VerifiesRule] (4 workers, two parallel systems, measured inside the idle gap:
+         Transaction.ExitEpochAndRemove, EpochManager.CurrentThreadDepth, Transaction.CheckLifetime, Transaction.CheckOwnerThread, Transaction.Dispose,
+         TransactionAcrossAwaitAnalyzer
+  verified: TransactionLifetimeTests.ACrossThreadDispose_Throws_BeforeTouchingAnyEpochState and ADisposeAfterAnAwait_OnAThreadPoolContinuation_Throws
+            [VerifiesRule] (strict mode off; the other thread's depth unchanged, the creator still pinned until it ends the transaction itself);
+            TransactionAcrossAwaitAnalyzerTests (TYPHON016); WorkerEpochPinTests.ParkedWorkers_HoldNoEpochPin_BetweenTicks [VerifiesRule] (4 workers, two parallel systems, measured inside the idle gap:
             no worker pinned; before the fix every worker pinned at depth 2, the floor frozen 200 epochs behind, 16 pages held); WorkerEpochPinTests.ParkedWorkers_KeepingTheirFirstChunksPin_AreRejected [RuleMutant];
             APointInTimeWorker_UsedOutsideItsLease_Throws and ALease_PinsItsThreadForItsLengthOnly_AndAWorkerIndexMayMoveBetweenThreads [VerifiesRule]
             (each fails with its guard removed: no throw outside a lease, a lease that never unpins);

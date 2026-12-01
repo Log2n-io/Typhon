@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading;
 using Typhon.Protocol;
 
 namespace Typhon.Client;
@@ -120,6 +121,16 @@ public sealed class WorldStore
     public double[][] SessionMetricValues { get; }
 
     /// <summary>This frame's command rejections.</summary>
+    /// <remarks>
+    /// One record names one seq, except a run (17-tick-control): <c>(first, <see cref="AckReasons.Paused"/>)</c> followed by
+    /// <c>(last, <see cref="AckReasons.PausedThrough"/>)</c> says every <c>WhileHeld.Reject</c> command sent with a seq in [first, last] (serial) was refused
+    /// while the server was held. Commands of other types inside the range are not covered by it.
+    /// <para>
+    /// Likewise <c>(first, <see cref="AckReasons.RateLimited"/>)</c> followed by <c>(last, <see cref="AckReasons.RateLimitedThrough"/>)</c>: every
+    /// ring-bound command (a queued type — neither latest-wins nor off-tick) with a seq in [first, last] (serial) was not applied. Precedence, all meaning
+    /// "not applied": a per-seq record, then a <c>PAUSED</c> run, then a <c>RATE_LIMITED</c> run.
+    /// </para>
+    /// </remarks>
     public List<(ushort Seq, byte Reason)> Acks { get; } = [];
 
     /// <summary>This frame's source lifecycle entries.</summary>
@@ -195,8 +206,27 @@ public sealed class WorldStore
     /// <summary>The elapsed interval's period reported by the frame most recently begun, or 0.</summary>
     public uint PeriodUs { get; internal set; }
 
-    /// <summary>Frames applied so far.</summary>
+    /// <summary>Frames applied so far. A keepalive is not a frame.</summary>
     public long Frames { get; internal set; }
+
+    /// <summary>
+    /// Whether the server said it will not advance on its own (<c>PAUSED</c>, 17-tick-control § 6.2): set by a frame or a keepalive that carries the flag,
+    /// cleared by the first frame that does not. A keepalive without it changes nothing.
+    /// </summary>
+    /// <remarks>Read and written with acquire/release semantics: the receive thread writes it, a render thread may poll it.</remarks>
+    public bool Paused
+    {
+        get => Volatile.Read(ref _paused);
+        internal set => Volatile.Write(ref _paused, value);
+    }
+
+    private bool _paused;
+
+    /// <summary>
+    /// Header-only <c>TICK</c>s applied as keepalives: no frame, no tick, no anomaly (03 § 3). One whose tick is not above <see cref="Tick"/>, or that arrives
+    /// before the session's first frame, without <c>RESET</c>.
+    /// </summary>
+    public long Keepalives { get; internal set; }
 
     /// <summary>Protocol inconsistencies absorbed instead of thrown.</summary>
     public long Anomalies { get; internal set; }

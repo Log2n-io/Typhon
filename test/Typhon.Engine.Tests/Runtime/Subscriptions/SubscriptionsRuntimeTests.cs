@@ -105,8 +105,6 @@ unsafe class SubscriptionsRuntimeTests : TestBase<SubscriptionsRuntimeTests>
             Assert.That(subscriptions.Sessions, Is.Not.Null);
             Assert.That(subscriptions.Sessions.Capacity, Is.EqualTo(runtime.Subscriptions.Options.MaxSessions));
 
-            // The ladder's ceiling, not BaseTickRate / MinTickRateHz: at 1 000 Hz base the ratio is 100 and the ladder still stops at 6 (finding F1).
-            Assert.That(subscriptions.LargestTickMultiplier, Is.EqualTo(6));
             Assert.That(subscriptions.NominalTickPeriodSeconds, Is.EqualTo(1.0 / 1000).Within(1e-12));
         });
     }

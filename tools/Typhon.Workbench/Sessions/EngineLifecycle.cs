@@ -173,7 +173,7 @@ public sealed class EngineLifecycle : IDisposable
                     // human to close a window. Only a holder's own advertisement enables handoff, so setting it here
                     // changes nothing about how two applications contend with each other.
                     //
-                    // This is a promise, and DatabasePauseCoordinator is what keeps it: it watches for the claim file
+                    // This is a promise, and DatabaseReleaseCoordinator is what keeps it: it watches for the claim file
                     // and disposes this engine when one appears. Advertising without honouring requests would merely
                     // turn an instant failure into a short wait followed by the same failure.
                     opts.YieldableLock = true;
@@ -401,7 +401,7 @@ public sealed class EngineLifecycle : IDisposable
         catch (DatabaseLockedException)
         {
             // Propagated intact rather than flattened into engine_open_failed (#621). This exception is the only place that carries WHO holds the database —
-            // OwnerPid / OwnerMachine / StartedAt, observed at the moment of refusal. The caller turns that into a paused session whose banner names the
+            // OwnerPid / OwnerMachine / StartedAt, observed at the moment of refusal. The caller turns that into a released session whose banner names the
             // holder; re-reading db.lock to recover it would race, because the holder may have exited and been replaced in between.
             alc?.Dispose();
             sp?.Dispose();

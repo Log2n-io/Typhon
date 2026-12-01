@@ -32,11 +32,11 @@ public sealed class AttachSession : ISession, ILiveProfilerHost, IDisposable
     public IStaticSchemaProvider StaticSchemaProvider => Runtime.StaticSchema;
 
     /// <summary>
-    /// The four capability sets an attach session can have, indexed by <c>schema | realms&lt;&lt;1</c>. Cached because <see cref="Capabilities"/> is read on
-    /// every session projection.
+    /// The eight capability sets an attach session can have, indexed by <c>schema | realms&lt;&lt;1 | control&lt;&lt;2</c>. Cached because
+    /// <see cref="Capabilities"/> is read on every session projection.
     /// </summary>
     /// <remarks>
-    /// A table rather than a builder, for the same reason <c>OpenSession</c> uses one: the sets are few, fixed and named, and rebuilding one of four constants
+    /// A table rather than a builder, for the same reason <c>OpenSession</c> uses one: the sets are few, fixed and named, and rebuilding one of eight constants
     /// per projection is an allocation on a path that runs per session per poll.
     /// </remarks>
     private static readonly System.Collections.Immutable.ImmutableHashSet<string>[] CapabilitySets =
@@ -45,6 +45,10 @@ public sealed class AttachSession : ISession, ILiveProfilerHost, IDisposable
         [SessionCapability.Profiler, SessionCapability.Schema],
         [SessionCapability.Profiler, SessionCapability.Realms],
         [SessionCapability.Profiler, SessionCapability.Schema, SessionCapability.Realms],
+        [SessionCapability.Profiler, SessionCapability.Control],
+        [SessionCapability.Profiler, SessionCapability.Schema, SessionCapability.Control],
+        [SessionCapability.Profiler, SessionCapability.Realms, SessionCapability.Control],
+        [SessionCapability.Profiler, SessionCapability.Schema, SessionCapability.Realms, SessionCapability.Control],
     ];
 
     /// <inheritdoc />
@@ -64,7 +68,7 @@ public sealed class AttachSession : ISession, ILiveProfilerHost, IDisposable
     /// </para>
     /// </remarks>
     public IReadOnlySet<string> Capabilities =>
-        CapabilitySets[(Runtime.StaticSchema != null ? 1 : 0) | (Runtime.HasRealmTelemetry ? 2 : 0)];
+        CapabilitySets[(Runtime.StaticSchema != null ? 1 : 0) | (Runtime.HasRealmTelemetry ? 2 : 0) | (Runtime.IsControlAvailable ? 4 : 0)];
 
     // ── Profiles (#621) ──────────────────────────────────────────────────────────────────────────────────────────
     //

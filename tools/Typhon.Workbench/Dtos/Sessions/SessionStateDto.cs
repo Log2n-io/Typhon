@@ -4,7 +4,7 @@ public record SessionStateDto(
     string Kind,               // "Open" | "Attach" | "Trace"
     string Lifecycle,          // "Loading" | "Ready" | "Closed"
     bool IsStreaming,
-    bool IsPaused,
+    bool IsReleased,
     bool IsReattaching,
     string SchemaCompatibility, // "Compatible" | "MigrationRequired" | "Incompatible"
     string Reason);            // null unless Closed

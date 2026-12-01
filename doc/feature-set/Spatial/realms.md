@@ -41,7 +41,7 @@ query answers in one realm only; an empty interior can sleep; thousands of one-r
   (`realms:` on `QuerySystem`), it is dispatched those realms' clusters only, taken from their own lists — in parallel chunks like any system — and
   a change filter on it sees those realms' changes only. A realm registered later is picked up from the tick it is registered.
 - **Each realm has a policy when nobody watches it.** `WhenUnobserved = Simulate` keeps it running, at full rate or at `UnobservedTickDivisor`
-  (each cluster once every N runs, integrated over N ticks of delta time); `Sleep` makes it dormant after `SleepAfterTicks` unobserved ticks — no
+  (each cluster once every N runs, integrated over N simulation steps); `Sleep` makes it dormant after `SleepAfterTicks` unobserved ticks — no
   systems, no spatial maintenance. A realm is observed while a client session is in it, or while the application pins it with `Realms.Observe`.
   An entity teleported in, or `Realms.Wake`, wakes it.
 - **Per-realm memory is sized from the realm's own config.** A one-cell realm costs about 1.2 KB of spatial structures; its state for an archetype
@@ -91,7 +91,7 @@ using var pin = dbe.Realms.Observe(new RealmId(40));               // keep it ac
 dbe.Realms.DestroyContents(new RealmId(40), tx); tx.Commit();
 dbe.Realms.Unregister(new RealmId(40));                            // removed at the first fence that finds it empty
 
-// In a system: a divided realm's clusters are integrated over their divisor's worth of time.
+// In a system: a divided realm's clusters are integrated over their divisor's worth of simulation steps (AmortizedDeltaTime × divisor, a fixed step).
 var dt = ctx.Realms.DeltaTime(cluster.Realm);
 ```
 
@@ -121,8 +121,9 @@ dag.QuerySystem("BarOrders", ctx => { /* … */ }, input: () => patrons, changeF
   unkeyed archetype is wholly in realm 0 (RM-07). Like the archetype-wide walk, the list is live: walk it from a system or outside the fence.
 - **Policy.** Decided once per tick, before any dispatch (RLM-03); a dormant realm's clusters reach no QuerySystem (RLM-04); a divided realm's
   clusters run exactly once every N runs of a system (RLM-05). With every realm runnable, dispatch is exactly the single-realm path.
-- **Lifecycle.** A realm is removed only once empty, and its id may be registered again only after a later open has proven it empty (RLM-06). Realm
-  0 cannot be unregistered.
+- **Lifecycle.** A realm is removed only once empty, and its id may be registered again — at the next generation, in the same session — once a
+  checkpoint that started after the removal has completed (`Realms.CanRegister`, RLM-06); `(id, generation)` is the realm's identity. Realm 0 cannot
+  be unregistered.
 - **Narrowed systems.** Dispatched their realms' runnable clusters only, a dormant or unregistered realm giving nothing; with a tier filter, the
   intersection; with a change filter, their realms' changes only, on every scan path (RLM-07). Refused when the runtime is built on a system that
   selects no clusters, or on a realm id beyond `ConfigureRealms`.

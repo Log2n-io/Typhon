@@ -41,6 +41,10 @@ public sealed class TyphonClient : IAsyncDisposable
     private FrameApplier _applier;
     private ushort _commandSeq;
 
+    // Under _outboxLock: the newest seq the server has settled (SELF.lastSeq), or the last seq of the previous session when this one opened. The unsettled
+    // window is _commandSeq − _settledSeq, serial; Enqueue refuses at CommandRefused.MaxUnsettled.
+    private ushort _settledSeq;
+
     // One flush on the wire at a time: commands are queued with their seq under _outboxLock, and a flush swaps the whole queue out under the gate, so seqs
     // reach the wire in the order they were taken whichever threads queued and flushed.
     private readonly SemaphoreSlim _sendGate = new(1, 1);
@@ -167,6 +171,17 @@ public sealed class TyphonClient : IAsyncDisposable
     /// </para>
     /// </remarks>
     public event Action<WorldStore> FrameApplied;
+
+    /// <summary>
+    /// Raised when <see cref="WorldStore.Paused"/> changes (17-tick-control § 6.2), with its new value: a frame or a keepalive flagged <c>PAUSED</c> sets it,
+    /// the first frame without the flag clears it. A pause the server announces only by keepalive raises no <see cref="FrameApplied"/>, so this is the one
+    /// way an application learns of it.
+    /// </summary>
+    /// <remarks>
+    /// <b>Raised on the receive thread</b>, after the message applied and before <see cref="FrameApplied"/> for a frame: keep the handler short and hand
+    /// the value to the thread that drives the <see cref="Clock"/> (<see cref="Clock.OnTick"/> with <c>keepalive: true</c>, or <see cref="Clock.OnPause"/>).
+    /// </remarks>
+    public event Action<bool> PausedChanged;
 
     /// <summary>The decoded world, or <see langword="null"/> until the first <c>WELCOME</c> has been applied.</summary>
     public WorldStore Store { get; private set; }
@@ -423,6 +438,44 @@ public sealed class TyphonClient : IAsyncDisposable
         {
             _outbox.Clear();
             _sessionOpen = open;
+
+            // Nothing the ended session sent will be acknowledged by the next one: its window starts empty.
+            _settledSeq = _commandSeq;
+        }
+    }
+
+    // Under _outboxLock.
+    private bool WindowFull => (ushort)(_commandSeq - _settledSeq) >= CommandRefused.MaxUnsettled;
+
+    // After an applied frame that carried SELF: its lastSeq settles every seq up to it. One outside (settled, newest taken] — stale, or another session's —
+    // is ignored.
+    private void Settle()
+    {
+        var self = Store.Self;
+        if (!self.Received)
+        {
+            return;
+        }
+
+        lock (_outboxLock)
+        {
+            var advance = (ushort)(self.LastSeq - _settledSeq);
+            if (advance != 0 && advance <= (ushort)(_commandSeq - _settledSeq))
+            {
+                _settledSeq = self.LastSeq;
+            }
+        }
+    }
+
+    /// <summary>Commands sent or queued and not yet settled by the server's <c>SELF.lastSeq</c> (tests).</summary>
+    internal int UnsettledCommandCount
+    {
+        get
+        {
+            lock (_outboxLock)
+            {
+                return (ushort)(_commandSeq - _settledSeq);
+            }
         }
     }
 
@@ -465,8 +518,9 @@ public sealed class TyphonClient : IAsyncDisposable
     /// </typeparam>
     /// <param name="command">The command.</param>
     /// <returns>
-    /// The sequence it will travel under; <see cref="CommandRefused.RateLimited"/> when the local bucket for its type is empty, or
-    /// <see cref="CommandRefused.NotConnected"/> when no session is open.
+    /// The sequence it will travel under; <see cref="CommandRefused.RateLimited"/> when the local bucket for its type is empty,
+    /// <see cref="CommandRefused.NotConnected"/> when no session is open, or <see cref="CommandRefused.Unsettled"/> when
+    /// <see cref="CommandRefused.MaxUnsettled"/> commands are waiting for the server to settle them.
     /// </returns>
     /// <exception cref="InvalidOperationException">No session has negotiated a catalog yet, or the catalog declares no command named after <typeparamref name="T"/>.</exception>
     /// <exception cref="MessageBindingException">
@@ -497,6 +551,11 @@ public sealed class TyphonClient : IAsyncDisposable
             if (!_sessionOpen || _transport is not { IsConnected: true })
             {
                 return CommandRefused.NotConnected;
+            }
+
+            if (WindowFull)
+            {
+                return CommandRefused.Unsettled;
             }
 
             // Encoded and checked first, the token taken last: a command refused for its value or its size spends no rate.
@@ -566,7 +625,10 @@ public sealed class TyphonClient : IAsyncDisposable
     /// <param name="name">The command's catalog name — a built-in such as <c>ClientRegion</c>, or one the application declared.</param>
     /// <param name="values">The command's fields, by name.</param>
     /// <param name="ct">Cancels the send.</param>
-    /// <returns>The sequence the command was sent under, which an <c>ACKS</c> rejection would name; 0 when no session is open.</returns>
+    /// <returns>
+    /// The sequence the command was sent under, which an <c>ACKS</c> rejection would name; 0 when no session is open, or when
+    /// <see cref="CommandRefused.MaxUnsettled"/> commands are waiting for the server to settle them (nothing is sent then).
+    /// </returns>
     /// <remarks>
     /// Goes out through the same queue as <see cref="Enqueue{T}"/>, flushing whatever was queued before it, so seqs reach the wire in order. Prefer the
     /// typed path where a contracts struct exists: this one finds fields by name at run time, so a misspelled one is found only when it is sent, and it
@@ -589,7 +651,13 @@ public sealed class TyphonClient : IAsyncDisposable
                 return 0;
             }
 
-            seq = EnqueueValues(plan, values);
+            var queued = EnqueueValues(plan, values);
+            if (queued < 0)
+            {
+                return 0;
+            }
+
+            seq = (ushort)queued;
         }
 
         await FlushCommandsAsync(ct).ConfigureAwait(false);
@@ -597,8 +665,14 @@ public sealed class TyphonClient : IAsyncDisposable
     }
 
     // Under _outboxLock. The seq is spent only once the command encodes: one that cannot (a realm-framed field while the session holds no realm) leaves no gap.
-    private ushort EnqueueValues(MessagePlan plan, RecordValues values)
+    // CommandRefused.Unsettled when the window is full.
+    private int EnqueueValues(MessagePlan plan, RecordValues values)
     {
+        if (WindowFull)
+        {
+            return CommandRefused.Unsettled;
+        }
+
         var seq = unchecked((ushort)(_commandSeq + 1));
         var w = new WireWriter(_outbox.Reserve(ClientMessageBytes));
         try
@@ -924,8 +998,10 @@ public sealed class TyphonClient : IAsyncDisposable
                 "the server skipped the catalog but this client holds none — it sent a catalog hash it could not have obtained from this session");
         }
 
-        // The catalog was skipped because the hash matched. The store is kept; the server will send whatever the session needs to be told.
+        // The catalog was skipped because the hash matched. The store is kept; the server will send whatever the session needs to be told. Until this
+        // session's first frame, a header-only TICK is a keepalive whatever its tick: the store still holds the old session's.
         _applier ??= new FrameApplier(Store, _options.Events);
+        _applier.BeginSession();
     }
 
     private async Task ReceiveLoopAsync(CancellationToken ct)
@@ -1095,7 +1171,21 @@ public sealed class TyphonClient : IAsyncDisposable
             case MessageTypes.Tick:
                 if (_applier != null)
                 {
-                    _applier.Apply(message);
+                    var wasPaused = Store.Paused;
+                    var applied = _applier.Apply(message);
+                    if (Store.Paused != wasPaused)
+                    {
+                        PausedChanged?.Invoke(!wasPaused);
+                    }
+
+                    if (!applied)
+                    {
+                        // A keepalive (17-tick-control § 6.2): not a frame, so nothing to observe or announce.
+                        break;
+                    }
+
+                    Settle();
+
                     if (live)
                     {
                         ObserveSubscriptions();

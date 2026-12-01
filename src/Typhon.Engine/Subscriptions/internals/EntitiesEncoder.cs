@@ -407,11 +407,12 @@ internal static unsafe class EntitiesEncoder
 
     /// <summary>
     /// Writes a <c>TICK</c> header, and — on a <c>RESET</c> with <paramref name="realmBlock"/> — the session's <c>REALM</c> as its first block (typhon.3): its
-    /// frame, or <c>REALM(NONE)</c> when <paramref name="realm"/> is <see langword="null"/>.
+    /// frame, or <c>REALM(NONE)</c> when <paramref name="realm"/> is <see langword="null"/>. A non-zero <paramref name="periodUs"/> is the frame's
+    /// <c>PERIOD</c>.
     /// </summary>
-    public static void WriteHeader(ref WireWriter w, uint tick, TickFlags flags, bool realmBlock = false, RealmFrame realm = null)
+    public static void WriteHeader(ref WireWriter w, uint tick, TickFlags flags, bool realmBlock = false, RealmFrame realm = null, uint periodUs = 0)
     {
-        TickWriter.WriteHeader(ref w, tick, flags);
+        TickWriter.WriteHeader(ref w, tick, flags, periodUs);
         if ((flags & TickFlags.Reset) != 0 && realmBlock)
         {
             TickWriter.WriteRealm(ref w, realm);

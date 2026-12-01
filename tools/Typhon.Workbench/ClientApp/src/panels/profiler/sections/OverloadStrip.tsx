@@ -13,6 +13,7 @@ import {
   isInHelpHitZone,
 } from '@/libs/profiler/canvas/tickOverview';
 import { HelpOverlay } from '@/panels/profiler/components/HelpOverlay';
+import { metronomeIntentLabel } from '@/libs/profiler/model/metronomeIntent';
 
 /**
  * Overload diagnostics strip — issue #289 follow-up.
@@ -302,7 +303,7 @@ function OverloadCanvas({ rows, targetMsForBaseRate, scrollable, showExpandButto
     const idx = Math.min(rs.length - 1, Math.max(0, Math.floor((mx / cw) * rs.length)));
     const r = rs[idx];
     const tm = targetMsRef.current;
-    const intentLabel = r.intent === 0 ? 'CatchUp' : r.intent === 1 ? 'Throttled' : r.intent === 2 ? 'Headroom' : `?${r.intent}`;
+    const intentLabel = metronomeIntentLabel(r.intent);
     const lines: string[] = [
       `Tick ${r.tickNumber}`,
       `Duration: ${(r.durationUs / 1000).toFixed(2)} ms`,

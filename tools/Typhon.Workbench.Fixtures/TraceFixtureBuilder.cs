@@ -517,6 +517,55 @@ public static class TraceFixtureBuilder
     }
 
     /// <summary>
+    /// Build a trace with two engine holds (tick control, #1695): six 1 ms ticks every 2 ms (10 MHz clock), a 50 ms hold reported by a
+    /// <see cref="TraceEventKind.RuntimeControl"/> Pause before tick 4 and a 20 ms one ended by a Step before tick 6. Drives the replay's held bands:
+    /// tick 4's summary carries <c>HeldBeforeUs = 50 000</c>, tick 6's <c>20 000</c>, every other tick 0.
+    /// </summary>
+    public static string BuildTraceWithHolds(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, $"fixture-holds-{Guid.NewGuid():N}.typhon-trace");
+
+        using var fs = File.Create(path);
+        using var writer = new TraceFileWriter(fs);
+        writer.WriteHeader(in DefaultHeader);
+        writer.WriteSystemDefinitions([]);
+        writer.WriteArchetypes([]);
+        writer.WriteComponentTypes([]);
+        writer.WriteTracks([]);
+        writer.WriteDags([]);
+        writer.WriteEmptyStaticStructures();
+
+        var records = new List<byte[]>();
+        long ts = 10_000; // 1 ms in
+        for (var tick = 1; tick <= 6; tick++)
+        {
+            if (tick == 4)
+            {
+                records.Add(MockRecordFactory.RuntimeControl(ts, RuntimeControlAction.Pause, newState: 2, source: 1));
+                records.Add(MockRecordFactory.RuntimeControl(ts + 499_000, RuntimeControlAction.Resume, newState: 1, source: 1));
+                ts += 500_000; // held 50 ms
+            }
+            else if (tick == 6)
+            {
+                records.Add(MockRecordFactory.RuntimeControl(ts, RuntimeControlAction.Pause, newState: 2));
+                records.Add(MockRecordFactory.RuntimeControl(ts + 199_000, RuntimeControlAction.Step, newState: 3, steps: 1));
+                ts += 200_000; // held 20 ms
+            }
+            records.Add(MockRecordFactory.TickStart(ts));
+            records.Add(MockRecordFactory.TickEnd(ts + 10_000));
+            ts += 20_000;
+        }
+        records.Add(MockRecordFactory.TickStart(ts)); // closes tick 6
+
+        var block = MockRecordFactory.Concat([.. records]);
+        writer.WriteRecords(block, records.Count);
+        writer.WriteSpanNames(new Dictionary<int, string>());
+        writer.Flush();
+        return path;
+    }
+
+    /// <summary>
     /// Encode a single <see cref="TraceEventKind.ThreadContextSwitch"/> instant record in-place. Layout mirrors
     /// <c>ThreadContextSwitchEvent</c>: 12 B common header + 13 B payload (u8 targetSlotIdx, u8 processorNumber,
     /// u8 waitReason, u8 threadState, u8 gettingIdle, u32 durationQpc @+5, u32 readyTimeQpc @+9). No span extension.

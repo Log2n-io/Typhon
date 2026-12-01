@@ -210,8 +210,9 @@ unsafe class IngressHardeningTests : TestBase<IngressHardeningTests>
     }
 
     /// <summary>
-    /// One session refused far more commands in a tick than its share of the acknowledgement log gets its share acknowledged and the rest settled by
-    /// lastSeq and counted; another session's refusal in the same tick is still acknowledged.
+    /// One session refused far more commands in a tick than its share of the acknowledgement log gets its share acknowledged at once and the rest by the
+    /// following drains (item 3: deferred, never settled silently), lastSeq held below the first one not yet acknowledged; another session's refusal in
+    /// the same tick is still acknowledged at once.
     /// </summary>
     [Test]
     [VerifiesRule("SUB-27")]
@@ -238,9 +239,33 @@ unsafe class IngressHardeningTests : TestBase<IngressHardeningTests>
         Assert.Multiple(() =>
         {
             Assert.That(floodFrames.SelectMany(f => f.Acks).Count(), Is.EqualTo(SubscriptionsIngress.RefusalAcksPerTick), "its share, no more");
-            Assert.That(row.RefusalAcksCapped, Is.EqualTo(count - 1 - SubscriptionsIngress.RefusalAcksPerTick), "the rest counted");
-            Assert.That(floodFrames.SelectMany(f => f.Selves).Last().LastSeq, Is.EqualTo((ushort)count), "and settled by lastSeq");
+            Assert.That(floodFrames.SelectMany(f => f.Selves).Last().LastSeq, Is.EqualTo((ushort)(1 + SubscriptionsIngress.RefusalAcksPerTick)),
+                "lastSeq stops below the first refusal not yet acknowledged");
             Assert.That(otherAcks, Is.EqualTo(new[] { ((ushort)2, AckReasons.RateLimited) }), "the other session's refusal still acknowledged");
+        });
+
+        // The rest go out over the next drains, a share each, and only then does lastSeq settle everything.
+        var acked = floodFrames.SelectMany(f => f.Acks).Select(a => a.Seq).ToList();
+        ushort finalLastSeq = 0;
+        for (var t = 0; t < 16; t++)
+        {
+            // Acknowledged as a client would, so the lag bound never skips it and the acknowledgements reach it.
+            flood.Connection.OnMessage(ClientMessages.Ping((uint)t, (uint)_tick));
+            harness.RunTick(++_tick);
+            var frames = Drain(harness, flood.Connection.Session);
+            acked.AddRange(frames.SelectMany(f => f.Acks).Select(a => a.Seq));
+            var selves = frames.SelectMany(f => f.Selves).ToList();
+            if (selves.Count > 0)
+            {
+                finalLastSeq = selves[^1].LastSeq;
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(acked, Is.EquivalentTo(Enumerable.Range(2, count - 1).Select(i => (ushort)i)), "every refusal acknowledged, once");
+            Assert.That(finalLastSeq, Is.EqualTo((ushort)count));
+            Assert.That(row.RefusalAcksCapped, Is.Zero, "none settled silently");
         });
     }
 

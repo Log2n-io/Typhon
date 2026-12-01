@@ -121,10 +121,19 @@ public partial class Main : Node3D
     private void BuildSettings()
     {
         _settings = new SettingsPanel();
+        // The slider's 0 step is "pause": the engine refuses scale 0, so it maps to a hold (#1708).
         _settings.TimeScaleChanged += scale =>
         {
-            if (_bridge != null) _bridge.TimeScale = scale;
-            if (scale > 0f) _lastTimeScale = scale;
+            if (_bridge == null) return;
+            if (scale > 0f)
+            {
+                _bridge.TimeScale = scale;
+                _bridge.Resume();
+            }
+            else
+            {
+                _bridge.Pause();
+            }
         };
         _settings.TiltChosen += tilt => _camera?.SetTilt(tilt);
         _settings.PheromoneToggled += enabled =>
@@ -236,15 +245,7 @@ public partial class Main : Node3D
         if (kind == ToolKind.Pause)
         {
             // Pause is a one-shot toggle, then the palette springs back to Pointer for click safety.
-            var current = _bridge?.TimeScale ?? 1f;
-            if (current > 0f)
-            {
-                if (_bridge != null) _bridge.TimeScale = 0f;
-            }
-            else
-            {
-                if (_bridge != null) _bridge.TimeScale = _lastTimeScale > 0f ? _lastTimeScale : 1f;
-            }
+            TogglePause();
             _toolPalette.Select(ToolKind.Pointer);
         }
     }
@@ -452,10 +453,7 @@ void fragment() {
             switch (key.Keycode)
             {
                 case Key.Quoteleft:
-                    if (_bridge != null)
-                    {
-                        _bridge.TimeScale = _bridge.TimeScale == 0f ? _lastTimeScale : 0f;
-                    }
+                    TogglePause();
                     break;
                 // [ / ] — step the settings slider down/up through the discrete speed table
                 // (0, 0.5×, 1×, 2×, 4×, 10×). Slider drives the bridge, so the keyboard route
@@ -530,7 +528,13 @@ void fragment() {
         GetViewport().SetInputAsHandled();
     }
 
-    private float _lastTimeScale = 1f;
+    /// <summary>Pause ↔ resume at the scale last chosen (the runtime keeps it across the hold).</summary>
+    private void TogglePause()
+    {
+        if (_bridge == null) return;
+        if (_bridge.IsPaused) _bridge.Resume();
+        else _bridge.Pause();
+    }
 
     public override void _Process(double delta)
     {
@@ -615,7 +619,8 @@ void fragment() {
             var foraging = states[0];
             var carrying = states[1];
 
-            var speedLabel = _bridge.TimeScale == 0f ? "PAUSED" : $"{_bridge.TimeScale:G}x";
+            // Requested vs achieved: fast forward beyond what the CPU sustains shows the truth (#1708).
+            var speedLabel = _bridge.IsPaused ? "PAUSED" : $"{_bridge.TimeScale:G}x (achieved {_bridge.AchievedTimeScale:0.00}x)";
             _hudLeft.Text =
                 $"[{speedLabel}]  Ants: {TyphonBridge.AntCount:N0}  ({TyphonBridge.NestCount} nests)\n" +
                 $"Foraging: {foraging:N0}   Returning: {carrying:N0}\n" +

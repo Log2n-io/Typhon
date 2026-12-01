@@ -329,6 +329,8 @@
       href: Runtime/side-transactions.md
     - name: 'Telemetry & Runtime Inspection'
       href: Runtime/telemetry-runtime-inspection.md
+    - name: 'Tick Control: Pause, Step, Time Scale'
+      href: Runtime/tick-control.md
     - name: Typed Event Queues
       href: Runtime/typed-event-queues.md
     - name: Declarative Scheduling — Auto-DAG (RFC 07)

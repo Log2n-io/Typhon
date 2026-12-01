@@ -61,7 +61,7 @@ describe('which sessions carry telemetry', () => {
     expect(read()).toBe('s1|true|false');
   });
 
-  /** `kind === 'open'`, paused, watching its holder's engine (#621 P5) — live, and also hidden by the kind test. */
+  /** `kind === 'open'`, released, watching its holder's engine (#621 P5) — live, and also hidden by the kind test. */
   it('a FILE watching its holder carries it, live', () => {
     session({ capabilities: ['database', 'profiler'], isWatchingLive: true });
 

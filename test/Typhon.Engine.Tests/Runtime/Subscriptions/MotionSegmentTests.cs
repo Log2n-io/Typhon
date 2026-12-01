@@ -236,7 +236,7 @@ unsafe class MotionSegmentTests : TestBase<MotionSegmentTests>
                 .Motion(MotionMover.Body, motion ?? DefaultMotion)
                 .Field(MotionMover.Body, b => b.Tag, Codec.U8, name: "tag"));
 
-            var plan = ProjectionCompiler.Compile(subs, engine, TickPeriodSeconds, largestTickMultiplier: 1)[0];
+            var plan = ProjectionCompiler.Compile(subs, engine, TickPeriodSeconds)[0];
             if (rewrite != null)
             {
                 plan = rewrite(plan);
@@ -889,8 +889,6 @@ unsafe class MotionSegmentTests : TestBase<MotionSegmentTests>
             ToleranceMetres = from.ToleranceMetres,
             TeleportMaxSpeedMps = from.TeleportMaxSpeedMps,
             MaxAgeSeconds = from.MaxAgeSeconds,
-            IgnoresTickDilation = from.IgnoresTickDilation,
-            SizedForTickMultiplier = from.SizedForTickMultiplier,
             VelocityComponentSlot = from.VelocityComponentSlot,
             VelocityComponentOffsetInCluster = from.VelocityComponentOffsetInCluster,
             VelocityComponentSize = from.VelocityComponentSize,

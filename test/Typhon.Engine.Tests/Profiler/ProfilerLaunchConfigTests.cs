@@ -248,6 +248,57 @@ public sealed class ProfilerLaunchConfigTests
     }
 
     /// <summary>Builds an in-memory <see cref="IConfiguration"/> from key/value pairs for <c>FromConfiguration</c> tests.</summary>
+    [Test]
+    public void FromConfiguration_ControlKeys_AreReadUnderTyphonProfiler()
+    {
+        var token = new string('a', 64);
+        var cfg = ProfilerLaunchConfig.FromConfiguration(Config(
+            ("Typhon:Profiler:AllowControl", "true"),
+            ("Typhon:Profiler:AllowNonLoopbackControl", "True"),
+            ("Typhon:Profiler:ControlToken", $" {token} "),
+            ("Typhon:Profiler:ControlLeaseMs", "2500")));
+        Assert.Multiple(() =>
+        {
+            Assert.That(cfg.AllowControl, Is.True);
+            Assert.That(cfg.AllowNonLoopbackControl, Is.True);
+            Assert.That(cfg.ControlToken, Is.EqualTo(token), "trimmed");
+            Assert.That(cfg.ControlLeaseMs, Is.EqualTo(2500));
+        });
+    }
+
+    [Test]
+    public void FromConfiguration_ControlIsOffByDefault_AndBadValuesStayAtTheirSentinels()
+    {
+        var off = ProfilerLaunchConfig.FromConfiguration(Config());
+        var bad = ProfilerLaunchConfig.FromConfiguration(Config(
+            ("Typhon:Profiler:AllowControl", "yes"), ("Typhon:Profiler:ControlLeaseMs", "-5"), ("Typhon:Profiler:ControlToken", "  ")));
+        Assert.Multiple(() =>
+        {
+            Assert.That(off.AllowControl, Is.False, "live attach alone stays read-only");
+            Assert.That(off.AllowNonLoopbackControl, Is.False);
+            Assert.That(off.ControlToken, Is.Null);
+            Assert.That(off.ControlLeaseMs, Is.Zero, "0 = the 10 s default");
+            Assert.That(bad.AllowControl, Is.False);
+            Assert.That(bad.ControlLeaseMs, Is.Zero);
+            Assert.That(bad.ControlToken, Is.Null);
+        });
+    }
+
+    [Test]
+    public void MergedWith_ControlOptInsAreSticky_AndExplicitValuesWin()
+    {
+        var file = new ProfilerLaunchConfig { AllowControl = true, ControlToken = "from-file", ControlLeaseMs = 4000 };
+        var code = new ProfilerLaunchConfig { AllowNonLoopbackControl = true, ControlLeaseMs = 1000 };
+        var merged = file.MergedWith(code);
+        Assert.Multiple(() =>
+        {
+            Assert.That(merged.AllowControl, Is.True, "an override that does not mention the opt-in cannot clear it");
+            Assert.That(merged.AllowNonLoopbackControl, Is.True);
+            Assert.That(merged.ControlToken, Is.EqualTo("from-file"));
+            Assert.That(merged.ControlLeaseMs, Is.EqualTo(1000));
+        });
+    }
+
     private static IConfiguration Config(params (string Key, string Value)[] entries)
     {
         var dict = new Dictionary<string, string>();

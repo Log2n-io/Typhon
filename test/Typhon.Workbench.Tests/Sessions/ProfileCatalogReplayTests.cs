@@ -49,7 +49,7 @@ public sealed class ProfileCatalogReplayTests
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { /* best-effort */ }
     }
 
-    private OpenSession PausedSessionOnBundle() => new(
+    private OpenSession ReleasedSessionOnBundle() => new(
         Guid.NewGuid(),
         _bundle,
         new DatabaseHolder(Environment.ProcessId, Environment.MachineName, DateTimeOffset.UtcNow, "localhost:9100"),
@@ -76,7 +76,7 @@ public sealed class ProfileCatalogReplayTests
     public async Task ARecordedWindowSavedIntoProfilings_AppearsInTheProfilesList()
     {
         var replay = await SaveRecordedWindowAsync();
-        var session = PausedSessionOnBundle();
+        var session = ReleasedSessionOnBundle();
 
         var list = ProfileCatalog.List(session);
         var row = list.Profiles.SingleOrDefault(p => p.FileName == Path.GetFileName(replay));
@@ -111,7 +111,7 @@ public sealed class ProfileCatalogReplayTests
         var bogusTrace = Path.Combine(_profilings, "20260815-120000-000.typhon-trace");
         await File.WriteAllBytesAsync(bogusTrace, new byte[64]);
 
-        var session = PausedSessionOnBundle();
+        var session = ReleasedSessionOnBundle();
         var list = ProfileCatalog.List(session);
 
         Assert.Multiple(() =>
