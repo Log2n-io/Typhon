@@ -16,9 +16,11 @@ outside the binary: a config file (or environment variables) toggles each opt-in
 a settings object governs how the drain pipeline buffers events, trading latency against CPU.
 
 ## ⚙️ How it works (in brief)
-`typhon.telemetry.json` (or `TYPHON__PROFILER__*` env vars) is read once, at class load, into
-`TelemetryConfig` — a set of `static readonly bool` gates, one per subsystem, each combined with the master
-`Profiler.Enabled` switch (e.g. `ProfilerGcTracingActive = ProfilerActive && ProfilerGcTracingEnabled`). Because
+`typhon.telemetry.json` (or env vars) is read once, at class load, into
+`TelemetryConfig` — a set of `static readonly bool` gates, one per subsystem. Most are combined with the master
+`Profiler.Enabled` switch (e.g. `ProfilerGcTracingActive = ProfilerActive && ProfilerGcTracingEnabled`); the one
+exception is `CorrelationScopeActive`, which resolves from `Typhon:Correlation:Enabled` and is active regardless
+of whether the profiler is on (see [#1735](https://github.com/Log2n-io/Typhon/issues/1735), introduced by #1729). Because
 the fields are `static readonly`, the JIT proves a `false` gate can never flip and deletes the guarded code
 outright. `ProfilerOptions` is a separate settings object governing the consumer thread's drain cadence and
 buffering; today it ships with engine-tuned defaults (see limits).
@@ -80,7 +82,7 @@ TYPHON__PROFILER__GAUGES__ENABLED=false dotnet run
   `MemoryAllocations` or `Gauges`.
 - Gates resolve once, at class load — editing the JSON/env after the process starts has no effect until restart.
 - Effective precedence, highest to lowest: environment variables → `typhon.telemetry.json` → built-in
-  (all-`false`) defaults. Keys live under the `Typhon:Profiler:*` namespace.
+  (all-`false`) defaults. Profiler sub-flags live under `Typhon:Profiler:*`; the correlation scope (`Typhon:Correlation:Enabled`, env `TYPHON__CORRELATION__ENABLED`) is the one exception.
 - Measured overhead with GcTracing + MemoryAllocations + Gauges all on: under 1% scheduler-thread cost on
   tested workloads.
 - `ProfilerOptions` tuning is not yet exposed on the standard zero-code path (`AddTyphonProfiler` +

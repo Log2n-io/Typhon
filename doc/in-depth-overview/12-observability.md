@@ -62,7 +62,7 @@ The full prefix is mandatory at the call site — there is no `AccessControlActi
 
 ### Parent-implies-children resolution
 
-[`TelemetryConfigResolver.cs`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Observability/public/TelemetryConfigResolver.cs) walks a tree of `Node`s and resolves each leaf as `master && parent && self`. Flipping `Typhon:Profiler:Concurrency:Enabled = true` turns on every Concurrency sub-leaf at once unless a leaf is explicitly set to `false`. The 30-odd subsystem trees are defined inline in the `TelemetryConfig` static constructor — read it directly if you need the exact shape; the trees match the directories under [`Profiler/internals/`](https://github.com/Log2n-io/Typhon/tree/main/src/Typhon.Engine/Profiler/internals).
+[`TelemetryConfigResolver.cs`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Observability/public/TelemetryConfigResolver.cs) walks a tree of `Node`s and resolves each leaf as `master && parent && self`. Flipping `Typhon:Profiler:Concurrency:Enabled = true` turns on every Concurrency sub-leaf at once unless a leaf is explicitly set to `false`. The 30-odd subsystem trees are defined inline in the `TelemetryConfig` static constructor — read it directly if you need the exact shape; the trees match the directories under [`Profiler/internals/`](https://github.com/Log2n-io/Typhon/tree/main/src/Typhon.Engine/Profiler/internals). **One exception:** `CorrelationScopeActive` resolves from `Typhon:Correlation:Enabled` — a key outside the profiler tree — and is not gated on the profiler master; `CausalScope.IsActive` is true whenever the correlation switch is on, profiler or not (#1729).
 
 ### Initialization
 
