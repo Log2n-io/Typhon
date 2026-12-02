@@ -18,27 +18,33 @@ namespace Typhon.Profiler.AspNetCore;
 public static class TyphonRequestCorrelationExtensions
 {
     /// <summary>
-    /// Turns on request correlation for this host when the profiler's correlation switch is on, and registers nothing otherwise.
+    /// Turns on request correlation for this host when the correlation switch is on, and registers nothing otherwise.
     /// </summary>
     /// <remarks>
     /// Two parts:
     /// <list type="bullet">
     /// <item>An <see cref="ActivityListener"/> on <c>Microsoft.AspNetCore</c> makes the host create its per-request <see cref="Activity"/>. A host
-    /// with no listener creates none, and without one there is no trace id for the engine's spans to carry.</item>
+    /// with no listener creates none, and without one there is no trace id for <see cref="CausalScope.Capture"/> or the engine's spans to carry.
+    /// Registered whenever the switch is on, profiler or not.</item>
     /// <item>A middleware, inserted first in the pipeline, records each request when it completes: its route template, method and status, which the
-    /// .NET 10 activity does not carry by default.</item>
+    /// .NET 10 activity does not carry by default. Registered only when the profiler is on too, since that record is the profiler's.</item>
     /// </list>
     /// </remarks>
     public static IServiceCollection AddTyphonRequestCorrelation(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        if (!ProfilerCorrelation.IsActive)
+        if (!CausalScope.IsActive)
         {
             return services;
         }
 
+        // The request's trace id is what CausalScope.Capture falls back to, so the listener is all an application's own correlation needs (#1729).
         RequestActivityListener.EnsureRegistered();
-        services.AddSingleton<IStartupFilter, RequestCorrelationStartupFilter>();
+        if (ProfilerCorrelation.IsActive)
+        {
+            services.AddSingleton<IStartupFilter, RequestCorrelationStartupFilter>();
+        }
+
         return services;
     }
 }
@@ -66,7 +72,7 @@ internal static class RequestActivityListener
                 // PropagationData: the trace id is all the engine needs. The source takes the highest answer across its listeners, so asking for more
                 // would override an OpenTelemetry sampler sharing the process (recording 100 %) and force sampled=01 onto outgoing traceparents.
                 Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
-                    ProfilerCorrelation.IsActive ? ActivitySamplingResult.PropagationData : ActivitySamplingResult.None,
+                    CausalScope.IsActive ? ActivitySamplingResult.PropagationData : ActivitySamplingResult.None,
             };
             ActivitySource.AddActivityListener(_listener);
         }

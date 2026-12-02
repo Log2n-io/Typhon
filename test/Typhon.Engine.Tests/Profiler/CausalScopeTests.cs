@@ -108,9 +108,28 @@ public class CausalScopeTests
     }
 
     [Test]
+    [Category("CorrelationScopeGated")] // shard.py's X pass: correlation on, profiler off
+    public void With_the_profiler_off_the_correlation_switch_alone_scopes_and_captures_the_id()
+    {
+        Assume.That(CausalScope.IsActive, Is.True, "needs TYPHON__PROFILER__CORRELATION__ENABLED=true (shard.py X pass)");
+        Assume.That(TelemetryConfig.ProfilerActive, Is.False, "needs TYPHON__PROFILER__ENABLED=false (shard.py X pass)");
+
+        using (CausalScope.Enter(Id))
+        {
+            Assert.That(CausalScope.Current, Is.EqualTo(Id));
+            Assert.That(CausalScope.Capture(), Is.EqualTo(Id));
+        }
+
+        Assert.That(CausalScope.Current.IsNone, Is.True, "leaving the scope restores no id");
+
+        using var activity = new Activity("request").SetIdFormat(ActivityIdFormat.W3C).Start();
+        Assert.That(CausalScope.Capture(), Is.EqualTo(CausalId.FromTraceId(activity.TraceId)), "the ambient activity is still the fallback");
+    }
+
+    [Test]
     public void With_correlation_off_entering_a_scope_does_nothing()
     {
-        Assume.That(TelemetryConfig.ProfilerCorrelationActive, Is.False, "the suite's default configuration");
+        Assume.That(CausalScope.IsActive, Is.False, "the suite's default configuration");
 
         using (CausalScope.Enter(Id))
         {

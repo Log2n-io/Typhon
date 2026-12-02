@@ -134,7 +134,7 @@ public readonly struct CommandBatch<T> where T : unmanaged
 
         // The newest is the LAST of the session's run, which for a coalesced type is its only one.
         command = Read(_buffer, segment, start + count - 1);
-        if (TelemetryConfig.ProfilerCorrelationActive)
+        if (TelemetryConfig.CorrelationScopeActive)
         {
             // Request correlation (#1517): what the system does next answers this command, until another one or the end of the system body.
             var header = _buffer.HeadersIn(segment)[start + count - 1];
@@ -264,7 +264,7 @@ public readonly struct CommandBatch<T> where T : unmanaged
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void Scope(int segment, int index)
         {
-            if (TelemetryConfig.ProfilerCorrelationActive)
+            if (TelemetryConfig.CorrelationScopeActive)
             {
                 if (!_scoped)
                 {
@@ -280,7 +280,7 @@ public readonly struct CommandBatch<T> where T : unmanaged
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void EndScope()
         {
-            if (TelemetryConfig.ProfilerCorrelationActive && _scoped)
+            if (TelemetryConfig.CorrelationScopeActive && _scoped)
             {
                 CorrelationContext.OnBatchEnd(_outer);
                 _scoped = false;

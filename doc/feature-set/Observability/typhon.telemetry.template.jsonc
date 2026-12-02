@@ -20,7 +20,7 @@
         "Enabled": false,
       },
       "Correlation": {
-        // Whether request/command correlation is requested by configuration: HTTP request roots, client-command scoping and the ingress/egress lifecycle records (#1517).
+        // Whether request/command correlation is on. On its own it keeps a request's or client command's causal id in scope on the thread that runs its work, the tick included (CausalScope.Current), so an application can stamp its own records with it at the cost of a thread-local read and write per hand-off. With the profiler also on, it records HTTP request roots and the ingress/egress lifecycle records, and stamps spans with the id (#1517).
         "Enabled": false,
       },
       "Gauges": {

@@ -124,6 +124,11 @@ GATED_PASSES = (
     ("C", "ChecksOffGated", {"TYPHON__CHECKS__ENABLED": "false"},
      "strict mode OFF -- the configuration the Release NuGet ships, which this suite's typhon.telemetry.json turns ON "
      "suite-wide, so a guard that must hold without strict mode is otherwise only ever tested with it on"),
+    # Correlation without the profiler (#1729): the causal scope has a use of its own (an application's logs and audit), so it must work with the
+    # profiler master off, which neither the T pass (master on) nor the suite's default (correlation off) ever runs.
+    ("X", "CorrelationScopeGated", {"TYPHON__PROFILER__ENABLED": "false",
+                                    "TYPHON__PROFILER__CORRELATION__ENABLED": "true"},
+     "request correlation's causal scope with the profiler off (#1729): CausalScope and the InTick hand-off carry the id, the profiler's records stay off"),
 )
 
 # Categories that run in a pass of their own and must therefore not run in the shards.
