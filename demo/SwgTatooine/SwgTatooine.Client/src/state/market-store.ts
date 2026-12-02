@@ -129,6 +129,10 @@ export interface MarketState {
   readonly consume: (itemId: string) => void;
   /** Sends a command as the panels' buttons do: held while one of its row is in flight, its refusal shown on its row. False when not sent. */
   readonly sendCommand: (command: MarketCommand) => boolean;
+  /** Whether the world is held (#1710), copied by the app with the UI store's: what a refused send says. Here rather than read from the UI store,
+   * which imports this one. */
+  readonly worldPaused: boolean;
+  readonly setWorldPaused: (paused: boolean) => void;
   /**
    * A row's command was seen to land — an accepted command is never acked, so the caller that saw its effect says so: its buttons are back at once
    * rather than after {@link MARKET_ANSWER_MS}.
@@ -202,7 +206,8 @@ export const useMarket = create<MarketState>((set, get) => {
 
     const sent = get().actions?.send(command) ?? false;
     if (!sent) {
-      const text = 'Not sent — wait a moment and try again';
+      // A held world refuses every player action at the source (#1710); say that, not "try again", which would not help until it resumes.
+      const text = get().worldPaused ? 'Not sent — the world is paused' : 'Not sent — wait a moment and try again';
       set({ rowNotices: { ...get().rowNotices, [row]: text } });
       const category = CHAT_ROWS.get(row);
       if (category !== undefined) {
@@ -486,6 +491,10 @@ export const useMarket = create<MarketState>((set, get) => {
       );
     },
     sendCommand: (command) => send(command),
+    worldPaused: false,
+    setWorldPaused: (paused) => {
+      set({ worldPaused: paused });
+    },
     settle: (row) => {
       clearPending(row);
     },

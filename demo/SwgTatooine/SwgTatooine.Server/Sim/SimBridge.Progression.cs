@@ -99,11 +99,6 @@ public sealed partial class SimBridge
     /// </summary>
     public void ProgressionTick(TickContext ctx)
     {
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         // The potions the Workshop spent this tick (SimBridge.Potions.cs).
         ApplyHeals(ctx);
 

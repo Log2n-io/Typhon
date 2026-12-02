@@ -28,6 +28,7 @@ import { useWindows } from '../state/windows-store';
 import { OptionsWindow } from './OptionsWindow';
 import { WaypointsWindow } from './WaypointsWindow';
 import { HordeBar } from './HordeBar';
+import { PausedBanner } from './PausedBanner';
 import { useBar } from './WindowFrame';
 
 /**
@@ -46,6 +47,7 @@ export function App() {
   const loggedIn = useSessionStore((s) => s.grant !== null);
   const account = useSessionStore((s) => s.grant?.name ?? null);
   const debug = useWindows((s) => s.layout.debug);
+  const paused = useUi((s) => s.paused);
 
   // Read once, outside the store: it is the URL this page was opened with and cannot change without a reload.
   const gated = needsAccount(window.location.search);
@@ -81,8 +83,10 @@ export function App() {
   }
 
   return (
-    <div className={debug ? 'app' : 'app no-debug'}>
+    // `world-paused` greys what a held world cannot do (styles.css); the source refuses it as well, so the grey is only the telling.
+    <div className={`${debug ? 'app' : 'app no-debug'}${paused ? ' world-paused' : ''}`}>
       <Viewport />
+      <PausedBanner />
       {/* The debug layer (C36): the world toolbar and the HUD, off for a player until /debug or Options shows them. */}
       {debug ? <Toolbar /> : null}
       {debug ? <Hud /> : null}

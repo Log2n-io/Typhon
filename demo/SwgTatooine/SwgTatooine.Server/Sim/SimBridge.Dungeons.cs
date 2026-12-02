@@ -103,13 +103,6 @@ public sealed partial class SimBridge
             SkipSlotsHeldFromAPreviousRun();
         }
 
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var tick = ctx.TickNumber;
         _closedThisTick.Clear();
         for (var i = _openDungeons.Count - 1; i >= 0; i--)

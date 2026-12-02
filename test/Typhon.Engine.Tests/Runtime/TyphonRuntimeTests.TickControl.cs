@@ -424,6 +424,31 @@ partial class TyphonRuntimeTests
     }
 
     /// <summary>
+    /// A Step before Start without StartPaused is a running step (§4.4): nothing is held, so the first tick that starts after the call — tick 0 — is the
+    /// first of its <c>n</c>, and the runtime holds after tick <c>n - 1</c>. SWG's measured run relies on this exact stop (#1710).
+    /// </summary>
+    [Test]
+    public void AStepBeforeStart_WithoutStartPaused_RunsTicksZeroToNMinusOne_ThenHolds()
+    {
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        using var runtime = CountingRuntime(dbe, runs, new RuntimeOptions { WorkerCount = 2, BaseTickRate = 1000 });
+        var step = runtime.Step(3);
+        Assert.That(runtime.RunState, Is.EqualTo(RunState.NotStarted), "a step before Start does not start the runtime");
+        runtime.Start();
+
+        Assert.That(step.Wait(StepTimeoutMs), Is.True, "the step taken before Start never completed");
+        Assert.Multiple(() =>
+        {
+            Assert.That(step.Result, Is.EqualTo(new StepResult(0, 2, 3, false)));
+            Assert.That(runs.Value, Is.EqualTo(3), "exactly n ticks ran");
+            Assert.That(runtime.CurrentTickNumber, Is.EqualTo(3));
+            Assert.That(runtime.RunState, Is.EqualTo(RunState.Paused));
+        });
+        runtime.Shutdown();
+    }
+
+    /// <summary>
     /// Review 1, finding 6: a Step while a pause is still Requested (the tick in flight not finished) makes the engine Stepping — it is held throughout —
     /// and a Pause() waiting meanwhile returns Held once the stepped ticks have run and Paused is reached, never Requested off the tick.
     /// </summary>

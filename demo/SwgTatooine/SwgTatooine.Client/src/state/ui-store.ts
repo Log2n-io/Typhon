@@ -160,6 +160,17 @@ export interface ContextMenuState {
 /** A set of archetype names held as a map, so a missing name reads as its default rather than as `false`. */
 export type NameFlags = Readonly<Record<string, boolean>>;
 
+/** What the server's clock can be asked: see {@link UiState.requestTime}. */
+export type TimeAction = 'pause' | 'resume' | 'step' | 'scale';
+
+/** One ask of the server's clock. `id` makes two equal asks (Step, Step) two requests. */
+export interface TimeRequest {
+  readonly id: number;
+  readonly action: TimeAction;
+  /** Ticks for `step`, the scale for `scale`; 0 otherwise. */
+  readonly value: number;
+}
+
 export interface UiState {
   readonly population: Population;
   readonly seed: number;
@@ -251,7 +262,15 @@ export interface UiState {
   readonly showColliders: boolean;
   /** Per archetype NAME; an archetype the user has not touched is visible. */
   readonly layers: NameFlags;
+  /**
+   * Whether the world is held — OBSERVED, not asked for: the source's `worldPaused`, copied by the app when it changes. Whoever paused it (this
+   * client, another operator, the Workbench), the banner and the greyed actions follow it.
+   */
   readonly paused: boolean;
+  /** The server's time scale as observed (0.25 slow motion, 1 the configured rate). */
+  readonly timeScale: number;
+  /** The newest clock control asked for, which the app forwards to the source once; `null` before the first. */
+  readonly timeRequest: TimeRequest | null;
   readonly latencyMs: number;
   readonly jitterMs: number;
   /** netId of the selected entity, 0 for none. */
@@ -397,7 +416,10 @@ export interface UiState {
   readonly setShowColliders: (on: boolean) => void;
   readonly setShowAttacks: (on: boolean) => void;
   readonly toggleLayer: (name: string) => void;
-  readonly setPaused: (paused: boolean) => void;
+  /** The app's copy of what the source observes; sends nothing. */
+  readonly setWorldClock: (paused: boolean, timeScale: number) => void;
+  /** Asks the server's clock for something: pause, resume, step `value` ticks, or run at `value` × its rate. */
+  readonly requestTime: (action: TimeAction, value?: number) => void;
   readonly setLatency: (latencyMs: number, jitterMs: number) => void;
   readonly select: (netId: number) => void;
   /** Selects a part of a structure — and no entity — or clears it with `null`. */
@@ -438,6 +460,8 @@ export const useUi = create<UiState>()((set, get) => ({
   showColliders: false,
   layers: {},
   paused: false,
+  timeScale: 1,
+  timeRequest: null,
   latencyMs: 40,
   jitterMs: 25,
   selectedNetId: 0,
@@ -576,8 +600,11 @@ export const useUi = create<UiState>()((set, get) => ({
   toggleLayer: (name) => {
     set((s) => ({ layers: { ...s.layers, [name]: !(s.layers[name] ?? true) } }));
   },
-  setPaused: (paused) => {
-    set({ paused });
+  setWorldClock: (paused, timeScale) => {
+    set({ paused, timeScale });
+  },
+  requestTime: (action, value = 0) => {
+    set((s) => ({ timeRequest: { id: (s.timeRequest?.id ?? 0) + 1, action, value } }));
   },
   setLatency: (latencyMs, jitterMs) => {
     set({ latencyMs, jitterMs });

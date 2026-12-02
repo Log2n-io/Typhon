@@ -68,13 +68,6 @@ public sealed partial class SimBridge
     /// </remarks>
     public void PlayerCombatTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var writer = ctx.Writer(CombatQueue);
         var minDelay = (int)(TatooineData.MinAttackDelaySec * _config.TickRateHz);
         var delaySpan = Math.Max(1, (int)((TatooineData.MaxAttackDelaySec - TatooineData.MinAttackDelaySec) * _config.TickRateHz));
@@ -553,13 +546,6 @@ public sealed partial class SimBridge
     /// </remarks>
     public void CreatureCombatTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var writer = ctx.Writer(CombatQueue);
         long attacks = 0;
         long lostTarget = 0;
@@ -692,13 +678,6 @@ public sealed partial class SimBridge
     /// </remarks>
     public void CombatResolveTick(TickContext ctx)
     {
-        // Stopped by a client (TatooineReplication.SetPaused, a demo control), or past a measured run's last tick (Halted). The simulation does nothing;
-        // replication, the session system and the engine's own stages keep running, or no client could ever ask to resume.
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var pending = CombatQueue.Count;
         if (pending == 0)
         {

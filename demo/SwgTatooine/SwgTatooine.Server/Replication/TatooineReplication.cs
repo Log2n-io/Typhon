@@ -929,25 +929,46 @@ public struct PlayerNotice
 }
 
 /// <summary>
-/// Stop and start the whole simulation. <b>A demo control, and a temporary one.</b>
+/// Controls the runtime's clock: pause, resume, step and time scale (design Runtime/17, #1710). <b>The world stops for every session</b>, which is why
+/// only an <see cref="SessionRole.Operator"/> may send it — a god camera on the server's own box (<see cref="TatooineReplication.Admit"/>).
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>It pauses the world for EVERYONE, and any spectator may send it.</b> That is indefensible for a server with more
-/// than one viewer, and it is deliberate: the browser client had a Pause button that could only ever pause the mock, and
-/// a control that does nothing is worse than none. Pausing for real is what makes the world inspectable — you cannot
-/// click a creature that is moving at 12 m/s across your screen.
+/// <b>Handled off the tick</b> (<c>CommandBuilder.OffTick</c>): a held engine drains no command, so a resume that waited for a tick would wait forever.
+/// The handler only calls the runtime's non-blocking controls; the engine really holds the tick, so no simulation system runs while paused, and
+/// replication keeps its sessions alive with keepalives flagged <c>PAUSED</c>.
 /// </para>
-/// <para>
-/// <b>What has to happen before this is anything but a demo control:</b> it needs an entitlement (an operator role, not
-/// <see cref="SessionRole.Spectator"/>), or it needs to become a per-session view freeze that stops the client's clock
-/// instead of the server's tick. The second is the better answer for a real server and costs nothing to anyone else.
-/// </para>
+/// <para>Pausing is what makes the world inspectable — you cannot click a creature moving at 12 m/s across your screen — and stepping and slow motion are
+/// what make a behaviour followable one tick at a time.</para>
 /// </remarks>
-public struct SetPaused
+public struct TickControl
 {
-    /// <summary>Non-zero to pause, zero to resume.</summary>
-    public byte Paused;
+    /// <summary><see cref="Action"/>: hold after the tick in flight.</summary>
+    public const byte ActionPause = 1;
+
+    /// <summary><see cref="Action"/>: run at the current time scale again.</summary>
+    public const byte ActionResume = 2;
+
+    /// <summary><see cref="Action"/>: run <see cref="Ticks"/> more ticks, then hold.</summary>
+    public const byte ActionStep = 3;
+
+    /// <summary><see cref="Action"/>: set the time scale to <see cref="Scale"/>.</summary>
+    public const byte ActionScale = 4;
+
+    /// <summary>The most ticks one step may ask for: a step is a look at the next few ticks, not a way to run the world.</summary>
+    public const ushort MaxStepTicks = 600;
+
+    /// <summary>The slowest and fastest scale the demo accepts, inside the runtime's own default range (<c>MaxTimeScale</c> = 64).</summary>
+    public const float MinScale = 1f / 16f, MaxScale = 16f;
+
+    /// <summary>One of <see cref="ActionPause"/>, <see cref="ActionResume"/>, <see cref="ActionStep"/>, <see cref="ActionScale"/>.</summary>
+    public byte Action;
+
+    /// <summary>For <see cref="ActionStep"/>: how many ticks, 1 to <see cref="MaxStepTicks"/>.</summary>
+    public ushort Ticks;
+
+    /// <summary>For <see cref="ActionScale"/>: the time scale, <see cref="MinScale"/> to <see cref="MaxScale"/> (1 = the configured rate).</summary>
+    public float Scale;
 }
 
 /// <summary>
@@ -1975,11 +1996,29 @@ public static partial class TatooineReplication
         // A god session stays ANONYMOUS and carries no AppData. It is read-only by role — SessionRole.Spectator — and every game intent is Roles(Player), so
         // there is nothing for an identity to authorise. Requiring a token here would mean a login screen in front of the god camera, which is the one tool
         // that has to work on a box nobody has an account on.
+        //
+        // One from the server's own box is an OPERATOR instead (#1710): it may pause, step and scale the world's clock (TickControl), which stops the world
+        // for every session. Loopback is the entitlement because the person at the server's console can stop the process anyway; a remote god camera
+        // watches. Every god command is declared for both roles, so an operator loses nothing a spectator has.
         // Players in the god camera count too: they cost what a god session costs (see Overview).
         var spectating = System.Threading.Volatile.Read(ref _liveSpectators) + System.Threading.Volatile.Read(ref _liveOverviews);
         return TryReserve(ref _pendingSpectators, spectating, MaxSpectators)
-            ? Admission.Accept(SessionRole.Spectator, SessionLimits.God)
+            ? Admission.Accept(IsLoopback(request.Remote) ? SessionRole.Operator : SessionRole.Spectator, SessionLimits.God)
             : Full("spectator", MaxSpectators);
+    }
+
+    /// <summary>Whether a connection comes from the server's own box: what makes a god session an <see cref="SessionRole.Operator"/>.</summary>
+    /// <param name="remote">The connection's remote end point, or null when the transport has none (an in-process link).</param>
+    /// <returns>True for a loopback address, IPv4-mapped included.</returns>
+    internal static bool IsLoopback(System.Net.EndPoint remote)
+    {
+        if (remote is not System.Net.IPEndPoint ip)
+        {
+            return false;
+        }
+
+        var address = ip.Address.IsIPv4MappedToIPv6 ? ip.Address.MapToIPv4() : ip.Address;
+        return System.Net.IPAddress.IsLoopback(address);
     }
 
     /// <summary>
@@ -2179,19 +2218,63 @@ public static partial class TatooineReplication
         System.Threading.Volatile.Read(ref _chatRefusedNoSpeaker),
         System.Threading.Volatile.Read(ref _chatRefusedEmpty));
 
-    // Whether the simulation is stopped, as an int because Volatile has no bool overload worth the cast.
-    private static int _simulationPaused;
+    // The served runtime, for the off-tick TickControl handler. Published before Start and cleared by Reset.
+    private static TyphonRuntime _runtime;
+
+    /// <summary>The served runtime <see cref="TickControl"/> drives, or null when nothing is served. Set before the runtime starts.</summary>
+    internal static TyphonRuntime Runtime
+    {
+        get => System.Threading.Volatile.Read(ref _runtime);
+        set => System.Threading.Volatile.Write(ref _runtime, value);
+    }
 
     /// <summary>
-    /// Whether the simulation's own systems should do nothing this tick (<see cref="SetPaused"/>).
+    /// <see cref="TickControl"/>, on the receive thread that decoded it — after its role (Operator), rate and pre-check. Only the runtime's controls that
+    /// never block (TC-05); a step is not awaited, and its fault — a runtime that stopped — is observed so it is not reported as unobserved.
     /// </summary>
-    /// <remarks>
-    /// <b>Volatile because it crosses threads within a tick.</b> It is written by the serial session system in an early
-    /// phase and read by the parallel movement, behaviour and combat systems in later ones; the phase barrier between
-    /// them orders the write before the reads, and the volatile pair is what makes that ordering hold on arm64 as well
-    /// as on x64.
-    /// </remarks>
-    public static bool SimulationPaused => System.Threading.Volatile.Read(ref _simulationPaused) != 0;
+    private static void OnTickControl(SessionId session, in TickControl command)
+    {
+        var runtime = Runtime;
+        if (runtime == null)
+        {
+            return;
+        }
+
+        string said;
+        switch (command.Action)
+        {
+            case TickControl.ActionPause:
+                runtime.RequestPause();
+                said = "PAUSE";
+                break;
+            case TickControl.ActionResume:
+                runtime.Resume();
+                said = "RESUME";
+                break;
+            case TickControl.ActionStep:
+                runtime.Step(command.Ticks).ContinueWith(static t => _ = t.Exception, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+                said = $"STEP {command.Ticks}";
+                break;
+            default:
+                runtime.TimeScale = command.Scale;
+                said = $"TIME SCALE x{command.Scale:0.###}";
+                break;
+        }
+
+        // Logged on every control and never folded into a counter: a server that stopped simulating must say so where an operator reading the console
+        // will see it. Through the pool, because the console can block (a paused terminal) and this runs under the connection's gate.
+        System.Threading.ThreadPool.UnsafeQueueUserWorkItem(
+            static line => Console.WriteLine(line), $"  !! simulation {said} by session {session.Value}", preferLocal: false);
+    }
+
+    /// <summary>The syntactic check <see cref="TickControl"/> passes before its handler runs: a known action, and a step or scale in range.</summary>
+    private static bool TickControlIsWellFormed(in TickControl command) => command.Action switch
+    {
+        TickControl.ActionPause or TickControl.ActionResume => true,
+        TickControl.ActionStep => command.Ticks is >= 1 and <= TickControl.MaxStepTicks,
+        TickControl.ActionScale => command.Scale is >= TickControl.MinScale and <= TickControl.MaxScale,
+        _ => false,
+    };
 
     /// <summary>
     /// Puts one landed blow on the wire, to the sessions that know either end. From a serial system, after the damage has
@@ -2526,16 +2609,16 @@ public static partial class TatooineReplication
         // The field is NAMED, like every other command's. It was the one that was not, and so it travelled as "Realm" — the C# member — where the rest of
         // this file sends "x", "z", "paused". Nothing had ever sent it, so nothing had ever noticed; the first client to try got a catalog lookup failure
         // at the point of sending. Named here rather than worked around in the client, because the client was right.
-        subs.Command<ViewRealm>(c => c.Rate(1 * rateScale, 2 * rateScale).Roles(SessionRole.Spectator).Field(v => v.Realm, Codec.VarUInt, "realm"));
+        subs.Command<ViewRealm>(c => c.Rate(1 * rateScale, 2 * rateScale).Roles(SessionRole.Spectator, SessionRole.Operator).Field(v => v.Realm, Codec.VarUInt, "realm"));
 
         // A GM announcement: one realm's subtree, told once. Spectators only, and at the SAME rate as the other god controls rather than twice it — an
         // announcement is one event fanned out to every session in a planet and in all of its buildings, which is the widest thing one message can ask for in
         // this demo, so it has no business being the most permissive of them.
-        subs.Command<GmAnnounce>(c => c.Rate(1 * rateScale, 2 * rateScale).Roles(SessionRole.Spectator).Field(a => a.Realm, Codec.VarUInt, "realm"));
+        subs.Command<GmAnnounce>(c => c.Rate(1 * rateScale, 2 * rateScale).Roles(SessionRole.Spectator, SessionRole.Operator).Field(a => a.Realm, Codec.VarUInt, "realm"));
 
         // Spectators only, and at ViewRealm's rate for ViewRealm's reason: an accepted ask changes the session's profile, and a profile change is a whole
         // RESET. It is a camera's control, not a player's — a possessed player already follows itself.
-        subs.Command<Spectate>(c => c.Rate(1 * rateScale, 2 * rateScale).Roles(SessionRole.Spectator).Field(s => s.NetId, Codec.VarUInt, "netId"));
+        subs.Command<Spectate>(c => c.Rate(1 * rateScale, 2 * rateScale).Roles(SessionRole.Spectator, SessionRole.Operator).Field(s => s.NetId, Codec.VarUInt, "netId"));
 
         // The movement and targeting intents (SWG-01). Players and bots only: a spectator has no entity to move, so the engine refuses the message rather
         // than the system dropping it after the wire has already been paid for.
@@ -2894,14 +2977,15 @@ public static partial class TatooineReplication
             .Ignore(c => c.Z)
             .Ignore(c => c.Realm));
 
-        // Stop and start the world (see SetPaused). Spectators, because the god camera is one and a possessed player has
-        // no business stopping everyone else's — which is the narrowest this can be while the button still works, and is
-        // not narrow enough for anything but a demo.
-        subs.Command<SetPaused>(c => c
-            .Coalesce(CommandCoalesce.LatestPerSession)
-            .Rate(2 * rateScale, 4 * rateScale)
-            .Roles(SessionRole.Spectator)
-            .Field(p => p.Paused, Codec.U8, "paused"));
+        // Pause, resume, step and time scale (see TickControl). Operators only: a god camera on the server's own box (Admit).
+        subs.Command<TickControl>(c => c
+            .Rate(4 * rateScale, 8 * rateScale)
+            .Roles(SessionRole.Operator)
+            .Precheck(TickControlIsWellFormed)
+            .OffTick(OnTickControl)
+            .Field(t => t.Action, Codec.U8, "action")
+            .Field(t => t.Ticks, Codec.U16, "ticks")
+            .Field(t => t.Scale, Codec.F32, "scale"));
 
         _declared = true;
     }
@@ -3165,17 +3249,6 @@ public static partial class TatooineReplication
                 Subject = 0,
                 Count = 0,
             });
-        }
-
-        // Stop or start the world. Logged on every change and never folded into a counter: a server that stopped
-        // simulating must say so where an operator reading the console will see it.
-        foreach (var command in subs.Commands<SetPaused>())
-        {
-            var wanted = command.Value.Paused != 0 ? 1 : 0;
-            if (System.Threading.Interlocked.Exchange(ref _simulationPaused, wanted) != wanted)
-            {
-                Console.WriteLine($"  !! simulation {(wanted != 0 ? "PAUSED" : "RESUMED")} by session {command.Session.Value}");
-            }
         }
 
         // A god camera's move to another realm: its next frame is a RESET carrying that realm's REALM block (SUB-29). A player's session follows its player
@@ -4596,7 +4669,7 @@ public static partial class TatooineReplication
         _declared = false;
         System.Threading.Interlocked.Exchange(ref _announced, 0);
         System.Threading.Interlocked.Exchange(ref _strikes, 0);
-        System.Threading.Interlocked.Exchange(ref _simulationPaused, 0);
+        Runtime = null;
         System.Threading.Interlocked.Exchange(ref _chatHeard, 0);
         System.Threading.Interlocked.Exchange(ref _chatRefusedEmpty, 0);
         System.Threading.Interlocked.Exchange(ref _chatRefusedNoSpeaker, 0);

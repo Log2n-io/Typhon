@@ -23,7 +23,7 @@ position and a `Transient` animation cursor.
 `StorageMode` is set via `[Component(StorageMode = ...)]` and is fixed for a given `(component name, revision)`:
 changing how a component is stored requires bumping the `[Component]` revision — re-using the same revision with a
 different mode throws `InvalidOperationException` on reopen. `Versioned` keeps a full MVCC revision chain
-(snapshot isolation, zero loss); `SingleVersion` stores one in-place HEAD slot with WAL tick-fence durability
+(snapshot isolation, zero loss once the WAL is flushed); `SingleVersion` stores one in-place HEAD slot with WAL tick-fence durability
 (≤1 tick loss); `Transient` is heap-only and never persisted. All three are read and written through the same
 `EntityRef.Read<T>()` / `EntityRefMut.Set<T>()` calls — only the cost and guarantees differ, not the API. A runtime
 commit discipline (`CommitDiscipline.Commit`) layers commit-time, zero-loss atomicity onto the `SingleVersion` layout
@@ -33,7 +33,7 @@ without paying for a revision chain.
 
 | Sub-feature | Use it for | Write cost (Zen 4)      | Durability | `Rollback` reverts it |
 |-------------|-----------|-------------------------|------------|-----------------------|
-| [Versioned](./storage-mode-versioned.md) | Inventory, economy, progression, anything needing snapshot isolation or AS-OF reads | ~250 ns                 | Zero loss, full ACID | yes |
+| [Versioned](./storage-mode-versioned.md) | Inventory, economy, progression, anything needing snapshot isolation or AS-OF reads | ~250 ns                 | Zero loss once the WAL is flushed, full ACID | yes |
 | [SingleVersion (Tick-Fence Durability)](./storage-mode-singleversion.md) | Position, velocity, health, cooldowns — high-frequency, loss-tolerant | ~40 ns                  | ≤1 tick loss | no — written in place |
 | [Transient](./storage-mode-transient.md) | Animation state, input buffers, pathfinding scratch, targeting info | ~40 ns                  | None — gone on crash | no |
 | [Commit Discipline](./storage-mode-committed.md) | A `SingleVersion` write that must be rollback-able, atomic and zero-loss without MVCC (teleport, item pickup, currency debit) | ~40 ns + commit publish | Zero loss, atomic, no chain | **yes** — O(1), staging discarded |

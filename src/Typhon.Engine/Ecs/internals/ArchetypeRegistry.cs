@@ -469,9 +469,12 @@ internal static class ArchetypeRegistry
     internal static ArchetypeMetadata GetMetadata(ushort archetypeId) => Archetypes[archetypeId];
 
     /// <summary>Get metadata by archetype CLR type.</summary>
-    internal static ArchetypeMetadata GetMetadata<TArchetype>()
+    internal static ArchetypeMetadata GetMetadata<TArchetype>() => GetMetadata(typeof(TArchetype));
+
+    /// <summary>Get metadata by archetype CLR type, or null when it is not registered.</summary>
+    internal static ArchetypeMetadata GetMetadata(Type archetypeType)
     {
-        MetadataByType.TryGetValue(typeof(TArchetype), out var meta);
+        MetadataByType.TryGetValue(archetypeType, out var meta);
         return meta;
     }
 

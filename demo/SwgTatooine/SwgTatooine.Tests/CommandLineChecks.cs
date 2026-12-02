@@ -465,7 +465,7 @@ public sealed class CommandLineChecks
         Assert.That(ex.Message, Does.Contain("--serve"));
     }
 
-    /// <summary><c>--unpaced</c> disables the overload response, which is wrong for a server clients connect to.</summary>
+    /// <summary><c>--unpaced</c> ticks as fast as the box will go, which is wrong for a server clients connect to.</summary>
     [Test]
     public void UnpacedCannotBeCombinedWithServe()
         => Assert.Throws<ArgumentException>(() => CommandLine.Parse(["--serve", "8080", "--unpaced"]));

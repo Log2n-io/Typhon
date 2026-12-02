@@ -8,7 +8,7 @@ namespace Typhon.Engine;
 
 /// <summary>
 /// ECS-aware navigation query builder. Handles FK-based joins between archetype entities.
-/// Created via <see cref="EcsQuery{TArchetype}.NavigateField{TSource,TTarget}"/>.
+/// Created via <c>EcsQuery&lt;TArchetype&gt;.NavigateField</c>, over a <c>long</c> or an <see cref="EntityLink{T}"/> / <see cref="EntityId"/> FK field.
 /// </summary>
 [PublicAPI]
 #pragma warning disable TYPHON005 // Builder borrows Transaction, doesn't own it

@@ -105,8 +105,7 @@ public sealed partial class SimBridge
             }
         }
 
-        // Measured ticks only. The run polls for its last tick and shuts down after it, and the ticks started in between (always one or two when unpaced)
-        // used to land in a trailing window of their own, which every reader took for the last window.
+        // Measured ticks only: the warm-up ticks are not part of the measurement.
         if (ctx.TickNumber < _config.WarmTicks || ctx.TickNumber >= _config.WarmTicks + _config.MeasuredTicks)
         {
             return;

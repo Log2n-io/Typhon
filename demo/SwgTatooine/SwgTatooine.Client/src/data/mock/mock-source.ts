@@ -193,6 +193,22 @@ export class MockSource implements DataSource, LatencyControl {
     return true;
   }
 
+  /** The mock's worker stops and starts; it has no tick to step and no rate to scale. */
+  get canStep(): boolean {
+    return false;
+  }
+
+  /** Its own pause: the worker has no `PAUSED` flag to send. */
+  get worldPaused(): boolean {
+    return this.paused;
+  }
+
+  get worldTimeScale(): number {
+    return 1;
+  }
+
+  private paused = false;
+
   /**
    * The mock has one realm, so it cannot honour this — and says so rather than accepting and doing nothing.
    *
@@ -312,7 +328,16 @@ export class MockSource implements DataSource, LatencyControl {
   }
 
   setPaused(paused: boolean): void {
+    this.paused = paused;
     this.worker?.postMessage({ type: 'pause', paused });
+  }
+
+  step(): void {
+    // Not offered (canStep): the worker has no tick to step.
+  }
+
+  setTimeScale(): void {
+    // Not offered (canStep): the worker runs at its own rate.
   }
 
   private onWorkerMessage(message: WorkerToMain): void {

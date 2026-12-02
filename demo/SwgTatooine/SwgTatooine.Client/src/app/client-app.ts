@@ -195,7 +195,7 @@ import {
   type PlayerDrivers,
   type PlayerVitals,
 } from '../state/stats-store';
-import { useUi, type NavRow, type ShuttleportPrompt, type UiState } from '../state/ui-store';
+import { useUi, type NavRow, type ShuttleportPrompt, type UiState, type TimeRequest } from '../state/ui-store';
 import { insideCity, NAV_KINDS, navLabel, nearestFacilities, relativeBearing, type NavTarget } from './nav-finder';
 import { nearestShuttleport } from './shuttle';
 import { nextTravel } from './travel';
@@ -1589,7 +1589,6 @@ export class ClientApp {
       state,
     );
     this.source.start();
-    this.source.setPaused(state.paused);
     this.regionRadius = Number.NaN;
     this.lastRegionMs = Number.NEGATIVE_INFINITY;
   }
@@ -2391,6 +2390,14 @@ export class ClientApp {
       return;
     }
 
+    if (this.clock.isPaused) {
+      // Held (#1295): the server moves nobody, so prediction would walk the avatar away from a body that stands still. Re-anchored on the
+      // authority every frame, so the resume integrates from where the body is.
+      this.predictor.start(nowMs, this.eyeX, this.eyeZ);
+      this.predictedSubject = netId;
+      return;
+    }
+
     if (this.predictedSubject !== netId) {
       this.predictedSubject = netId;
       this.predictor.start(nowMs, this.eyeX, this.eyeZ);
@@ -3038,7 +3045,8 @@ export class ClientApp {
    * half a millisecond, so the write and the drain are the term that does not scale with distance.
    */
   private declareChange(source: DataSource, atMs: number): { atMs: number; phase: number } {
-    const phase = this.clock.subTickPhase(atMs, source.rttMs / 2);
+    // Held (#1295): no boundary is coming, so a phase read off the frozen grid names nothing; 0 is "the whole of the next tick that runs".
+    const phase = this.clock.isPaused ? NaN : this.clock.subTickPhase(atMs, source.rttMs / 2);
     if (!Number.isFinite(phase)) {
       // No grid yet: the server treats 0 as "the whole tick is mine", which is what it did before phases existed.
       return { atMs, phase: 0 };
@@ -3249,8 +3257,8 @@ export class ClientApp {
       this.source?.latency?.setLatency(state.latencyMs, state.jitterMs);
     }
 
-    if (state.paused !== previous.paused) {
-      this.source?.setPaused(state.paused);
+    if (state.timeRequest !== null && state.timeRequest !== previous.timeRequest) {
+      this.forwardTimeRequest(state.timeRequest);
     }
 
     if (state.cameraRequest !== null && state.cameraRequest !== previous.cameraRequest) {
@@ -3454,6 +3462,43 @@ export class ClientApp {
     this.attacks.visible = state.showAttacks;
   }
 
+  /** Sends one clock ask to the source; see {@link UiState.requestTime}. */
+  private forwardTimeRequest(request: TimeRequest): void {
+    const source = this.source;
+    if (source === null) {
+      return;
+    }
+
+    switch (request.action) {
+      case 'pause':
+        source.setPaused(true);
+        break;
+      case 'resume':
+        source.setPaused(false);
+        break;
+      case 'step':
+        source.step(request.value);
+        break;
+      case 'scale':
+        source.setTimeScale(request.value);
+        break;
+    }
+  }
+
+  /**
+   * Copies what the source observes about the server's clock into the UI store, only on a change: the banner and the greyed actions follow the
+   * world, whoever held it.
+   */
+  private syncWorldClock(): void {
+    const paused = this.source?.worldPaused ?? false;
+    const scale = this.source?.worldTimeScale ?? 1;
+    const ui = useUi.getState();
+    if (ui.paused !== paused || Math.abs(ui.timeScale - scale) > 0.01) {
+      ui.setWorldClock(paused, scale);
+      useMarket.getState().setWorldPaused(paused);
+    }
+  }
+
   private frame(): void {
     const now = performance.now();
     const dt = Math.min(0.1, (now - this.lastFrameMs) / 1000);
@@ -3466,6 +3511,7 @@ export class ClientApp {
     this.advanceTransition(now);
     this.advanceWatch(now);
     this.clock.update(now);
+    this.syncWorldClock();
     // Held keys may stop following: read the UI state after them.
     this.input.update(dt);
     let ui = useUi.getState();
@@ -6345,6 +6391,7 @@ export class ClientApp {
       source,
       realm: this.source?.realm ?? null,
       canPause: this.source?.canPause ?? false,
+      canStep: this.source?.canStep ?? false,
       canViewRealm: this.source?.canViewRealm ?? false,
       canSpectate: this.source?.canSpectate ?? false,
       ridingNetId: rideSubjectOf(this.ride),

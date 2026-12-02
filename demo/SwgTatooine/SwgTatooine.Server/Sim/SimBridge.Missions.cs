@@ -174,19 +174,28 @@ public sealed partial class SimBridge
     /// <summary>For a check: the desk's next pass withdraws every offer and lists them all again, levelled by a fresh count of the characters around.</summary>
     internal void WithdrawAllOffersForChecks() => _withdrawAllOffers = true;
 
+    // Set by a check from its own thread, read by the desk's system: volatile for the cross-thread publication.
+    private volatile bool _deskPassesHeld;
+
+    /// <summary>
+    /// For a check: while held, the desk makes no pass (takes and abandons still apply), so a check can stage a world the next pass must find, in an
+    /// order a pass would otherwise race — the rest of the world keeps ticking, sessions and logouts included. A runtime pause cannot do this: it runs no
+    /// tick at all, and staging needs ticks.
+    /// </summary>
+    internal bool DeskPassesHeldForChecks
+    {
+        get => _deskPassesHeld;
+        set => _deskPassesHeld = value;
+    }
+
     /// <summary>Takes and cancels, and on the pass cadence the held missions' lairs and the terminals' lists.</summary>
     public void MissionDeskTick(TickContext ctx)
     {
         _missionsEndedThisTick.Clear();
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var tick = ctx.TickNumber;
         var subs = ctx.Subscriptions;
         var passTicks = Math.Max(1, _config.TickRateHz / MissionPassHz);
-        var pass = !_deskLoaded || tick % passTicks == 0;
+        var pass = !_deskLoaded || (tick % passTicks == 0 && !_deskPassesHeld);
         var takes = subs == null ? default : subs.Commands<TakeMission>();
         var abandons = subs == null ? default : subs.Commands<AbandonMission>();
         if (!pass && takes.Count == 0 && abandons.Count == 0)

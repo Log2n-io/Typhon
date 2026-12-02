@@ -75,4 +75,32 @@ public sealed class TelemetryFileTests
         var reloaded = TelemetryFile.Load(file);
         Assert.That(reloaded.TracePath, Is.EqualTo("captures/solo.typhon-trace"));
     }
+
+    /// <summary>
+    /// Correlation is keyed <c>Typhon:Correlation:Enabled</c>, outside the profiler (#1729): the file writes it there beside Profiler, reads it back
+    /// from there, and ignores a value at the old spot under Profiler, which the engine no longer reads.
+    /// </summary>
+    [Test]
+    public void Correlation_IsWrittenAndReadAtItsOwnKey_OutsideProfiler()
+    {
+        var file = Path.Combine(_dir, TelemetryFile.DefaultFileName);
+
+        var model = TelemetryFile.Load(file);
+        model.Set("", true);
+        model.Set("Correlation", true);
+        model.Save();
+
+        using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file),
+                   new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip }))
+        {
+            var typhon = doc.RootElement.GetProperty("Typhon");
+            Assert.That(typhon.GetProperty("Correlation").GetProperty("Enabled").GetBoolean(), Is.True, "written at Typhon:Correlation:Enabled");
+            Assert.That(typhon.GetProperty("Profiler").TryGetProperty("Correlation", out _), Is.False, "not under Profiler");
+        }
+
+        Assert.That(TelemetryFile.Load(file).TryGetExplicit("Correlation", out var v) && v, Is.True, "read back from its own key");
+
+        File.WriteAllText(file, """{ "Typhon": { "Profiler": { "Enabled": true, "Correlation": { "Enabled": true } } } }""");
+        Assert.That(TelemetryFile.Load(file).TryGetExplicit("Correlation", out _), Is.False, "the old spot is not where the engine looks");
+    }
 }

@@ -67,7 +67,7 @@ Compact 4-byte variant. Use this when the lock is small or numerous (per-row, pe
 | 15 | Contention flag |
 | 16–31 | Holder thread ID (16 bits) |
 
-No re-entrancy. No promoter logic. Same `WaitContext` integration.
+No re-entrancy. Promotion exists (`TryPromoteToExclusiveAccess` / `DemoteFromExclusiveAccess`) but is opportunistic: it succeeds only when the caller is the sole shared holder and returns `false` at once otherwise — no waiting for other readers, no promoter priority. Same `WaitContext` integration.
 
 ### `ResourceAccessControl` — 3-mode lifecycle lock
 

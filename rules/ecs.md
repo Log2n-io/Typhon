@@ -1553,6 +1553,38 @@ both fast and exact inside the window; this rule fixes what it does promise.
   note: Without<T> on an unregistered T stays a no-op: no archetype carries T, so excluding it is exactly right
   verified: QueryClauseValidationTests [VerifiesRule] — one test per clause, plus the polymorphic subtree that must stay legal
 
+### QCLAUSE-03: A predicate or join on an entity reference reads the reference's index `[correctness]`
+  invariant an [Index]ed EntityLink<T> or EntityId field is a key like a long — the referenced id's eight bytes (FieldType.Long). WhereField compares it
+            with == or != against an EntityLink<T>, an EntityId or an EntityId?, written in any of the forms C# accepts (`i.Owner == link`,
+            `i.Owner == id`, `id == i.Owner`, `i.Owner.Id == id`, `(EntityId)i.Owner == id`, `i.Owner == link.Id`): == seeks that index, != is evaluated
+            per row as on any field, and the rows are exactly those for which the C# comparison is true, committed and pending alike (QCLAUSE-01). The
+            null link is a key like any other
+  invariant the parser hands every reference constant on as an EntityId, whatever the spelling: the pending-spawn filter converts the FIELD to the
+            constant's type, and an EntityLink<A> field converts to EntityId but never to the EntityLink<B> a caller compared it with (`i.Owner.Id == b`)
+  invariant NavigateField names an EntityLink<T> or EntityId FK field as it names a long one (`h => h.Owner` or `h => h.Owner.Id`), and runs the same
+            join. An EntityLink<T> is a foreign key to an ARCHETYPE: it needs no [ForeignKey], and the join's target component must be carried by T or an
+            archetype derived from it — otherwise NavigateField raises at the call (QCLAUSE-02: it could never match). A long or EntityId FK field still
+            names its target with [ForeignKey]
+  invariant `i.Owner == id` compiles: EntityLink<T> defines == and != against an EntityId, which the conversions both ways otherwise made ambiguous.
+            The price, which no overload set avoids while both conversions are implicit: `link == default` is ambiguous — null is `IsNull` or
+            `EntityLink<T>.Null`
+  scope: QueryResolverHelper.NormalizeThreshold, ExpressionParser.TryExtractFieldWithParam, ExpressionParser.EvaluateReference, ExpressionParser.ExtractFieldName,
+         EcsQuery.NavigateField, NavigationQueryBuilder.RequireLinkCanReachTarget, NavigationQueryBuilder.RequireLinkTargetCarries
+  on_violation: WhereField on an EntityLink<T> field threw InvalidCastException from Convert.ToInt64; NavigateField could not name one (its selector took
+                a long, and a link has no conversion to long); the documented `i.Owner == bagId` was CS9342. Every engine test of the FK index declared
+                the reference as a long, so none of this was seen, and the relationships doc's own example sent callers to Where(Func) — a full scan
+  note: a reference has no order — C# defines no < on EntityLink<T> or EntityId, and the ids' bytes sort by key then archetype, which means nothing to a
+        caller. Ordering one through its bits (`(long)i.Owner.Id.RawValue > n`) is refused at WhereField: RawValue is not a field of the component
+  verified: EntityLinkQueryTests [VerifiesRule] — WhereField on a link in each storage mode (==, !=, the null link), the index seek reported by Explain on
+            Versioned and SingleVersion, every spelling against Where(Func), a link of a derived archetype compared with a pending spawn present, a
+            nullable EntityId, pending spawns beside committed rows, a unique link, a bare EntityId field, ToView following a re-keyed and a spawned
+            referrer and over an OR of links, NavigateField over a link (target and source predicates, `.Id` selector, a target only a derived archetype
+            carries, ToView following a target crossing the predicate and a re-keyed source), over a [ForeignKey] EntityId and over one without, and a
+            target no linked archetype carries. Mutants: the constant left unencoded; no canonical EntityId; the `.Id` and the link-to-EntityId cast
+            left as field-side casts; the `.Id` selector unpeeled; the link branch of the navigation check removed; the subtree check reduced to the
+            link's own archetype — each red. IndexedFieldInOpaqueWhereAnalyzerTests: TYPHON017 offers the WhereField fix for a link compared with a
+            link or an id (and the fixed lambda parses), and none for a nullable id, `.Id` or a cast
+
 ## Module: QENABLE — Which entities a field predicate can match
 
 ### QENABLE-01: A field predicate matches only a component that is there, in the enabled state the query asks for `[fatal]` `[silent]`

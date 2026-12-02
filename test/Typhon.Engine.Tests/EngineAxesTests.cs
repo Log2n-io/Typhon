@@ -257,8 +257,8 @@ internal sealed class EngineAxesTests
     [Test]
     public void IsValid_RejectsCollectionAndSpatialOnlyOnAPureTransientShape()
     {
-        // DatabaseEngine.cs:2411-2422 (collection) and DatabaseDefinitions.cs:357-360 (spatial) both throw at registration. Both constraints are per-COMPONENT,
-        // so a mixed shape stays valid — its SV/Versioned member is what carries the payload.
+        // DatabaseEngine.RegisterComponentFromAccessorCore (collection) and DatabaseDefinitions.BuildFromSpec (spatial) both throw at registration. Both
+        // constraints are per-COMPONENT, so a mixed shape stays valid — its SV/Versioned member is what carries the payload.
         Assert.Multiple(() =>
         {
             Assert.That(

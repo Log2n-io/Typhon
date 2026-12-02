@@ -16,7 +16,7 @@ description: 'Zero-loss, atomic writes on Typhon''s cheapest component layout �
 durable at the next tick fence — up to one tick of writes (~16ms at 60fps) can be lost on crash. A large class
 of writes (a player teleport, an item pickup, a currency debit) needs atomicity and zero data loss but not
 MVCC snapshot isolation or AS-OF queries. Forcing those onto a `Versioned` component buys zero-loss durability
-at ~6× the write cost (a revision-chain allocation plus its eventual GC) for an isolation guarantee the write
+at many times the write cost (measured 22.6× a Committed write, ADR-057; a revision-chain allocation plus its eventual GC) for an isolation guarantee the write
 never uses. Committed discipline gives zero-loss, atomic writes on the `SingleVersion` layout at a fraction of
 `Versioned`'s cost.
 

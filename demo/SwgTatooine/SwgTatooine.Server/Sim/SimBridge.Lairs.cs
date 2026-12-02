@@ -73,11 +73,6 @@ public sealed partial class SimBridge
     /// <summary>Destroys the corpses that have lain long enough, retires spent lairs, refills lairs and sites.</summary>
     public void LairLifeTick(TickContext ctx)
     {
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var tick = ctx.TickNumber;
         var pending = CorpseQueue.Count;
         var passTicks = Math.Max(1, _config.TickRateHz / LairPassHz);

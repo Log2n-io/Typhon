@@ -10,7 +10,7 @@ namespace Typhon.Engine;
 [PublicAPI]
 public static class ProfilerCorrelation
 {
-    /// <summary>True while correlation is recorded: the profiler is active and <c>Typhon:Profiler:Correlation</c> is on.</summary>
+    /// <summary>True while correlation is recorded: the profiler is active and <c>Typhon:Correlation:Enabled</c> is on.</summary>
     public static bool IsActive => TelemetryConfig.ProfilerCorrelationActive;
 
     /// <summary>

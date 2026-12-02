@@ -723,11 +723,6 @@ public sealed partial class SimBridge
     /// </summary>
     public void MarketTick(TickContext ctx)
     {
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var subs = ctx.Subscriptions;
         var worldTick = ctx.WorldTick;
         var cancels = subs == null ? default : subs.Commands<MarketCancel>();

@@ -86,8 +86,11 @@ public sealed partial class TatooineSim
     /// its budget. Running at 10 Hz with a 100 ms budget also keeps the overload manager out of the measurement: a
     /// sustained overrun makes the runtime start shedding systems, and a measurement taken while work is being dropped
     /// is not a measurement of the work.</para>
-    /// <para><c>--unpaced</c> (<see cref="SimConfig.Unpaced"/>) is the one exception, for count-only comparisons: ticks back to back, with the overload
-    /// response off so that nothing is shed.</para>
+    /// <para><c>--unpaced</c> (<see cref="SimConfig.Unpaced"/>) is the one exception, for count-only comparisons: ticks back to back
+    /// (<see cref="TyphonRuntime.TimeScale"/> = +∞).</para>
+    /// <para><b>Exactly the requested ticks, paced or not.</b> <c>Step(total)</c> is asked before <c>Start</c>, so the ticks it counts are the first
+    /// <c>total</c> that start — 0 to <c>total − 1</c> — and the runtime holds after the last one. Two runs of one seed therefore end in the same world
+    /// (#1395), with no tick past the request to discard.</para>
     /// </remarks>
     public RunResult Run()
     {
@@ -120,9 +123,11 @@ public sealed partial class TatooineSim
         // A lambda, not the method group: BuildSchedule takes an optional `replicating` that only the serve path sets.
         _runtime = TyphonRuntime.Create(Dbe, schedule => BuildSchedule(schedule), new RuntimeOptions
         {
-            // Unpaced: a rate no tick can meet, so each starts when the last one ends, and an overload response that cannot escalate — at that overrun it
-            // would shed systems and change the workload being counted.
-            BaseTickRate = _config.Unpaced ? 100_000 : _config.TickRateHz,
+            BaseTickRate = _config.TickRateHz,
+
+            // Unpaced runs are the count-only and determinism runs (#1395): the same work every run, however loaded the box. Back-to-back ticks are not
+            // overload (TimeScale = +∞ below), but one tick longer than its budget still is, and the response would shed systems and change the work
+            // counted — at 50 Hz that is any tick over 20 ms on a busy CI host. So the response cannot escalate. Pacing is not what this is about.
             Overload = _config.Unpaced ? new OverloadOptions { OverrunThreshold = float.MaxValue, QueueGrowthTicks = 0 } : new OverloadOptions(),
             WorkerCount = _config.ResolveWorkerCount(),
             ParallelQueryMinChunkSize = _config.ParallelQueryMinChunkSize,
@@ -170,40 +175,38 @@ public sealed partial class TatooineSim
         };
 
         var total = _config.WarmTicks + _config.MeasuredTicks;
+        if (_config.Unpaced)
+        {
+            _runtime.TimeScale = double.PositiveInfinity;
+        }
 
-        // Ticks are numbered from 0, so tick `total` is the first one past the request: the exact stop (SimBridge.HaltAtTick).
-        _bridge.HaltAtTick = total;
+        // Asked before Start, so the first tick the step counts is tick 0 and the runtime holds after tick `total - 1` (see the remarks).
+        var run = _runtime.Step((int)total);
         var gcBefore = GcSnapshot.Take();
         _runtime.Start();
 
-        // Poll rather than sleep for a computed duration: a tick that overruns would make a duration-based wait stop
-        // early and measure fewer ticks than it reported. An aborted tick ends the wait too: AbortTickAndStop stops the runtime, so the count can
-        // never be reached and the loop used to sit out the whole deadline — eighteen seconds for a forty-tick run.
-        var deadline = DateTime.UtcNow.AddSeconds(10 + (total * 2.0 / Math.Max(1, _config.TickRateHz)));
-        while (_runtime.CurrentTickNumber < total && DateTime.UtcNow < deadline && TickAbort == null)
+        // A deadline rather than an unbounded wait, for a tick that hangs. An aborted tick ends the wait at once: AbortTickAndStop stops the runtime, which
+        // faults or cancels the step.
+        var deadline = TimeSpan.FromSeconds(10 + (total * 2.0 / Math.Max(1, _config.TickRateHz)));
+        try
         {
-            Thread.Sleep(5);
+            run.Wait(deadline);
+        }
+        catch (AggregateException)
+        {
+            // Stopped or faulted before the count: TickAbort and the abort handler above say why, and `reached` below says how far it got.
         }
 
-        var reached = _runtime.CurrentTickNumber;
         _runtime.Shutdown();
-
-        // Unpaced, the loop keeps ticking between the poll above noticing the count and Shutdown actually landing, so a run executes AT LEAST `total` ticks
-        // and an unknown number more. Those simulate nothing (SimBridge.HaltAtTick), so two runs of one seed end in the same world; the measured window is
-        // clamped to `total` below so the timing denominator is the same too.
-        Executed = _runtime.CurrentTickNumber;
+        var reached = _runtime.CurrentTickNumber;
+        Executed = reached;
         LastGc = GcSnapshot.Take() - gcBefore;
 
         if (reached < total)
         {
             Console.WriteLine($"  !! only reached tick {reached} of {total} ({aborts} aborts)");
         }
-        else if (Executed > total)
-        {
-            Console.WriteLine($"  .. ran {Executed} ticks for a {total}-tick request; measured the first {total}");
-        }
 
-        // Clamped: the window must be the same size every run, whatever the shutdown overshoot was.
         var result = Summarise(Math.Min(reached, total));
         LastStats = _bridge.DrainStats();
         return result;

@@ -199,8 +199,10 @@ export interface FrameStats {
   /** The realm the session is in, or `null` in none — what the scene on screen is supposed to be. */
   readonly realm: RealmView | null;
   readonly source: SourceStats;
-  /** Whether the source can stop the world: a live session only when the catalog declares the command for it. */
+  /** Whether the source can stop the world: the mock, or a live operator (the server's own box) whose catalog declares `TickControl`. */
   readonly canPause: boolean;
+  /** Whether the source can step and scale the world's clock: a live operator only. */
+  readonly canStep: boolean;
   /** Whether the source can ask to look at another realm: a live session whose catalog declares `ViewRealm`. */
   readonly canViewRealm: boolean;
   /** Whether the source can ask to ride an entity: a live session whose catalog declares `Spectate`. */

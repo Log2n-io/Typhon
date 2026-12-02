@@ -343,11 +343,6 @@ public sealed partial class SimBridge
     /// <summary>The horde system's pass: operator requests, answers, and once a second the event's life, its responders and its status.</summary>
     public void HordeTick(TickContext ctx)
     {
-        if (Halted(ctx.TickNumber))
-        {
-            return;
-        }
-
         var subs = ctx.Subscriptions;
         var answers = subs == null ? default : subs.Commands<AnswerCall>();
         var hz = Math.Max(1, _config.TickRateHz);

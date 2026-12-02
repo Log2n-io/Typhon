@@ -42,7 +42,7 @@ var rarePlayers = tx.Query<PlayerArch>()
     .WhereField<Player>(p => p.Level >= 50)
     .Execute();                                  // → HashSet<EntityId>
 
-// Zero-allocation aggregation — fused index streaming, no collection built
+// Count matching entities — the same index scan as Execute(), returning the size of the set it builds
 int count = tx.Query<PlayerArch>()
     .WhereField<Player>(p => p.Level >= 50)
     .Count();

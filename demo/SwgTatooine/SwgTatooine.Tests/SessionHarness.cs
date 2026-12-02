@@ -469,10 +469,26 @@ internal sealed class SessionHarness
     /// <param name="token">Exactly what the client presents as its credential.</param>
     /// <param name="resumeToken">The resume token, or <see langword="null"/>.</param>
     /// <returns>The link.</returns>
-    public FakeLink ConnectWithToken(string kind, string token, byte[] resumeToken)
+    public FakeLink ConnectWithToken(string kind, string token, byte[] resumeToken) => ConnectWithToken(kind, token, resumeToken, null);
+
+    /// <summary>
+    /// Connects a god camera from the server's own box, which <see cref="TatooineReplication.Admit"/> makes an <see cref="SessionRole.Operator"/>: the
+    /// session that may pause, step and scale the world (<see cref="TickControl"/>). Every other link here has no remote end point, so it watches.
+    /// </summary>
+    /// <returns>The link.</returns>
+    public FakeLink ConnectOperator()
+        => ConnectWithToken(TatooineReplication.GodKind, "opaque", null, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 50_000));
+
+    /// <summary>Connects one client with a credential, optionally a resume token, and the remote end point the transport reports.</summary>
+    /// <param name="kind">The session kind.</param>
+    /// <param name="token">Exactly what the client presents as its credential.</param>
+    /// <param name="resumeToken">The resume token, or <see langword="null"/>.</param>
+    /// <param name="remote">The peer's address, or <see langword="null"/> for an in-process link.</param>
+    /// <returns>The link.</returns>
+    public FakeLink ConnectWithToken(string kind, string token, byte[] resumeToken, System.Net.EndPoint remote)
     {
         var link = new FakeLink();
-        var info = new LinkInfo { Transport = "fake", SubProtocol = ProtocolConstants.WebSocketSubprotocol };
+        var info = new LinkInfo { Remote = remote, Transport = "fake", SubProtocol = ProtocolConstants.WebSocketSubprotocol };
         var connection = _acceptor.Accept(link, info);
         Assert.That(connection, Is.Not.Null, "the runtime declined the link outright");
         link.Connection = connection;

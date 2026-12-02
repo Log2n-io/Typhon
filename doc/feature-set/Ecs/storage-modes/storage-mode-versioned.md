@@ -1,11 +1,11 @@
 ---
 uid: feature-ecs-storage-modes-storage-mode-versioned
 title: 'Versioned'
-description: 'Full MVCC snapshot isolation and zero-loss durability for data that can never be lost or read torn.'
+description: 'Full MVCC snapshot isolation and zero-loss durability (once the WAL is flushed) for data that can never be lost or read torn.'
 ---
 
 # Versioned
-> Full MVCC snapshot isolation and zero-loss durability for data that can never be lost or read torn.
+> Full MVCC snapshot isolation and zero-loss durability for data that can never be lost or read torn — zero loss once the WAL is flushed (Immediate: at commit; GroupCommit: within its window; Deferred, the `CreateQuickTransaction` default: at the next flush).
 
 **Status:** ✅ Implemented · **Visibility:** Public · **Level:** 🟢 Start Here · **Category:** [Ecs](../README.md)
 

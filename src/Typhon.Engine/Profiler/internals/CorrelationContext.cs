@@ -6,7 +6,8 @@ namespace Typhon.Engine.Internals;
 
 /// <summary>
 /// The engine's side of request correlation inside the tick (#1517): which system is running on this thread, and the per-command scoping the command
-/// enumerator applies. Folded away while <see cref="TelemetryConfig.ProfilerCorrelationActive"/> is off.
+/// enumerator applies. Folded away while <see cref="TelemetryConfig.CorrelationScopeActive"/> is off; the CommandConsumed record it emits also needs the
+/// profiler (#1729).
 /// </summary>
 internal static class CorrelationContext
 {
@@ -17,7 +18,7 @@ internal static class CorrelationContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void EnterSystem(int sysIdx)
     {
-        if (TelemetryConfig.ProfilerCorrelationActive)
+        if (TelemetryConfig.CorrelationScopeActive)
         {
             _systemPlusOne = sysIdx + 1;
         }
@@ -30,7 +31,7 @@ internal static class CorrelationContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void LeaveSystem()
     {
-        if (TelemetryConfig.ProfilerCorrelationActive)
+        if (TelemetryConfig.CorrelationScopeActive)
         {
             _systemPlusOne = 0;
             CausalScope.Clear();
@@ -43,7 +44,7 @@ internal static class CorrelationContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void OnCommand(uint session, ushort seq, long drainTick)
     {
-        if (TelemetryConfig.ProfilerCorrelationActive)
+        if (TelemetryConfig.CorrelationScopeActive)
         {
             OnCommandCore(session, seq, drainTick);
         }
@@ -53,7 +54,7 @@ internal static class CorrelationContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void OnBatchEnd(CausalId outer)
     {
-        if (TelemetryConfig.ProfilerCorrelationActive)
+        if (TelemetryConfig.CorrelationScopeActive)
         {
             CausalScope.Set(outer.Hi, outer.Lo);
         }

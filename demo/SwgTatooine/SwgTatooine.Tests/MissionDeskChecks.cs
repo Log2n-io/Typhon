@@ -2168,8 +2168,8 @@ internal sealed class MissionDeskChecks : ServedChecks
     /// drawn again unpaid.
     /// </summary>
     /// <remarks>
-    /// The world is paused (the desk is gated, the sessions are not) so that the lair is broken and the body gone before the desk looks — the order a fast
-    /// logout gives, staged rather than raced for.
+    /// The desk's passes are held (<see cref="SimBridge.DeskPassesHeldForChecks"/>; the rest of the world, sessions included, keeps ticking) so that the
+    /// lair is broken and the body gone before the desk looks — the order a fast logout gives, staged rather than raced for.
     /// </remarks>
     [Test]
     [CancelAfter(180_000)]
@@ -2183,10 +2183,9 @@ internal sealed class MissionDeskChecks : ServedChecks
         var held = TakeAndHold(sim, link, character, Takeable(sim, terminal)[0]);
         var credits = BodyOf(sim, link.Session).Credits;
 
-        var god = Harness.Connect(TatooineReplication.GodKind);
-        SessionHarness.Until(() => god.Received(MessageTypes.Welcome), "WELCOME");
-        god.SendCommand("SetPaused", new RecordValues { ["paused"] = FieldValue.Of(1) });
-        SessionHarness.Until(() => TatooineReplication.SimulationPaused, "the pause");
+        // A tick after holding, so a pass already in flight has finished before the staging.
+        sim.Bridge.DeskPassesHeldForChecks = true;
+        Harness.Ticks(1);
         sim.WriteInTick(tx =>
         {
             var l = tx.OpenMut(held.Mission.Lair);
@@ -2200,8 +2199,7 @@ internal sealed class MissionDeskChecks : ServedChecks
         var destroyed = TatooineReplication.AvatarsDestroyed;
         link.Close(CloseCodes.Normal, "logging out");
         SessionHarness.Until(() => TatooineReplication.AvatarsDestroyed > destroyed, "the avatar to be destroyed");
-        god.SendCommand("SetPaused", new RecordValues { ["paused"] = FieldValue.Of(0) });
-        SessionHarness.Until(() => !TatooineReplication.SimulationPaused, "the resume");
+        sim.Bridge.DeskPassesHeldForChecks = false;
 
         Harness.Ticks(2 * (Worlds.ServedHz / SimBridge.MissionPassHz));
         Assert.Multiple(() =>
@@ -2251,7 +2249,7 @@ internal sealed class MissionDeskChecks : ServedChecks
     /// mission whose lair is of no site (spawned for it by a world from before missions named wild lairs) has that lair destroyed with its occupants and
     /// taken out of the planet's lair index, and is re-targeted by the first pass to a wild lair of its level.
     /// </summary>
-    /// <remarks>The first run is paused before it is staged, so its own desk never sees the staging: only the reopen does.</remarks>
+    /// <remarks>The first run's desk passes are held before it is staged, so its own desk never sees the staging: only the reopen does.</remarks>
     [Test]
     [CancelAfter(180_000)]
     public void AReopenedWorld_ClampsTheExpiriesItStored_AndReleasesOrphanedReservations()
@@ -2274,10 +2272,8 @@ internal sealed class MissionDeskChecks : ServedChecks
             mission = held.Id;
             level = held.Mission.Level;
             var anchors = OfferedAnchors(first);
-            var god = Harness.Connect(TatooineReplication.GodKind);
-            SessionHarness.Until(() => god.Received(MessageTypes.Welcome), "WELCOME");
-            god.SendCommand("SetPaused", new RecordValues { ["paused"] = FieldValue.Of(1) });
-            SessionHarness.Until(() => TatooineReplication.SimulationPaused, "the pause");
+            first.Bridge.DeskPassesHeldForChecks = true;
+            Harness.Ticks(1);
             first.WriteInTick(tx =>
             {
                 var o = tx.OpenMut(offerId);

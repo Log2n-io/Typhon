@@ -315,6 +315,7 @@ public sealed partial class TatooineSim
         }
 
         TatooineReplication.Scheduler = _runtime.Scheduler;
+        TatooineReplication.Runtime = _runtime;
         _runtime.Start();
 
         // A tick that stands still stops the server, as an aborted one does: it is the same fault seen from outside (#1532, 2026-10-29).

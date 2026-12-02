@@ -84,11 +84,16 @@ internal static class ExpressionParser
         {
             body = unary.Operand;
         }
+        // `h => h.Owner.Id` names the link field itself, as `h => h.Owner` does (QCLAUSE-03).
+        if (body is MemberExpression { Member.Name: nameof(EntityLink<object>.Id), Expression: MemberExpression linkField } && IsEntityLinkType(linkField.Type))
+        {
+            body = linkField;
+        }
         if (body is MemberExpression member && member.Expression == keySelector.Parameters[0])
         {
             return member.Member.Name;
         }
-        throw new NotSupportedException("OrderBy expression must be a simple field access (e.g., p => p.Level).");
+        throw new NotSupportedException("A field selector must be a simple field access (e.g., p => p.Level).");
     }
 
     public static (FieldPredicate[] ForT1, FieldPredicate[] ForT2) Parse<T1, T2>(Expression<Func<T1, T2, bool>> expression)
@@ -169,8 +174,16 @@ internal static class ExpressionParser
         var hasNarrowingCast = false;
         while (expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } unary)
         {
-            hasNarrowingCast |= unary.Method != null || !IsImplicitConversion(unary.Operand.Type, unary.Type);
+            // A link converted to its EntityId, or back, is the same eight bytes: the comparison selects what it selects on the field itself.
+            var sameReference = IsEntityReferenceType(unary.Operand.Type) && IsEntityReferenceType(unary.Type);
+            hasNarrowingCast |= !sameReference && (unary.Method != null || !IsImplicitConversion(unary.Operand.Type, unary.Type));
             expr = unary.Operand;
+        }
+
+        // `i.Owner.Id == bagId` reads the link's id, which is the field itself: the link is indexed as that id's eight bytes (QCLAUSE-03).
+        if (expr is MemberExpression { Member.Name: nameof(EntityLink<object>.Id), Expression: MemberExpression linkField } && IsEntityLinkType(linkField.Type))
+        {
+            expr = linkField;
         }
 
         if (expr is MemberExpression member)
@@ -192,6 +205,12 @@ internal static class ExpressionParser
 
         return (null, -1);
     }
+
+    /// <summary>An <see cref="EntityLink{T}"/> of any <c>T</c>.</summary>
+    internal static bool IsEntityLinkType(Type type) => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(EntityLink<>);
+
+    /// <summary>An <see cref="EntityId"/> or an <see cref="EntityLink{T}"/>: an entity reference, indexed as the id's eight bytes.</summary>
+    private static bool IsEntityReferenceType(Type type) => type == typeof(EntityId) || IsEntityLinkType(type);
 
     /// <summary>
     /// Whether C# converts <paramref name="from"/> to <paramref name="to"/> implicitly: a numeric widening, an enum to its underlying type, a lift to
@@ -232,7 +251,43 @@ internal static class ExpressionParser
         };
     }
 
-    private static object EvaluateConstant(Expression expr)
+    private static object EvaluateConstant(Expression expr) => IsEntityReferenceType(expr.Type) ? EvaluateReference(expr) : EvaluateValue(expr);
+
+    /// <summary>
+    /// An entity reference constant, as the <see cref="EntityId"/> it carries — whatever spelling produced it (a link, an id, <c>link.Id</c>, a cast between
+    /// the two).
+    /// </summary>
+    /// <remarks>
+    /// One canonical type, because the transaction's own pending spawns are filtered by a delegate compiled from this value, which converts the FIELD to the
+    /// constant's type: an <c>EntityLink&lt;Building&gt;</c> field converts to <see cref="EntityId"/>, never to the <c>EntityLink&lt;House&gt;</c> a caller
+    /// compared it with (`i.Owner.Id == house`), and the compile threw at the terminal. The reference casts and <c>.Id</c> are peeled first so a captured link
+    /// still takes <see cref="EvaluateValue"/>'s fast path rather than the compiling fallback (QCLAUSE-03).
+    /// </remarks>
+    private static object EvaluateReference(Expression expr)
+    {
+        var leaf = expr;
+        while (true)
+        {
+            if (leaf is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conv && IsEntityReferenceType(conv.Operand.Type))
+            {
+                leaf = conv.Operand;
+            }
+            else if (leaf is MemberExpression { Member.Name: nameof(EntityLink<object>.Id), Expression: { } owner } && IsEntityLinkType(owner.Type))
+            {
+                leaf = owner;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        var value = EvaluateValue(leaf);
+        // The link's T is unknown here, so its id is read through reflection: once per clause, never per entity.
+        return value is EntityId || value == null ? value : value.GetType().GetProperty(nameof(EntityLink<object>.Id)).GetValue(value);
+    }
+
+    private static object EvaluateValue(Expression expr)
     {
         // Fast path: literal constant (e.g., d.Score >= 5)
         if (expr is ConstantExpression constant)

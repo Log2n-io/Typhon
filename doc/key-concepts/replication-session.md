@@ -11,7 +11,7 @@ description: 'One connected client: admitted by the application, bound to a prof
 
 A session begins when a client sends `HELLO` naming a **kind** (`"player"`, `"god"`, a tool…) and a token. The engine refuses a kind the
 application did not declare; for the rest it calls the application's **admission** hook, which accepts — with a **role**
-(`Spectator` or `Player`), limits and any application data — or rejects with a close code. An accepted session appears to systems as a
+(`Spectator`, `Player` or `Operator`), limits and any application data — or rejects with a close code. An accepted session appears to systems as a
 `SessionEvent` of kind `Opened` in the next tick.
 
 **A session receives nothing until it is bound to a profile.** The usual place is the `Opened` event: `ctx.Subscriptions.Session(id)
