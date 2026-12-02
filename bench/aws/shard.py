@@ -109,7 +109,7 @@ GATED_PASSES = (
                              "TYPHON__PROFILER__CONCURRENCY__ENABLED": "true",
                              "TYPHON__PROFILER__SUBSCRIPTIONS__ENABLED": "true",
                              "TYPHON__PROFILER__ECS__ENABLED": "true",
-                             "TYPHON__PROFILER__CORRELATION__ENABLED": "true",
+                             "TYPHON__CORRELATION__ENABLED": "true",
                              "TYPHON__PROFILER__PAGETRACE__ENABLED": "true"},
      "telemetry subtrees the suite leaves off: spatial trace records (kinds 65-67), push-replication operator "
      "records (kinds 68-69) and per-session records (kinds 71-73), concurrency tracing, ECS tracing (view registry register/deregister, #865), request correlation (#1517) "
@@ -127,7 +127,7 @@ GATED_PASSES = (
     # Correlation without the profiler (#1729): the causal scope has a use of its own (an application's logs and audit), so it must work with the
     # profiler master off, which neither the T pass (master on) nor the suite's default (correlation off) ever runs.
     ("X", "CorrelationScopeGated", {"TYPHON__PROFILER__ENABLED": "false",
-                                    "TYPHON__PROFILER__CORRELATION__ENABLED": "true"},
+                                    "TYPHON__CORRELATION__ENABLED": "true"},
      "request correlation's causal scope with the profiler off (#1729): CausalScope and the InTick hand-off carry the id, the profiler's records stay off"),
 )
 

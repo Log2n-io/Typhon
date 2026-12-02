@@ -2,7 +2,7 @@
 
 **Ties the HTTP requests an ASP.NET Core host serves to the [Typhon](https://typhondb.io) engine work they cause.**
 
-With the correlation switch on (`Typhon:Profiler:Correlation:Enabled`):
+With the correlation switch on (`Typhon:Correlation:Enabled`):
 - Every request has a W3C trace id, and an incoming `traceparent` is honoured.
 - Work the request hands to the tick carries that id (`CausalScope.Current`), for the application's own logs. This needs no profiler.
 

@@ -19,6 +19,11 @@ namespace Typhon.Generators.Telemetry
         public string Field;
         /// <summary>Composite raw <c>*Enabled</c> field name (compositeActive only); null otherwise.</summary>
         public string EnabledField;
+        /// <summary>
+        /// The node's config key when it is not its catalog path below the prefix (<c>"key"</c> in the catalog): a switch the tree hosts whose use
+        /// reaches beyond the profiler (Correlation, #1729). Null for every other node.
+        /// </summary>
+        public string KeyOverride;
         public readonly List<FlagNode> Children = new List<FlagNode>();
 
         // ── computed during Finalize ──────────────────────────────────────────────
@@ -114,6 +119,7 @@ namespace Typhon.Generators.Telemetry
                 Desc = o.TryGetValue("desc", out var ds) ? ds as string : null,
                 Field = o.TryGetValue("field", out var fld) ? fld as string : null,
                 EnabledField = o.TryGetValue("enabledField", out var ef) ? ef as string : null,
+                KeyOverride = o.TryGetValue("key", out var ko) ? ko as string : null,
             };
             if (o.TryGetValue("children", out var ch) && ch is List<object> list)
             {
@@ -133,7 +139,7 @@ namespace Typhon.Generators.Telemetry
         {
             n.Parent = parent;
             n.Path = path;
-            n.Key = path.Length == 0 ? prefix + ":Enabled" : prefix + ":" + path + ":Enabled";
+            n.Key = n.KeyOverride ?? (path.Length == 0 ? prefix + ":Enabled" : prefix + ":" + path + ":Enabled");
             foreach (var c in n.Children)
             {
                 var childPath = path.Length == 0 ? c.Name : path + ":" + c.Name;

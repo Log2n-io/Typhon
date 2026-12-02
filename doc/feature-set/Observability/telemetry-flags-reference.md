@@ -36,10 +36,6 @@ Copy this into `typhon.telemetry.json` (the loader skips comments and trailing c
         // Whether opt-in in-process CPU stack sampling is requested by configuration.
         "Enabled": false,
       },
-      "Correlation": {
-        // Whether request/command correlation is on. On its own it keeps a request's or client command's causal id in scope on the thread that runs its work, the tick included (CausalScope.Current), so an application can stamp its own records with it at the cost of a thread-local read and write per hand-off. With the profiler also on, it records HTTP request roots and the ingress/egress lifecycle records, and stamps spans with the id (#1517).
-        "Enabled": false,
-      },
       "Gauges": {
         // Whether opt-in per-tick gauge snapshots are requested by configuration.
         "Enabled": false,
@@ -985,6 +981,10 @@ Copy this into `typhon.telemetry.json` (the loader skips comments and trailing c
         },
       },
     },
+    "Correlation": {
+      // Whether request/command correlation is on. On its own it keeps a request's or client command's causal id in scope on the thread that runs its work, the tick included (CausalScope.Current), so an application can stamp its own records with it at the cost of a thread-local read and write per hand-off. With the profiler also on, it records HTTP request roots and the ingress/egress lifecycle records, and stamps spans with the id (#1517).
+      "Enabled": false,
+    },
   },
 }
 ```
@@ -996,6 +996,7 @@ Copy this into `typhon.telemetry.json` (the loader skips comments and trailing c
 | Config key | Default | Enables |
 |---|---|---|
 | `Typhon:Profiler:Enabled` | `false` | Global profiler enable/disable. When false, all profiler-emitted telemetry is disabled regardless of individual component settings. |
+| `Typhon:Correlation:Enabled` | `false` | Whether request/command correlation is on. On its own it keeps a request's or client command's causal id in scope on the thread that runs its work, the tick included (CausalScope.Current), so an application can stamp its own records with it at the cost of a thread-local read and write per hand-off. With the profiler also on, it records HTTP request roots and the ingress/egress lifecycle records, and stamps spans with the id (#1517). |
 
 ### GcTracing
 
@@ -1014,12 +1015,6 @@ Copy this into `typhon.telemetry.json` (the loader skips comments and trailing c
 | Config key | Default | Enables |
 |---|---|---|
 | `Typhon:Profiler:CpuSampling:Enabled` | `false` | Whether opt-in in-process CPU stack sampling is requested by configuration. |
-
-### Correlation
-
-| Config key | Default | Enables |
-|---|---|---|
-| `Typhon:Profiler:Correlation:Enabled` | `false` | Whether request/command correlation is on. On its own it keeps a request's or client command's causal id in scope on the thread that runs its work, the tick included (CausalScope.Current), so an application can stamp its own records with it at the cost of a thread-local read and write per hand-off. With the profiler also on, it records HTTP request roots and the ingress/egress lifecycle records, and stamps spans with the id (#1517). |
 
 ### Gauges
 

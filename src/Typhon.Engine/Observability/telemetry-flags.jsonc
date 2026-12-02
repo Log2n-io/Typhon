@@ -5,6 +5,7 @@
 // `field` = the exact C# field name (an ABI: 96 [TraceEvent(Gate=...)] strings + call sites bind to it).
 // `desc` is user-facing (docs + CLI tooltips). `//` comments are author-only. `kind`: master |
 // compositeActive | rawLeaf | subtreeResolved | group. `default` omitted = false.
+// `key` (rare) = the full config key when it is not `<prefix>:<path>:Enabled`.
 {
   "prefix": "Typhon:Profiler",
   "root":
@@ -36,9 +37,11 @@
           "desc": "Whether opt-in in-process CPU stack sampling is requested by configuration."
         },
         // The one switch with a use outside the profiler (#1729): its enabled field alone gates the causal scope (CausalScope, the InTick hand-off,
-        // client-command scoping), which an application reads for its own logs; the profiler records stay behind the master too.
+        // client-command scoping), which an application reads for its own logs; the profiler records stay behind the master too. So its key is
+        // Typhon:Correlation:Enabled, not under Typhon:Profiler: `key` overrides the path-derived key, here only.
         {
           "name": "Correlation",
+          "key": "Typhon:Correlation:Enabled",
           "kind": "compositeActive",
           "field": "ProfilerCorrelationActive",
           "enabledField": "CorrelationScopeActive",

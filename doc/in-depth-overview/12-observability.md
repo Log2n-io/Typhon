@@ -177,7 +177,7 @@ Sparse by design — gaps left for related categories to grow contiguously. Appr
 | 173–186 | **Data plane** | Transaction Init/Prepare/Validate/Conflict/Cleanup, MVCC ChainWalk / VersionCleanup, B+Tree Search/RangeScan/Rebalance/BulkInsert/Root/NodeCow |
 | 187–213 | **Query / ECS:Query / ECS:View** | Parse, DNF, Plan, Estimate, IndexScan, Iterate, Filter, Pagination, plus ECS depth |
 | 214–234 | **Durability** | WAL split (QueueDrain/OsWrite/Signal), GroupCommit, Queue, Buffer, Frame, Backpressure; Checkpoint depth; Recovery; UoW state/deadline |
-| 235–240 | **Request/Command Correlation** | `ExternalRequest` (span), `IngressReceived`, `IngressAdmitted`, `IngressDropped`, `CommandConsumed`, `EgressSent` — gated on `Typhon:Profiler:Correlation:Enabled` and the profiler (#1517); the switch alone carries `CausalScope` onto the tick (#1729) |
+| 235–240 | **Request/Command Correlation** | `ExternalRequest` (span), `IngressReceived`, `IngressAdmitted`, `IngressDropped`, `CommandConsumed`, `EgressSent` — gated on `Typhon:Correlation:Enabled` and the profiler (#1517); the switch alone carries `CausalScope` onto the tick (#1729) |
 | 241–245 | Scheduler follow-ups | MetronomeWait (span), OverloadDetector (instant), RuntimePhaseSpan, QueueTickEnd, SchedulerSystemArchetype |
 | 246 | Fallback | `NamedSpan` — user-defined span with inline UTF-8 name |
 | 247–248 | Query Definition Export | `QueryDefinitionDescribe`, `QueryArgs` — variable-length payloads |

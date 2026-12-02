@@ -21,7 +21,7 @@ namespace Typhon.Engine;
 /// </para>
 /// <para>
 /// <b>Needs only the correlation switch, not the profiler</b> (#1729). Everything here is a no-op while <see cref="IsActive"/> is false
-/// (<c>Typhon:Profiler:Correlation:Enabled</c> off); the profiler's own correlation records and span stamping also need the profiler on.
+/// (<c>Typhon:Correlation:Enabled</c> off); the profiler's own correlation records and span stamping also need the profiler on.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -31,7 +31,7 @@ public static class CausalScope
     [ThreadStatic] private static ulong _lo;
 
     /// <summary>
-    /// True while causal ids are carried: <c>Typhon:Profiler:Correlation:Enabled</c> is on, whether the profiler is or not. A constant for the JIT.
+    /// True while causal ids are carried: <c>Typhon:Correlation:Enabled</c> is on, whether the profiler is or not. A constant for the JIT.
     /// </summary>
     public static bool IsActive => TelemetryConfig.CorrelationScopeActive;
 

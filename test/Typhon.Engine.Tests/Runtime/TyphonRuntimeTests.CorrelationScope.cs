@@ -13,7 +13,7 @@ partial class TyphonRuntimeTests
     [Category("CorrelationScopeGated")] // shard.py's X pass: correlation on, profiler off
     public void With_only_the_correlation_switch_on_an_InTick_item_runs_under_its_callers_cause()
     {
-        Assume.That(CausalScope.IsActive, Is.True, "needs TYPHON__PROFILER__CORRELATION__ENABLED=true (shard.py X pass)");
+        Assume.That(CausalScope.IsActive, Is.True, "needs TYPHON__CORRELATION__ENABLED=true (shard.py X pass)");
         Assume.That(TelemetryConfig.ProfilerActive, Is.False, "needs TYPHON__PROFILER__ENABLED=false (shard.py X pass)");
         Assert.That(TelemetryConfig.ProfilerCorrelationActive, Is.False, "the profiler's correlation records need the profiler");
 

@@ -280,7 +280,7 @@ def read_catalog() -> list[Entry]:
     order = [0]
 
     def walk(node: dict, path: str):
-        key = f"{prefix}:Enabled" if path == "" else f"{prefix}:{path}:Enabled"
+        key = node.get("key") or (f"{prefix}:Enabled" if path == "" else f"{prefix}:{path}:Enabled")
         if node.get("kind") != "group":
             entries.append(Entry(key, bool(node.get("default", False)), node.get("desc", "") or "", order[0]))
             order[0] += 1

@@ -33,14 +33,15 @@ public static class TyphonRequestCorrelationExtensions
     public static IServiceCollection AddTyphonRequestCorrelation(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        if (!CausalScope.IsActive)
-        {
-            return services;
-        }
+        return CausalScope.IsActive ? Register(services, ProfilerCorrelation.IsActive) : services;
+    }
 
+    /// <summary>The registration with the correlation switch on; <paramref name="records"/> is whether the profiler is on as well.</summary>
+    internal static IServiceCollection Register(IServiceCollection services, bool records)
+    {
         // The request's trace id is what CausalScope.Capture falls back to, so the listener is all an application's own correlation needs (#1729).
         RequestActivityListener.EnsureRegistered();
-        if (ProfilerCorrelation.IsActive)
+        if (records)
         {
             services.AddSingleton<IStartupFilter, RequestCorrelationStartupFilter>();
         }

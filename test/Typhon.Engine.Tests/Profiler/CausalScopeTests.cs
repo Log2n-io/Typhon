@@ -21,7 +21,7 @@ public class CausalScopeTests
     [Category("TelemetryGated")] // Correlation is off suite-wide; shard.py's T pass turns it on
     public void A_span_begun_in_scope_carries_the_scoped_id()
     {
-        Assume.That(TelemetryConfig.ProfilerCorrelationActive, Is.True, "needs TYPHON__PROFILER__CORRELATION__ENABLED=true (shard.py T pass)");
+        Assume.That(TelemetryConfig.ProfilerCorrelationActive, Is.True, "needs TYPHON__CORRELATION__ENABLED=true (shard.py T pass)");
 
         using (CausalScope.Enter(Id))
         {
@@ -111,7 +111,7 @@ public class CausalScopeTests
     [Category("CorrelationScopeGated")] // shard.py's X pass: correlation on, profiler off
     public void With_the_profiler_off_the_correlation_switch_alone_scopes_and_captures_the_id()
     {
-        Assume.That(CausalScope.IsActive, Is.True, "needs TYPHON__PROFILER__CORRELATION__ENABLED=true (shard.py X pass)");
+        Assume.That(CausalScope.IsActive, Is.True, "needs TYPHON__CORRELATION__ENABLED=true (shard.py X pass)");
         Assume.That(TelemetryConfig.ProfilerActive, Is.False, "needs TYPHON__PROFILER__ENABLED=false (shard.py X pass)");
 
         using (CausalScope.Enter(Id))

@@ -2539,7 +2539,7 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     [Category("TelemetryGated")] // Correlation is off suite-wide; shard.py's T pass turns it on
     public void ASpanOpenedWhileHandlingACommandCarriesThatCommandsId()
     {
-        Assume.That(TelemetryConfig.ProfilerCorrelationActive, Is.True, "needs TYPHON__PROFILER__CORRELATION__ENABLED=true (shard.py T pass)");
+        Assume.That(TelemetryConfig.ProfilerCorrelationActive, Is.True, "needs TYPHON__CORRELATION__ENABLED=true (shard.py T pass)");
 
         using var harness = new Harness();
         var session = harness.Admit();
@@ -2592,7 +2592,7 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     [Category("CorrelationScopeGated")] // shard.py's X pass: correlation on, profiler off
     public void WithOnlyTheCorrelationSwitchOnACommandLoopScopesEachCommandsId()
     {
-        Assume.That(CausalScope.IsActive, Is.True, "needs TYPHON__PROFILER__CORRELATION__ENABLED=true (shard.py X pass)");
+        Assume.That(CausalScope.IsActive, Is.True, "needs TYPHON__CORRELATION__ENABLED=true (shard.py X pass)");
         Assume.That(TelemetryConfig.ProfilerActive, Is.False, "needs TYPHON__PROFILER__ENABLED=false (shard.py X pass)");
 
         using var harness = new Harness();
