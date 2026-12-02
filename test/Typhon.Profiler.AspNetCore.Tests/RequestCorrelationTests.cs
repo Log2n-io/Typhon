@@ -31,7 +31,7 @@ internal static class CorrelationOn
     {
         Environment.SetEnvironmentVariable("TYPHON__PROFILER__ENABLED", "true");
         Environment.SetEnvironmentVariable("TYPHON__PROFILER__TRACE", "none");
-        Environment.SetEnvironmentVariable("TYPHON__PROFILER__CORRELATION__ENABLED", "true");
+        Environment.SetEnvironmentVariable("TYPHON__CORRELATION__ENABLED", "true");
     }
 }
 

@@ -2539,7 +2539,7 @@ class IngressDrainTests : TestBase<IngressDrainTests>
     [Category("TelemetryGated")] // Correlation is off suite-wide; shard.py's T pass turns it on
     public void ASpanOpenedWhileHandlingACommandCarriesThatCommandsId()
     {
-        Assume.That(TelemetryConfig.ProfilerCorrelationActive, Is.True, "needs TYPHON__PROFILER__CORRELATION__ENABLED=true (shard.py T pass)");
+        Assume.That(TelemetryConfig.ProfilerCorrelationActive, Is.True, "needs TYPHON__CORRELATION__ENABLED=true (shard.py T pass)");
 
         using var harness = new Harness();
         var session = harness.Admit();
@@ -2582,6 +2582,53 @@ class IngressDrainTests : TestBase<IngressDrainTests>
             Typhon.Profiler.CorrelationInstantCodec.CommandCausalId(session.Value, tick, 10),
             Typhon.Profiler.CorrelationInstantCodec.CommandCausalId(session.Value, tick, 11),
         }));
+    }
+
+    /// <summary>
+    /// With the profiler off and only the correlation switch on (#1729), a command loop still puts each command's causal id in scope for the
+    /// application to read, a <c>break</c> keeps the last one until the system body ends, and the scheduler's leave clears it.
+    /// </summary>
+    [Test]
+    [Category("CorrelationScopeGated")] // shard.py's X pass: correlation on, profiler off
+    public void WithOnlyTheCorrelationSwitchOnACommandLoopScopesEachCommandsId()
+    {
+        Assume.That(CausalScope.IsActive, Is.True, "needs TYPHON__CORRELATION__ENABLED=true (shard.py X pass)");
+        Assume.That(TelemetryConfig.ProfilerActive, Is.False, "needs TYPHON__PROFILER__ENABLED=false (shard.py X pass)");
+
+        using var harness = new Harness();
+        var session = harness.Admit();
+        harness.Tick();
+        harness.Ingress.OnCommands(session, Encode(harness.Plan, 1, ("FireAt", 40, Fire(1, 1)), ("FireAt", 41, Fire(1, 2)), ("FireAt", 42, Fire(1, 3))));
+        harness.Tick();
+        var tick = (uint)harness.Ingress.Buffers.Tick;
+        CausalId Of(ushort seq)
+        {
+            var (hi, lo) = Typhon.Profiler.CorrelationInstantCodec.CommandCausalId(session.Value, tick, seq);
+            return new CausalId(hi, lo);
+        }
+
+        var seen = new List<CausalId>();
+        CorrelationContext.EnterSystem(5);
+        try
+        {
+            foreach (ref readonly var command in harness.Api.Commands<FireAt>())
+            {
+                seen.Add(CausalScope.Current);
+                if (command.Seq == 41)
+                {
+                    break;
+                }
+            }
+
+            Assert.That(CausalScope.Current, Is.EqualTo(Of(41)), "a loop left by break keeps its last command in scope until the body ends");
+        }
+        finally
+        {
+            CorrelationContext.LeaveSystem();
+        }
+
+        Assert.That(CausalScope.Current.IsNone, Is.True, "the next system inherits nothing");
+        Assert.That(seen, Is.EqualTo(new[] { Of(40), Of(41) }));
     }
 
     /// <summary>

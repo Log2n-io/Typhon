@@ -35,7 +35,7 @@ internal sealed class LiveCommandCorrelationTests : TestBase<LiveCommandCorrelat
     [CancelAfter(20_000)]
     public void A_command_is_scoped_to_its_system_cleared_after_it_and_its_frame_is_recorded()
     {
-        Assume.That(TelemetryConfig.ProfilerCorrelationActive, Is.True, "needs TYPHON__PROFILER__CORRELATION__ENABLED=true (shard.py T pass)");
+        Assume.That(TelemetryConfig.ProfilerCorrelationActive, Is.True, "needs TYPHON__CORRELATION__ENABLED=true (shard.py T pass)");
 
         using var read = new ManualResetEventSlim();
         using var settled = new ManualResetEventSlim();

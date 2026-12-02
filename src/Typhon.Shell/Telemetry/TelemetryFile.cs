@@ -115,8 +115,54 @@ internal sealed class TelemetryFile
                 livePort = ReadInt(profiler, "Live");
                 liveWaitMs = ReadInt(profiler, "LiveWaitMs");
             }
+
+            // A flag keyed outside Typhon:Profiler (Correlation, #1729) is read from its own key; the path-derived spot under Profiler is not
+            // where the engine looks, so a value found there is dropped rather than shown as if it applied.
+            foreach (var d in TelemetryFlagCatalog.All)
+            {
+                if (!IsRelocated(d))
+                {
+                    continue;
+                }
+
+                ov.Remove(d.Path);
+                if (TryReadKey(doc.RootElement, d.Key, out var v))
+                {
+                    ov[d.Path] = v;
+                }
+            }
         }
         return new TelemetryFile(path, ov, tracePath, livePort, liveWaitMs);
+    }
+
+    private const string ProfilerPrefix = "Typhon:Profiler";
+
+    /// <summary>True when the flag's config key is not its catalog path below <c>Typhon:Profiler</c>.</summary>
+    private static bool IsRelocated(TelemetryFlagDescriptor d) =>
+        d.Key != (d.Path.Length == 0 ? ProfilerPrefix + ":Enabled" : ProfilerPrefix + ":" + d.Path + ":Enabled");
+
+    /// <summary>The key's segments below <c>Typhon</c>, without the trailing <c>Enabled</c> (<c>Typhon:Correlation:Enabled</c> → Correlation).</summary>
+    private static string[] SegmentsBelowTyphon(string key) => key.Split(':')[1..^1];
+
+    private static bool TryReadKey(JsonElement root, string key, out bool value)
+    {
+        value = false;
+        var el = root;
+        foreach (var seg in key.Split(':'))
+        {
+            if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(seg, out el))
+            {
+                return false;
+            }
+        }
+
+        if (el.ValueKind != JsonValueKind.True && el.ValueKind != JsonValueKind.False)
+        {
+            return false;
+        }
+
+        value = el.GetBoolean();
+        return true;
     }
 
     /// <summary>Reads a scalar int property written either as a JSON number or as a numeric string; null otherwise.</summary>
@@ -199,16 +245,23 @@ internal sealed class TelemetryFile
     public void Save()
     {
         var root = new EmitNode();
+        // Flags keyed outside Typhon:Profiler (#1729) go under Typhon itself, at their own key.
+        var outside = new EmitNode();
         var descByPath = TelemetryFlagCatalog.All.ToDictionary(d => d.Path, d => d.Description);
+        var relocated = TelemetryFlagCatalog.All.Where(IsRelocated).ToDictionary(d => d.Path, d => d.Key);
         foreach (var kv in _explicit)
         {
             var node = root;
-            if (kv.Key.Length > 0)
+            var segs = relocated.TryGetValue(kv.Key, out var key) ? SegmentsBelowTyphon(key)
+                : kv.Key.Length > 0 ? kv.Key.Split(':') : [];
+            if (key != null)
             {
-                foreach (var seg in kv.Key.Split(':'))
-                {
-                    node = node.Child(seg);
-                }
+                node = outside;
+            }
+
+            foreach (var seg in segs)
+            {
+                node = node.Child(seg);
             }
             node.HasValue = true;
             node.Value = kv.Value;
@@ -220,7 +273,11 @@ internal sealed class TelemetryFile
         sb.AppendLine("// everything else inherits (see the telemetry flags reference). Env vars override this file.");
         sb.AppendLine("{");
         sb.AppendLine("  \"Typhon\": {");
-        EmitChildren(root, sb, 2, "Profiler", new OutputChannels(_tracePath, _livePort, _liveWaitMs));
+        EmitChildren(root, sb, 2, "Profiler", new OutputChannels(_tracePath, _livePort, _liveWaitMs), outside.Children.Count > 0);
+        if (outside.Children.Count > 0)
+        {
+            EmitBody(outside, sb, 2);
+        }
         sb.AppendLine("  }");
         sb.AppendLine("}");
         File.WriteAllText(Path, sb.ToString());
@@ -236,12 +293,12 @@ internal sealed class TelemetryFile
         public bool Any => !string.IsNullOrEmpty(TracePath) || LivePort.HasValue || LiveWaitMs.HasValue;
     }
 
-    private static void EmitChildren(EmitNode profilerContent, StringBuilder sb, int indent, string wrapName, OutputChannels channels)
+    private static void EmitChildren(EmitNode profilerContent, StringBuilder sb, int indent, string wrapName, OutputChannels channels, bool followed)
     {
         var pad = new string(' ', indent * 2);
         sb.AppendLine(pad + "\"" + wrapName + "\": {");
         EmitBody(profilerContent, sb, indent + 1, channels);
-        sb.AppendLine(pad + "}");
+        sb.AppendLine(pad + "}" + (followed ? "," : ""));
     }
 
     private static void EmitBody(EmitNode node, StringBuilder sb, int indent, OutputChannels channels = default)

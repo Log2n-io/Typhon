@@ -31,7 +31,7 @@ export default function RequestsPanel(): React.JSX.Element {
 
   if (allRows.length === 0 && !isRequestFilterActive(filter)) {
     return (
-      <Empty text="No requests in the current viewport. Requests are recorded when the profiler's correlation switch is on (Typhon:Profiler:Correlation) and the host calls AddTyphonRequestCorrelation." />
+      <Empty text="No requests in the current viewport. Requests are recorded when the profiler's correlation switch is on (Typhon:Correlation:Enabled) and the host calls AddTyphonRequestCorrelation." />
     );
   }
 

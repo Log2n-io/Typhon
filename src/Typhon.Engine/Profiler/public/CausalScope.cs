@@ -5,8 +5,8 @@ using JetBrains.Annotations;
 namespace Typhon.Engine;
 
 /// <summary>
-/// The causal id in scope on this thread: a 128-bit W3C-compatible trace id that every profiler span begun here carries, so the Workbench can tie
-/// engine work back to the HTTP request or client command that caused it (#1517).
+/// The causal id in scope on this thread: a 128-bit W3C-compatible trace id naming the HTTP request or client command that caused the work running
+/// here (#1517). Every profiler span begun here carries it, and an application reads <see cref="Current"/> to stamp its own logs and audit records.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,7 +20,8 @@ namespace Typhon.Engine;
 /// it runs. An application that stages writes into the tick does exactly this.
 /// </para>
 /// <para>
-/// Everything here is a no-op while <see cref="TelemetryConfig.ProfilerCorrelationActive"/> is off.
+/// <b>Needs only the correlation switch, not the profiler</b> (#1729). Everything here is a no-op while <see cref="IsActive"/> is false
+/// (<c>Typhon:Correlation:Enabled</c> off); the profiler's own correlation records and span stamping also need the profiler on.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -29,6 +30,11 @@ public static class CausalScope
     [ThreadStatic] private static ulong _hi;
     [ThreadStatic] private static ulong _lo;
 
+    /// <summary>
+    /// True while causal ids are carried: <c>Typhon:Correlation:Enabled</c> is on, whether the profiler is or not. A constant for the JIT.
+    /// </summary>
+    public static bool IsActive => TelemetryConfig.CorrelationScopeActive;
+
     /// <summary>The id in scope on this thread, or <see cref="CausalId.None"/>.</summary>
     public static CausalId Current => new(_hi, _lo);
 
@@ -36,7 +42,7 @@ public static class CausalScope
     /// <returns><see cref="CausalId.None"/> while correlation is off or nothing is in scope.</returns>
     public static CausalId Capture()
     {
-        if (!TelemetryConfig.ProfilerCorrelationActive)
+        if (!TelemetryConfig.CorrelationScopeActive)
         {
             return CausalId.None;
         }
@@ -54,7 +60,7 @@ public static class CausalScope
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Scope Enter(CausalId id)
     {
-        if (!TelemetryConfig.ProfilerCorrelationActive)
+        if (!TelemetryConfig.CorrelationScopeActive)
         {
             return default;
         }
