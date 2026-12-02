@@ -63,6 +63,13 @@ public sealed class AuthRateLimiter
     private readonly int _capacity;
     private readonly long _refillTicks;
     private readonly int _maxKeys;
+    private readonly Func<long> _clock;
+
+    /// <summary>Numbers each <see cref="TryTake"/>, so a bucket can say it belongs to the attempt in progress. Lock-held.</summary>
+    private long _attempt;
+
+    /// <summary>Scratch for <see cref="TryTake"/>: the buckets the attempt resolved, spent once all have a token. Lock-held.</summary>
+    private readonly List<Bucket> _resolved = [];
 
     /// <summary>Creates a limiter on the defaults.</summary>
     public AuthRateLimiter() : this(Capacity, RefillInterval, MaxTrackedKeys)
@@ -79,8 +86,15 @@ public sealed class AuthRateLimiter
     /// Explicit rather than defaulted <b>so a test can state the rate it is testing</b> instead of waiting six seconds per
     /// attempt. The production path uses the parameterless constructor, so the defaults have exactly one home.
     /// </remarks>
-    public AuthRateLimiter(int capacity, TimeSpan refillInterval, int maxTrackedKeys)
+    public AuthRateLimiter(int capacity, TimeSpan refillInterval, int maxTrackedKeys) : this(capacity, refillInterval, maxTrackedKeys, Stopwatch.GetTimestamp)
     {
+    }
+
+    /// <summary>Creates a limiter reading time from <paramref name="clock"/> (Stopwatch ticks), so a test can advance it.</summary>
+    internal AuthRateLimiter(int capacity, TimeSpan refillInterval, int maxTrackedKeys, Func<long> clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        _clock = clock;
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(refillInterval, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxTrackedKeys, 1);
@@ -108,10 +122,12 @@ public sealed class AuthRateLimiter
     {
         // One timestamp for the whole attempt, so each key is judged at the same instant and two keys cannot refill by
         // different amounts within one call.
-        var now = Stopwatch.GetTimestamp();
+        var now = _clock();
 
         lock (_gate)
         {
+            var attempt = ++_attempt;
+            _resolved.Clear();
             // Resolve and refill every key first. Refilling is not a charge, so doing it for a key whose sibling turns out to
             // be empty costs nothing but the clock reading it already deserved.
             foreach (var key in keys)
@@ -127,14 +143,18 @@ public sealed class AuthRateLimiter
                 {
                     return false;
                 }
+
+                // Pinned to this attempt: Evict, run by a later key's Bucketed, must not drop it. It could, because a bucket this
+                // attempt just created is full and so evictable, and the spend loop then looked it up by key and threw
+                // KeyNotFoundException — under a flood at the bound, most attempts did.
+                bucket.Attempt = attempt;
+                _resolved.Add(bucket);
             }
 
-            foreach (var key in keys)
+            // Spend what the first loop resolved, through the buckets themselves rather than a second lookup by key.
+            for (var i = 0; i < _resolved.Count; i++)
             {
-                if (key != null)
-                {
-                    _buckets[key].Spend();
-                }
+                _resolved[i].Spend();
             }
 
             return true;
@@ -173,7 +193,7 @@ public sealed class AuthRateLimiter
             return existing;
         }
 
-        if (_buckets.Count >= _maxKeys && !Evict())
+        if (_buckets.Count >= _maxKeys && !Evict(now))
         {
             // The table is full of buckets that all still owe something, so there is no room for this key and no safe way to make
             // room. Refused rather than admitted: a limiter that cannot track a key must not pretend the key has an allowance.
@@ -206,13 +226,17 @@ public sealed class AuthRateLimiter
     /// as it has room.
     /// </para>
     /// </remarks>
-    private bool Evict()
+    private bool Evict(long now)
     {
         var target = Math.Max(1, _buckets.Count / 10);
         _evicting.Clear();
         foreach (var pair in _buckets)
         {
-            if (pair.Value.OwesNothing(_capacity))
+            // Refilled to the attempt's instant before the test. A bucket's tokens are otherwise as of its last touch, so a key
+            // that once spent stayed short of capacity forever and was never evictable: after MaxTrackedKeys distinct keys had
+            // logged in, the table was full for good and every new key was refused until restart. A bucket that has refilled to
+            // full forgives nothing when dropped. One the current attempt holds is never dropped (see TryTake).
+            if (pair.Value.Attempt != _attempt && pair.Value.Refill(now, _capacity, _refillTicks).OwesNothing(_capacity))
             {
                 _evicting.Add(pair.Key);
                 if (_evicting.Count >= target)
@@ -255,6 +279,9 @@ public sealed class AuthRateLimiter
         /// <summary>When this bucket was last refilled, for eviction order.</summary>
         internal long LastTouched => _stamp;
 
+        /// <summary>The <see cref="TryTake"/> that last resolved this bucket; the one in progress may neither evict nor skip it.</summary>
+        internal long Attempt { get; set; }
+
         /// <summary>Whether at least one token is in hand, as of the last <see cref="Refill"/>.</summary>
         internal bool HasToken => _tokens >= 1d;
 
@@ -263,10 +290,7 @@ public sealed class AuthRateLimiter
         /// </summary>
         /// <param name="capacity">The limiter's capacity, which a bucket that owes nothing still holds in full.</param>
         /// <returns>Whether it is safe to evict.</returns>
-        /// <remarks>
-        /// Read without refilling on purpose: a bucket that has spent something and would refill to full by now is still a bucket
-        /// whose key has been seen recently, and keeping it costs one entry. Being conservative here is the safe direction.
-        /// </remarks>
+        /// <remarks>Reads the tokens as of the last <see cref="Refill"/>: <see cref="Evict"/> refills a candidate before asking.</remarks>
         internal bool OwesNothing(int capacity) => _tokens >= capacity;
 
         /// <summary>Adds whatever time has earned since the last touch, and returns this bucket so a caller can chain the test.</summary>
