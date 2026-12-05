@@ -45,7 +45,7 @@ internal class IndexStatistics
         _ => KeyType.Long
     };
 
-    /// <summary>Whether this index has a key type supported by statistics (HLL, MCV, Histogram).</summary>
+    /// <summary>Whether this index has a key type supported by statistics (MCV, Histogram).</summary>
     internal bool SupportsStatistics => KeyType != KeyType.String64;
 
     /// <summary>
@@ -62,19 +62,17 @@ internal class IndexStatistics
     public long MaxValue => _index.GetMaxKeyAsLong();
 
     /// <summary>
-    /// HyperLogLog sketch for approximate distinct value count. Null until statistics are rebuilt.
-    /// Volatile for atomic reference swap by <see cref="StatisticsRebuilder"/>.
-    /// </summary>
-    public volatile HyperLogLog HyperLogLog;
-
-    /// <summary>
     /// Top-K most common values with frequencies. Null until statistics are rebuilt.
     /// Volatile for atomic reference swap by <see cref="StatisticsRebuilder"/>.
     /// </summary>
     public volatile MostCommonValues MostCommonValues;
 
-    /// <summary>Estimated distinct values from HLL, or -1 if no HLL data available.</summary>
-    public long DistinctValues => HyperLogLog?.EstimateCardinality() ?? -1;
+    /// <summary>
+    /// Exact number of distinct keys, read live: the B+Tree holds one leaf entry per distinct key, for a unique and an AllowMultiple index alike. Zero for
+    /// an empty index; a sparse index counts only the keys it stores. Replaces the HyperLogLog sketch the statistics rebuild used to maintain (#1749): an
+    /// approximation of a count the index already keeps exactly, rebuilt at a cost on every pass.
+    /// </summary>
+    public long DistinctValues => _index.EntryCount;
 
     /// <summary>
     /// Optional equi-width histogram. Null until statistics are rebuilt.
@@ -102,56 +100,54 @@ internal class IndexStatistics
             return;
         }
 
-        long min = _index.GetMinKeyAsLong();
-        long max = _index.GetMaxKeyAsLong();
-
-        var bucketCounts = new int[Histogram.BucketCount];
-        int totalCount = 0;
+        var builder = new HistogramBuilder(_index.GetMinKeyAsLong(), _index.GetMaxKeyAsLong(), KeyType);
 
         // Type-switch to dispatch into the generic BTree<TKey, PersistentStore>.EnumerateLeaves()
         switch (_index)
         {
             case BTree<sbyte, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
                 break;
             case BTree<byte, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
                 break;
             case BTree<short, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
                 break;
             case BTree<ushort, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
                 break;
             case BTree<char, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
                 break;
             case BTree<int, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
                 break;
             case BTree<uint, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
                 break;
             case BTree<long, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
+                break;
+            case BTree<ulong, PersistentStore> tree:
+                ScanAndBucket(tree, builder);
                 break;
             case BTree<float, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
                 break;
             case BTree<double, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, builder);
                 break;
             default:
                 throw new NotSupportedException($"Histogram rebuild not supported for index type {_index.GetType().Name}.");
         }
 
-        Histogram = new Histogram(min, max, bucketCounts, totalCount);
+        Histogram = builder.Build();
     }
 
-    private static unsafe void ScanAndBucket<TKey>(BTree<TKey, PersistentStore> tree, long min, long max, int[] bucketCounts, ref int totalCount)
+    private static unsafe void ScanAndBucket<TKey>(BTree<TKey, PersistentStore> tree, HistogramBuilder builder)
         where TKey : unmanaged
     {
-        long bucketWidth = (max == min) ? 0 : Math.Max(1, (max - min) / Histogram.BucketCount);
         bool allowMultiple = tree.AllowMultiple;
 
         using var guard = EpochGuard.Enter(tree.Segment.Store.EpochManager);
@@ -160,19 +156,6 @@ internal class IndexStatistics
         {
             foreach (var kv in tree.EnumerateLeaves())
             {
-                long encoded = BTree<TKey, PersistentStore>.KeyToLong(kv.Key);
-                int bucket;
-                if (bucketWidth == 0)
-                {
-                    bucket = 0;
-                }
-                else
-                {
-                    long offset = encoded - min;
-                    long b = offset / bucketWidth;
-                    bucket = (int)Math.Clamp(b, 0, Histogram.BucketCount - 1);
-                }
-
                 // For AllowMultiple indexes, the leaf Value is a VSBS root chunk ID.
                 // Read the buffer's TotalCount to weight this key by its actual entity count.
                 int weight = 1;
@@ -183,8 +166,7 @@ internal class IndexStatistics
                     weight = Unsafe.AsRef<VariableSizedBufferRootHeader>(rootAddr).TotalCount;
                 }
 
-                bucketCounts[bucket] += weight;
-                totalCount += weight;
+                builder.Add(BTree<TKey, PersistentStore>.KeyToLong(kv.Key), weight);
             }
         }
         finally

@@ -11,7 +11,7 @@ namespace Typhon.Engine.Internals;
 ///   <item><b>Equality (==, !=):</b> MCV exact lookup → B+Tree point seek fallback</item>
 ///   <item><b>Range (&gt;, &gt;=, &lt;, &lt;=):</b> Histogram range estimation → uniform distribution fallback</item>
 /// </list>
-/// Replaces <see cref="BasicSelectivityEstimator"/> and the former HistogramSelectivityEstimator (removed).
+/// Replaces the former BasicSelectivityEstimator and HistogramSelectivityEstimator (both removed).
 /// Gracefully degrades to B+Tree/uniform when no statistics are available.
 /// </summary>
 internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
@@ -45,25 +45,24 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
             return 0;
         }
 
-        var index = stats.Index;
-        long min = stats.MinValue;
-        long max = stats.MaxValue;
-
         // Total entity count: for AllowMultiple indexes, prefer histogram's TotalCount (entities, not keys)
         var histogram = stats.Histogram;
-        int total = (index.AllowMultiple && histogram != null) ? histogram.TotalCount : entryCount;
+        int total = (stats.Index.AllowMultiple && histogram != null) ? histogram.TotalCount : entryCount;
 
-        var mcv = stats.MostCommonValues;
+        // Equality never looks at the key range, so it is answered before the bounds are read: MinValue and MaxValue are each a live descent to a B+Tree
+        // edge (#1748), and an MCV hit would otherwise pay two of them for an answer that needs neither.
+        if (op is CompareOp.Equal or CompareOp.NotEqual)
+        {
+            var eq = EstimateEquality(stats, stats.MostCommonValues, threshold);
+            return op == CompareOp.Equal ? eq : Math.Max(0, total - eq);
+        }
+
+        long min = stats.MinValue;
+        long max = stats.MaxValue;
         var keyType = stats.KeyType;
 
         switch (op)
         {
-            case CompareOp.Equal:
-                return EstimateEquality(stats, mcv, threshold);
-
-            case CompareOp.NotEqual:
-                return Math.Max(0, total - EstimateEquality(stats, mcv, threshold));
-
             case CompareOp.GreaterThan:
                 // Float/double: skip ±1 adjustment (bit-level ±1 can cross NaN boundaries).
                 // The approximation error is at most 1 entity — negligible for selectivity estimation.
@@ -71,7 +70,7 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
                 {
                     return EstimateRange(histogram, total, min, max, threshold, max, keyType);
                 }
-                return threshold == long.MaxValue ? 0 : EstimateRange(histogram, total, min, max, threshold + 1, max, keyType);
+                return threshold == LargestKey(keyType) ? 0 : EstimateRange(histogram, total, min, max, threshold + 1, max, keyType);
 
             case CompareOp.GreaterThanOrEqual:
                 return EstimateRange(histogram, total, min, max, threshold, max, keyType);
@@ -81,7 +80,7 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
                 {
                     return EstimateRange(histogram, total, min, max, min, threshold, keyType);
                 }
-                return threshold == long.MinValue ? 0 : EstimateRange(histogram, total, min, max, min, threshold - 1, keyType);
+                return threshold == SmallestKey(keyType) ? 0 : EstimateRange(histogram, total, min, max, min, threshold - 1, keyType);
 
             case CompareOp.LessThanOrEqual:
                 return EstimateRange(histogram, total, min, max, min, threshold, keyType);
@@ -90,6 +89,16 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
                 throw new ArgumentOutOfRangeException(nameof(op), op, null);
         }
     }
+
+    /// <summary>
+    /// The largest and smallest key of <paramref name="keyType"/> in the B+Tree's long encoding: the bounds past which a strict comparison matches nothing.
+    /// A ulong is stored reinterpreted, so its extremes are -1 (<see cref="ulong.MaxValue"/>) and 0 — <see cref="long.MaxValue"/> is 2^63 - 1, a key with
+    /// half the range above it.
+    /// </summary>
+    private static long LargestKey(KeyType keyType) => keyType == KeyType.ULong ? -1L : long.MaxValue;
+
+    /// <inheritdoc cref="LargestKey"/>
+    private static long SmallestKey(KeyType keyType) => keyType == KeyType.ULong ? 0L : long.MinValue;
 
     /// <summary>
     /// Equality estimation chain: MCV exact lookup → B+Tree point seek.
@@ -114,16 +123,10 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long EstimateRange(Histogram histogram, int total, long min, long max, long lo, long hi, KeyType keyType)
     {
-        // Priority 1: Histogram (float/double histograms use order-preserving encoding internally)
+        // Priority 1: Histogram, which maps the keys onto the axis it was built on
         if (histogram != null)
         {
-            if (keyType is KeyType.Float or KeyType.Double)
-            {
-                lo = StatisticsRebuilder.ToOrderPreserving(lo, keyType);
-                hi = StatisticsRebuilder.ToOrderPreserving(hi, keyType);
-            }
-
-            return histogram.EstimateRange(lo, hi);
+            return histogram.EstimateKeyRange(lo, hi);
         }
 
         // Priority 2: Uniform distribution
@@ -177,8 +180,8 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
     }
 
     /// <summary>
-    /// Estimates cardinality assuming uniform distribution in [min, max].
-    /// Decodes float/double bit patterns before range arithmetic.
+    /// Estimates cardinality assuming uniform distribution in [min, max]. Decodes float/double bit patterns before range arithmetic, and compares every
+    /// other key in its type's order (<see cref="Histogram.OrderedKey"/>), so a ulong at or above 2^63 is not read as negative.
     /// </summary>
     private static long EstimateUniformRange(int total, long min, long max, long lo, long hi, KeyType keyType)
     {
@@ -186,6 +189,11 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
         {
             return EstimateUniformRangeFloat(total, min, max, lo, hi, keyType);
         }
+
+        min = Histogram.OrderedKey(min, keyType);
+        max = Histogram.OrderedKey(max, keyType);
+        lo = Histogram.OrderedKey(lo, keyType);
+        hi = Histogram.OrderedKey(hi, keyType);
 
         if (lo > hi || lo > max || hi < min)
         {
@@ -200,10 +208,11 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
         lo = Math.Max(lo, min);
         hi = Math.Min(hi, max);
 
-        long fullRange = max - min;
-        long queryRange = hi - lo;
+        // In double: a span of more than half the long range (any ulong range crossing 2^63 once ordered, or a long one crossing zero) overflows a long.
+        double fullRange = (double)max - min;
+        double queryRange = (double)hi - lo;
 
-        return Math.Max(0L, (long)((double)total * queryRange / fullRange));
+        return Math.Max(0L, (long)(total * queryRange / fullRange));
     }
 
     /// <summary>
@@ -211,26 +220,10 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
     /// </summary>
     private static long EstimateUniformRangeFloat(int total, long minBits, long maxBits, long loBits, long hiBits, KeyType keyType)
     {
-        double dMin, dMax, dLo, dHi;
-
-        if (keyType == KeyType.Float)
-        {
-            var minI = (int)minBits;
-            var maxI = (int)maxBits;
-            var loI = (int)loBits;
-            var hiI = (int)hiBits;
-            dMin = Unsafe.As<int, float>(ref minI);
-            dMax = Unsafe.As<int, float>(ref maxI);
-            dLo = Unsafe.As<int, float>(ref loI);
-            dHi = Unsafe.As<int, float>(ref hiI);
-        }
-        else
-        {
-            dMin = Unsafe.As<long, double>(ref minBits);
-            dMax = Unsafe.As<long, double>(ref maxBits);
-            dLo = Unsafe.As<long, double>(ref loBits);
-            dHi = Unsafe.As<long, double>(ref hiBits);
-        }
+        double dMin = HistogramAxis.Decode(minBits, keyType);
+        double dMax = HistogramAxis.Decode(maxBits, keyType);
+        double dLo = HistogramAxis.Decode(loBits, keyType);
+        double dHi = HistogramAxis.Decode(hiBits, keyType);
 
         if (dLo > dHi || dLo > dMax || dHi < dMin)
         {
