@@ -50,10 +50,15 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
 
     private Socket _listener;
     private ISubscriptionAcceptor _acceptor;
+    private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private Task _acceptLoop;
+    private Task _stop;
     private int _started;
-    private int _stopped;
     private int _pending;
+
+    // The accept loop's own hold plus one per connection being served: zero only once the loop has exited and every ServeAsync has finished (#1762).
+    private int _serving;
     private long _pendingRefused;
 
     /// <summary>Creates the listener. Nothing is bound until <see cref="Start"/>.</summary>
@@ -86,6 +91,9 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
     /// </summary>
     internal bool KeepPendingOnAdmissionForTest { get; set; }
 
+    /// <summary>SUB-42's mutant: a stop completes after closing every link, without waiting for the serves and their receive loops to end.</summary>
+    internal bool SkipDrainForTest { get; set; }
+
     /// <inheritdoc />
     public void Start(ISubscriptionAcceptor acceptor)
     {
@@ -114,43 +122,114 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
 
         _listener = listener;
         BoundEndPoint = (IPEndPoint)listener.LocalEndPoint;
+        Volatile.Write(ref _serving, 1);
         _acceptLoop = Task.Run(AcceptLoopAsync);
     }
 
     /// <inheritdoc />
-    public async ValueTask StopAsync()
+    /// <remarks>
+    /// <para>
+    /// <b>One shutdown, however many callers (#1761).</b> The first call starts it; every call, overlapping or later, returns the same task, so no host path
+    /// can continue its teardown while another is still draining.
+    /// </para>
+    /// <para>
+    /// <b>It completes after every serve has ended (#1762)</b>, not after every link reported its close: a connection is removed from
+    /// <see cref="ConnectionCount"/> and its receive loop has exited — <see cref="ISubscriptionConnection.OnMessage"/> returned — before the task completes,
+    /// and no <see cref="ISubscriptionAcceptor.Accept"/> runs afterwards.
+    /// </para>
+    /// </remarks>
+    public ValueTask StopAsync()
     {
-        if (Interlocked.Exchange(ref _stopped, 1) != 0)
+        var stop = Volatile.Read(ref _stop);
+        if (stop == null)
         {
-            return;
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            stop = Interlocked.CompareExchange(ref _stop, completion.Task, null);
+            if (stop == null)
+            {
+                stop = completion.Task;
+                _ = RunStopAsync(completion);
+            }
         }
 
+        return new ValueTask(stop);
+    }
+
+    private async Task RunStopAsync(TaskCompletionSource completion)
+    {
+        try
+        {
+            await StopCoreAsync().ConfigureAwait(false);
+            completion.TrySetResult();
+        }
+        catch (Exception e)
+        {
+            completion.TrySetException(e);
+        }
+    }
+
+    private async Task StopCoreAsync()
+    {
         _stopping.Cancel();
+
+        // Full fence, paired with the one ServeAsync makes after registering a link: either the sweep below sees that link, or that serve sees the cancellation
+        // and closes it itself. A link that neither saw would keep its receive loop running and this drain waiting on it.
+        Interlocked.MemoryBarrier();
+
         _listener?.Dispose();
 
         var accepting = _acceptLoop;
-        if (accepting != null)
+        if (accepting == null)
         {
-            await accepting.ConfigureAwait(false);
+            // Never started: nothing was accepted and nothing is served.
+            return;
         }
 
         // Every live link, with the code the seam names for a listener going down — the ones still in their handshake included, which is why a link is tracked
         // from the moment its socket is wrapped rather than from the moment it is adopted. Each connection is told through OnClosed by the link's own teardown,
-        // so a session row is released rather than left for a table nobody will sweep.
+        // so a session row is released rather than left for a table nobody will sweep. Swept before the accept loop is awaited, and any link registered from
+        // here on closes itself (ServeAsync), so nothing the sweep needs waits on the loop.
         foreach (var pair in _links)
         {
             pair.Key.Close(CloseCodes.GoingAway, "server stopping");
         }
 
-        foreach (var pair in _links)
+        await accepting.ConfigureAwait(false);
+
+        if (SkipDrainForTest)
         {
-            await pair.Key.Closed.ConfigureAwait(false);
+            return;
+        }
+
+        // Then every serve to its end: the accept loop has released its hold, so zero means each link is out of _links and its receive loop has returned.
+        await _drained.Task.ConfigureAwait(false);
+    }
+
+    /// <summary>Releases one hold on <see cref="_serving"/>; the last one, which only comes after the accept loop has exited, completes the drain.</summary>
+    private void ReleaseServing()
+    {
+        if (Interlocked.Decrement(ref _serving) == 0)
+        {
+            _drained.TrySetResult();
         }
     }
 
     // ── accepting ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     private async Task AcceptLoopAsync()
+    {
+        try
+        {
+            await AcceptUntilStoppedAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            // The loop's own hold: the drain cannot complete while a socket it accepted might still be handed to a serve.
+            ReleaseServing();
+        }
+    }
+
+    private async Task AcceptUntilStoppedAsync()
     {
         var ct = _stopping.Token;
 
@@ -184,6 +263,7 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
                 continue;
             }
 
+            Interlocked.Increment(ref _serving);
             _ = ServeAsync(socket, new PendingSlot(this));
         }
     }
@@ -266,6 +346,11 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
         TcpSubscriptionLink link = null;
         try
         {
+            // Off the accept loop before anything else. Every await below can complete synchronously — a client whose preamble and HELLO are already in the
+            // socket buffer would otherwise be admitted, and its first OnMessage run, on the accept loop's own thread, which then accepts nobody until that
+            // call returns and holds a stop waiting on the loop for as long.
+            await Task.Yield();
+
             Configure(socket);
             var remote = socket.RemoteEndPoint;
 
@@ -280,6 +365,16 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
                 var stream = await AuthenticateAsync(socket, handshake.Token).ConfigureAwait(false);
                 link = new TcpSubscriptionLink(socket, stream, _options, slot.Admitted);
                 _links[link] = 0;
+
+                // Paired with StopAsync's fence: a link registered after its sweep (TLS completing during a stop) is closed here instead of served.
+                Interlocked.MemoryBarrier();
+                if (_stopping.IsCancellationRequested)
+                {
+                    link.Close(CloseCodes.GoingAway, "server stopping");
+                    await link.Closed.ConfigureAwait(false);
+                    return;
+                }
+
                 speaksThisMajor = await link.ExchangePreambleAsync(handshake.Token).ConfigureAwait(false);
             }
 
@@ -288,6 +383,15 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
                 // A major mismatch: this side's preamble has already gone out, and that is the whole of what the peer is told. Never a KICK — a future major
                 // would have to speak this one's KICK framing to send it (03 § 12 W31).
                 link.Close(CloseCodes.ProtocolError, null);
+                await link.Closed.ConfigureAwait(false);
+                return;
+            }
+
+            if (_stopping.IsCancellationRequested)
+            {
+                // A stop began while the preamble was in flight: no session for a listener going down. The sweep may already have closed the link; a close
+                // is single-shot either way.
+                link.Close(CloseCodes.GoingAway, "server stopping");
                 await link.Closed.ConfigureAwait(false);
                 return;
             }
@@ -330,6 +434,7 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
 
             slot.Release();
             Interlocked.Increment(ref _servesEnded);
+            ReleaseServing();
         }
     }
 
