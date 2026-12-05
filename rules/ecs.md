@@ -1132,16 +1132,28 @@ second copy is not derived on demand, so every path that changes one copy has to
             Enable/Disable t made on e applied in the order made, whichever `EntityRefMut` made it. A handle stages a
             DELTA — the bit it sets or clears — on the mask t already staged for e (on its own bits only when t staged
             none), and adopts the result (`Transaction.StageEnableDisable`)
+  invariant an `Enable(comp, value)` whose store is refused stages nothing and leaves the handle's bits as they were: the
+            handle and the staged mask agree on every path out of an Enable/Disable
+  invariant a Versioned component t first-supplied through one handle is written, not created again, by an
+            `Enable(comp, value)` through another handle whose copy still reads it absent: one revision chain per
+            component, holding the later value (`Transaction.CreateVersionedContentAndWrite` finds t's own revision)
   never staging a handle's whole mask: each handle carries its own copy of e's bits, taken at its open, so a whole-mask
         stage from one handle overwrote every change another made — a Disable undone by an unrelated Disable (#1743)
   note a handle sees another handle's changes from its own next Enable/Disable on; until then its IsEnabled answers from
        its copy. A handle opened after the change sees it (the open overlays the staged mask)
-  scope: EntityRefMut.Enable, EntityRefMut.Disable, Transaction.StageEnableDisable, EntityAccessor.StageEnableDisable
-  on_violation: a committed transaction loses one of its own enable/disable changes, with no error (#1743)
+  scope: EntityRefMut.Enable, EntityRefMut.Disable, Transaction.StageEnableDisable, EntityAccessor.StageEnableDisable,
+         Transaction.CreateVersionedContentAndWrite
+  on_violation: a committed transaction loses one of its own enable/disable changes, with no error (#1743); a refused
+                enable leaves a handle claiming a component the commit will not enable; a second supply through a stale
+                handle allocates a second chain and then throws on the transaction's revision cache
   requires: ENABLE-01
   verified: EnableDisableTests.TwoHandles_DisableAndDisable_BothReachTheCommit [VerifiesRule],
-            EnableDisableTests.TwoHandles_DisableAndEnable_BothReachTheCommit [VerifiesRule] (both orders each), and
-            EnableDisableTests.TwoHandles_SameComponent_TheLaterOperationWins [VerifiesRule]
+            EnableDisableTests.TwoHandles_DisableAndEnable_BothReachTheCommit [VerifiesRule] (both orders each),
+            EnableDisableTests.TwoHandles_SameComponent_TheLaterOperationWins [VerifiesRule],
+            ComponentCollectionReplaceTests.EnableWithValue_RefusedByTheStore_LeavesTheHandleAndTheStagedMaskDisabled
+            [VerifiesRule] (the refused store), and
+            UnsuppliedComponentPayloadTests.Versioned_SuppliedThroughTwoStaleHandles_CreatesOneChain_AndKeepsTheLaterValue
+            [VerifiesRule] (the second supply)
 
 ## Module: ACCESS — Entity handles
 

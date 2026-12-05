@@ -720,17 +720,27 @@ public unsafe ref struct EntityRefMut
         // Enable AFTER the content exists: the bit is what makes the slot readable, so publishing it earlier would briefly expose a slot with no value.
         // Staged only — the cluster copy is written at commit (see Disable), and after the store: a store that refuses the value stages nothing (#1362).
         // The value supplies the component, so a collection the slot lacks is adopted, as a spawn's is.
+        var bitsBefore = _ref._enabledBits;
         _ref._enabledBits |= (ushort)(1 << slot);
         if (!needsContent)
         {
-            // The realm key and the position take Set's checked store: a realm change validated, a position given the barrier's bookkeeping.
-            if (isChecked)
+            try
             {
-                SetChecked(comp._componentTypeId, in value, adoptIntoEmpty: true);
+                // The realm key and the position take Set's checked store: a realm change validated, a position given the barrier's bookkeeping.
+                if (isChecked)
+                {
+                    SetChecked(comp._componentTypeId, in value, adoptIntoEmpty: true);
+                }
+                else
+                {
+                    Store(comp, in value, adoptIntoEmpty: true);
+                }
             }
-            else
+            catch
             {
-                Store(comp, in value, adoptIntoEmpty: true);
+                // Refused, the enable stages nothing, and the handle must not claim it either: its bits stay those of the staged mask (ENABLE-02).
+                _ref._enabledBits = bitsBefore;
+                throw;
             }
         }
 
