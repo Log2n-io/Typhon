@@ -256,7 +256,7 @@
       href: Querying/persistent-views.md
     - name: Spatial Query Predicates
       href: Querying/spatial-predicates.md
-    - name: Statistics Infrastructure (HLL / MCV / Histogram)
+    - name: Statistics Infrastructure (MCV / Histogram)
       href: Querying/statistics-infrastructure.md
     - name: 'ViewFactory — Parameterized Queries & View Pooling'
       href: Querying/view-factory-pooling.md

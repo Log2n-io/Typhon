@@ -91,7 +91,7 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
 
     [Test]
-    public void RebuildAll_PopulatesHLL_MCV_Histogram()
+    public void RebuildAll_PopulatesMCV_Histogram()
     {
         using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
         RegisterComponents(dbe);
@@ -106,10 +106,9 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
         RebuildStats(dbe, ct);
 
-        // HLL should estimate ~200 distinct values
+        // Distinct values are read live from the B+Tree: exact, one leaf entry per distinct key
         var stats = ArchStats(dbe, ct)[1]; // B field
-        Assert.That(stats.HyperLogLog, Is.Not.Null);
-        Assert.That(stats.DistinctValues, Is.InRange(180, 220));
+        Assert.That(stats.DistinctValues, Is.EqualTo(200));
 
         // MCV should be populated
         Assert.That(stats.MostCommonValues, Is.Not.Null);
@@ -140,8 +139,8 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct, interval: 2);
 
         var stats = ArchStats(dbe, ct)[1]; // B field
-        Assert.That(stats.HyperLogLog, Is.Not.Null, "sampling a small segment must reach data page 1 — not skip it under an even stride starting at the empty root");
-        Assert.That(stats.DistinctValues, Is.GreaterThan(0), "the sampled small segment must yield distinct values, not an empty estimate");
+        Assert.That(stats.MostCommonValues, Is.Not.Null,
+            "sampling a small segment must reach data page 1 — not skip it under an even stride starting at the empty root");
         Assert.That(stats.Histogram, Is.Not.Null);
         Assert.That(stats.Histogram.TotalCount, Is.GreaterThan(0), "the histogram must be populated from data page 1");
     }
@@ -161,10 +160,9 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
         RebuildStats(dbe, ct);
 
-        // All 3 indexed fields (A, B, C) should have HLL, MCV, and Histogram
+        // All 3 indexed fields (A, B, C) should have MCV and Histogram
         for (int f = 0; f < ArchStats(dbe, ct).Length; f++)
         {
-            Assert.That(ArchStats(dbe, ct)[f].HyperLogLog, Is.Not.Null, $"Field {f} HLL missing");
             Assert.That(ArchStats(dbe, ct)[f].MostCommonValues, Is.Not.Null, $"Field {f} MCV missing");
             Assert.That(ArchStats(dbe, ct)[f].Histogram, Is.Not.Null, $"Field {f} Histogram missing");
             Assert.That(ArchStats(dbe, ct)[f].Histogram.TotalCount, Is.EqualTo(100), $"Field {f} Histogram count wrong");
@@ -216,11 +214,9 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
         // First rebuild
         RebuildStats(dbe, ct);
-        var firstHll = ArchStats(dbe, ct)[1].HyperLogLog;
         var firstMcv = ArchStats(dbe, ct)[1].MostCommonValues;
         var firstHisto = ArchStats(dbe, ct)[1].Histogram;
 
-        Assert.That(firstHll, Is.Not.Null);
         Assert.That(firstMcv, Is.Not.Null);
         Assert.That(firstHisto, Is.Not.Null);
 
@@ -233,7 +229,6 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct);
 
         // New references should be different objects (atomic swap, not in-place mutation)
-        Assert.That(ArchStats(dbe, ct)[1].HyperLogLog, Is.Not.SameAs(firstHll));
         Assert.That(ArchStats(dbe, ct)[1].MostCommonValues, Is.Not.SameAs(firstMcv));
         Assert.That(ArchStats(dbe, ct)[1].Histogram, Is.Not.SameAs(firstHisto));
         Assert.That(ArchStats(dbe, ct)[1].Histogram.TotalCount, Is.EqualTo(200));
@@ -305,7 +300,8 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct);
 
         // No statistics built (0 entities)
-        Assert.That(ArchStats(dbe, ct)[1].HyperLogLog, Is.Null);
+        Assert.That(ArchStats(dbe, ct)[1].MostCommonValues, Is.Null);
+        Assert.That(ArchStats(dbe, ct)[1].Histogram, Is.Null);
     }
 
     [Test]
@@ -389,12 +385,12 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
         // Wait briefly for the rebuild to complete
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (ArchStats(dbe, ct)[1].HyperLogLog == null && DateTime.UtcNow < deadline)
+        while (ArchStats(dbe, ct)[1].MostCommonValues == null && DateTime.UtcNow < deadline)
         {
             System.Threading.Thread.Sleep(1);
         }
 
-        Assert.That(ArchStats(dbe, ct)[1].HyperLogLog, Is.Not.Null, "ForceRebuild should trigger statistics rebuild");
+        Assert.That(ArchStats(dbe, ct)[1].MostCommonValues, Is.Not.Null, "ForceRebuild should trigger statistics rebuild");
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -424,7 +420,7 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         Assert.DoesNotThrow(() => RebuildStats(dbe, ct));
 
         // String64 field should have no statistics (skipped)
-        Assert.That(ArchStats(dbe, ct)[0].HyperLogLog, Is.Null);
+        Assert.That(ArchStats(dbe, ct)[0].MostCommonValues, Is.Null);
         Assert.That(ArchStats(dbe, ct)[0].MostCommonValues, Is.Null);
         Assert.That(ArchStats(dbe, ct)[0].Histogram, Is.Null);
     }
@@ -479,13 +475,13 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         Assert.That(statsD, Is.Not.Null, "premise: CompDArch owns statistics for CompD");
 
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (statsD[1].HyperLogLog == null && DateTime.UtcNow < deadline)
+        while (statsD[1].MostCommonValues == null && DateTime.UtcNow < deadline)
         {
             System.Threading.Thread.Sleep(1);
         }
 
         Assert.That(worker.IsRunning, Is.True, "Worker should survive String64 table processing");
-        Assert.That(statsD[1].HyperLogLog, Is.Not.Null, "CompD stats should be rebuilt");
+        Assert.That(statsD[1].MostCommonValues, Is.Not.Null, "CompD stats should be rebuilt");
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -509,14 +505,12 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct);
 
         // Float field (A, index 0): all three statistics should work
-        Assert.That(ArchStats(dbe, ct)[0].HyperLogLog, Is.Not.Null, "Float field should have HLL");
         Assert.That(ArchStats(dbe, ct)[0].MostCommonValues, Is.Not.Null, "Float field should have MCV");
         Assert.That(ArchStats(dbe, ct)[0].Histogram, Is.Not.Null, "Float field should have histogram (order-preserving encoding)");
         Assert.That(ArchStats(dbe, ct)[0].Histogram.TotalCount, Is.EqualTo(100));
-        Assert.That(ArchStats(dbe, ct)[0].DistinctValues, Is.InRange(90, 110), "Float HLL should estimate ~100 distinct values");
+        Assert.That(ArchStats(dbe, ct)[0].DistinctValues, Is.EqualTo(100), "Float field: 100 distinct keys, read live from the B+Tree");
 
         // Double field (C, index 2): same — full statistics with order-preserving histogram
-        Assert.That(ArchStats(dbe, ct)[2].HyperLogLog, Is.Not.Null, "Double field should have HLL");
         Assert.That(ArchStats(dbe, ct)[2].MostCommonValues, Is.Not.Null, "Double field should have MCV");
         Assert.That(ArchStats(dbe, ct)[2].Histogram, Is.Not.Null, "Double field should have histogram (order-preserving encoding)");
         Assert.That(ArchStats(dbe, ct)[2].Histogram.TotalCount, Is.EqualTo(100));
@@ -623,13 +617,13 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         worker.ForceRebuild();
 
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (ArchStats(dbe, ct)[1].HyperLogLog == null && DateTime.UtcNow < deadline)
+        while (ArchStats(dbe, ct)[1].MostCommonValues == null && DateTime.UtcNow < deadline)
         {
             System.Threading.Thread.Sleep(1);
         }
 
         // After successful rebuild, counter should be reset
-        Assert.That(ArchStats(dbe, ct)[1].HyperLogLog, Is.Not.Null);
+        Assert.That(ArchStats(dbe, ct)[1].MostCommonValues, Is.Not.Null);
         Assert.That(ClusterOf(dbe, ct).MutationsSinceRebuild, Is.LessThan(2000), "Counter should be reset after successful rebuild");
     }
 
@@ -665,13 +659,10 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct, interval: 2);
 
         var stats = ArchStats(dbe, ct)[1]; // B field
-        Assert.That(stats.HyperLogLog, Is.Not.Null, "HLL should be populated even with sampling");
+        Assert.That(stats.MostCommonValues, Is.Not.Null, "MCV should be populated even with sampling");
 
-        // HLL only sees sampled pages (~half the entities with pageInterval=2), so its raw estimate is ~100.
-        // The key invariant: HLL is populated and gives a positive estimate.
-        long hllEstimate = stats.DistinctValues;
-        Assert.That(hllEstimate, Is.GreaterThan(40), $"HLL estimate {hllEstimate} should reflect sampled entities");
-        Assert.That(hllEstimate, Is.LessThan(200), $"HLL estimate {hllEstimate} should be less than total (only sampled half)");
+        // Distinct values come from the B+Tree, not the sample: exact whatever the stride.
+        Assert.That(stats.DistinctValues, Is.EqualTo(200));
 
         // Histogram should be populated with scaled counts (scaleFactor ~ 2x)
         Assert.That(stats.Histogram, Is.Not.Null, "Histogram should be populated even with sampling");

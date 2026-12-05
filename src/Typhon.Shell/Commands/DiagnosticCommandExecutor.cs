@@ -1088,7 +1088,7 @@ internal sealed class DiagnosticCommandExecutor
 
             if (resolved.Stats.Histogram != null)
             {
-                AppendHistogramSummary(sb, resolved.Stats.Histogram);
+                AppendHistogramSummary(sb, resolved.Stats.Histogram, resolved.Stats.KeyType);
                 AppendHistogramChart(sb, resolved.Stats.Histogram);
             }
             else
@@ -1145,13 +1145,13 @@ internal sealed class DiagnosticCommandExecutor
 
         if (stats.EntryCount > 0)
         {
-            sb.AppendLine($"    [grey]Min:[/]        [white]{stats.MinValue:N0}[/]");
-            sb.AppendLine($"    [grey]Max:[/]        [white]{stats.MaxValue:N0}[/]");
+            sb.AppendLine($"    [grey]Min:[/]        [white]{FormatKey(stats.MinValue, stats.KeyType)}[/]");
+            sb.AppendLine($"    [grey]Max:[/]        [white]{FormatKey(stats.MaxValue, stats.KeyType)}[/]");
         }
 
         if (stats.Histogram != null)
         {
-            AppendHistogramSummary(sb, stats.Histogram, indent: 4);
+            AppendHistogramSummary(sb, stats.Histogram, stats.KeyType, indent: 4);
             AppendHistogramChart(sb, stats.Histogram, indent: 4);
         }
         else
@@ -1160,10 +1160,24 @@ internal sealed class DiagnosticCommandExecutor
         }
     }
 
-    private static void AppendHistogramSummary(StringBuilder sb, Histogram histogram, int indent = 2)
+    /// <summary>
+    /// A B+Tree key (long encoding) as the value it stands for: float/double bit patterns decoded, a ulong read unsigned. The raw long showed a float's
+    /// bits and any ulong at or above 2^63 as negative.
+    /// </summary>
+    private static string FormatKey(long key, KeyType keyType) => keyType switch
     {
+        KeyType.Float => ((float)HistogramAxis.Decode(key, keyType)).ToString("G7", CultureInfo.CurrentCulture),
+        KeyType.Double => HistogramAxis.Decode(key, keyType).ToString("G15", CultureInfo.CurrentCulture),
+        KeyType.ULong => ((ulong)key).ToString("N0", CultureInfo.CurrentCulture),
+        _ => key.ToString("N0", CultureInfo.CurrentCulture)
+    };
+
+    private static void AppendHistogramSummary(StringBuilder sb, Histogram histogram, KeyType keyType, int indent = 2)
+    {
+        // Bounds as keys, not coordinates: a float histogram's coordinates run 0..2^52 whatever the data, so its bucket width says nothing either.
         var pad = new string(' ', indent);
-        sb.AppendLine($"{pad}[grey]Histogram:[/]  [white]{histogram.TotalCount:N0} entities[/], range [[{histogram.MinValue:N0}..{histogram.MaxValue:N0}]], bucket width {histogram.BucketWidth:N0}");
+        sb.AppendLine($"{pad}[grey]Histogram:[/]  [white]{histogram.TotalCount:N0} entities[/], range [[{FormatKey(histogram.MinKey, keyType)}.."
+                      + $"{FormatKey(histogram.MaxKey, keyType)}]], {Histogram.BucketCount} buckets");
 
         // Show non-empty bucket count
         var nonEmpty = 0;
@@ -1254,7 +1268,10 @@ internal sealed class DiagnosticCommandExecutor
                 var label = $"{fieldName} [[{view.Archetype}]]";
                 if (view.Stats.Histogram != null)
                 {
-                    sb.AppendLine($"    [cyan]{Markup.Escape(label)}[/]{multiStr}  [white]{view.Stats.Histogram.TotalCount:N0} entities[/], range [[{view.Stats.Histogram.MinValue:N0}..{view.Stats.Histogram.MaxValue:N0}]]  [green]{FormatElapsed(sw.Elapsed)}[/]");
+                    var h = view.Stats.Histogram;
+                    var keyType = view.Stats.KeyType;
+                    sb.AppendLine($"    [cyan]{Markup.Escape(label)}[/]{multiStr}  [white]{h.TotalCount:N0} entities[/], "
+                                  + $"range [[{FormatKey(h.MinKey, keyType)}..{FormatKey(h.MaxKey, keyType)}]]  [green]{FormatElapsed(sw.Elapsed)}[/]");
                 }
                 else
                 {

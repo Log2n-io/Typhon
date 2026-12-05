@@ -169,7 +169,7 @@ Every Public feature, one line each — the application-facing surface, complete
 | Persistent Views — Incremental Refresh & Delta Tracking | TSN-anchored persistent Views (ToView()) refreshed via lock-free MPSC ring-buffer change capture at commit time, exposing Added/Removed/Modified deltas. | 🚧 Partial | 🔵 Core | [→](Querying/persistent-views.md) |
 | Spatial Query Predicates | R-Tree-backed AABB, radius, and ray filters attached directly to a fluent ECS query. | ✅ Implemented | 🟣 Advanced | [→](Querying/spatial-predicates.md) |
 | Execution Planning & Pipeline Execution | Picks the most selective index as the scan driver and streams results into the caller's collection. | ✅ Implemented | 🟣 Advanced | [→](Querying/execution-planning-pipeline.md) |
-| Statistics Infrastructure (HLL / MCV / Histogram) | Background-maintained per-field statistics feeding the selectivity estimator, refreshed by a tunable polling worker thread. | ✅ Implemented | 🟣 Advanced | [→](Querying/statistics-infrastructure.md) |
+| Statistics Infrastructure (MCV / Histogram) | Background-maintained per-field statistics feeding the selectivity estimator, refreshed by a tunable polling worker thread. | ✅ Implemented | 🟣 Advanced | [→](Querying/statistics-infrastructure.md) |
 | ViewFactory — Parameterized Queries & View Pooling | Reusable query templates with a Rent/Return view pool, to remove per-session view setup cost. | 📋 Planned | 🟣 Advanced | [→](Querying/view-factory-pooling.md) |
 
 ### Transactions
