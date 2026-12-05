@@ -47,13 +47,18 @@ TypeScript.
 |---|---|---|
 | 1000 / 1001 | normal / server going away | app decides / yes |
 | 1002 / 1007 / 1009 | protocol error / malformed payload / message too big | no |
+| 1006 | the link ended without a close frame (never sent; a transport reports it) | yes, backoff |
 | 1008 | policy violation: sustained refused commands | yes, backoff |
 | 1011 | internal error (a flush failure closes every session) | yes |
 | 1013 | try later: server full, or lagging | yes, backoff |
 | 4001 / 4002 / 4003 | no acknowledgement / `HELLO` timeout / admission rejected | yes / yes / no |
-| 4004 | the client refused the stream (sent by the client in `BYE`, for a fault a browser cannot close with 1002/1007/1009) | — |
+| 4004 | the client refused the stream (sent by the client in `BYE`, for a fault a browser cannot close with 1002/1007/1009) | no |
 | 4005 | resumed elsewhere: another connection took this session over with its resume token | no |
 | 4100–4999 | application (`Kick`, `Admission.Reject`) | app-declared |
+
+A code not in the table is fatal in the rest of the engine-reserved range, 4006–4099, and transient otherwise. A reconnect attempt that fails before
+`WELCOME` is decided the same way, by the code that says why: 4002 when `WELCOME` never came, 1001 when nothing answered the connect at all, the `KICK`'s
+code when the server refused (the refusal ends the attempt at once).
 
 ## ⚠️ Guarantees & limits
 
@@ -66,6 +71,7 @@ TypeScript.
 ## 🧪 Tests
 
 - [GoldenTickTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Protocol.Tests/GoldenTickTests.cs) · [GoldenRefusalTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Protocol.Tests/GoldenRefusalTests.cs) — committed golden vectors, shared with the TypeScript SDK
+- [ReconnectGoldenTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Client.Tests/ReconnectGoldenTests.cs) — the `reconnect` vector: the close-code table and scripted reconnect sequences, replayed by the .NET, TypeScript and native SDKs
 - [CatalogBuilderTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Engine.Tests/Runtime/Subscriptions/CatalogBuilderTests.cs) — the emitted catalog is valid and canonical
 
 ## 🔗 Related

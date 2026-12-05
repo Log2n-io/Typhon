@@ -87,7 +87,10 @@ public sealed class TcpClientTransport : IClientTransport
         if (!await ReadExactlyAsync(_header, ct).ConfigureAwait(false) || !_header.AsSpan().SequenceEqual(ProtocolConstants.TcpPreamble))
         {
             await DisposeAsync().ConfigureAwait(false);
-            throw new InvalidOperationException($"the peer at {_host}:{_port} did not answer the TYP3 preamble, so it is not a Typhon TCP endpoint");
+            // A peer that is not Typhon stays not Typhon: a protocol error (1002), not retried, as the native client reports it.
+            throw new WireFormatException(
+                CloseCodes.ProtocolError,
+                $"the peer at {_host}:{_port} did not answer the TYP3 preamble, so it is not a Typhon TCP endpoint");
         }
     }
 

@@ -227,6 +227,23 @@ void Connection::Dispatch(std::span<const std::uint8_t> message, double recvMs)
     const std::uint8_t type = message[0];
     if (state_ == ConnectionState::AwaitingWelcome)
     {
+        // A KICK before WELCOME is the server refusing the session — an admission rejection, a full house — a normal answer to HELLO, not a protocol error.
+        // Failing it as one replaced the server's code with 1002, so a recovery refused with 4003 read as a different fatal close, and a refusal with a
+        // retryable code was never retried (#1751; the TypeScript client has always reported it).
+        if (type == MessageType::Kick)
+        {
+            OnKick(message);
+            // The refusal ends the attempt now: waiting for the server's close let the WELCOME deadline replace the KICK's code with 4002 when no close
+            // came, and a WELCOME arriving after the refusal would still have opened the session. A listener that closed the connection from OnKick has
+            // reported already, and once is all.
+            if (state_ != ConnectionState::Closed)
+            {
+                Finish(kick_->first, kick_->second, false);
+            }
+
+            return;
+        }
+
         if (type != MessageType::Welcome)
         {
             Fail(CloseCode::ProtocolError, "message type " + HexByte(type) + " before WELCOME");
@@ -246,17 +263,20 @@ void Connection::Dispatch(std::span<const std::uint8_t> message, double recvMs)
             listener_.OnPong(ParsePong(message), recvMs);
             break;
         case MessageType::Kick:
-        {
-            KickMessage kick = ParseKick(message);
-            listener_.OnKick(static_cast<int>(kick.code), kick.reason);
-            // The server closes next; its code travels only in the KICK.
-            kick_.emplace(static_cast<int>(kick.code), std::move(kick.reason));
+            OnKick(message);
             break;
-        }
         default:
             Fail(CloseCode::ProtocolError, "message type " + HexByte(type) + " is unknown or out of state");
             break;
     }
+}
+
+void Connection::OnKick(std::span<const std::uint8_t> message)
+{
+    KickMessage kick = ParseKick(message);
+    listener_.OnKick(static_cast<int>(kick.code), kick.reason);
+    // The server closes next; its code travels only in the KICK.
+    kick_.emplace(static_cast<int>(kick.code), std::move(kick.reason));
 }
 
 void Connection::OnWelcome(std::span<const std::uint8_t> message)
@@ -337,8 +357,9 @@ void Connection::Fail(int code, const std::string& reason)
 
 void Connection::Finish(int code, const std::string& reason, bool local)
 {
-    // 1002, 1007 and 1009 are not codes a client may send (W24): a BYE 4004 says the stream was refused, while the transport carries one.
-    if ((state_ == ConnectionState::Open || state_ == ConnectionState::AwaitingWelcome) && !IsValidClientCloseCode(code))
+    // 1002, 1007 and 1009 are not codes a client may send (W24): a BYE 4004 says the stream was refused, while the transport carries one. Only for this
+    // side's own verdict: a server's refusal (a KICK 1013 before WELCOME) is not the client refusing the stream.
+    if (local && (state_ == ConnectionState::Open || state_ == ConnectionState::AwaitingWelcome) && !IsValidClientCloseCode(code))
     {
         writer_.Reset();
         WriteBye(writer_, CloseCode::ClientRefusedTheStream);

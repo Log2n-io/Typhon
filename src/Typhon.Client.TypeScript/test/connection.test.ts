@@ -406,6 +406,37 @@ describe('Connection refusals', () => {
     expect(h.closes[0]!.local).toBe(false);
   });
 
+  it('ends the attempt on a KICK before WELCOME, once, and does not refuse the stream itself (#1751)', () => {
+    const h = harness();
+    h.connection.connect();
+    h.socket().open();
+    h.socket().deliver(kickMessage(CloseCode.TryAgainLater, 'full'));
+    // Ended by the refusal itself: a WELCOME deadline that ran out later must not replace the KICK's code with 4002.
+    expect(h.closes.map((c) => c.code)).toEqual([CloseCode.TryAgainLater]);
+    // The server refused; the client sent its HELLO and no BYE 4004, which would say the CLIENT refused the stream.
+    expect(h.socket().sent).toHaveLength(1);
+
+    h.socket().serverClose(CloseCode.Normal, '', true);
+    h.timers.advance(60_000);
+    expect(h.closes).toHaveLength(1);
+  });
+
+  it('reports a KICK before WELCOME once when its handler closes the connection (#1751)', () => {
+    let connection: Connection | null = null;
+    const h = harness({
+      handlers: {
+        onKick: () => {
+          connection?.close(CloseCode.Normal, 'giving up');
+        },
+      },
+    });
+    connection = h.connection;
+    h.connection.connect();
+    h.socket().open();
+    h.socket().deliver(kickMessage(CloseCode.AuthenticationRejected, 'log in again'));
+    expect(h.closes).toHaveLength(1);
+  });
+
   it('sends nothing before WELCOME: a client sends COMMANDS, PING and BYE, and only once open', () => {
     const h = harness();
     h.connection.connect();

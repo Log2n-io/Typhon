@@ -87,6 +87,7 @@ public sealed class TyphonClient : IAsyncDisposable
     /// the reconnect policy that then decides wrongly.
     /// </remarks>
     private ushort _kickCode;
+
     private Task _receiveLoop;
     private Task _pingLoop;
     private int _disposed;
@@ -857,6 +858,10 @@ public sealed class TyphonClient : IAsyncDisposable
             return;
         }
 
+        // Read before the first await: after it this method may resume on another thread, and a handler that blocks on this dispose — as a Kicked handler
+        // refusing a recovery may — then waited on the very loop it runs on, forever.
+        var insideReceiveLoop = _dispatchThread == Environment.CurrentManagedThreadId;
+
 #if NET8_0_OR_GREATER
         await _stopping.CancelAsync().ConfigureAwait(false);
 #else
@@ -867,7 +872,6 @@ public sealed class TyphonClient : IAsyncDisposable
         // on a background task nobody is watching. Except from a handler the receive loop is running: that loop cannot finish until this returns, and a
         // handler blocking on it would wait forever. Skipping it is safe — the loop's next step, once the handler returns, is to see the cancellation and
         // leave without touching the transport.
-        var insideReceiveLoop = _dispatchThread == Environment.CurrentManagedThreadId;
         foreach (var loop in new[] { insideReceiveLoop ? null : _receiveLoop, _pingLoop })
         {
             if (loop != null)
@@ -911,8 +915,33 @@ public sealed class TyphonClient : IAsyncDisposable
 
     private async Task<WelcomeMessage> HandshakeAsync(CancellationToken ct, bool onReceiveLoop)
     {
+        // This attempt has heard nothing yet: a KICK the last session ended with must not name why this one fails.
+        _kickCode = 0;
+
+        // One deadline for the whole handshake, the connect included, as the native client bounds it: a server that accepts and never answers — a TCP
+        // preamble that never comes — used to park the reconnect loop for good, with only the stop token to end it.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(_options.HandshakeTimeout);
+
         var transport = _transportFactory();
-        await transport.ConnectAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await transport.ConnectAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // A transport whose connect failed was never handed to _transport, so nothing else would dispose it — a socket the peer accepted and never
+            // answered stayed open until the finalizer, once per attempt.
+            await transport.DisposeAsync().ConfigureAwait(false);
+            if (exception is OperationCanceledException && timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                // Nothing reached a Typhon server: reported as a transport's own failure would be, as the native client does.
+                throw new HandshakeFailedException(CloseCodes.GoingAway, $"no Typhon server answered within {_options.HandshakeTimeout.TotalMilliseconds} ms");
+            }
+
+            throw;
+        }
+
         // No command is queued or flushed until this session's WELCOME is applied (ApplyWelcome below opens it).
         DropQueuedCommands();
         _transport = transport;
@@ -931,22 +960,38 @@ public sealed class TyphonClient : IAsyncDisposable
             ClientCatalogHash = CatalogHash,
         };
 
-        await transport.SendAsync(Encode(hello.Write), ct).ConfigureAwait(false);
+        byte[] message;
+        try
+        {
+            await transport.SendAsync(Encode(hello.Write), timeout.Token).ConfigureAwait(false);
+            message = await transport.ReceiveAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new HandshakeFailedException(CloseCodes.HelloTimeout, $"WELCOME did not arrive within {_options.HandshakeTimeout.TotalMilliseconds} ms");
+        }
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(_options.HandshakeTimeout);
-
-        var message = await transport.ReceiveAsync(timeout.Token).ConfigureAwait(false);
         if (message == null || message.Length == 0)
         {
-            throw new InvalidOperationException($"the server closed during the handshake with code {transport.CloseCode}");
+            var code = transport.CloseCode > 0 ? transport.CloseCode : CloseCodes.AbnormalClosure;
+            throw new HandshakeFailedException(code, $"the server closed during the handshake with code {transport.CloseCode}");
         }
 
         if (message[0] == MessageTypes.Kick)
         {
             var kick = KickMessage.Parse(message);
-            Kicked?.Invoke(kick);
-            throw new InvalidOperationException($"the server refused the session with {kick.Code}: {kick.Reason}");
+            // On the receive loop, as every event raised there: a handler that disposes the client must not wait on the loop it runs on.
+            if (onReceiveLoop)
+            {
+                RaiseOnLoop(Kicked, kick);
+            }
+            else
+            {
+                Kicked?.Invoke(kick);
+            }
+
+            // The refusal's code is what the attempt reports: a 4003 must stop the client, not be retried.
+            throw new HandshakeFailedException(kick.Code, $"the server refused the session with {kick.Code}: {kick.Reason}");
         }
 
         var welcome = WelcomeMessage.Parse(message);
@@ -962,7 +1007,23 @@ public sealed class TyphonClient : IAsyncDisposable
         Connects++;
         if (onReceiveLoop)
         {
-            RaiseOnLoop(Connected, welcome);
+            // The session is open whatever the handler does: a throw is reported and the session goes on. Escaping, it read as a failed attempt, and the
+            // retry dropped a healthy session and reconnected in a loop — the policy's attempt count already reset, so at the shortest backoff.
+            try
+            {
+                RaiseOnLoop(Connected, welcome);
+            }
+            catch (Exception exception)
+            {
+                try
+                {
+                    RaiseOnLoop(Fault, exception);
+                }
+                catch (Exception)
+                {
+                    // A Fault handler that throws has nowhere left to report to; the session it would have ended stays open.
+                }
+            }
         }
         else
         {
@@ -985,7 +1046,15 @@ public sealed class TyphonClient : IAsyncDisposable
         {
             // A catalog arrived, so this is a new world: recompile and start from an empty store. Keeping the old store would carry entities the new catalog
             // may not even be able to describe.
-            Plan = CatalogPlan.Compile(CatalogSerializer.FromUtf8(welcome.CatalogJson));
+            try
+            {
+                Plan = CatalogPlan.Compile(CatalogSerializer.FromUtf8(welcome.CatalogJson));
+            }
+            catch (Exception exception) when (exception is not WireFormatException)
+            {
+                // A catalog this client cannot compile would be sent again by the same server: a malformed payload, refused, as the other SDKs refuse it.
+                throw new WireFormatException(CloseCodes.MalformedPayload, $"the WELCOME's catalog cannot be compiled: {exception.Message}");
+            }
             Store = new WorldStore(Plan, _options.SegmentHistory);
             _applier = new FrameApplier(Store, _options.Events);
             ResetSubscriptions(Plan);
@@ -994,7 +1063,8 @@ public sealed class TyphonClient : IAsyncDisposable
 
         if (Plan == null)
         {
-            throw new InvalidOperationException(
+            throw new WireFormatException(
+                CloseCodes.ProtocolError,
                 "the server skipped the catalog but this client holds none — it sent a catalog hash it could not have obtained from this session");
         }
 
@@ -1015,6 +1085,7 @@ public sealed class TyphonClient : IAsyncDisposable
             var transport = _transport;
             if (transport == null)
             {
+                // Defensive: HandleCloseAsync returns true only with a session open, so a missing transport is a link nothing reported closing.
                 if (!await HandleCloseAsync(CloseCodes.GoingAway, ct).ConfigureAwait(false))
                 {
                     return;
@@ -1234,38 +1305,56 @@ public sealed class TyphonClient : IAsyncDisposable
 
     private async Task<bool> HandleCloseAsync(ushort code, CancellationToken ct)
     {
-        // Whatever the policy decides, this session is over: what it was asked is unanswered, and a new one holds none of it.
-        ResetSubscriptions(null);
-        var decision = _policy.Decide(code);
-        RaiseOnLoop(Disconnected, code, decision == ReconnectDecision.Retry);
-
-        if (decision != ReconnectDecision.Retry)
+        // One iteration per close: the session's, then each reconnect attempt's that fails before a session opens (#1751). A failed attempt ends like any
+        // close, with the code that says why — 4002 when the handshake deadline passed, a KICK's own code for a refusal, the refusal code of a WELCOME this
+        // client cannot read (1002/1007/1009), the transport's, 1006 when it names none — and the policy decides again. A timeout used to end the reconnect
+        // loop for good, and every other failure was retried as a 1001 nothing had sent, a 4003 admission rejection among them.
+        while (true)
         {
-            // The session is over and nothing will reopen it, so the socket goes with it. Leaving it in place made IsConnected say a session was open for the
-            // rest of the process's life: Socket.Connected reports what the last I/O saw, and a peer's FIN does not change it — so a client that had been
-            // kicked, and knew it, still answered "connected" to everything that asked.
+            // Whatever the policy decides, this session is over: what it was asked is unanswered, and a new one holds none of it.
+            ResetSubscriptions(null);
+            var decision = _policy.Decide(code);
+            RaiseOnLoop(Disconnected, code, decision == ReconnectDecision.Retry);
+
+            if (decision != ReconnectDecision.Retry)
+            {
+                // The session is over and nothing will reopen it, so the socket goes with it. Leaving it in place made IsConnected say a session was open for
+                // the rest of the process's life: Socket.Connected reports what the last I/O saw, and a peer's FIN does not change it — so a client that had
+                // been kicked, and knew it, still answered "connected" to everything that asked.
+                await DropTransportAsync().ConfigureAwait(false);
+                return false;
+            }
+
             await DropTransportAsync().ConfigureAwait(false);
-            return false;
-        }
 
-        await DropTransportAsync().ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(_policy.NextDelay(), ct).ConfigureAwait(false);
+                await HandshakeAsync(ct, onReceiveLoop: true).ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception exception)
+            {
+                code = exception switch
+                {
+                    HandshakeFailedException failed => failed.Code,
+                    WireFormatException wire => RefusalCode(wire),
+                    _ => CloseCodes.AbnormalClosure,
+                };
 
-        try
-        {
-            await Task.Delay(_policy.NextDelay(), ct).ConfigureAwait(false);
-            await HandshakeAsync(ct, onReceiveLoop: true).ConfigureAwait(false);
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
-        catch (Exception exception)
-        {
-            RaiseOnLoop(Fault, exception);
+                // A WELCOME this client refuses is refused aloud — BYE 4004, then the close — as a refused stream is on an open session (03 § 3).
+                var transport = _transport;
+                if (exception is WireFormatException && transport != null)
+                {
+                    await RefuseStreamAsync(transport, code).ConfigureAwait(false);
+                }
 
-            // The attempt failed rather than the session ending; loop round and let the policy decide again with a longer backoff.
-            return !ct.IsCancellationRequested;
+                RaiseOnLoop(Fault, exception);
+            }
         }
     }
 
@@ -1360,6 +1449,16 @@ public sealed class TyphonClient : IAsyncDisposable
                 // the reconnect policy two opinions about one close.
             }
         }
+    }
+
+    /// <summary>A handshake that failed for a reason a close code names: the deadline, the server's close or its KICK.</summary>
+    /// <remarks>
+    /// An <see cref="InvalidOperationException"/>, which is what <see cref="ConnectAsync"/> threw for a refused or closed handshake before it carried a code;
+    /// the reconnect path reads <see cref="Code"/> and lets the policy decide on it (#1751).
+    /// </remarks>
+    private sealed class HandshakeFailedException(ushort code, string message) : InvalidOperationException(message)
+    {
+        public ushort Code { get; } = code;
     }
 
     private delegate void Writer(ref WireWriter writer);

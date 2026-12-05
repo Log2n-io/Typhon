@@ -75,7 +75,9 @@ public sealed class WebSocketClientTransport : IClientTransport
         if (!string.Equals(socket.SubProtocol, ProtocolConstants.WebSocketSubprotocol, StringComparison.Ordinal))
         {
             socket.Dispose();
-            throw new InvalidOperationException(
+            // A server that will not speak typhon.3 will not on the next attempt either: a protocol error (1002), not retried.
+            throw new WireFormatException(
+                CloseCodes.ProtocolError,
                 $"the server negotiated '{socket.SubProtocol}' rather than '{ProtocolConstants.WebSocketSubprotocol}', so it has not agreed to speak this "
                 + "protocol; talking to it anyway would turn a clear refusal into a parse failure on the first message");
         }
@@ -138,7 +140,7 @@ public sealed class WebSocketClientTransport : IClientTransport
             {
                 // An abrupt disconnect. 1006 is what the WebSocket specification calls "closed abnormally": no close frame arrived, so the peer's reason is
                 // unknowable and pretending otherwise would feed the reconnect policy a code nobody sent.
-                CloseCode = 1006;
+                CloseCode = CloseCodes.AbnormalClosure;
 
                 // <b>The LOCAL failure is known even when the peer's intent is not, and it was being thrown away.</b> A fleet that
                 // reports "1006 x 3306" cannot tell a reset by the peer from a local abort from a timeout, which are three different

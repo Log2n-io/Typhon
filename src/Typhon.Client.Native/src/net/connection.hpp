@@ -148,6 +148,7 @@ private:
     void OnMessage(std::span<const std::uint8_t> message);
     void Dispatch(std::span<const std::uint8_t> message, double recvMs);
     void OnWelcome(std::span<const std::uint8_t> message);
+    void OnKick(std::span<const std::uint8_t> message);
     void Fail(int code, const std::string& reason);
     void Finish(int code, const std::string& reason, bool local);
     void Report(int code, const std::string& reason, bool local, bool wasClean);

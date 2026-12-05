@@ -1,0 +1,202 @@
+{
+  "description": "The reconnect contract (03 \u00A7 3, 05 \u00A7 1), the same in every SDK. closeCodes: what a close with that code decides \u2014 reconnect (after the backoff), never, or application (the application\u0027s call; the default is to stay closed). scenarios: per connection attempt, what the server does, in order \u2014 welcome (WELCOME, the session opens), close N (the link closes with code N), kick N (KICK N, then the link closes with 1000), kick-only N (KICK N, and the link stays open: the refusal alone ends the attempt), silent (no answer: the client\u0027s handshake timeout ends the attempt). The first attempt always opens: what is pinned is recovery. events: what the client reports, in order \u2014 open for a session that opened, close N retry|stop for every attempt or session that ended, with the code that ended it and the decision it took. A handshake that timed out ends with 4002, a KICK with its own code. Before WELCOME a KICK ends the attempt at once, so a close that follows it changes nothing.",
+  "closeCodes": [
+    {
+      "code": 1000,
+      "rule": "application"
+    },
+    {
+      "code": 1001,
+      "rule": "reconnect"
+    },
+    {
+      "code": 1002,
+      "rule": "never"
+    },
+    {
+      "code": 1006,
+      "rule": "reconnect"
+    },
+    {
+      "code": 1007,
+      "rule": "never"
+    },
+    {
+      "code": 1008,
+      "rule": "reconnect"
+    },
+    {
+      "code": 1009,
+      "rule": "never"
+    },
+    {
+      "code": 1011,
+      "rule": "reconnect"
+    },
+    {
+      "code": 1012,
+      "rule": "reconnect"
+    },
+    {
+      "code": 1013,
+      "rule": "reconnect"
+    },
+    {
+      "code": 3000,
+      "rule": "reconnect"
+    },
+    {
+      "code": 4001,
+      "rule": "reconnect"
+    },
+    {
+      "code": 4002,
+      "rule": "reconnect"
+    },
+    {
+      "code": 4003,
+      "rule": "never"
+    },
+    {
+      "code": 4004,
+      "rule": "never"
+    },
+    {
+      "code": 4005,
+      "rule": "never"
+    },
+    {
+      "code": 4099,
+      "rule": "never"
+    },
+    {
+      "code": 4100,
+      "rule": "application"
+    },
+    {
+      "code": 4999,
+      "rule": "application"
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "a link lost without a close frame, then WELCOME",
+      "attempts": [
+        [
+          "welcome",
+          "close 1006"
+        ],
+        [
+          "welcome"
+        ]
+      ],
+      "events": [
+        "open",
+        "close 1006 retry",
+        "open"
+      ]
+    },
+    {
+      "name": "a recovery handshake that timed out, then a retry that opened",
+      "attempts": [
+        [
+          "welcome",
+          "close 1001"
+        ],
+        [
+          "silent"
+        ],
+        [
+          "welcome"
+        ]
+      ],
+      "events": [
+        "open",
+        "close 1001 retry",
+        "close 4002 retry",
+        "open"
+      ]
+    },
+    {
+      "name": "a protocol error, not retried",
+      "attempts": [
+        [
+          "welcome",
+          "close 1002"
+        ]
+      ],
+      "events": [
+        "open",
+        "close 1002 stop"
+      ]
+    },
+    {
+      "name": "a recovery refused by an admission rejection, not retried",
+      "attempts": [
+        [
+          "welcome",
+          "close 1011"
+        ],
+        [
+          "kick 4003"
+        ]
+      ],
+      "events": [
+        "open",
+        "close 1011 retry",
+        "close 4003 stop"
+      ]
+    },
+    {
+      "name": "a server full before WELCOME, then a retry that opened",
+      "attempts": [
+        [
+          "welcome",
+          "close 1001"
+        ],
+        [
+          "close 1013"
+        ],
+        [
+          "welcome"
+        ]
+      ],
+      "events": [
+        "open",
+        "close 1001 retry",
+        "close 1013 retry",
+        "open"
+      ]
+    },
+    {
+      "name": "a recovery refused by KICK alone, the server never closing",
+      "attempts": [
+        [
+          "welcome",
+          "close 1001"
+        ],
+        [
+          "kick-only 4003"
+        ]
+      ],
+      "events": [
+        "open",
+        "close 1001 retry",
+        "close 4003 stop"
+      ]
+    },
+    {
+      "name": "an application code, left to the application, whose default is to stay closed",
+      "attempts": [
+        [
+          "welcome",
+          "kick 4100"
+        ]
+      ],
+      "events": [
+        "open",
+        "close 4100 stop"
+      ]
+    }
+  ]
+}

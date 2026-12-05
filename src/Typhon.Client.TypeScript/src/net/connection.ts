@@ -334,6 +334,14 @@ export class Connection {
       // holding a token the server would not accept could not recover by reconnecting.
       if (type === MessageType.Kick) {
         this.onKickMessage(message);
+        // The refusal ends the attempt now (#1751): waiting for the server's close let the WELCOME deadline replace the
+        // KICK's code with 4002 when no close came, and a WELCOME arriving after the refusal would still have opened it.
+        // An onKick handler may already have closed the connection (a stop on 4003): it reported then, and once is all.
+        const kick = this.verdict;
+        if (kick !== null && this.state !== ConnectionState.Closed) {
+          this.finish(kick.code, kick.reason, false);
+        }
+
         return;
       }
 
@@ -437,8 +445,9 @@ export class Connection {
   private finish(code: number, reason: string, local: boolean): void {
     const socket = this.socket;
     const open = socket !== null && socket.readyState === SocketState.Open;
-    if (open && !isValidClientCloseCode(code)) {
-      // 1002, 1007 and 1009 are not codes a browser may close with: say so in a BYE while the socket still carries one.
+    if (open && local && !isValidClientCloseCode(code)) {
+      // 1002, 1007 and 1009 are not codes a browser may close with: say so in a BYE while the socket still carries one. Only
+      // for this side's own verdict: a server's refusal (a KICK 1013 before WELCOME) is not the client refusing the stream.
       this.writer.reset();
       writeBye(this.writer, CloseCode.ClientRefusedTheStream);
       socket.send(this.writer.written());

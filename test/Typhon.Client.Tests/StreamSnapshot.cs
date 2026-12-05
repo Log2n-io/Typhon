@@ -46,6 +46,24 @@ internal static class GoldenFiles
         });
     }
 
+    /// <summary>
+    /// Asserts the expectation of a vector that has no bytes — a behavioural contract such as <c>reconnect</c> — equals the committed <c>.json</c>, or
+    /// rewrites it under <c>TYPHON_UPDATE_GOLDEN=1</c>.
+    /// </summary>
+    internal static void AssertJson(string name, JsonObject expectation)
+    {
+        var jsonPath = Path.Combine(Directory(), name + ".json");
+        var json = expectation.ToJsonString(Indented).ReplaceLineEndings("\n") + "\n";
+        if (Updating)
+        {
+            File.WriteAllText(jsonPath, json, new UTF8Encoding(false));
+            return;
+        }
+
+        NUnit.Framework.Assert.That(File.Exists(jsonPath), Is.True, $"missing golden vector {name}.json — regenerate with TYPHON_UPDATE_GOLDEN=1");
+        NUnit.Framework.Assert.That(json, Is.EqualTo(File.ReadAllText(jsonPath).ReplaceLineEndings("\n")), $"{name}.json drifted");
+    }
+
     // NaN as a token, as the Protocol vectors write it: JavaScript cannot observe a NaN's sign or payload.
     internal static string Bits(double value) =>
         double.IsNaN(value) ? "nan" : BitConverter.DoubleToInt64Bits(value).ToString("x16", CultureInfo.InvariantCulture);

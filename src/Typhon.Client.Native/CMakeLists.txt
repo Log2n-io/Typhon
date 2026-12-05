@@ -137,6 +137,7 @@ if(TYPHON_NATIVE_TESTS)
     tests/json_test.cpp
     tests/golden_subscribe_requests_test.cpp
     tests/golden_clock_test.cpp
+    tests/golden_reconnect_test.cpp
     tests/tick_control_test.cpp
   )
   target_include_directories(typhon_client_tests PRIVATE src tests)
