@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Extensions.Logging;
 
@@ -49,65 +50,92 @@ internal partial class EnabledBitsOverrides
 
     /// <summary>
     /// The snapshots of the readers the transaction chain does not hold — <see cref="PointInTimeAccessor"/>s — whose floor bounds every prune as the chain's
-    /// floor does: a change stamped after such a snapshot is never pruned while it lives (VIS-10). Guarded by itself.
+    /// floor does: a change stamped after such a snapshot is never pruned while it lives (VIS-10). Copy-on-write: replaced under <see cref="_pinsLock"/> when
+    /// a reader comes or goes (rare), read lock-free by the prune. A reader moving its snapshot writes only its own pin.
     /// </summary>
-    private readonly List<SnapshotPin> _pins = [];
+    private SnapshotPin[] _pins = [];
+    private readonly Lock _pinsLock = new();
 
-    /// <summary>The lowest TSN among <see cref="_pins"/>, <see cref="long.MaxValue"/> with none. Published with an interlocked exchange under the lock.</summary>
-    private long _pinFloor = long.MaxValue;
-
-    /// <summary>One unregistered reader's snapshot (<see cref="PointInTimeAccessor"/>): its TSN, which only the owner moves, through <see cref="MovePin"/>.</summary>
+    /// <summary>
+    /// One unregistered reader's snapshot (<see cref="PointInTimeAccessor"/>): its TSN, which only its owner writes (<see cref="MovePin"/>), and every prune
+    /// reads. Padded to keep the TSN alone on its cache line: two readers attaching at once write two pins.
+    /// </summary>
+    [StructLayout(LayoutKind.Explicit, Size = 136)]
     internal sealed class SnapshotPin
     {
+        [FieldOffset(64)]
         internal long Tsn = long.MaxValue;
+
+        // The line after the TSN's stays the pin's own, whatever is allocated next.
+        [FieldOffset(128)]
+        internal long PadEnd;
     }
 
-    /// <summary>A pin for an unregistered reader, holding nothing until <see cref="MovePin"/> sets its snapshot.</summary>
+    /// <summary>A pin for an unregistered reader, holding nothing until <see cref="MovePin"/> sets its snapshot. Once per reader: takes the lock.</summary>
     internal SnapshotPin RegisterPin()
     {
         var pin = new SnapshotPin();
-        lock (_pins)
+        lock (_pinsLock)
         {
-            _pins.Add(pin);
+            var grown = new SnapshotPin[_pins.Length + 1];
+            _pins.CopyTo(grown, 0);
+            grown[^1] = pin;
+            Volatile.Write(ref _pins, grown);
         }
 
         return pin;
     }
 
-    /// <summary>The reader's snapshot moves to <paramref name="tsn"/>. Before drawing a new TSN, its owner moves the pin to a bound at or below it.</summary>
+    /// <summary>The reader's snapshot moves to <paramref name="tsn"/>, lock-free: its own pin only. Before drawing a TSN, the owner moves it to a bound at or
+    /// below that TSN.</summary>
     /// <remarks>
-    /// A prune reads <see cref="_pinFloor"/> with a full fence after its floor was computed from the TSN counter. The owner moves the pin (an interlocked
-    /// exchange) BEFORE it draws its TSN (an interlocked increment): either the prune sees the pin, or the draw came after the prune read the counter, and the
-    /// prune's floor is at or below the new TSN — no change stamped after it can be pruned.
+    /// <para>
+    /// The ordering, on x64 and arm64. The owner: (1) <c>Interlocked.Exchange</c> of its pin to the counter's current value, (2) the TSN draw, an
+    /// <c>Interlocked.Increment</c> of the counter, (3) <c>Interlocked.Exchange</c> of its pin to the TSN. The prune: (a) its floor computed from a read of
+    /// the counter (<c>ComputeNextMinTSN</c>), (b) <c>Interlocked.MemoryBarrier</c>, (c) a <c>Volatile.Read</c> of every pin (<see cref="PinFloor"/>).
+    /// Interlocked operations are full fences on both architectures (a locked instruction on x64; a barrier-bracketed exclusive pair or LSE atomic on
+    /// arm64), so (1) is ordered before (2) and (a) before (c). Store-buffering is the only reordering to fear here and the two fences forbid its outcome:
+    /// either (c) sees (1) — the pin is at or below the TSN — or (1) follows (c), so (2) follows (a), the TSN is above the counter value (a) read, and the
+    /// prune's floor (at most that value plus one) is at or below the TSN: nothing stamped after the snapshot is under it. A pin (c) reads stale holds the
+    /// previous, lower TSN, or long.MaxValue before its first move — the first only delays a prune; the second is the case just argued.
+    /// </para>
+    /// <para>
+    /// (3) may lag: a prune that still sees the provisional value keeps more than it must, never less.
+    /// </para>
     /// </remarks>
-    internal void MovePin(SnapshotPin pin, long tsn)
-    {
-        lock (_pins)
-        {
-            pin.Tsn = tsn;
-            PublishPinFloor();
-        }
-    }
+    internal static void MovePin(SnapshotPin pin, long tsn) => Interlocked.Exchange(ref pin.Tsn, tsn);
 
     /// <summary>The reader is gone: its pin no longer bounds the prune.</summary>
     internal void UnregisterPin(SnapshotPin pin)
     {
-        lock (_pins)
+        Interlocked.Exchange(ref pin.Tsn, long.MaxValue);
+        lock (_pinsLock)
         {
-            _pins.Remove(pin);
-            PublishPinFloor();
+            var pins = _pins;
+            var index = Array.IndexOf(pins, pin);
+            if (index < 0)
+            {
+                return;
+            }
+
+            var shrunk = new SnapshotPin[pins.Length - 1];
+            Array.Copy(pins, 0, shrunk, 0, index);
+            Array.Copy(pins, index + 1, shrunk, index, pins.Length - index - 1);
+            Volatile.Write(ref _pins, shrunk);
         }
     }
 
-    private void PublishPinFloor()
+    /// <summary>The lowest TSN any live pin holds, <see cref="long.MaxValue"/> with none: a lock-free scan of the pins.</summary>
+    private long PinFloor()
     {
         var floor = long.MaxValue;
-        foreach (var p in _pins)
+        foreach (var pin in Volatile.Read(ref _pins))
         {
-            floor = p.Tsn < floor ? p.Tsn : floor;
+            var tsn = Volatile.Read(ref pin.Tsn);
+            floor = tsn < floor ? tsn : floor;
         }
 
-        Interlocked.Exchange(ref _pinFloor, floor);
+        return floor;
     }
 
     /// <summary>
@@ -121,8 +149,13 @@ internal partial class EnabledBitsOverrides
             return false;
         }
 
-        var pinFloor = Volatile.Read(ref _pinFloor);
-        return Volatile.Read(ref _prunableAt) <= (pinFloor < floorBound ? pinFloor : floorBound);
+        var prunableAt = Volatile.Read(ref _prunableAt);
+        if (prunableAt > floorBound)
+        {
+            return false;
+        }
+
+        return _pins.Length == 0 || prunableAt <= PinFloor();
     }
 
     internal EnabledBitsOverrides(ILogger log = null) => _log = log;
@@ -256,9 +289,10 @@ internal partial class EnabledBitsOverrides
             return;
         }
 
-        // The unregistered readers bound the floor too, read with a full fence after the caller computed minTSN (see MovePin): a point-in-time snapshot
-        // older than the chain's floor keeps every change stamped after it.
-        var pinFloor = Interlocked.Read(ref _pinFloor);
+        // The unregistered readers bound the floor too, read after a full fence that follows the caller's computation of minTSN (see MovePin): a
+        // point-in-time snapshot older than the chain's floor keeps every change stamped after it.
+        Interlocked.MemoryBarrier();
+        var pinFloor = PinFloor();
         if (pinFloor < minTSN)
         {
             minTSN = pinFloor;

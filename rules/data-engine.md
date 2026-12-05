@@ -297,9 +297,10 @@ below names the invariant that proves it.
   invariant one count per history: a history is counted by the insertion that won, never by a racing creation that lost —
             or the count never returns to zero and the fast path never comes back (#1747)
   never pruning a change stamped above a live snapshot. The floor is the chain's (ComputeNextMinTSN) bounded by every
-        unregistered reader's pin: a PointInTimeAccessor moves its pin to a bound at or below the TSN it is about to draw
-        (an interlocked exchange) before the draw, then to the TSN, and drops it at dispose (EnabledBitsOverrides.MovePin,
-        UnregisterPin); the prune reads the pins with a full fence after its floor was computed. A point-in-time snapshot
+        unregistered reader's pin: a PointInTimeAccessor moves its own pin, lock-free, to a bound at or below the TSN it is
+        about to draw (an interlocked exchange) before the draw, then to the TSN, and drops it at dispose
+        (EnabledBitsOverrides.MovePin, UnregisterPin); the prune reads every pin after a full fence that follows its floor's
+        computation. Each pin keeps its TSN on a cache line of its own. A point-in-time snapshot
         is held by no transaction, so without its pin a tail retirement pruned a change stamped after it, which it then
         read as the newer inline bits — silently, there being no chain walk to fail (#1747)
   note two concurrent changes of one entity's bits keep last-publisher-wins on the inline copy, and a change recorded against
@@ -320,8 +321,11 @@ below names the invariant that proves it.
             EnabledBitsOverrides_AgeOut_WithNoDestroy [VerifiesRule] (ageing without destroys, both disposal paths),
             EnabledBitsOverrides_Prune_WalksOnlyWhenTheFloorReachesAPrunableStamp [VerifiesRule] (the walk gate),
             EnabledBitsOverrides_PruneMayRemove_OnlyForAPublishedStampUnderEveryFloor [VerifiesRule] (the dispose gate),
-            EnabledBitsOverrides_ARacedHistoryCreation_IsCountedOnce [VerifiesRule] (the count), and
-            APointInTimeSnapshot_KeepsTheChangesStampedAfterIt_UntilDisposed [VerifiesRule] (the pin)
+            EnabledBitsOverrides_ARacedHistoryCreation_IsCountedOnce [VerifiesRule] (the count),
+            APointInTimeSnapshot_KeepsTheChangesStampedAfterIt_UntilDisposed [VerifiesRule] (the pin), and
+            ConcurrentPointInTimeSnapshots_AgainstPrunes_NeverLoseTheHistoryTheyRead [VerifiesRule] (pins moving lock-free
+            against concurrent prunes; it catches a prune that ignores the pins, not the provisional-pin window, which the
+            ordering argument at EnabledBitsOverrides.MovePin carries)
 
 ### VIS-11: A view delta carries its commit's stamp `[fatal]` `[silent]`
   invariant every view delta a commit appends — index moves, spawns, destroys, membership, enable/disable — is appended at

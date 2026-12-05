@@ -1220,6 +1220,128 @@ class EnableDisableTests : TestBase<EnableDisableTests>
     }
 
     /// <summary>
+    /// Point-in-time snapshots moving concurrently (each <see cref="PointInTimeAccessor.AdvanceSnapshot"/> writes its own pin, lock-free) against a writer
+    /// whose every commit retires as the tail and prunes: a snapshot reads the same enabled state before and after commits land behind it. A prune that
+    /// missed a live pin removed the history, and the second read saw the newest inline bits (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void ConcurrentPointInTimeSnapshots_AgainstPrunes_NeverLoseTheHistoryTheyRead()
+    {
+        const int Readers = 4;
+        const int Iterations = 150;
+        using var dbe = SetupEngine();
+        EntityId id;
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            id = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            t.Commit();
+        }
+
+        long commits = 0;
+        var readersLeft = Readers;
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var start = new Barrier(Readers + 1);
+
+        var writer = new Thread(() =>
+        {
+            start.SignalAndWait();
+            var enable = false;
+            while (Volatile.Read(ref readersLeft) > 0)
+            {
+                using (var t = dbe.CreateQuickTransaction())
+                {
+                    var e = t.OpenMut(id);
+                    if (enable)
+                    {
+                        e.Enable(EcsUnit.Velocity);
+                    }
+                    else
+                    {
+                        e.Disable(EcsUnit.Velocity);
+                    }
+
+                    t.Commit();
+                }   // alone in the chain: the tail, and its retirement prunes
+
+                enable = !enable;
+                Interlocked.Increment(ref commits);
+            }
+        });
+
+        var readers = new Thread[Readers];
+        for (var r = 0; r < Readers; r++)
+        {
+            readers[r] = new Thread(() =>
+            {
+                try
+                {
+                    using var pta = PointInTimeAccessor.Create(dbe);
+                    start.SignalAndWait();
+                    for (var i = 0; i < Iterations && failures.IsEmpty; i++)
+                    {
+                        pta.AdvanceSnapshot();
+                        bool before;
+                        using (var lease = pta.Enter(0))
+                        {
+                            before = lease.Accessor.Open(id).IsEnabled(EcsUnit.Velocity);
+                        }
+
+                        // Two commits behind the snapshot, each retiring as the tail and pruning what the floor allows.
+                        var target = Volatile.Read(ref commits) + 2;
+                        var spin = new SpinWait();
+                        var deadline = Environment.TickCount64 + 5_000;
+                        while (Volatile.Read(ref commits) < target)
+                        {
+                            if (Environment.TickCount64 > deadline)
+                            {
+                                failures.Enqueue("the writer stalled");
+                                return;
+                            }
+
+                            spin.SpinOnce(-1);
+                        }
+
+                        using (var lease = pta.Enter(0))
+                        {
+                            var after = lease.Accessor.Open(id).IsEnabled(EcsUnit.Velocity);
+                            if (after != before)
+                            {
+                                failures.Enqueue($"iteration {i}: the snapshot at TSN {pta.TSN} read {before}, then {after}");
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failures.Enqueue(ex.ToString());
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref readersLeft);
+                }
+            });
+        }
+
+        writer.Start();
+        foreach (var reader in readers)
+        {
+            reader.Start();
+        }
+
+        foreach (var reader in readers)
+        {
+            reader.Join();
+        }
+
+        writer.Join();
+        Assert.That(failures, Is.Empty, string.Join(Environment.NewLine, failures));
+        Assert.That(Volatile.Read(ref commits), Is.GreaterThanOrEqualTo(2 * Iterations), "premise: commits landed behind every snapshot");
+    }
+
+    /// <summary>
     /// Two threads creating one entity's history at once: only the insertion that won counts. The factory of GetOrAdd ran on both and counted twice, so the
     /// count never came back to zero (#1747). Staged on one thread through the seam between creation and insertion.
     /// </summary>
@@ -1273,7 +1395,7 @@ class EnableDisableTests : TestBase<EnableDisableTests>
         });
 
         var pin = overrides.RegisterPin();
-        overrides.MovePin(pin, 7);
+        EnabledBitsOverrides.MovePin(pin, 7);
         Assert.That(overrides.PruneMayRemove(100), Is.False, "a snapshot pinned below the stamp holds it");
         overrides.Prune(100);
         Assert.That(overrides._overrideCount, Is.EqualTo(1), "nor does the prune remove it");

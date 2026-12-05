@@ -53,16 +53,18 @@ public sealed class PointInTimeAccessor : IDisposable
     public static PointInTimeAccessor Create(DatabaseEngine dbe, int workerCount = 1) => new(dbe, workerCount);
 
     /// <summary>
-    /// A fresh snapshot TSN, pinned against the enabled-bits prune before it is drawn: the pin moves to a bound at or below the TSN first, then to the TSN
+    /// A fresh snapshot TSN, pinned against the enabled-bits prune before it is drawn. The pin is registered once, at the first draw (a lock); every later
+    /// draw writes only it: the pin moves to a bound at or below the TSN first, then to the TSN
     /// (<c>EnabledBitsOverrides.MovePin</c>). Without it a tail retirement pruned a change stamped after this snapshot, which then read the newer bits.
     /// </summary>
     private long DrawPinnedTsn()
     {
         var overrides = _dbe.EnabledBitsOverrides;
         _pin ??= overrides.RegisterPin();
-        overrides.MovePin(_pin, _dbe.TransactionChain.NextFreeId);
+        // Lock-free after the first call: only this accessor's own pin is written. The order is the argument of EnabledBitsOverrides.MovePin.
+        Internals.EnabledBitsOverrides.MovePin(_pin, _dbe.TransactionChain.NextFreeId);
         var tsn = _dbe.TransactionChain.AllocateTSN();
-        overrides.MovePin(_pin, tsn);
+        Internals.EnabledBitsOverrides.MovePin(_pin, tsn);
         return tsn;
     }
 
