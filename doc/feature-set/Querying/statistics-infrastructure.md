@@ -1,10 +1,10 @@
 ---
 uid: feature-querying-statistics-infrastructure
-title: 'Statistics Infrastructure (HLL / MCV / Histogram)'
+title: 'Statistics Infrastructure (MCV / Histogram)'
 description: 'Background-maintained per-field statistics that let the query planner see data skew instead of guessing uniform distribution.'
 ---
 
-# Statistics Infrastructure (HLL / MCV / Histogram)
+# Statistics Infrastructure (MCV / Histogram)
 > Background-maintained per-field statistics that let the query planner see data skew instead of guessing uniform distribution.
 
 **Status:** ✅ Implemented · **Visibility:** Public · **Level:** 🟣 Advanced · **Category:** [Querying](./README.md)
@@ -15,7 +15,7 @@ Execution planning needs to know roughly how many entities a predicate will matc
 
 ## ⚙️ How it works (in brief)
 
-Each `[Index]`-annotated field optionally carries three structures: a HyperLogLog sketch (approximate distinct-value count), a Most-Common-Values table (exact frequencies for the top 100 values), and a 100-bucket equi-width histogram (range distribution). A dedicated low-priority background thread polls periodically, and for each table whose mutation count has crossed a threshold since the last rebuild, it runs a single chunk-based scan that (re)builds all three structures and atomically swaps them in — concurrent queries never see a torn read. Large tables are page-sampled and the counts scaled back up, bounding scan time regardless of table size. Until the first rebuild happens (or if the worker is disabled), the planner transparently falls back to exact B+Tree counts and uniform-distribution math — query correctness never depends on statistics existing.
+Each `[Index]`-annotated field optionally carries two structures: a Most-Common-Values table (exact frequencies for the top 100 values) and a 100-bucket equi-width histogram (range distribution). The distinct-value count needs no structure: the B+Tree holds one leaf entry per distinct key, so it is read live and exact. A dedicated low-priority background thread polls periodically, and for each table whose mutation count has crossed a threshold since the last rebuild, it runs a single chunk-based scan that (re)builds both structures and atomically swaps them in — concurrent queries never see a torn read. Large tables are page-sampled and the counts scaled back up, bounding scan time regardless of table size. Until the first rebuild happens (or if the worker is disabled), the planner transparently falls back to exact B+Tree counts and uniform-distribution math — query correctness never depends on statistics existing.
 
 ## 💻 Usage
 
@@ -55,17 +55,17 @@ var veterans = tx.Query<PlayerArch>()
 
 - **Opt-in, zero default overhead.** `DatabaseEngineOptions.Statistics` is `null` by default — no worker thread, no scans, no memory cost unless explicitly configured.
 - **Zero commit-path cost.** The only hook on the write path is a non-atomic `int` increment per mutation; the rebuild scan itself runs entirely on the background thread.
-- **No public API to read statistics directly.** HLL/MCV/Histogram are internal to the selectivity estimator — there is nothing to query or inspect from application code; their only observable effect is plan quality (see [Execution Planning & Pipeline Execution](./execution-planning-pipeline.md)).
+- **No public API to read statistics directly.** MCV/Histogram are internal to the selectivity estimator — there is nothing to query or inspect from application code; their only observable effect is plan quality (see [Execution Planning & Pipeline Execution](./execution-planning-pipeline.md)).
 - **Staleness is bounded, not zero.** Statistics reflect the data as of the last rebuild — up to `MutationThreshold` mutations plus one `PollIntervalMs` tick stale. A stale estimate degrades plan quality, never correctness.
-- **No incremental maintenance.** Rebuilds are full (or sampled) re-scans, not deltas — HyperLogLog has no removal operation, so incremental updates would accumulate ghost values from deleted/updated entities.
-- **Per-field memory cost when built:** ~4KB (HLL) + ~1.8KB (MCV) + ~0.4KB (Histogram) ≈ 6.2KB per indexed field, allocated lazily on first rebuild.
+- **No incremental maintenance.** Rebuilds are full (or sampled) re-scans, not deltas — neither structure supports removing a deleted or updated entity's old value cheaply, so a periodic re-scan is what keeps them honest.
+- **Per-field memory cost when built:** ~1.8KB (MCV) + ~0.4KB (Histogram) ≈ 2.2KB per indexed field, allocated lazily on first rebuild.
 - **One table's rebuild failure doesn't block others** — the worker logs the last exception (diagnostic only) and keeps polling the rest of the registered tables.
 - `String64`-keyed indexes are excluded from statistics — only fixed-width numeric key types are supported.
 
 ## 🧪 Tests
 
 - [StatisticsRebuildTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Engine.Tests/Data/Query/StatisticsRebuildTests.cs) — background worker lifecycle, mutation-threshold-triggered rebuild, atomic torn-read-free swap, sampling, and the `String64`-field skip
-- [HyperLogLogTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Engine.Tests/Data/Query/HyperLogLogTests.cs) — HLL cardinality estimate accuracy (unique, skewed, and merged sketches)
+- [SelectivityEstimatorTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Engine.Tests/Data/Query/SelectivityEstimatorTests.cs) — estimator chain, live distinct counts, and background-vs-tsh histogram parity on positive, negative and cross-zero floats
 - [MostCommonValuesTests](https://github.com/Log2n-io/Typhon/blob/main/test/Typhon.Engine.Tests/Data/Query/MostCommonValuesTests.cs) — MCV top-100 identification on Zipf-skewed data, exact-count lookup hit/miss
 
 ## 🔗 Related
@@ -74,4 +74,4 @@ var veterans = tx.Query<PlayerArch>()
 
 <!-- Deep dive: claude/overview/05-query.md §5.11 Statistics Infrastructure -->
 <!-- Deep dive: claude/design/Querying/ViewSystem/04-query-planning.md — selectivity estimator chain, statistics structures, rebuild/worker algorithms -->
-<!-- ADR: claude/adr/043-advanced-statistics-selectivity.md — why HLL/MCV/histogram, why background rebuild over inline/incremental maintenance -->
+<!-- ADR: claude/adr/043-advanced-statistics-selectivity.md — why MCV/histogram (HLL removed, #1749), why background rebuild over inline/incremental maintenance -->

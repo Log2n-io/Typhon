@@ -115,14 +115,22 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
     }
 
     [Test]
-    public void IndexStats_DistinctValues_ReturnsMinusOne()
+    public void IndexStats_DistinctValues_LiveFromBTree()
     {
         using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
         RegisterComponents(dbe);
         dbe.InitializeArchetypes();
         var ct = dbe.GetComponentTable<CompD>();
 
-        Assert.That(Stats(dbe, ct)[0].DistinctValues, Is.EqualTo(-1));
+        Assert.That(Stats(dbe, ct)[0].DistinctValues, Is.Zero, "empty index: zero, not a sentinel");
+
+        CreateAndCommit(dbe, 1.0f, 1, 1.0);
+        CreateAndCommit(dbe, 1.0f, 2, 1.0);
+        CreateAndCommit(dbe, 2.0f, 3, 1.0);
+
+        // No statistics rebuild: the count is read live, one leaf entry per distinct key
+        Assert.That(Stats(dbe, ct)[0].DistinctValues, Is.EqualTo(2), "multi-value float field");
+        Assert.That(Stats(dbe, ct)[1].DistinctValues, Is.EqualTo(3), "unique int field");
     }
 
     [Test]
@@ -140,7 +148,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
 
     #endregion
 
-    #region BasicSelectivityEstimator Tests
+    #region No-statistics estimates (B+Tree seek / uniform — formerly BasicSelectivityEstimator)
 
     [Test]
     public void Basic_EmptyIndex_ReturnsZero()
@@ -149,7 +157,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         RegisterComponents(dbe);
         dbe.InitializeArchetypes();
         var ct = dbe.GetComponentTable<CompD>();
-        var estimator = BasicSelectivityEstimator.Instance;
+        var estimator = AdvancedSelectivityEstimator.Instance;
 
         Assert.That(estimator.EstimateCardinality(Stats(dbe, ct), 1, CompareOp.Equal, 42), Is.EqualTo(0));
         Assert.That(estimator.EstimateCardinality(Stats(dbe, ct), 1, CompareOp.GreaterThan, 42), Is.EqualTo(0));
@@ -162,7 +170,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         RegisterComponents(dbe);
         dbe.InitializeArchetypes();
         var ct = dbe.GetComponentTable<CompD>();
-        var estimator = BasicSelectivityEstimator.Instance;
+        var estimator = AdvancedSelectivityEstimator.Instance;
 
         CreateAndCommit(dbe, 1.0f, 10, 1.0);
         CreateAndCommit(dbe, 2.0f, 20, 2.0);
@@ -182,7 +190,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         RegisterComponents(dbe);
         dbe.InitializeArchetypes();
         var ct = dbe.GetComponentTable<CompF>();
-        var estimator = BasicSelectivityEstimator.Instance;
+        var estimator = AdvancedSelectivityEstimator.Instance;
 
         // Gold is AllowMultiple: insert 3 entities with same Gold=100
         CreateAndCommitCompF(dbe, 100, 1);
@@ -203,7 +211,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         RegisterComponents(dbe);
         dbe.InitializeArchetypes();
         var ct = dbe.GetComponentTable<CompD>();
-        var estimator = BasicSelectivityEstimator.Instance;
+        var estimator = AdvancedSelectivityEstimator.Instance;
 
         CreateAndCommit(dbe, 1.0f, 10, 1.0);
         CreateAndCommit(dbe, 2.0f, 20, 2.0);
@@ -220,7 +228,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         RegisterComponents(dbe);
         dbe.InitializeArchetypes();
         var ct = dbe.GetComponentTable<CompD>();
-        var estimator = BasicSelectivityEstimator.Instance;
+        var estimator = AdvancedSelectivityEstimator.Instance;
 
         // Insert 100 entities with B from 0 to 99
         for (var i = 0; i < 100; i++)
@@ -252,7 +260,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         RegisterComponents(dbe);
         dbe.InitializeArchetypes();
         var ct = dbe.GetComponentTable<CompD>();
-        var estimator = BasicSelectivityEstimator.Instance;
+        var estimator = AdvancedSelectivityEstimator.Instance;
 
         CreateAndCommit(dbe, 1.0f, 42, 1.0);
 
@@ -366,27 +374,6 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
     }
 
     [Test]
-    public void Histogram_EqualityEstimation_Reasonable()
-    {
-        using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
-        RegisterComponents(dbe);
-        dbe.InitializeArchetypes();
-        var ct = dbe.GetComponentTable<CompD>();
-
-        for (var i = 0; i < 200; i++)
-        {
-            CreateAndCommit(dbe, 1.0f, i, 1.0);
-        }
-
-        Stats(dbe, ct)[1].RebuildHistogram();
-        var histogram = Stats(dbe, ct)[1].Histogram;
-
-        long estimate = histogram.EstimateEquality(100);
-        Assert.That(estimate, Is.GreaterThanOrEqualTo(1));
-        Assert.That(estimate, Is.LessThan(200));
-    }
-
-    [Test]
     public void Histogram_BucketWidthZero_NoCrash()
     {
         var bucketCounts = new int[Histogram.BucketCount];
@@ -395,8 +382,6 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
 
         Assert.That(histogram.BucketWidth, Is.EqualTo(0));
         Assert.That(histogram.GetBucket(42), Is.EqualTo(0));
-        Assert.That(histogram.EstimateEquality(42), Is.EqualTo(50));
-        Assert.That(histogram.EstimateEquality(99), Is.EqualTo(0));
         Assert.That(histogram.EstimateRange(40, 50), Is.EqualTo(50));
         Assert.That(histogram.EstimateRange(43, 50), Is.EqualTo(0));
     }
@@ -429,8 +414,6 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         Assert.That(histogram, Is.Not.Null);
         Assert.That(histogram.TotalCount, Is.EqualTo(1));
         Assert.That(histogram.BucketWidth, Is.EqualTo(0));
-        Assert.That(histogram.EstimateEquality(42), Is.EqualTo(1));
-        Assert.That(histogram.EstimateEquality(0), Is.EqualTo(0));
     }
 
     [Test]
@@ -477,7 +460,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         RegisterComponents(dbe);
         dbe.InitializeArchetypes();
         var ct = dbe.GetComponentTable<CompF>();
-        var estimator = BasicSelectivityEstimator.Instance;
+        var estimator = AdvancedSelectivityEstimator.Instance;
 
         for (var i = 0; i < 50; i++)
         {
@@ -546,9 +529,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         Assert.That(histogram, Is.Not.Null);
         Assert.That(histogram.TotalCount, Is.EqualTo(200));
 
-        var lo = StatisticsRebuilder.ToOrderPreserving(FloatThreshold(100.0f), KeyType.Float);
-        var hi = StatisticsRebuilder.ToOrderPreserving(FloatThreshold(200.0f), KeyType.Float);
-        var estimate = histogram.EstimateRange(lo, hi);
+        var estimate = histogram.EstimateKeyRange(FloatThreshold(100.0f), FloatThreshold(200.0f));
         Assert.That(estimate, Is.InRange(50, 150));
     }
 
@@ -728,9 +709,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         }
         Assert.That(sumCounts, Is.EqualTo(200));
 
-        var lo = StatisticsRebuilder.ToOrderPreserving(FloatThreshold(0.0f), KeyType.Float);
-        var hi = StatisticsRebuilder.ToOrderPreserving(FloatThreshold(99.0f), KeyType.Float);
-        var estimate = histogram.EstimateRange(lo, hi);
+        var estimate = histogram.EstimateKeyRange(FloatThreshold(0.0f), FloatThreshold(99.0f));
         Assert.That(estimate, Is.InRange(50, 150));
     }
 
@@ -755,9 +734,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         Assert.That(histogram.MinValue, Is.LessThan(histogram.MaxValue),
             "OP-encoded min (-50.0) must be < OP-encoded max (49.5) in signed long comparison");
 
-        var lo = StatisticsRebuilder.ToOrderPreserving(DoubleThreshold(0.0), KeyType.Double);
-        var hi = StatisticsRebuilder.ToOrderPreserving(DoubleThreshold(49.5), KeyType.Double);
-        var estimate = histogram.EstimateRange(lo, hi);
+        var estimate = histogram.EstimateKeyRange(DoubleThreshold(0.0), DoubleThreshold(49.5));
         Assert.That(estimate, Is.InRange(50, 150));
     }
 
@@ -795,7 +772,7 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         RegisterComponents(dbe);
         dbe.InitializeArchetypes();
         var ct = dbe.GetComponentTable<CompD>();
-        var estimator = BasicSelectivityEstimator.Instance;
+        var estimator = AdvancedSelectivityEstimator.Instance;
 
         for (var i = 1; i <= 5; i++)
         {
@@ -806,6 +783,324 @@ class SelectivityEstimatorTests : TestBase<SelectivityEstimatorTests>
         var cardEq30 = estimator.EstimateCardinality(Stats(dbe, ct), 1, CompareOp.Equal, 30);
 
         Assert.That(cardEq30, Is.LessThan(cardGt10));
+    }
+
+    #endregion
+    #region Bound reads (#1748) and histogram producer parity (#1750)
+
+    /// <summary>An index that reports a fixed key range and counts how often its B+Tree edges are read.</summary>
+    private sealed unsafe class BoundCountingIndex : IBTreeIndex
+    {
+        public int BoundReads;
+        public int EntryCount => 4096;
+        public bool AllowMultiple => false;
+        public bool Sparse => false;
+        public bool SkipsKey(void* key) => false;
+        public long GetMinKeyAsLong()
+        {
+            BoundReads++;
+            return 0;
+        }
+        public long GetMaxKeyAsLong()
+        {
+            BoundReads++;
+            return 4095;
+        }
+        public bool KeysEqual(void* left, void* right) => *(long*)left == *(long*)right;
+        public int KeyHash(void* key) => 0;
+    }
+
+    private static (BoundCountingIndex Index, IndexStatistics[] Stats) McvStats()
+    {
+        var index = new BoundCountingIndex();
+        var stats = new IndexStatistics(index);
+        stats.MostCommonValues = MostCommonValues.Build(new() { [7] = 1024, [8] = 3072 }, 4096);
+        return (index, [stats]);
+    }
+
+    [TestCase(CompareOp.Equal, 1024)]
+    [TestCase(CompareOp.NotEqual, 3072)]
+    public void Advanced_Equality_McvHit_ReadsNoBounds(CompareOp op, long expected)
+    {
+        var (index, stats) = McvStats();
+
+        var estimate = AdvancedSelectivityEstimator.Instance.EstimateCardinality(stats, 0, op, 7);
+
+        Assert.That(estimate, Is.EqualTo(expected));
+        Assert.That(index.BoundReads, Is.Zero, "equality never uses the key range, so neither B+Tree edge may be read");
+    }
+
+    [Test]
+    public void Advanced_Range_ReadsBothBounds()
+    {
+        var (index, stats) = McvStats();
+
+        var estimate = AdvancedSelectivityEstimator.Instance.EstimateCardinality(stats, 0, CompareOp.GreaterThanOrEqual, 2048);
+
+        Assert.That(estimate, Is.EqualTo(4096L * (4095 - 2048) / 4095), "no histogram: uniform over the live [min, max]");
+        Assert.That(index.BoundReads, Is.EqualTo(2));
+    }
+
+    private static void SpawnMany(DatabaseEngine dbe, float[] a, double[] c)
+    {
+        using var t = dbe.CreateQuickTransaction();
+        for (var i = 0; i < a.Length; i++)
+        {
+            var d = new CompD(a[i], i, c[i]);
+            t.Spawn<CompDArch>(CompDArch.D.Set(in d));
+        }
+        t.Commit();
+    }
+
+    /// <summary>
+    /// The tsh rebuild (<see cref="IndexStatistics.RebuildHistogram"/>, a weighted B+Tree leaf walk) and the background rebuild (a per-entity cluster scan)
+    /// must publish the same histogram on the same full-scan input: same bounds, same buckets, same total — and so the same range estimates. Before
+    /// #1750 the tsh path bucketed raw float bits, and <c>A &gt;= 2f</c> over 1/4 ones, 1/4 twos, 1/2 fours estimated 1 row instead of ~3/4 of them.
+    /// </summary>
+    /// <remarks>
+    /// The cross-zero case also pins the linear float axis: over the order-preserving bit pattern, -2 and +1..4 fell into opposite edge buckets of a
+    /// ~2^63-wide range, and both producers agreed on 18 of 192 rows for <c>C &gt;= 1.0</c>.
+    /// </remarks>
+    [TestCase(1f, 2f, 4f, TestName = "Histogram_TshAndBackground_Agree_PositiveDuplicates")]
+    [TestCase(-4f, -2f, -1f, TestName = "Histogram_TshAndBackground_Agree_NegativeDuplicates")]
+    [TestCase(-2f, 1f, 4f, TestName = "Histogram_TshAndBackground_Agree_CrossZero")]
+    public void Histogram_TshAndBackground_Agree(float v0, float v1, float v2)
+    {
+        using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
+        RegisterComponents(dbe);
+        dbe.InitializeArchetypes();
+        var ct = dbe.GetComponentTable<CompD>();
+
+        // 64 × v0, 64 × v1, 128 × v2 on both multi-value fields (A float, C double); B (unique int) is the row index.
+        const int n = 256;
+        var a = new float[n];
+        var c = new double[n];
+        for (var i = 0; i < n; i++)
+        {
+            a[i] = i < 64 ? v0 : i < 128 ? v1 : v2;
+            c[i] = a[i];
+        }
+        SpawnMany(dbe, a, c);
+
+        var stats = Stats(dbe, ct);
+        var estimator = AdvancedSelectivityEstimator.Instance;
+        var thresholds = new (int Field, long Threshold, long Actual)[]
+        {
+            (0, FloatThreshold(v1), 192),
+            (2, DoubleThreshold(v1), 192),
+            (1, 100, 156),
+        };
+
+        RebuildStats(dbe, ct);
+        var background = new Histogram[3];
+        var backgroundEstimates = new long[thresholds.Length];
+        for (var f = 0; f < 3; f++)
+        {
+            background[f] = stats[f].Histogram;
+        }
+        for (var i = 0; i < thresholds.Length; i++)
+        {
+            backgroundEstimates[i] = estimator.EstimateCardinality(stats, thresholds[i].Field, CompareOp.GreaterThanOrEqual, thresholds[i].Threshold);
+        }
+
+        for (var f = 0; f < 3; f++)
+        {
+            stats[f].RebuildHistogram();
+        }
+
+        Assert.Multiple(() =>
+        {
+            for (var f = 0; f < 3; f++)
+            {
+                var tsh = stats[f].Histogram;
+                Assert.That(tsh, Is.Not.SameAs(background[f]), $"field {f}: premise — the tsh rebuild published its own histogram");
+                Assert.That(tsh.MinValue, Is.EqualTo(background[f].MinValue), $"field {f} min");
+                Assert.That(tsh.MaxValue, Is.EqualTo(background[f].MaxValue), $"field {f} max");
+                Assert.That(tsh.TotalCount, Is.EqualTo(n), $"field {f} total");
+                Assert.That(tsh.BucketCounts, Is.EqualTo(background[f].BucketCounts), $"field {f} buckets");
+            }
+
+            for (var i = 0; i < thresholds.Length; i++)
+            {
+                var (field, threshold, actual) = thresholds[i];
+                var tshEstimate = estimator.EstimateCardinality(stats, field, CompareOp.GreaterThanOrEqual, threshold);
+                Assert.That(tshEstimate, Is.EqualTo(backgroundEstimates[i]), $"field {field}: tsh and background estimates differ");
+                Assert.That(tshEstimate, Is.InRange(actual * 3 / 4, actual * 5 / 4),
+                    $"field {field}: estimate {tshEstimate} far from the {actual} matching rows");
+            }
+        });
+    }
+
+    /// <summary>
+    /// A float axis spans 2^52 coordinates, so a bucket is ~4.5e13 wide: interpolating <c>count * overlap</c> in long wraps at ~205,000 entities per
+    /// bucket, and the estimate came out negative (clamped to 0). Pinned without a database by weighting one key.
+    /// </summary>
+    [Test]
+    public void Histogram_HeavyBucket_InterpolationDoesNotOverflow()
+    {
+        var builder = new HistogramBuilder(FloatThreshold(0f), FloatThreshold(100f), KeyType.Float);
+        builder.Add(FloatThreshold(50f), 10_000_000);
+        builder.Add(FloatThreshold(0f));
+        builder.Add(FloatThreshold(100f));
+        var histogram = builder.Build();
+
+        Assert.That(histogram.EstimateKeyRange(FloatThreshold(49.9f), FloatThreshold(50.6f)), Is.InRange(1_000_000, 10_000_002),
+            "a range covering the heavy key's bucket counts part of its weight, not a wrapped negative");
+        Assert.That(histogram.EstimateKeyRange(FloatThreshold(0f), FloatThreshold(100f)), Is.InRange(9_000_000, 10_000_002));
+    }
+
+    /// <summary>
+    /// Range bounds are inclusive. Interpolation used to treat the upper one as exclusive, so a key sitting at the start of its bucket vanished: over 50 rows
+    /// at 10 and 50 at 90, <c>[11, 90]</c> estimated 0.
+    /// </summary>
+    [Test]
+    public void Histogram_UpperBound_IsInclusive()
+    {
+        var builder = new HistogramBuilder(10, 90, KeyType.Int);
+        builder.Add(10, 50);
+        builder.Add(90, 50);
+        var histogram = builder.Build();
+
+        Assert.That(histogram.EstimateKeyRange(11, 90), Is.EqualTo(50));
+        Assert.That(histogram.EstimateKeyRange(90, 90), Is.EqualTo(50));
+        Assert.That(histogram.EstimateKeyRange(10, 90), Is.EqualTo(100));
+    }
+
+    /// <summary>
+    /// The bucket width rounds down, so [0, 150] gets width 1 and keys 99..150 all land in the last bucket. Its span must run to the max: measured as one
+    /// width, a range starting inside it produced a negative overlap.
+    /// </summary>
+    [Test]
+    public void Histogram_LastBucket_SpansToTheMax()
+    {
+        var builder = new HistogramBuilder(0, 150, KeyType.Int);
+        for (var k = 0; k <= 150; k++)
+        {
+            builder.Add(k);
+        }
+        var histogram = builder.Build();
+
+        Assert.That(histogram.EstimateKeyRange(120, 150), Is.EqualTo(31));
+        Assert.That(histogram.EstimateKeyRange(0, 150), Is.EqualTo(151));
+        Assert.That(histogram.EstimateKeyRange(50, 200), Is.EqualTo(101));
+    }
+
+    /// <summary>
+    /// A sparse index stores no entry for its skipped key (zero), so the tsh leaf walk never sees those entities. The background scan reads every entity
+    /// and used to count them too — clamped into the first bucket, since the bounds come from the tree. Both producers must agree.
+    /// </summary>
+    [Test]
+    public void Histogram_SparseIndex_BackgroundSkipsWhatTheIndexSkips()
+    {
+        using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
+        dbe.RegisterComponentFromAccessor<SpMember>();
+        dbe.InitializeArchetypes();
+        var ct = dbe.GetComponentTable<SpMember>();
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            for (var i = 0; i < 128; i++)
+            {
+                var m = new SpMember(i < 32 ? 0 : i < 64 ? 5 : 10, i + 1);
+                t.Spawn<SpUnit>(SpUnit.Member.Set(in m));
+            }
+            t.Commit();
+        }
+
+        var archetypeId = ArchetypeRegistry.GetMetadata<SpUnit>().ArchetypeId;
+        StatisticsRebuilder.RebuildClusterAll(dbe._archetypeStates[archetypeId].ClusterState, dbe.EpochManager);
+        var stats = IndexTestHelpers.ArchetypeIndexStats<SpUnit>(dbe, ct);
+        var background = stats[0].Histogram;
+        stats[0].RebuildHistogram();
+        var tsh = stats[0].Histogram;
+
+        Assert.That(background.TotalCount, Is.EqualTo(96), "the 32 skipped zeros are not in the index, so not in its histogram");
+        Assert.That(background.BucketCounts, Is.EqualTo(tsh.BucketCounts));
+        Assert.That(tsh.TotalCount, Is.EqualTo(96));
+    }
+
+    /// <summary>
+    /// A float/double histogram cuts the numeric range evenly: its axis is linear in value between the live min and max, so a key's coordinate is its
+    /// fraction of the range. Over the order-preserving bit pattern, -2 and +1 sat ~2^63 apart while +1 and +4 sat ~2^24 apart.
+    /// </summary>
+    [Test]
+    public void HistogramAxis_Float_IsLinearInValue()
+    {
+        var axis = HistogramAxis.For(FloatThreshold(-2f), FloatThreshold(4f), KeyType.Float);
+        const long span = 1L << 52;
+
+        Assert.That(axis.ToCoordinate(FloatThreshold(-2f)), Is.EqualTo(0));
+        Assert.That(axis.ToCoordinate(FloatThreshold(4f)), Is.EqualTo(span));
+        Assert.That(axis.ToCoordinate(FloatThreshold(1f)), Is.EqualTo(span / 2));
+        Assert.That(axis.ToCoordinate(FloatThreshold(-1000f)), Is.LessThan(0), "a bound below the range maps below the first bucket");
+        Assert.That(axis.ToCoordinate(FloatThreshold(float.PositiveInfinity)), Is.GreaterThan(span), "an infinite bound clamps, it does not overflow");
+    }
+
+    /// <summary>An infinite min or max leaves no finite range to scale, so the axis falls back to the bit order — still monotonic, NaN included.</summary>
+    [Test]
+    public void HistogramAxis_Double_InfiniteRange_FallsBackToOrderedBits()
+    {
+        var axis = HistogramAxis.For(DoubleThreshold(double.NegativeInfinity), DoubleThreshold(double.PositiveInfinity), KeyType.Double);
+
+        // NaN first: the B+Tree sorts it below every number, and a positive-payload NaN's bit pattern would otherwise place it above +Inf
+        var values = new[] { double.NaN, double.NegativeInfinity, -1e300, -1.0, 0.0, 1.0, 1e300, double.PositiveInfinity };
+        for (var i = 1; i < values.Length; i++)
+        {
+            Assert.That(axis.ToCoordinate(DoubleThreshold(values[i - 1])), Is.LessThan(axis.ToCoordinate(DoubleThreshold(values[i]))),
+                $"{values[i - 1]} < {values[i]}");
+        }
+    }
+
+    /// <summary>
+    /// A ulong is stored reinterpreted as a long, so every value at or above 2^63 reads negative. Range estimates must compare in the unsigned order: with
+    /// 64 handles spread evenly over [0, 2^64), half of them lie at or above 2^63. Before the fix the uniform fallback read the range [0, 2^64 - 2^58] as
+    /// [0, negative] and estimated 0, and <c>Handle &gt; 2^63 - 1</c> hit the <c>long.MaxValue</c> "nothing is larger" shortcut and estimated 0 too.
+    /// </summary>
+    [TestCase(0, TestName = "Advanced_ULongField_RangeEstimates_Uniform")]
+    [TestCase(1, TestName = "Advanced_ULongField_RangeEstimates_BackgroundHistogram")]
+    [TestCase(2, TestName = "Advanced_ULongField_RangeEstimates_TshHistogram")]
+    public void Advanced_ULongField_RangeEstimates(int histogramSource)
+    {
+        using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
+        dbe.RegisterComponentFromAccessor<UlongIdxAccount>();
+        dbe.InitializeArchetypes();
+        var ct = dbe.GetComponentTable<UlongIdxAccount>();
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            for (var i = 0; i < 64; i++)
+            {
+                var a = new UlongIdxAccount { Handle = (ulong)i << 58, Tag = i };
+                t.Spawn<UlongIdxArch>(UlongIdxArch.Account.Set(in a));
+            }
+            t.Commit();
+        }
+
+        var stats = IndexTestHelpers.ArchetypeIndexStats<UlongIdxArch>(dbe, ct);
+        if (histogramSource == 1)
+        {
+            var archetypeId = ArchetypeRegistry.GetMetadata<UlongIdxArch>().ArchetypeId;
+            StatisticsRebuilder.RebuildClusterAll(dbe._archetypeStates[archetypeId].ClusterState, dbe.EpochManager);
+        }
+        else if (histogramSource == 2)
+        {
+            stats[0].RebuildHistogram();
+        }
+
+        Assert.That(stats[0].KeyType, Is.EqualTo(KeyType.ULong), "premise: a ulong-keyed index");
+        Assert.That(stats[0].Histogram, histogramSource != 0 ? Is.Not.Null : Is.Null, "premise: the estimator path under test");
+
+        var estimator = AdvancedSelectivityEstimator.Instance;
+        const long half = long.MinValue;  // 2^63 reinterpreted
+        Assert.Multiple(() =>
+        {
+            Assert.That(estimator.EstimateCardinality(stats, 0, CompareOp.GreaterThanOrEqual, half), Is.InRange(24, 40), ">= 2^63");
+            Assert.That(estimator.EstimateCardinality(stats, 0, CompareOp.GreaterThan, long.MaxValue), Is.InRange(24, 40), "> 2^63 - 1");
+            Assert.That(estimator.EstimateCardinality(stats, 0, CompareOp.LessThan, half), Is.InRange(24, 40), "< 2^63");
+            Assert.That(estimator.EstimateCardinality(stats, 0, CompareOp.LessThanOrEqual, -1L), Is.EqualTo(64), "<= ulong.MaxValue");
+            Assert.That(estimator.EstimateCardinality(stats, 0, CompareOp.GreaterThan, -1L), Is.Zero, "> ulong.MaxValue");
+            Assert.That(estimator.EstimateCardinality(stats, 0, CompareOp.LessThan, 0L), Is.Zero, "< 0");
+        });
     }
 
     #endregion
