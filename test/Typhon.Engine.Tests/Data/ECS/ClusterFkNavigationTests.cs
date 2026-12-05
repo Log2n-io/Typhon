@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Typhon.Schema.Definition;
 
@@ -516,5 +517,52 @@ class ClusterFkNavigationTests : TestBase<ClusterFkNavigationTests>
             tx.QueryExact<MixNavPlayerArch>().WhereField<MixNavPlayer>(p => p.Score > 2).NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId));
         Assert.DoesNotThrow(() => tx.Query<PolyNavBaseArch>().Without<PolyNavExtra>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId),
             "an archetype-set clause is applied");
+    }
+    /// <summary>
+    /// A warm targeted execution (WhereField, no <c>.Where(lambda)</c>) into a caller's set allocates its plan and nothing else: the post-filter closure
+    /// was captured from a method-scope local, so it was allocated on every call whether a filter was set or not (#1759).
+    /// </summary>
+    [Test]
+    public void AWarmTargetedExecution_AllocatesItsPlanAndNothingElse()
+    {
+        using var dbe = SetupEngine();
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            for (var i = 0; i < 256; i++)
+            {
+                tx.Spawn<MixNavPlayerArch>(MixNavPlayerArch.Player.Set(new MixNavPlayer(0, i)), MixNavPlayerArch.Tag.Set(new MixNavTag(i)));
+            }
+
+            tx.Commit();
+        }
+
+        dbe.WriteTickFence(1);
+
+        using var reader = dbe.CreateQuickTransaction();
+        var q = reader.QueryExact<MixNavPlayerArch>().WhereField<MixNavPlayer>(p => p.Score >= 10);
+        var into = new HashSet<EntityId>();
+        for (var i = 0; i < 3; i++)
+        {
+            q.ExecuteInto(into);
+            q.PlanTargeted();
+        }
+
+        const int runs = 20;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < runs; i++)
+        {
+            q.PlanTargeted();
+        }
+
+        var planBytes = (GC.GetAllocatedBytesForCurrentThread() - before) / runs;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < runs; i++)
+        {
+            q.ExecuteInto(into);
+        }
+
+        var executeBytes = (GC.GetAllocatedBytesForCurrentThread() - before) / runs;
+        Assert.That(into.Count, Is.EqualTo(246));
+        Assert.That(executeBytes, Is.EqualTo(planBytes), $"a warm targeted execution allocated {executeBytes} bytes, its plan {planBytes}");
     }
 }

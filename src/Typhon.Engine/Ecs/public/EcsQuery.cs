@@ -1401,12 +1401,9 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         CollectMatching((id, _) => result.Add(id));
 
         // T3 post-filter: evaluate WHERE predicate per entity via Transaction.Open
-        var filter = _whereFilter;
-        var tx = _tx;
-        var readDisabled = DisabledNames;
-        if (filter != null)
+        if (_whereFilter != null)
         {
-            var removed = result.RemoveWhere(id => !filter(id, tx, readDisabled));
+            var removed = RemoveRefusedByWhereFilter(result);
             _explain?.WhereFilterRemoved = removed;
         }
 
@@ -2681,10 +2678,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     private HashSet<EntityId> ExecuteTargeted(HashSet<EntityId> into = null, string callerFile = null, int callerLine = 0, string callerMethod = null)
     {
         var ct = _whereComponentTable;
-
-        var evaluators = QueryResolverHelper.ResolveEvaluators(SingleBranchOrThrow("One-shot execution"), ct, 0);
-        var plan = PlanBuilder.Instance.BuildPlanAttributed(evaluators, ct, PlannerStats(ct), AdvancedSelectivityEstimator.Instance, null,
-            1, (uint)EcsQueryId, SourceFile, SourceLine, SourceMethod, callerFile, callerLine, callerMethod);
+        var (evaluators, plan) = PlanTargeted(callerFile, callerLine, callerMethod);
 
         // Scan for matching entities across all matching archetypes.
         var result = into ?? NewResultSet();
@@ -2708,16 +2702,37 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         _explain?.PendingSpawnRows = result.Count - beforePending;
 
         // Opaque WHERE post-filter (from .Where<T>(Func), separate from WhereField)
-        var filter = _whereFilter;
-        if (filter != null)
+        if (_whereFilter != null)
         {
-            var tx = _tx;
-            var readDisabled = DisabledNames;
-            var removed = result.RemoveWhere(id => !filter(id, tx, readDisabled));
+            var removed = RemoveRefusedByWhereFilter(result);
             _explain?.WhereFilterRemoved = removed;
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Removes from <paramref name="result"/> every entity the <c>.Where(lambda)</c> filter refuses; call only when one is set. Its own method so the
+    /// closure is allocated only then: captured from a local declared at a terminal's method scope, it was allocated on every call, filter or not (#1759).
+    /// </summary>
+    private int RemoveRefusedByWhereFilter(HashSet<EntityId> result)
+    {
+        var filter = _whereFilter;
+        var tx = _tx;
+        var readDisabled = DisabledNames;
+        return result.RemoveWhere(id => !filter(id, tx, readDisabled));
+    }
+
+    /// <summary>
+    /// The targeted path's evaluators and plan, built per execution: the one allocation that path makes besides a result set it was not handed.
+    /// </summary>
+    internal (FieldEvaluator[] Evaluators, ExecutionPlan Plan) PlanTargeted(string callerFile = null, int callerLine = 0, string callerMethod = null)
+    {
+        var ct = _whereComponentTable;
+        var evaluators = QueryResolverHelper.ResolveEvaluators(SingleBranchOrThrow("One-shot execution"), ct, 0);
+        var plan = PlanBuilder.Instance.BuildPlanAttributed(evaluators, ct, PlannerStats(ct), AdvancedSelectivityEstimator.Instance, null,
+            1, (uint)EcsQueryId, SourceFile, SourceLine, SourceMethod, callerFile, callerLine, callerMethod);
+        return (evaluators, plan);
     }
 
     /// <summary>
