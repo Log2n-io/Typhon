@@ -25,7 +25,8 @@ const EMPTY = new Uint32Array(0);
  *
  * **Consuming it.** {@link changed} lists the cells of the current frame only. A renderer does not see every frame
  * (several can be applied between two renders), so it should key on {@link version}: when it moved, re-read the grid.
- * At 64 × 64 cells a full re-read is a few kilobytes.
+ * At 64 × 64 cells a full re-read is a few kilobytes. A reset may be continued by later frames' cells: a large grid
+ * arrives over several frames (`03-wire-protocol.md` § 9), each moving {@link version}.
  */
 export class AggregateGrid {
   /** The grid's geometry over the session's realm; replaced by {@link reframe} when the realm changes. */

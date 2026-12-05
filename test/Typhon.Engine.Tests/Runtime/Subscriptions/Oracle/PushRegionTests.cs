@@ -60,17 +60,20 @@ sealed class PushRegionTests : TestBase<PushRegionTests>
     /// <summary>
     /// A near budget under churn, region moves and skipped frames (SUB-23): at every quiet point each client holds its region's delivered cells exactly (the
     /// shadow oracle, on v̂), at most 1.1 × budget and no more than the estimate says — which is an upper bound — and its aggregate holds the server's count
-    /// for every tile of its aggregate region, the hull less the cells the near tier delivered (09 § 8).
+    /// for every tile of its aggregate region, the hull less the cells the near tier delivered (09 § 8). In frames too small for a region's AGG, too: carried
+    /// over frames (#1738), its zero rows for tiles that left the region included, it converges all the same.
     /// </summary>
     /// <param name="skipPercent">The percentage of ticks some sessions' frames are left undrained.</param>
+    /// <param name="frameBytes">The sessions' frame limit; 0 for the default.</param>
     [Test]
     [VerifiesRule("SUB-23")]
     [VerifiesRule("SUB-24")]
-    public void ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest([Values(0, 60)] int skipPercent)
+    public void ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest([Values(0, 60)] int skipPercent, [Values(0, 320)] int frameBytes)
     {
         const int budget = 12;
         using var oracle = OracleHarness.Create(ProjectionTestSchema.SetupEngine(ServiceProvider), seed: 7600 + skipPercent, [skipPercent, 0, 30, skipPercent],
-            nameof(PushRegionTests), replicationCellM: CellM, regionEdgeM: EdgeM, nearBudget: budget, aggregateCells: 2);
+            nameof(PushRegionTests), replicationCellM: CellM, regionEdgeM: EdgeM, nearBudget: budget, aggregateCells: frameBytes > 0 ? 1 : 2,
+            frameBytes: frameBytes);
         oracle.Workload.WalkStrideM = 1.5f;
         var push = oracle.Push;
         var grid = push.Aggregates[0];
@@ -108,6 +111,11 @@ sealed class PushRegionTests : TestBase<PushRegionTests>
             Assert.That(push.ShadowChecks, Is.GreaterThan(0));
             Assert.That(push.RegionCellsUndelivered + bound, Is.GreaterThan(0), "the budget never bound: the case did not run");
             Assert.That(aggregated, Is.GreaterThan(50), "the aggregate regions counted almost nothing");
+            if (frameBytes > 0)
+            {
+                Assert.That(oracle.Frames.Assembler.AggregatesCarried, Is.Positive, "no AGG was carried: the small frame did not bind");
+                Assert.That(oracle.Frames.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero, "no frame refused as oversize");
+            }
         });
     }
 

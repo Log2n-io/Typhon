@@ -901,6 +901,33 @@ describe('FrameApplier', () => {
     expect(Array.from(grid.changed.subarray(0, grid.changedCount))).toEqual([23]);
   });
 
+  it('a non-RESET AGG after a RESET one adds to it: a RESET aggregate may be continued by later frames (03 § 9, #1738)', () => {
+    const applier = new FrameApplier(plan, { initialRealm: KITCHEN });
+    const grid = applier.grids[0]!;
+    applier.apply(
+      frame({
+        tick: 1,
+        write: (w) => {
+          writeAggregateBlock(w, plan.grids[0]!, true, [
+            { cell: 1, counts: [2, 1] },
+            { cell: 2, counts: [3, 0] },
+          ]);
+        },
+      }),
+    );
+    expect(grid.wasReset).toBe(true);
+    applier.apply(
+      frame({
+        tick: 2,
+        write: (w) => {
+          writeAggregateBlock(w, plan.grids[0]!, false, [{ cell: 5, counts: [0, 4] }]);
+        },
+      }),
+    );
+    expect(grid.wasReset).toBe(false);
+    expect([grid.count(1, 0), grid.count(1, 1), grid.count(2, 0), grid.count(5, 1)]).toEqual([2, 1, 3, 4]);
+  });
+
   it('counts inconsistencies instead of throwing: unknown netIds, and an enter beyond maxNetId', () => {
     const applier = new FrameApplier(plan, { initialRealm: KITCHEN, maxNetId: 1000 });
     applier.apply(beacons(1, [1001], [43], [{ netId: 42, groupMask: 1, values: { strength: 1, drift: 1 } }]));

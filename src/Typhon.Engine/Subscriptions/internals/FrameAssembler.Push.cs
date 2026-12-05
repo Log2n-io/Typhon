@@ -91,6 +91,24 @@ internal sealed unsafe partial class FrameAssembler
     private readonly uint[][] _aggRegion = [];
     private readonly int[] _aggRegionCount = [];
 
+    // The grid the session's last AGG described: a session whose profile names another grid starts it with a RESET, never a delta on the other's base.
+    private readonly AggregateCounts[] _aggGrid = [];
+
+    // The AGG rows owed to the session's next frames (09 § 8, #1738), committed with the frame: an AGG past its share of the frame sends a prefix and
+    // owes the rest, [start, end) of these, ascending by tile — a row index of _aggGrid, or −1 for a region tile that left (sent as zero). Grown, never
+    // shrunk, like _aggRegion.
+    private readonly int[][] _aggOwedRows = [];
+    private readonly uint[][] _aggOwedTiles = [];
+    private readonly int[] _aggOwedStart = [];
+    private readonly int[] _aggOwedEnd = [];
+
+    // Whether the session's last AGG was carried and no AGG has been selected since: what changed during the carry — a tile stamped, a region tile left —
+    // goes with that next one. Read by tests' quiet points alone.
+    private readonly bool[] _aggCarried = [];
+
+    // An AGG block's bytes before its rows: type, the length prefix BeginLengthPrefixed reserves (5), varu grid, u8 flags, varu row count.
+    private const int AggregateHeaderBound = 1 + 5 + 5 + 1 + 5;
+
     /// <summary>Serial: collects this tick's push sessions and their viewpoints, prepares their rows, and indexes the push events.</summary>
     private void BeginPushTick()
     {
@@ -939,6 +957,8 @@ internal sealed unsafe partial class FrameAssembler
             return;
         }
 
+        // The session's own limit (C10), as a push session's: an events-only session is not exempt from the frame size it was admitted with.
+        var limit = FrameLimitOf(session);
         var events = Events;
         var count = 0;
         var bytes = 0;
@@ -949,12 +969,12 @@ internal sealed unsafe partial class FrameAssembler
             var nowhere = new NoEventGeometry(state.PendingRealm is >= 0 and < RealmId.NoneValue ? (ushort)state.PendingRealm : RealmId.NoneValue,
                 Engine?.RealmTable);
             events.Collect(scratch.EventPicks, state.EventsCursor, (uint)_tick, EntityId.Null, session, ref nowhere, out count, out bytes, out lost);
-            events.CollectReliable(scratch.EventPicks, state, (uint)_tick, EntityId.Null, session, ref nowhere, _maxFrameBytes / 2, out var reliable,
+            events.CollectReliable(scratch.EventPicks, state, (uint)_tick, EntityId.Null, session, ref nowhere, limit / 2, out var reliable,
                 out var reliableBytes, out var lagging);
             CloseIfUnreliable(session, lagging);
-            if (bytes + reliableBytes > _maxFrameBytes / 2)
+            if (bytes + reliableBytes > limit / 2)
             {
-                events.ShedTo(scratch.EventPicks, (_maxFrameBytes / 2) - reliableBytes, ref count, ref bytes, ref lost);
+                events.ShedTo(scratch.EventPicks, (limit / 2) - reliableBytes, ref count, ref bytes, ref lost);
             }
 
             count += reliable;
@@ -1010,7 +1030,7 @@ internal sealed unsafe partial class FrameAssembler
 
         var length = writer.Position;
         var block = recycled;
-        var oversize = length > _maxFrameBytes;
+        var oversize = length > limit;
         if (oversize || !Pool.TryRentOrKeep(length, ref block, out var previous))
         {
             ReturnIfValid(block);
@@ -1051,8 +1071,23 @@ internal sealed unsafe partial class FrameAssembler
     }
 
     // Upper bound of the SOURCES block for the worker's group records; 0 when it has none.
-    private static int SourcesBound(FrameWorkerScratch scratch) =>
-        scratch.GroupRecords.Count > 0 ? 1 + 5 + 5 + (scratch.GroupRecords.Count * GroupRecordBound) : 0;
+    private static int SourcesBound(FrameWorkerScratch scratch)
+    {
+        if (scratch.GroupRecords.Count == 0)
+        {
+            return 0;
+        }
+
+        // An answer at its exact size (WriteSources), a gather record at its widest.
+        var bytes = 1 + 5 + 5;
+        foreach (var g in scratch.GroupRecords)
+        {
+            bytes += g.Kind == SourceStatus.Applied ? GroupRequests.AppliedAnswerBytes
+                : g.Kind == SourceStatus.Error ? GroupRequests.ErrorAnswerBytes : GroupRecordBound;
+        }
+
+        return bytes;
+    }
 
     // The SOURCES block of the worker's group records (14 § 3.5): the gather's, then the SubscribeRequest answers. Nothing when there are none.
     private static void WriteSources(ref WireWriter writer, FrameWorkerScratch scratch)
@@ -1142,20 +1177,20 @@ internal sealed unsafe partial class FrameAssembler
     }
 
     /// <summary>An <c>AGG</c> block (03 § 9): the grid, RESET, and each row's tile as a gap from the previous and its counts, one per grid archetype.</summary>
-    private static void WriteAggregate(ref WireWriter w, AggregateCounts counts, FrameWorkerScratch scratch, int rows, bool reset)
+    private static void WriteAggregate(ref WireWriter w, AggregateCounts counts, ReadOnlySpan<int> rowsOf, ReadOnlySpan<uint> tiles, bool reset)
     {
         var mark = TickWriter.BeginBlock(ref w, BlockTypes.Agg);
         w.WriteVaru((uint)counts.GridIdx);
         w.WriteU8(reset ? (byte)1 : (byte)0);
-        w.WriteVaru((uint)rows);
+        w.WriteVaru((uint)rowsOf.Length);
         var prev = -1L;
         var a = counts.ArchetypeCount;
-        for (var i = 0; i < rows; i++)
+        for (var i = 0; i < rowsOf.Length; i++)
         {
-            var tile = scratch.AggTiles[i];
+            var tile = tiles[i];
             w.WriteVaru((uint)(tile - prev - 1));
             prev = tile;
-            var r = scratch.AggRows[i];
+            var r = rowsOf[i];
             for (var c = 0; c < a; c++)
             {
                 // Row −1: a tile that left a region's aggregate, sent as zero (SelectRegionAggregateRows).
@@ -1166,12 +1201,108 @@ internal sealed unsafe partial class FrameAssembler
         TickWriter.EndBlock(ref w, mark);
     }
 
-    private void CommitAggregate(SessionId session, Vector3D anchor, FrameWorkerScratch region)
+    /// <summary>
+    /// The rows of an AGG's rows <paramref name="from"/> on that fit <paramref name="budget"/> bytes, with what they encode to added to
+    /// <paramref name="bytes"/> (03 § 9: the tile's gap from the previous row of the block, then a varu count per archetype) — exact, for the counts are
+    /// stable while frames are assembled (SUB-02). The block's first row always fits: an aggregate always progresses.
+    /// </summary>
+    private static int MeterAggregate(AggregateCounts counts, ReadOnlySpan<int> rowsOf, ReadOnlySpan<uint> tiles, int from, int budget, ref int bytes)
+    {
+        var a = counts.ArchetypeCount;
+        var i = from;
+        for (; i < rowsOf.Length; i++)
+        {
+            var gap = i == 0 ? tiles[0] : tiles[i] - tiles[i - 1] - 1;
+            var row = WireWriter.VaruSize(gap);
+            var r = rowsOf[i];
+            for (var c = 0; c < a; c++)
+            {
+                row += r < 0 ? 1 : WireWriter.VaruSize((uint)Math.Max(0, counts.Counts[(r * a) + c]));
+            }
+
+            if (i > 0 && bytes + row > budget)
+            {
+                break;
+            }
+
+            bytes += row;
+        }
+
+        return i;
+    }
+
+    /// <summary>
+    /// A published AGG's rows past <paramref name="sent"/>, owed to the session's next frames (09 § 8, #1738); none when every row went. Committed with
+    /// the frame (SUB-03).
+    /// </summary>
+    private void CommitAggregateOwed(int slot, ReadOnlySpan<int> rowsOf, ReadOnlySpan<uint> tiles, int sent, ref FrameCounters counters)
+    {
+        var owed = rowsOf.Length - sent;
+        _aggOwedStart[slot] = 0;
+        _aggOwedEnd[slot] = 0;
+        _aggCarried[slot] = owed > 0;
+        if (owed <= 0)
+        {
+            return;
+        }
+
+        if (_aggOwedRows[slot] == null || _aggOwedRows[slot].Length < owed)
+        {
+            var size = Math.Max(64, Math.Max(owed, (_aggOwedRows[slot]?.Length ?? 0) * 2));
+            _aggOwedRows[slot] = new int[size];
+            _aggOwedTiles[slot] = new uint[size];
+        }
+
+        rowsOf[sent..].CopyTo(_aggOwedRows[slot]);
+        tiles[sent..].CopyTo(_aggOwedTiles[slot]);
+        _aggOwedEnd[slot] = owed;
+        counters.AggregatesCarried++;
+    }
+
+    /// <summary>Tests: the AGG rows owed to a session's next frames, 0 when none (09 § 8, #1738).</summary>
+    internal int AggregateOwedOf(SessionId session) =>
+        (uint)session.Slot < (uint)_aggOwedEnd.Length && _aggGeneration[session.Slot] == session.Generation
+            ? _aggOwedEnd[session.Slot] - _aggOwedStart[session.Slot]
+            : 0;
+
+    /// <summary>
+    /// Tests: whether a session's AGG still has something to say — rows owed, a carry not yet followed by a fresh AGG, or a row of the grid it was last sent
+    /// changed since (09 § 8, #1738). A tile that changes, or a region tile that leaves, while an AGG is carried goes with the next one, up to an aggregate
+    /// period after the carry ends: a quiet point waits for it.
+    /// </summary>
+    internal bool AggregatePendingOf(SessionId session)
+    {
+        var slot = session.Slot;
+        if ((uint)slot >= (uint)_aggOwedEnd.Length || _aggGeneration[slot] != session.Generation || _aggGrid[slot] == null)
+        {
+            return false;
+        }
+
+        if (_aggOwedStart[slot] < _aggOwedEnd[slot] || _aggCarried[slot])
+        {
+            return true;
+        }
+
+        var grid = _aggGrid[slot];
+        var last = _aggLastTick[slot];
+        for (var r = 0; r < grid.Rows; r++)
+        {
+            if (grid.Stamps[r] > last)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void CommitAggregate(SessionId session, Vector3D anchor, FrameWorkerScratch region, AggregateCounts counts)
     {
         var slot = session.Slot;
         _aggLastTick[slot] = (uint)_tick;
         _aggAnchor[slot] = anchor;
         _aggGeneration[slot] = session.Generation;
+        _aggGrid[slot] = counts;
         if (region != null)
         {
             var count = region.AggRegionCount;
@@ -1423,30 +1554,47 @@ internal sealed unsafe partial class FrameAssembler
         }
 
         // The aggregate tier (09 § 8): on the session's aggregate tick — at most its rate, staggered by slot — the tiles of its region that changed since its
-        // last AGG, and the tiles its region newly covers; every non-empty tile, with RESET, on the first or after a reset.
+        // last AGG, and the tiles its region newly covers; every non-empty tile, with RESET, on the first or after a reset. An AGG past its share of the
+        // frame sends a prefix and owes the rest (#1738): while rows are owed, every frame carries the next of them with their current counts and nothing
+        // new is selected — the AGG they belong to was committed with its first rows, its tick the base of the next, its anchor and region what the next
+        // measures "newly covers" against, so a tile that changes or enters during the carry goes with the next AGG.
         var (aggGrid, aggPeriod, aggRadius) = Profiles.AggregateOf(_pushProfiles[index]);
         var aggDue = false;
+        var aggCarry = false;
         var aggReset = false;
-        var aggRows = 0;
         var aggAnchor = default(Vector3D);
         AggregateCounts aggCounts = null;
+        ReadOnlySpan<int> aggRowsOf = default;
+        ReadOnlySpan<uint> aggTiles = default;
         if (aggGrid >= 0 && (uint)session.Slot < (uint)_aggLastTick.Length)
         {
+            var slot = session.Slot;
             aggCounts = push.Aggregates[aggGrid];
-            var sent = _aggGeneration[session.Slot] == session.Generation;
-            aggDue = !sent || reset || ((_tick + session.Slot) % aggPeriod) == 0;
+            var sent = _aggGeneration[slot] == session.Generation && _aggGrid[slot] == aggCounts;
+            // A RESET supersedes what is owed — a slot reused, a grid changed, the view reset — so owing needs no guard of its own.
+            var owing = _aggOwedStart[slot] < _aggOwedEnd[slot];
+            aggReset = !sent || reset;
+            aggDue = aggReset || (!owing && ((_tick + slot) % aggPeriod) == 0);
             if (aggDue)
             {
-                aggReset = !sent || reset;
                 aggAnchor = aggRadius > 0 ? push.PendingAnchorOf(session) : default;
-                aggRows = _pushRegion[index]
-                    ? SelectRegionAggregateRows(push, session, aggCounts, scratch, aggReset, sent ? _aggLastTick[session.Slot] : 0u)
-                    : SelectAggregateRows(aggCounts, scratch, aggReset, sent ? _aggLastTick[session.Slot] : 0u, aggRadius, aggAnchor,
-                        _aggAnchor[session.Slot]);
+                var rows = _pushRegion[index]
+                    ? SelectRegionAggregateRows(push, session, aggCounts, scratch, aggReset, sent ? _aggLastTick[slot] : 0u)
+                    : SelectAggregateRows(aggCounts, scratch, aggReset, sent ? _aggLastTick[slot] : 0u, aggRadius, aggAnchor, _aggAnchor[slot]);
+                aggRowsOf = new ReadOnlySpan<int>(scratch.AggRows, 0, rows);
+                aggTiles = new ReadOnlySpan<uint>(scratch.AggTiles, 0, rows);
+            }
+            else if (owing)
+            {
+                aggCarry = true;
+                var start = _aggOwedStart[slot];
+                var count = _aggOwedEnd[slot] - start;
+                aggRowsOf = new ReadOnlySpan<int>(_aggOwedRows[slot], start, count);
+                aggTiles = new ReadOnlySpan<uint>(_aggOwedTiles[slot], start, count);
             }
         }
 
-        var aggWrite = aggDue && (aggRows > 0 || aggReset);
+        var aggWrite = (aggDue && (aggRowsOf.Length > 0 || aggReset)) || aggCarry;
         var stats = Stats;
         var emitStats = stats != null && stats.IsEmissionTick && (send.Caps & Capabilities.Stats) != 0;
         var newlyComplete = complete && !state.ViewComplete;
@@ -1480,9 +1628,25 @@ internal sealed unsafe partial class FrameAssembler
         PrepareSelf(session, state, reset || first, scratch, ref follow, out var self);
 
         // The fit (15 § 4.4): the entity records take what every other block's bound leaves of the frame, and what does not fit is owed to the next
-        // frames. Before the answers, which read the cursors a withheld completion moves; their bound is reserved from the answers owed.
-        var others = EntitiesEncoder.MaxHeaderBytes + OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, aggWrite, aggRows, aggCounts, debugWrite,
-            debugGeometry, in self) + 16 + ((Requests?.OwedAnswers(session) ?? 0) * GroupRecordBound);
+        // frames. Before the answers, which read the cursors a withheld completion moves; their bytes are reserved from the answers that can be due.
+        // The AGG takes its share first (#1738), metered exactly: what the events and the other blocks leave of the frame's other half, at most a quarter
+        // of the frame, at least a row — never the entities' half (P7) — and, once the fit is done, the room the entities left.
+        var answerBytes = Requests?.DueAnswerBytes(session, push, _sessions.ProfileName(session)) ?? 0;
+        var othersNoAgg = EntitiesEncoder.MaxHeaderBytes + OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, 0, debugWrite, debugGeometry,
+            in self) + 16 + answerBytes;
+        var aggSent = aggRowsOf.Length;
+        var aggBytes = 0;
+        if (aggWrite && !_options.FrameBudgetOffForTest)
+        {
+            var share = Math.Min((limit - (limit / 2)) - othersNoAgg, limit / 4) - AggregateHeaderBound;
+            aggSent = MeterAggregate(aggCounts, aggRowsOf, aggTiles, 0, share, ref aggBytes);
+        }
+        else if (aggWrite)
+        {
+            MeterAggregate(aggCounts, aggRowsOf, aggTiles, 0, int.MaxValue, ref aggBytes);
+        }
+
+        var others = othersNoAgg + (aggWrite ? AggregateHeaderBound + aggBytes : 0);
         var fit = FitEntities(state, scratch, limit - others, self.Write && !self.None ? self.NetId : NetIdAllocator.NoNetId, reset,
             (int)Math.Min(int.MaxValue, 4L * FillBudgetOf(_pushProfiles[index])), out var owedLost, out var metered);
         if (fit == FitOutcome.Overflow || owedLost)
@@ -1515,6 +1679,20 @@ internal sealed unsafe partial class FrameAssembler
         Requests?.Emit(session, push, scratch, _sessions.ProfileName(session), holdCompletions: owesEnter);
         var groupRecords = scratch.GroupRecords.Count;
 
+        // An AGG cut short of its rows takes the room the fit left (#1738): a quiet frame carries more than the share.
+        if (aggSent < aggRowsOf.Length)
+        {
+            // Metered once: EntityBound below reads it back.
+            metered = metered >= 0 ? metered : MeteredBytes(scratch);
+            var entityBytes = metered;
+            var room = limit - EntitiesEncoder.MaxHeaderBytes - entityBytes - 16
+                       - OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, AggregateHeaderBound + aggBytes, debugWrite, debugGeometry, in self);
+            if (room > 0)
+            {
+                aggSent = MeterAggregate(aggCounts, aggRowsOf, aggTiles, aggSent, aggBytes + room, ref aggBytes);
+            }
+        }
+
         // A period change is owed even with nothing else to say (D4): the idle abandon yields, and the frame goes out header-only, TICK(N, PERIOD). Never a
         // session's first frame: that waits for something to say, and carries the period then.
         var period = PeriodOwedBy(state, ref send);
@@ -1543,7 +1721,9 @@ internal sealed unsafe partial class FrameAssembler
             CommitSelf(session, state, in self, _pushProfiles[index], ref counters);
             if (aggDue)
             {
-                CommitAggregate(session, aggAnchor, _pushRegion[index] ? scratch : null);
+                // An empty AGG, which owes nothing.
+                CommitAggregate(session, aggAnchor, _pushRegion[index] ? scratch : null, aggCounts);
+                CommitAggregateOwed(session.Slot, default, default, 0, ref counters);
             }
 
             published = 0;
@@ -1559,8 +1739,8 @@ internal sealed unsafe partial class FrameAssembler
             flags |= TickFlags.Reset;
         }
 
-        var bound = EntityBound(scratch, limit, metered) + OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, aggWrite, aggRows, aggCounts,
-            debugWrite, debugGeometry, in self);
+        var bound = EntityBound(scratch, limit, metered) + OtherBlocksBound(scratch, emitStats, eventCount, eventBytes,
+            aggWrite ? AggregateHeaderBound + aggBytes : 0, debugWrite, debugGeometry, in self);
         var buffer = scratch.Bytes(bound);
         var writer = new WireWriter(buffer);
         period = PeriodOnReset(state, ref send, reset, period);
@@ -1592,7 +1772,7 @@ internal sealed unsafe partial class FrameAssembler
 
         if (aggWrite)
         {
-            WriteAggregate(ref writer, aggCounts, scratch, aggRows, aggReset);
+            WriteAggregate(ref writer, aggCounts, aggRowsOf[..aggSent], aggTiles[..aggSent], aggReset);
         }
 
         if (emitStats)
@@ -1662,7 +1842,24 @@ internal sealed unsafe partial class FrameAssembler
         CommitSelf(session, state, in self, _pushProfiles[index], ref counters);
         if (aggDue)
         {
-            CommitAggregate(session, aggAnchor, _pushRegion[index] ? scratch : null);
+            // The AGG is committed with its first rows; the rest are owed (#1738).
+            CommitAggregate(session, aggAnchor, _pushRegion[index] ? scratch : null, aggCounts);
+            CommitAggregateOwed(session.Slot, aggRowsOf, aggTiles, aggSent, ref counters);
+        }
+        else if (aggCarry)
+        {
+            // A carry moves along the owed rows alone: the AGG they belong to keeps its tick, anchor and region.
+            var slot = session.Slot;
+            _aggOwedStart[slot] += aggSent;
+            if (_aggOwedStart[slot] >= _aggOwedEnd[slot])
+            {
+                _aggOwedStart[slot] = 0;
+                _aggOwedEnd[slot] = 0;
+            }
+            else
+            {
+                counters.AggregatesCarried++;
+            }
         }
 
         if (push.Shadow)
