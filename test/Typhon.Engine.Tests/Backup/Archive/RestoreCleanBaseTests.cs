@@ -37,16 +37,17 @@ class RestoreCleanBaseTests : ArchiveTestBase<RestoreCleanBaseTests>
     /// <summary>
     /// #1739: an archived segment the plan named and a concurrent prune removed before the staging read it fails the restore as an unreachable target
     /// (a gap) — not a bare FileNotFoundException — and publishes nothing. Staged: the segments are deleted from inside the materializer's first
-    /// progress report, which runs before the WAL is written.
+    /// progress report, which runs before the WAL is written — the segment files, or their whole timeline directory as a prune that keeps nothing in it
+    /// does.
     /// </summary>
     [Test]
     [CancelAfter(60_000)]
-    public void AnArchivedSegmentPrunedMidRestore_FailsAsAGap_PublishingNothing()
+    public void AnArchivedSegmentPrunedMidRestore_FailsAsAGap_PublishingNothing([Values] bool wholeTimelineDirectory)
     {
         var run = RunArchivedWorkload(TestSeed.For("bkp-archive-clean-base"), stepsPerPhase: 4);
         var clean = StoreView.Open(StorePath, trustCatalog: false).Find(run.Points[1]).Original;
         var target = run.Frames.Select(f => f.LastLsn).Where(l => l > clean.PointLsn && run.Expected(l) != run.Expected(clean.PointLsn)).Max();
-        var dir = Path.Combine(TestStorage.Root, nameof(RestoreCleanBaseTests), CurrentDatabaseName + ".pruned");
+        var dir = Path.Combine(TestStorage.Root, nameof(RestoreCleanBaseTests), CurrentDatabaseName + ".pruned" + (wholeTimelineDirectory ? "-dir" : ""));
         if (Directory.Exists(dir))
         {
             Directory.Delete(dir, true);
@@ -59,9 +60,18 @@ class RestoreCleanBaseTests : ArchiveTestBase<RestoreCleanBaseTests>
             {
                 if (System.Threading.Interlocked.Exchange(ref pruned, 1) == 0)
                 {
-                    foreach (var twal in Directory.EnumerateFiles(StorePath, "*" + ArchiveFormat.Extension, SearchOption.AllDirectories))
+                    var segments = Directory.EnumerateFiles(StorePath, "*" + ArchiveFormat.Extension, SearchOption.AllDirectories).ToList();
+                    foreach (var twal in segments)
                     {
                         File.Delete(twal);
+                    }
+
+                    if (wholeTimelineDirectory)
+                    {
+                        foreach (var timelineDir in segments.Select(Path.GetDirectoryName).Distinct())
+                        {
+                            Directory.Delete(timelineDir, true);
+                        }
                     }
                 }
             },
