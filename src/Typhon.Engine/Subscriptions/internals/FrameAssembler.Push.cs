@@ -91,21 +91,6 @@ internal sealed unsafe partial class FrameAssembler
     private readonly uint[][] _aggRegion = [];
     private readonly int[] _aggRegionCount = [];
 
-    // An aggregate pass carried over several frames (#1738), by slot, committed with each frame that carries a page of it: the last tile sent (−1: no pass
-    // under way), whether the pass began as a RESET, and what its first page saw — the tick, the anchor and a ClientRegion's region — which the pass commits
-    // as the session's aggregate state once its last page is published. Until then the state above stays the one before the pass, which every page selects
-    // against.
-    private readonly long[] _aggCursor = [];
-    private readonly bool[] _aggPassReset = [];
-    private readonly uint[] _aggPassTick = [];
-    private readonly Vector3D[] _aggPassAnchor = [];
-    private readonly uint[][] _aggPassRegion = [];
-    private readonly int[] _aggPassRegionCount = [];
-
-    // A ClientRegion session's aggregate coverage at its last AGG (#1760), committed with it: a fingerprint of the hull and near window its region was
-    // measured from, 0 when unknown. An AGG due with no row changed since and the same coverage has nothing to say and selects nothing.
-    private readonly ulong[] _aggFingerprint = [];
-
     /// <summary>Serial: collects this tick's push sessions and their viewpoints, prepares their rows, and indexes the push events.</summary>
     private void BeginPushTick()
     {
@@ -1104,18 +1089,17 @@ internal sealed unsafe partial class FrameAssembler
 
     /// <summary>
     /// The rows an <c>AGG</c> block carries, sorted by tile into the worker's scratch: in the region (every tile, or those meeting the radius around the
-    /// anchor), past the pass's cursor <paramref name="after"/>, and changed since the last AGG, or newly in the region, or — on a reset — not empty; cut to
-    /// the page <paramref name="budget"/> allows (<see cref="CutAggregatePage"/>).
+    /// anchor), and changed since the last AGG, or newly in the region, or — on a reset — not empty.
     /// </summary>
     private static int SelectAggregateRows(AggregateCounts counts, FrameWorkerScratch scratch, bool reset, uint last, double radius, Vector3D anchor,
-        Vector3D lastAnchor, long after, int budget, out bool truncated)
+        Vector3D lastAnchor)
     {
         var n = 0;
         var a = counts.ArchetypeCount;
         for (var r = 0; r < counts.Rows; r++)
         {
             var tile = counts.Tiles[r];
-            if (tile <= after || (radius > 0 && !counts.Meets(tile, anchor.X, anchor.Y, anchor.Z, radius)))
+            if (radius > 0 && !counts.Meets(tile, anchor.X, anchor.Y, anchor.Z, radius))
             {
                 continue;
             }
@@ -1154,42 +1138,6 @@ internal sealed unsafe partial class FrameAssembler
             Array.Sort(scratch.AggTiles, scratch.AggRows, 0, n);
         }
 
-        return CutAggregatePage(counts, scratch, n, budget, out truncated);
-    }
-
-    /// <summary>
-    /// Cuts the sorted rows to the first that fit <paramref name="budget"/> bytes as <see cref="WriteAggregate"/> encodes them — each row's tile gap and its
-    /// counts, exactly — and never to fewer than one (#1738). The rest wait for the pass's next page. The rows' encoded bytes are left in the scratch for the
-    /// frame's budget (<see cref="OtherBlocksBound"/>).
-    /// </summary>
-    private static int CutAggregatePage(AggregateCounts counts, FrameWorkerScratch scratch, int n, int budget, out bool truncated)
-    {
-        var prev = -1L;
-        var bytes = 0;
-        var a = counts.ArchetypeCount;
-        for (var i = 0; i < n; i++)
-        {
-            var tile = scratch.AggTiles[i];
-            var r = scratch.AggRows[i];
-            var row = WireWriter.VaruSize((uint)(tile - prev - 1));
-            for (var c = 0; c < a; c++)
-            {
-                row += WireWriter.VaruSize(r < 0 ? 0u : (uint)Math.Max(0, counts.Counts[(r * a) + c]));
-            }
-
-            if (i > 0 && bytes + row > budget)
-            {
-                truncated = true;
-                scratch.AggBytes = bytes;
-                return i;
-            }
-
-            bytes += row;
-            prev = tile;
-        }
-
-        truncated = false;
-        scratch.AggBytes = bytes;
         return n;
     }
 
@@ -1218,96 +1166,31 @@ internal sealed unsafe partial class FrameAssembler
         TickWriter.EndBlock(ref w, mark);
     }
 
-    /// <summary>
-    /// Commits a published (or idle) frame's AGG (SUB-03): a page that left rows for the next frame moves the pass's cursor, the first one recording what the
-    /// pass started from; the last page — or an AGG carried whole — commits the session's aggregate state, the pass's start when it took several pages, so
-    /// the next AGG resends every row that changed while the pass was under way (#1738).
-    /// </summary>
-    private void CommitAggregate(SessionId session, in AggregatePage page, FrameWorkerScratch region)
+    private void CommitAggregate(SessionId session, Vector3D anchor, FrameWorkerScratch region)
     {
         var slot = session.Slot;
+        _aggLastTick[slot] = (uint)_tick;
+        _aggAnchor[slot] = anchor;
         _aggGeneration[slot] = session.Generation;
-        if (page.Truncated)
+        if (region != null)
         {
-            if (!page.Continuing)
+            var count = region.AggRegionCount;
+            if (_aggRegion[slot] == null || _aggRegion[slot].Length < count)
             {
-                _aggPassReset[slot] = page.PassReset;
-                _aggPassTick[slot] = (uint)_tick;
-                _aggPassAnchor[slot] = page.Anchor;
-                if (region != null)
-                {
-                    CopyRegion(ref _aggPassRegion[slot], ref _aggPassRegionCount[slot], region.AggRegion, region.AggRegionCount);
-                }
+                _aggRegion[slot] = new uint[Math.Max(64, Math.Max(count, (_aggRegion[slot]?.Length ?? 0) * 2))];
             }
 
-            _aggCursor[slot] = page.LastTile;
-            return;
+            Array.Copy(region.AggRegion, _aggRegion[slot], count);
+            _aggRegionCount[slot] = count;
         }
-
-        if (page.Continuing)
-        {
-            _aggLastTick[slot] = _aggPassTick[slot];
-            _aggAnchor[slot] = _aggPassAnchor[slot];
-            if (region != null)
-            {
-                CopyRegion(ref _aggRegion[slot], ref _aggRegionCount[slot], _aggPassRegion[slot], _aggPassRegionCount[slot]);
-            }
-
-            // The region committed is the pass's first, which the coverage fingerprint does not describe: the next AGG measures it again.
-            _aggFingerprint[slot] = 0;
-        }
-        else
-        {
-            _aggLastTick[slot] = (uint)_tick;
-            _aggAnchor[slot] = page.Anchor;
-            if (region != null && !page.Idle)
-            {
-                CopyRegion(ref _aggRegion[slot], ref _aggRegionCount[slot], region.AggRegion, region.AggRegionCount);
-            }
-
-            _aggFingerprint[slot] = page.Fingerprint;
-        }
-
-        _aggCursor[slot] = -1;
-    }
-
-    private static void CopyRegion(ref uint[] into, ref int intoCount, uint[] from, int count)
-    {
-        if (into == null || into.Length < count)
-        {
-            into = new uint[Math.Max(64, Math.Max(count, (into?.Length ?? 0) * 2))];
-        }
-
-        if (count > 0)
-        {
-            Array.Copy(from, into, count);
-        }
-
-        intoCount = count;
-    }
-
-    /// <summary>
-    /// One frame's AGG, as its commit needs it (#1738): whether it continues a pass, whether that pass began as a RESET, whether rows were left for the next
-    /// page and the last tile sent, the anchor it was centred on, and — when nothing could have changed — that it selected nothing without looking (#1760).
-    /// </summary>
-    private struct AggregatePage
-    {
-        public bool Continuing;
-        public bool PassReset;
-        public bool Truncated;
-        public bool Idle;
-        public long LastTile;
-        public Vector3D Anchor;
-        public ulong Fingerprint;
     }
 
     /// <summary>
     /// A ClientRegion session's <c>AGG</c> rows (09 § 8): the tiles of its aggregate region — its hull less the cells its near tier delivered — that changed
-    /// since its last AGG or that the region did not cover then; every non-empty one on a reset. The region's tiles are kept, sorted, for the next AGG. Only
-    /// tiles past the pass's cursor <paramref name="after"/> are sent, cut to the page <paramref name="budget"/> allows; the region is measured whole.
+    /// since its last AGG or that the region did not cover then; every non-empty one on a reset. The region's tiles are kept, sorted, for the next AGG.
     /// </summary>
     private int SelectRegionAggregateRows(PushReplication push, SessionId session, AggregateCounts counts, FrameWorkerScratch scratch, bool reset,
-        uint last, long after, int budget, out bool truncated)
+        uint last)
     {
         var slot = session.Slot;
         var previous = reset || _aggRegion[slot] == null ? [] : new ReadOnlySpan<uint>(_aggRegion[slot], 0, _aggRegionCount[slot]);
@@ -1328,11 +1211,6 @@ internal sealed unsafe partial class FrameAssembler
             }
 
             scratch.AggRegion[inRegion++] = tile;
-            if (tile <= after)
-            {
-                continue;
-            }
-
             bool send;
             if (reset)
             {
@@ -1370,7 +1248,7 @@ internal sealed unsafe partial class FrameAssembler
         var current = new ReadOnlySpan<uint>(scratch.AggRegion, 0, inRegion);
         foreach (var tile in previous)
         {
-            if (tile <= after || current.BinarySearch(tile) >= 0)
+            if (current.BinarySearch(tile) >= 0)
             {
                 continue;
             }
@@ -1390,7 +1268,7 @@ internal sealed unsafe partial class FrameAssembler
             Array.Sort(scratch.AggTiles, scratch.AggRows, 0, n);
         }
 
-        return CutAggregatePage(counts, scratch, n, budget, out truncated);
+        return n;
     }
 
     /// <summary>
@@ -1547,61 +1425,24 @@ internal sealed unsafe partial class FrameAssembler
         // The aggregate tier (09 § 8): on the session's aggregate tick — at most its rate, staggered by slot — the tiles of its region that changed since its
         // last AGG, and the tiles its region newly covers; every non-empty tile, with RESET, on the first or after a reset.
         var (aggGrid, aggPeriod, aggRadius) = Profiles.AggregateOf(_pushProfiles[index]);
-        // An AGG takes at most a quarter of the frame, its rows metered exactly: a region whose rows outgrow that is carried as a pass over several frames, in
-        // tile order, its first page with RESET when the pass is one (#1738). A pass under way continues on the next frame whatever the rate, and a RESET
-        // starts a new one.
         var aggDue = false;
         var aggReset = false;
         var aggRows = 0;
-        var aggPage = default(AggregatePage);
+        var aggAnchor = default(Vector3D);
         AggregateCounts aggCounts = null;
-        scratch.AggBytes = 0;
         if (aggGrid >= 0 && (uint)session.Slot < (uint)_aggLastTick.Length)
         {
-            var slot = session.Slot;
             aggCounts = push.Aggregates[aggGrid];
-            var sent = _aggGeneration[slot] == session.Generation;
-            aggPage.Continuing = sent && !reset && _aggCursor[slot] >= 0;
-            aggDue = !sent || reset || aggPage.Continuing || ((_tick + slot) % aggPeriod) == 0;
+            var sent = _aggGeneration[session.Slot] == session.Generation;
+            aggDue = !sent || reset || ((_tick + session.Slot) % aggPeriod) == 0;
             if (aggDue)
             {
                 aggReset = !sent || reset;
-                aggPage.PassReset = aggPage.Continuing ? _aggPassReset[slot] : aggReset;
-                aggPage.Anchor = aggRadius > 0 ? push.PendingAnchorOf(session) : default;
-                var last = sent ? _aggLastTick[slot] : 0u;
-                var after = aggPage.Continuing ? _aggCursor[slot] : -1L;
-                var budget = Math.Max(1, (limit / 4) - AggregateHeaderBytes);
-                bool truncated;
-                if (_pushRegion[index])
-                {
-                    // Nothing changed since the last AGG and the region was measured from the same coverage: no row to send, and none to look at (#1760).
-                    aggPage.Fingerprint = push.RegionAggregateFingerprint(session);
-                    if (!aggReset && !aggPage.Continuing && aggCounts.MaxStamp <= last && aggPage.Fingerprint != 0
-                        && aggPage.Fingerprint == _aggFingerprint[slot])
-                    {
-                        aggPage.Idle = true;
-                        truncated = false;
-                    }
-                    else
-                    {
-                        aggRows = SelectRegionAggregateRows(push, session, aggCounts, scratch, aggPage.PassReset, last, after, budget, out truncated);
-                    }
-                }
-                else if (!aggReset && !aggPage.Continuing && aggCounts.MaxStamp <= last
-                         && (aggRadius <= 0 || aggPage.Anchor.Equals(_aggAnchor[slot])))
-                {
-                    aggPage.Idle = true;
-                    truncated = false;
-                }
-                else
-                {
-                    aggRows = SelectAggregateRows(aggCounts, scratch, aggPage.PassReset, last, aggRadius, aggPage.Anchor, _aggAnchor[slot], after, budget,
-                        out truncated);
-                }
-
-                aggPage.Truncated = truncated;
-                aggPage.LastTile = aggRows > 0 ? scratch.AggTiles[aggRows - 1] : after;
-                counters.AggregateRowsScanned += aggPage.Idle ? 0 : aggCounts.Rows;
+                aggAnchor = aggRadius > 0 ? push.PendingAnchorOf(session) : default;
+                aggRows = _pushRegion[index]
+                    ? SelectRegionAggregateRows(push, session, aggCounts, scratch, aggReset, sent ? _aggLastTick[session.Slot] : 0u)
+                    : SelectAggregateRows(aggCounts, scratch, aggReset, sent ? _aggLastTick[session.Slot] : 0u, aggRadius, aggAnchor,
+                        _aggAnchor[session.Slot]);
             }
         }
 
@@ -1640,7 +1481,7 @@ internal sealed unsafe partial class FrameAssembler
 
         // The fit (15 § 4.4): the entity records take what every other block's bound leaves of the frame, and what does not fit is owed to the next
         // frames. Before the answers, which read the cursors a withheld completion moves; their bound is reserved from the answers owed.
-        var others = EntitiesEncoder.MaxHeaderBytes + OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, aggWrite, debugWrite,
+        var others = EntitiesEncoder.MaxHeaderBytes + OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, aggWrite, aggRows, aggCounts, debugWrite,
             debugGeometry, in self) + 16 + ((Requests?.OwedAnswers(session) ?? 0) * GroupRecordBound);
         var fit = FitEntities(state, scratch, limit - others, self.Write && !self.None ? self.NetId : NetIdAllocator.NoNetId, reset,
             (int)Math.Min(int.MaxValue, 4L * FillBudgetOf(_pushProfiles[index])), out var owedLost, out var metered);
@@ -1702,7 +1543,7 @@ internal sealed unsafe partial class FrameAssembler
             CommitSelf(session, state, in self, _pushProfiles[index], ref counters);
             if (aggDue)
             {
-                CommitAggregate(session, in aggPage, _pushRegion[index] ? scratch : null);
+                CommitAggregate(session, aggAnchor, _pushRegion[index] ? scratch : null);
             }
 
             published = 0;
@@ -1718,7 +1559,7 @@ internal sealed unsafe partial class FrameAssembler
             flags |= TickFlags.Reset;
         }
 
-        var bound = EntityBound(scratch, limit, metered) + OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, aggWrite,
+        var bound = EntityBound(scratch, limit, metered) + OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, aggWrite, aggRows, aggCounts,
             debugWrite, debugGeometry, in self);
         var buffer = scratch.Bytes(bound);
         var writer = new WireWriter(buffer);
@@ -1821,8 +1662,7 @@ internal sealed unsafe partial class FrameAssembler
         CommitSelf(session, state, in self, _pushProfiles[index], ref counters);
         if (aggDue)
         {
-            counters.AggregatePages += aggPage.Truncated ? 1 : 0;
-            CommitAggregate(session, in aggPage, _pushRegion[index] ? scratch : null);
+            CommitAggregate(session, aggAnchor, _pushRegion[index] ? scratch : null);
         }
 
         if (push.Shadow)

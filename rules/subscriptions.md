@@ -1700,20 +1700,12 @@
     a SOURCE_APPLIED for a key already complete included (GroupRequests.Emit holds it). The gate is global (C3): an already complete view drops
     VIEW_COMPLETE for the frames a burst's enters are owed, and sets it again once they are not
   never accept at Start an archetype whose worst-case enter record — onEnter and every group at their widest — exceeds half the frame
-  invariant an AGG takes at most a quarter of the frame's limit, its rows metered exactly as they encode (each tile gap and its counts), and never fewer
-    than one row: the rows past that wait, in tile order, for the next frames of the same pass (#1738). A pass under way continues on the next frame
-    whatever the aggregate's rate; its first page carries RESET when the pass is one, the others do not; each page commits its cursor with the frame (SUB-03)
-    and a skip leaves it. The session's aggregate state — the tick, anchor and region its next AGG measures change against — stays the one before the pass
-    until its last page is published, which commits what the pass's FIRST page saw: a row that changed, or a tile that came into the region, while the
-    pass was under way is sent again by the next AGG. A RESET starts a new pass. A large aggregate is never a reason for a frame to be refused, nor for
-    the entity records to be left less than what the AGG actually takes
   note the oversize check after the encode stays, as a backstop counted in OversizeSkips: a frame whose events, SELF, AGG and STATS are all at their
     bounds together with the oldest owed record. It is not fed to the budget loop (SUB-22: a refused frame is not quiet)
   scope: FrameAssembler.FitEntities, FrameAssembler.CommitOwed, FrameAssembler.FillAllowanceOf, FrameAssembler.FrameLimitOf, FrameAssembler.AssemblePush,
     SessionFrameState.Owed, SessionFrameState.OwesEnter, FrameWorkerScratch.FillAllowance, FrameWorkerScratch.PendingOwed, ArchetypeEncodePlan.EnterBytes,
     ArchetypeEncodePlan.StateBytes, PushReplication.Room, PushReplication.MeterEnter, PushReplication.WithholdCompletions, FrameAssembler.TryHeldNetId,
-    FrameAssembler.Located, FrameAssembler.CarryOwed, GroupSessionState.HeldAll, GroupRequests.Emit, ProjectionCompiler, SessionTable.FrameBytesOf,
-    FrameAssembler.CutAggregatePage, FrameAssembler.CommitAggregate, FrameAssembler.SelectAggregateRows, FrameAssembler.SelectRegionAggregateRows
+    FrameAssembler.Located, FrameAssembler.CarryOwed, GroupSessionState.HeldAll, GroupRequests.Emit, ProjectionCompiler, SessionTable.FrameBytesOf
   on_violation: silent. A frame refused for its size is retried larger, then a RESET refills it under the same budget and is refused again — the session
     stalls until it is closed with 1013, reconnects and stalls again (#1408). A record owed and then dropped is an entity the client never sees, or a value
     it keeps for ever.
@@ -1732,9 +1724,6 @@
     ClientRegion; red with the event-owned entities of a delivered cell unmetered), PushWorldChurnTests.AWorldWithAFillOfItsOwnFillsInAFractionOfTheFrames
     (red with the observer's Fill ignored), PushWorldChurnTests.UpdatesOwedUnderAFillAndAStreamOfEventsAreNeverStarved (red with the enters' half
     lifted, or with owed updates carried only once no enter is owed);
-    the AGG clause: PushAggregatePagingTests.AnAggregateLargerThanItsShareOfAFrameJoinsOverSeveralFrames (the issue's 4 096-tile map under an 8 KiB
-    frame; red on main: every frame refused, the session closed lagging) and PushAggregatePagingTests.RowsThatChangeWhileAPassIsUnderWayArriveAfterIt
-    (a tile behind the cursor gains entities, one ahead of it loses its own; both red with the AGG unbounded);
     mutant committed: PushFrameBudgetTests.Mutant_WithoutTheFrameBudgetABurstStalls. Mutants run red: a leave of an owed enter kept, the owed set not
     committed, completion not withheld, the allowance ignored, or counting owed updates, the owed set flushed newest first, an owed entity held for a
     command, the refusal removed, the meter under-counting an enter, an overflow on a frame that does not grow the set, no identity fallback, no HeldAll
@@ -1818,17 +1807,13 @@
     reset, sets RESET and carries every non-empty tile. Counts are absolute, so a skipped session's next AGG is the union. A ClientRegion session's
     region is its hull less the cells its near tier delivered — the tiles with a cell inside the hull's cell box that meets the hull and was not
     delivered, a deep grid's tiles always with their z extent — and "newly covers" is measured against its region at its last AGG, kept with it; a tile
-    that left the region is sent as zero, since the client knows its hull but not which cells were delivered. An AGG larger than its share of the frame
-    is carried over several (SUB-36)
-  invariant an AGG due with no row stamped after the session's last AGG (AggregateCounts.MaxStamp), not a RESET nor a pass under way, and the same
-    anchor — or, for a ClientRegion, the same coverage, its pending hull and near window by fingerprint — selects nothing and looks at no row (#1760): no
-    row can be selected, since nothing it is measured from moved. A destroy stamps the row it leaves, so a drop to zero is never skipped
+    that left the region is sent as zero, since the client knows its hull but not which cells were delivered
   invariant the near budgets' per-cell counts (SUB-23) take the same deltas, one map per distinct archetype set a budgeted profile observes: after every
     index, ∀ cell: count = the live, identified entries of the set's archetypes whose last pushed position lies in the cell; recounted with the occupancy
   never skip a cell delivery or a sweep on a cell whose count is not zero
   scope: ReplicationOccupancy, PushReplication.MergeChunk, PushReplication.FinishIndex, PushReplication.Recount, PushReplication.PrepareBlocks,
     PushReplication.DeliverCell, PushReplication.SweepCell, FrameAssembler.BeginPushTick, AggregateCounts, PushReplication.RecountAggregates,
-    PushReplication.RegionAggregates, FrameAssembler.SelectRegionAggregateRows, PushReplication.RegionAggregateFingerprint
+    PushReplication.RegionAggregates, FrameAssembler.SelectRegionAggregateRows
   on_violation: an under-count skips a cell that holds entities — a session never receives them until they move, silently. An over-count only costs
     a query.
   rationale: the empty-cell skip is what makes a sparse or 3D fill cheap; it is sound only because every change of cell makes an event (SUB-19).
@@ -1837,9 +1822,7 @@
     ReplicationOccupancyTests (the map against a dictionary), PushAggregateTests.TheCountsEqualARecountUnderChurn (World and Sphere, skip 0 and 60 %),
     PushAggregateTests.TheClientsCountsAreTheServers, PushRegionTests.ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest (the near counts and the
     tiles against a recount at every quiet point; a region's aggregate tile for tile against a region derived in the test — red when "newly covers" or
-    the zero rows are dropped), PushAggregatePagingTests.AnIdleAggregateLooksAtNoRow (World and Sphere: 4 096 rows all zero, red with the idle check
-    removed; a spawn after the idle stretch still reaches the client) and PushAggregatePagingTests.AnIdleRegionAggregateLooksAtNoRow (ClientRegion
-    sessions, the same), PushOracle3DTests.ABudgetedPolyhedronHoldsWholeCellsAndItsAggregateTheRest (also an aggregate one tile as tall as the
+    the zero rows are dropped), PushOracle3DTests.ABudgetedPolyhedronHoldsWholeCellsAndItsAggregateTheRest (also an aggregate one tile as tall as the
     world — red when its z extent is taken as the grid's). Falsifiability: PushIndexTests.AnOccupancyThatKeepsMoversInTheCellTheyLeftIsCaught runs the
     mutant that drops a secondary's decrement; dropping it from the aggregate deltas turns TheCountsEqualARecountUnderChurn red.
     RealmSessionTests.AWokenRealmsOccupancyCountsItsOwnEntitiesOnly (two realms, one dormant across a spawn and a move; red when the recount walks

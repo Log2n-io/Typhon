@@ -1312,12 +1312,6 @@ internal abstract unsafe partial class PushReplication
     /// </summary>
     public abstract bool RegionAggregates(SessionId session, AggregateCounts counts, uint tile);
 
-    /// <summary>
-    /// A fingerprint of what <see cref="RegionAggregates"/> answers from for a ClientRegion session this tick — its pending hull and near window — so an
-    /// AGG measured from the same coverage need not measure it again (#1760). Never 0 for a region gathered this tick; 0 otherwise.
-    /// </summary>
-    public abstract ulong RegionAggregateFingerprint(SessionId session);
-
     /// <summary>Tests only: whether a ClientRegion session's committed window has the cell a point lies in.</summary>
     internal abstract bool RegionDelivers(SessionId session, double x, double y, double z);
 
