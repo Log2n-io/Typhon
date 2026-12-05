@@ -113,9 +113,13 @@ tx.Destroy(bagId);
   component must be carried by `T` or an archetype derived from it, or the join throws. A `long` or `EntityId` FK
   field still declares its target with `[ForeignKey(typeof(TargetComponent))]`.
 - A navigation takes only its source query's archetype set (`Query`/`QueryExact`, `With`, `Without`): `Execute` and
-  `ToView()` hold the same sources. `Enabled`/`Disabled`, `WhereField`, `Where`, spatial predicates and
+  `ToView()` hold the same sources. `Enabled`/`Disabled`, `WhereField`, `Where`, spatial predicates, `InRealm` and
   `OrderBy`/`Skip`/`Take` on the source query throw `NotSupportedException` at `NavigateField`; put source
-  conditions in the navigation's own `Where((s, t) => ...)`.
+  conditions in the navigation's own `Where((s, t) => ...)`. The archetype set is taken when the view is built: an
+  archetype registered afterwards is not admitted (the query's mask does not admit it either). A navigation builder
+  made from the engine has no set: its population and source changes admit every archetype carrying the source
+  component, later ones included, while its target fan-out, like every navigation view's, covers the archetypes that
+  existed when it was built.
 
 ## 🧪 Tests
 

@@ -86,7 +86,7 @@ class SpatialArchetypeMaskTests : TestBase<SpatialArchetypeMaskTests>
     /// candidate — and discarded the hits by routing id after.
     /// </summary>
     [Test]
-    [VerifiesRule("SQ-07")]
+    [VerifiesRule("SQ-09")]
     public void AnExactSpatialQuery_DoesNotWalkAnExcludedArchetypesIndex()
     {
         using var dbe = SetupEngine();
@@ -111,7 +111,7 @@ class SpatialArchetypeMaskTests : TestBase<SpatialArchetypeMaskTests>
 
     /// <summary>A polymorphic query still visits every subtype its mask admits, and still not the decoy.</summary>
     [Test]
-    [VerifiesRule("SQ-07")]
+    [VerifiesRule("SQ-09")]
     public void APolymorphicSpatialQuery_VisitsEverySubtype_AndNotTheDecoy()
     {
         using var dbe = SetupEngine();
@@ -120,12 +120,24 @@ class SpatialArchetypeMaskTests : TestBase<SpatialArchetypeMaskTests>
         using (var reader = dbe.CreateQuickTransaction())
         {
             Assert.That(reader.Query<SpatialMaskBaseArch>().WhereInAABB<SpatialShip>(0, 0, -1, 20, 20, 2).Execute(), Is.EquivalentTo(new[] { b, d }));
-            Assert.That(reader.Query<SpatialMaskDecoyArch>().WhereInAABB<SpatialShip>(0, 0, -1, 20, 20, 2).Count(), Is.EqualTo(DecoyCount));
         }
 
-        dbe.WriteTickFence(2);
+        dbe.WriteTickFence(2);   // the fence takes the query counters' delta (SO-02): the only query of this tick is the polymorphic one
         Assert.That(Telemetry<SpatialMaskBaseArch>(dbe).QueryClustersOpened, Is.GreaterThan(0));
         Assert.That(Telemetry<SpatialMaskDerivedArch>(dbe).QueryClustersOpened, Is.GreaterThan(0), "the subtype is visited");
+        Assert.That(Telemetry<SpatialMaskDecoyArch>(dbe).QueryClustersOpened, Is.Zero, "the decoy, outside the hierarchy, is not");
+        Assert.That(Telemetry<SpatialMaskDecoyArch>(dbe).QueryCandidates, Is.Zero);
+    }
+
+    /// <summary>A spatial predicate on a navigation's source query is refused at NavigateField (#1741): neither the navigation nor its view applied it.
+    /// </summary>
+    [Test]
+    public void NavigateField_OnASpatialQuery_Throws()
+    {
+        using var dbe = SetupEngine();
+        using var tx = dbe.CreateQuickTransaction();
+        var q = tx.QueryExact<SpatialMaskDerivedArch>().WhereInAABB<SpatialShip>(0, 0, -1, 20, 20, 2);
+        Assert.Throws<NotSupportedException>(() => q.NavigateField<SpatialName, SpatialShip>(n => n.Id));
     }
 
     /// <summary>

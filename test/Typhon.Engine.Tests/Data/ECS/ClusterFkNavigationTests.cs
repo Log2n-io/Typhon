@@ -330,6 +330,7 @@ class ClusterFkNavigationTests : TestBase<ClusterFkNavigationTests>
         // guard). A per-target rebuild of the reverse-lookup state would put this in the kilobytes.
         Assert.That(perCall, Is.LessThan(512), $"reverse lookup allocated {perCall} bytes per target PK");
     }
+
     // ── #1741: a navigation view keeps to its query's archetype set ───────────────────────────────────────────────────────────────────────────────────
 
     private static EntityId SpawnMix(DatabaseEngine dbe, EntityId guild, int score)
@@ -505,19 +506,57 @@ class ClusterFkNavigationTests : TestBase<ClusterFkNavigationTests>
     /// A clause on the source query that neither a navigation's <c>Execute</c> nor its view applies is refused where it meets the navigation (#1741): they
     /// answered a wider set than the query read.
     /// </summary>
-    [Test]
-    public void NavigateField_OnAQueryCarryingAClauseItCannotApply_Throws()
+    /// <remarks>A spatial predicate needs a spatial engine: SpatialArchetypeMaskTests covers it.</remarks>
+    [TestCase(SourceClause.Enabled)]
+    [TestCase(SourceClause.Disabled)]
+    [TestCase(SourceClause.WhereField)]
+    [TestCase(SourceClause.WhereLambda)]
+    [TestCase(SourceClause.OrderBy)]
+    [TestCase(SourceClause.OrderBySkipTake)]
+    [TestCase(SourceClause.InRealm)]
+    public void NavigateField_OnAQueryCarryingAClauseItCannotApply_Throws(SourceClause clause)
     {
         using var dbe = SetupEngine();
         using var tx = dbe.CreateQuickTransaction();
+        var q = tx.QueryExact<MixNavPlayerArch>();
+        q = clause switch
+        {
+            SourceClause.Enabled => q.Enabled<MixNavTag>(),
+            SourceClause.Disabled => q.Disabled<MixNavTag>(),
+            SourceClause.WhereField => q.WhereField<MixNavPlayer>(p => p.Score > 2),
+            SourceClause.WhereLambda => q.Where<MixNavPlayer>(p => p.Score > 2),
+            SourceClause.OrderBy => q.WhereField<MixNavPlayer>(p => p.Score > 2).OrderByField<MixNavPlayer, int>(p => p.Score),   // OrderBy requires WhereField
+            SourceClause.OrderBySkipTake => q.WhereField<MixNavPlayer>(p => p.Score > 2).OrderByField<MixNavPlayer, int>(p => p.Score).Skip(1).Take(2),
+            SourceClause.InRealm => q.InRealm(RealmId.Default),
+            _ => throw new ArgumentOutOfRangeException(nameof(clause)),
+        };
 
-        Assert.Throws<NotSupportedException>(() =>
-            tx.QueryExact<MixNavPlayerArch>().Enabled<MixNavTag>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId));
-        Assert.Throws<NotSupportedException>(() =>
-            tx.QueryExact<MixNavPlayerArch>().WhereField<MixNavPlayer>(p => p.Score > 2).NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId));
-        Assert.DoesNotThrow(() => tx.Query<PolyNavBaseArch>().Without<PolyNavExtra>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId),
-            "an archetype-set clause is applied");
+        var ex = Assert.Throws<NotSupportedException>(() => q.NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId));
+        Assert.That(ex.Message, Does.Contain("NavigateField"));
     }
+
+    /// <summary>The source-query clauses a navigation refuses (an enum, not strings: the case name becomes the test database's name).</summary>
+    public enum SourceClause
+    {
+        Enabled,
+        Disabled,
+        WhereField,
+        WhereLambda,
+        OrderBy,
+        OrderBySkipTake,
+        InRealm,
+    }
+
+    /// <summary>The archetype-set clauses are what a navigation applies: they never throw.</summary>
+    [Test]
+    public void NavigateField_OnAQueryCarryingOnlyArchetypeSetClauses_DoesNotThrow()
+    {
+        using var dbe = SetupEngine();
+        using var tx = dbe.CreateQuickTransaction();
+        Assert.DoesNotThrow(() => tx.Query<PolyNavBaseArch>().Without<PolyNavExtra>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId));
+        Assert.DoesNotThrow(() => tx.Query<PolyNavBaseArch>().With<PolyNavExtra>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId));
+    }
+
     /// <summary>
     /// A warm targeted execution (WhereField, no <c>.Where(lambda)</c>) into a caller's set allocates its plan and nothing else: the post-filter closure
     /// was captured from a method-scope local, so it was allocated on every call whether a filter was set or not (#1759).
