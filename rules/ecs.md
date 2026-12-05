@@ -1127,6 +1127,22 @@ second copy is not derived on demand, so every path that changes one copy has to
             EnableDisableTests.ConcurrentCommitsInOneCluster_LoseNoBit guards the atomicity clause but is not counted as
             a verifier: a timing race can be caught, never forced.
 
+### ENABLE-02: A transaction's staged mask is the union of every handle's changes `[fatal]` `[silent]`
+  invariant ∀ transaction t, ∀ entity e: t's staged enabled mask for e is e's bits at t's first change, with every
+            Enable/Disable t made on e applied in the order made, whichever `EntityRefMut` made it. A handle stages a
+            DELTA — the bit it sets or clears — on the mask t already staged for e (on its own bits only when t staged
+            none), and adopts the result (`Transaction.StageEnableDisable`)
+  never staging a handle's whole mask: each handle carries its own copy of e's bits, taken at its open, so a whole-mask
+        stage from one handle overwrote every change another made — a Disable undone by an unrelated Disable (#1743)
+  note a handle sees another handle's changes from its own next Enable/Disable on; until then its IsEnabled answers from
+       its copy. A handle opened after the change sees it (the open overlays the staged mask)
+  scope: EntityRefMut.Enable, EntityRefMut.Disable, Transaction.StageEnableDisable, EntityAccessor.StageEnableDisable
+  on_violation: a committed transaction loses one of its own enable/disable changes, with no error (#1743)
+  requires: ENABLE-01
+  verified: EnableDisableTests.TwoHandles_DisableAndDisable_BothReachTheCommit [VerifiesRule],
+            EnableDisableTests.TwoHandles_DisableAndEnable_BothReachTheCommit [VerifiesRule] (both orders each), and
+            EnableDisableTests.TwoHandles_SameComponent_TheLaterOperationWins [VerifiesRule]
+
 ## Module: ACCESS — Entity handles
 
 An entity is reached by point access through a handle: `EntityRef` (read-only) or `EntityRefMut` (read + write). Which one a

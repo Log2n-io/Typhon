@@ -2081,12 +2081,22 @@ public unsafe partial class Transaction
     // Enable/Disable staging (called from EntityRef)
     // ═══════════════════════════════════════════════════════════════════════
 
-    /// <summary>Stage an EnabledBits change for commit. Called from EntityRefMut.Enable/Disable.</summary>
-    internal override void StageEnableDisable(EntityId id, ushort newEnabledBits)
+    /// <summary>
+    /// Stage an EnabledBits change for commit, as a delta: <paramref name="setMask"/> set and <paramref name="clearMask"/> cleared on the mask this
+    /// transaction already staged for <paramref name="id"/>, or on <paramref name="handleBits"/> — the calling handle's — when it staged none. Returns the
+    /// staged mask, which the handle adopts. Called from EntityRefMut.Enable/Disable.
+    /// </summary>
+    /// <remarks>
+    /// A delta, not a whole mask (ENABLE-02): each handle carries its own copy of the bits, so two handles on one entity staging whole masks kept only the
+    /// last one's — a Disable through one handle undone by an unrelated Disable through the other (#1743).
+    /// </remarks>
+    internal override ushort StageEnableDisable(EntityId id, ushort handleBits, ushort setMask, ushort clearMask)
     {
         ResumeIfSuspended();
         _pendingEnableDisable ??= new Dictionary<EntityId, ushort>();
-        _pendingEnableDisable[id] = newEnabledBits;
+        ref var staged = ref CollectionsMarshal.GetValueRefOrAddDefault(_pendingEnableDisable, id, out var exists);
+        staged = (ushort)(((exists ? staged : handleBits) | setMask) & ~clearMask);
+        return staged;
     }
 
     // ═══════════════════════════════════════════════════════════════════════

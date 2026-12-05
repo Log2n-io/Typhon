@@ -1133,7 +1133,7 @@ public unsafe partial class EntityAccessor
             "EntityAccessor does not support Versioned component writes. Use a full Transaction for systems that modify Versioned components.");
 
     /// <summary>Stage an EnabledBits change for commit. Not supported in base EntityAccessor — throws.</summary>
-    internal virtual void StageEnableDisable(EntityId id, ushort newEnabledBits)
+    internal virtual ushort StageEnableDisable(EntityId id, ushort handleBits, ushort setMask, ushort clearMask)
         => throw new InvalidOperationException(
             "EntityAccessor does not support Enable/Disable operations. Use a full Transaction for structural component changes.");
 

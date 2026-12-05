@@ -1113,6 +1113,134 @@ class EnableDisableTests : TestBase<EnableDisableTests>
             Assert.That(t.Open(ids[0]).IsEnabled(EcsUnit.Velocity), Is.False, "the inline bits carry the change once its history is gone");
         }
     }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // #1743 — two writable handles on one entity in one transaction
+    // ═══════════════════════════════════════════════════════════════════════
+
+    private static EntityId SpawnUnit(DatabaseEngine dbe, bool positionEnabled)
+    {
+        EntityId id;
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            id = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            t.Commit();
+        }
+
+        if (!positionEnabled)
+        {
+            using var t = dbe.CreateQuickTransaction();
+            t.OpenMut(id).Disable(EcsUnit.Position);
+            t.Commit();
+        }
+
+        return id;
+    }
+
+    private static (bool Position, bool Velocity) CommittedBits(DatabaseEngine dbe, EntityId id)
+    {
+        using var t = dbe.CreateQuickTransaction();
+        var e = t.Open(id);
+        return (e.IsEnabled(EcsUnit.Position), e.IsEnabled(EcsUnit.Velocity));
+    }
+
+    /// <summary>
+    /// Both handles opened before either changes anything; each disables a different component. The transaction stages both, in either order, and the
+    /// handle that acted last sees the other's change (#1743).
+    /// </summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void TwoHandles_DisableAndDisable_BothReachTheCommit([Values] bool movementFirst)
+    {
+        using var dbe = SetupEngine();
+        var id = SpawnUnit(dbe, positionEnabled: true);
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var movement = t.OpenMut(id);
+            var location = t.OpenMut(id);
+            if (movementFirst)
+            {
+                movement.Disable(EcsUnit.Velocity);
+                location.Disable(EcsUnit.Position);
+                Assert.That(location.IsEnabled(EcsUnit.Velocity), Is.False, "the acting handle adopts the staged mask");
+            }
+            else
+            {
+                location.Disable(EcsUnit.Position);
+                movement.Disable(EcsUnit.Velocity);
+                Assert.That(movement.IsEnabled(EcsUnit.Position), Is.False, "the acting handle adopts the staged mask");
+            }
+
+            var fresh = t.Open(id);
+            Assert.That((fresh.IsEnabled(EcsUnit.Position), fresh.IsEnabled(EcsUnit.Velocity)), Is.EqualTo((false, false)), "the transaction's own view");
+            Assert.That(t.Commit(), Is.True);
+        }
+
+        Assert.That(CommittedBits(dbe, id), Is.EqualTo((false, false)));
+    }
+
+    /// <summary>
+    /// One handle disables Velocity, the other enables the disabled Position — in either order. Neither undoes the other (#1743).
+    /// </summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void TwoHandles_DisableAndEnable_BothReachTheCommit([Values] bool disableFirst)
+    {
+        using var dbe = SetupEngine();
+        var id = SpawnUnit(dbe, positionEnabled: false);
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var movement = t.OpenMut(id);
+            var location = t.OpenMut(id);
+            if (disableFirst)
+            {
+                movement.Disable(EcsUnit.Velocity);
+                location.Enable(EcsUnit.Position);
+            }
+            else
+            {
+                location.Enable(EcsUnit.Position);
+                movement.Disable(EcsUnit.Velocity);
+            }
+
+            Assert.That(t.Commit(), Is.True);
+        }
+
+        Assert.That(CommittedBits(dbe, id), Is.EqualTo((true, false)));
+    }
+
+    /// <summary>The same component through both handles: the operations apply in the order they were made, as through one handle.</summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void TwoHandles_SameComponent_TheLaterOperationWins([Values] bool endEnabled)
+    {
+        using var dbe = SetupEngine();
+        var id = SpawnUnit(dbe, positionEnabled: true);
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var first = t.OpenMut(id);
+            var second = t.OpenMut(id);
+            if (endEnabled)
+            {
+                first.Disable(EcsUnit.Velocity);
+                second.Enable(EcsUnit.Velocity);
+            }
+            else
+            {
+                first.Enable(EcsUnit.Velocity);
+                second.Disable(EcsUnit.Velocity);
+            }
+
+            Assert.That(t.Commit(), Is.True);
+        }
+
+        Assert.That(CommittedBits(dbe, id), Is.EqualTo((true, endEnabled)));
+    }
 }
 
 [Component("Typhon.Test.EnableDisable.TrA", 1, StorageMode = StorageMode.Transient)]

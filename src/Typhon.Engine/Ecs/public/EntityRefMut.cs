@@ -669,8 +669,9 @@ public unsafe ref struct EntityRefMut
         _ref._enabledBits &= (ushort)~(1 << slot);
 
         // Staged only. The cluster's EnabledBits copy is written at commit by FlushPendingEnableDisable, never from here: a write at staging reached every
-        // concurrent bulk scan before commit and survived a rollback (#998, rule ENABLE-01).
-        _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits);
+        // concurrent bulk scan before commit and survived a rollback (#998, rule ENABLE-01). Staged as a delta on what the transaction already staged,
+        // and the handle adopts the result: another handle's changes to the entity are kept and seen (ENABLE-02, #1743).
+        _ref._enabledBits = _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits, 0, (ushort)(1 << slot));
     }
 
     /// <summary>
@@ -733,7 +734,7 @@ public unsafe ref struct EntityRefMut
             }
         }
 
-        _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits);
+        _ref._enabledBits = _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits, (ushort)(1 << slot), 0);   // a delta (see Disable)
     }
 
     /// <summary>Enable a component by handle. Stages the change for commit.</summary>
@@ -765,8 +766,8 @@ public unsafe ref struct EntityRefMut
               + "Use Enable(comp, in value) to supply one, or set it at Spawn.");
         }
 
-        // Staged only — the cluster copy is written at commit (see Disable).
+        // Staged only — the cluster copy is written at commit, and as a delta (see Disable).
         _ref._enabledBits |= (ushort)(1 << slot);
-        _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits);
+        _ref._enabledBits = _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits, (ushort)(1 << slot), 0);
     }
 }
