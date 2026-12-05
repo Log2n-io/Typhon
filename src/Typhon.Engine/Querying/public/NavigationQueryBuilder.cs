@@ -58,14 +58,17 @@ public class NavigationQueryBuilder<TSource, TTarget> where TSource : unmanaged 
         [CallerFilePath]   string callerFile = null,
         [CallerLineNumber] int    callerLine = 0,
         [CallerMemberName] string callerMethod = null)
-        => ToViewAt(null, bufferCapacity, callerFile, callerLine, callerMethod);
+        => ToViewAt(null, null, bufferCapacity, callerFile, callerLine, callerMethod);
 
     /// <summary>
     /// <see cref="ToView"/>, populated at <paramref name="creator"/>'s snapshot when given (#1247): a view built from a transaction's query answers what that
     /// query would, as <c>EcsQuery.ToView</c> does — a fresh transaction held a newer snapshot, so the view held sources spawned after the creator's and
     /// dropped ones destroyed after it. Null: a fresh transaction, for a builder made from the engine.
+    /// <paramref name="admittedSources"/>: the source archetypes the creating query admits, by catalog id (#1741) — the view's population, its source deltas
+    /// and its fan-out keep to them, as that query's <c>Execute</c> does. Null: every archetype carrying the source component, for a builder made from the
+    /// engine.
     /// </summary>
-    internal ViewBase ToViewAt(Transaction creator, int bufferCapacity, string callerFile, int callerLine, string callerMethod)
+    internal ViewBase ToViewAt(Transaction creator, bool[] admittedSources, int bufferCapacity, string callerFile, int callerLine, string callerMethod)
     {
         if (_sourcePredicates.Count == 0 && _targetPredicates.Count == 0)
         {
@@ -88,7 +91,7 @@ public class NavigationQueryBuilder<TSource, TTarget> where TSource : unmanaged 
 
         // Build the NavigationView
         var view = new NavigationView<TSource, TTarget>(sourceEvals, targetEvals, sourceCT, targetCT, fkFieldIndex, fkField.OffsetInComponentStorage,
-            bufferCapacity, 0, callerFile, callerLine, callerMethod);
+            admittedSources, bufferCapacity, 0, callerFile, callerLine, callerMethod);
 
         // Build field dependency arrays for each component table's ViewRegistry
         // Source needs: FK field + any source predicate fields

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using JetBrains.Annotations;
@@ -43,7 +44,9 @@ public unsafe class EcsNavigationQueryBuilder<TSourceArch, TSource, TTarget> whe
         [CallerMemberName] string callerMethod = null)
     {
         _tx.ResumeIfSuspended();   // EP-03: re-enters a scope a walk step suspended
-        return _inner.ToViewAt(_tx, bufferCapacity, callerFile, callerLine, callerMethod);   // at this query's snapshot (#1247)
+        // At this query's snapshot (#1247), over this query's source archetypes (#1741): the view answers what Execute does.
+        var admitted = _query.AdmittedArchetypesCarrying(ArchetypeRegistry.GetComponentTypeId<TSource>());
+        return _inner.ToViewAt(_tx, admitted, bufferCapacity, callerFile, callerLine, callerMethod);
     }
 
     /// <summary>Execute the navigation query and return matching source entity IDs.</summary>
@@ -65,8 +68,9 @@ public unsafe class EcsNavigationQueryBuilder<TSourceArch, TSource, TTarget> whe
 
         // The FK field's position among the source's indexed fields — indexes both index homes (see FindFKIndexOrdinal).
         var fkFieldOrdinal = PipelineExecutor.FindFKIndexOrdinal(sourceCT, fkField.OffsetInComponentStorage);
-        // Resolved once for the whole query, not per target PK.
-        var candidates = FkReverseLookup.ResolveCandidates(_tx.DBE, ArchetypeRegistry.GetComponentTypeId<TSource>());
+        // Resolved once for the whole query, not per target PK — over the archetypes the query admits only, so an excluded one's tree is never walked.
+        var sourceTypeId = ArchetypeRegistry.GetComponentTypeId<TSource>();
+        var candidates = FkReverseLookup.ResolveCandidates(_tx.DBE, sourceTypeId, _query.AdmittedArchetypesCarrying(sourceTypeId));
 
         // Collect target entity PKs by scanning all archetype EntityMaps that include TTarget.
         // Use a separate scope for the EntityMap scan (avoids nested epoch guard issues with FK lookup).
@@ -159,11 +163,8 @@ public unsafe class EcsNavigationQueryBuilder<TSourceArch, TSource, TTarget> whe
         {
             Tx.NoteEntityOpen();   // EP-03: a target's sources are unbounded, and between two the lookup holds no address
 
-            // Mask is catalog-space; `meta` is already the owning archetype, so no routing-id translation is needed here.
-            if (!Query.MaskTestPublic(meta.ArchetypeId))
-            {
-                return true;
-            }
+            // The candidates hold only the archetypes the mask admits; `meta` is the owning archetype, catalog space like the mask.
+            Debug.Assert(Query.MaskTestPublic(meta.ArchetypeId), "a source of an archetype the query's mask excludes reached the navigation");
 
             if (SourceEvals.Length > 0 && !PipelineExecutor.EvaluateFilters<TSource>(SourceEvals, Tx, sourcePK))
             {

@@ -405,6 +405,11 @@ below names the invariant that proves it.
             children committed now (CASC-01). A navigation's predicates and a view's refresh read committed values at S (Transaction.TryReadCommitted), never
             t's own unpublished writes — a refresh folded the refresher's write and kept it past its rollback; a navigation view built from t's query
             is populated at t's snapshot (NavigationQueryBuilder.ToViewAt)
+  invariant a navigation view built from a query answers what that query's navigation does over the same SOURCE ARCHETYPES: the query's mask
+            (Query/QueryExact, With, Without), taken once (EcsQuery.AdmittedArchetypesCarrying), bounds its population, its FK candidates (so its
+            fan-out and FkSnapshot) and every source delta it applies — a delta's routing id translated to the catalog id first (SCHEMA-03). A
+            source query clause neither applies (Enabled/Disabled, WhereField, Where, spatial, OrderBy/Skip/Take) is refused at NavigateField
+            (#1741: QueryExact's view held the other archetype's sources and took an excluded spawn as an Added delta)
   invariant a spatial query, in each archetype that promises isolation, takes out of its HEAD answer every slot whose VALUE stamp is above S
             (a move of a Versioned spatial field is an update: it moves no index key) — every slot with a destroy pending or a died watermark
             recorded without a stamp — and decides it again: visible at S, in the queried realm, its bounds at S (a Versioned field through its
@@ -423,7 +428,7 @@ below names the invariant that proves it.
             once per target: an exact key needs no floor. Early termination stays proportional to what is read
   scope: Transaction.EnumerateIndex, Transaction.NoteVersionedUpdate, IndexEntityEnumerator.MoveNext, IndexEntityEnumerator.TryResolve,
          IndexEntityEnumerator.CheckChangesSinceLastRead, FkSnapshot.Admits, FkReverseLookup.ForEachSource, NavigationView.SourcesAt,
-         NavigationQueryBuilder.ToViewAt, Transaction.TryReadCommitted, EcsViewFieldReader.EvaluateAllFields, EcsQuery.ApplySpatialSnapshot,
+         NavigationQueryBuilder.ToViewAt, NavigationView.AdmitsSource, EcsQuery.AdmittedArchetypesCarrying, Transaction.TryReadCommitted, EcsViewFieldReader.EvaluateAllFields, EcsQuery.ApplySpatialSnapshot,
          EcsQuery.MatchesSpatialShape,
          IndexEntityEnumerator.AttachSnapshotSide, IndexSnapshotSide.Create, IndexSnapshotSide.Refresh, IndexSnapshotSide.IsDropped
   on_violation: an older reader lost an entity a destroy newer than its snapshot took out of the tree, returned an updated entity under its newer key
@@ -446,5 +451,7 @@ below names the invariant that proves it.
             fan-out at HEAD, the committed read seeing own writes, a fresh transaction populating, a tree candidate not gated, the side's rows not
             added — each red. SpatialSnapshotTests [VerifiesRule] — a destroy newer than the snapshot and a later spawn, on every shape; a Versioned
             spatial field moved after the snapshot, on every shape. Mutants: no spatial snapshot, Versioned bounds from the HEAD, the HEAD answer
-            kept, the shape test admitting all — each red
+            kept, the shape test admitting all — each red. ClusterFkNavigationTests [VerifiesRule] — an exact query's view against its Execute at
+            population, after an excluded spawn, an excluded retarget and a target's crossing out and back; a polymorphic query's view admitting the
+            subtypes only. Mutants: the view built unfiltered, source deltas unfiltered, the candidates unfiltered — each red
   requires: VIS-09, VIS-12, VIS-11, QENABLE-01

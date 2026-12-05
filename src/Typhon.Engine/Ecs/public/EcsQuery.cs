@@ -905,12 +905,49 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// rather than the archetype's composition.
     /// </para>
     /// </remarks>
-    /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>.</exception>
+    /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>, or this query carries a clause other than its
+    /// archetype set (see <see cref="RequireNavigableSource"/>).</exception>
     public readonly EcsNavigationQueryBuilder<TArchetype, TSource, TTarget> NavigateField<TSource, TTarget>(Expression<Func<TSource, long>> fkSelector)
         where TSource : unmanaged where TTarget : unmanaged
     {
+        RequireNavigableSource();
         var fkFieldName = ExpressionParser.ExtractFieldName(fkSelector);
         return new EcsNavigationQueryBuilder<TArchetype, TSource, TTarget>(this, _tx, fkFieldName);
+    }
+
+    /// <summary>
+    /// Throws at the <c>NavigateField</c> call when this query carries a clause a navigation does not apply (#1741): a navigation takes from its source
+    /// query the archetype set alone — <c>Query</c>/<c>QueryExact</c>, <c>With</c>, <c>Without</c> — and both its <c>Execute</c> and its view ignored
+    /// <c>Enabled</c>/<c>Disabled</c>, <c>WhereField</c>, <c>Where</c>, a spatial predicate and <c>OrderBy</c>/<c>Skip</c>/<c>Take</c>, answering a wider
+    /// set than the query read. Raised where the clause meets the navigation, as QCLAUSE-02 raises a clause that cannot hold.
+    /// </summary>
+    private readonly void RequireNavigableSource()
+    {
+        if (!IsMembershipQuery || _orderBy.HasValue || _realmNamed)
+        {
+            throw new NotSupportedException(
+                $"NavigateField on Query<{typeof(TArchetype).Name}>: a navigation applies only the query's archetype set (Query/QueryExact, With, Without). "
+                + "Enabled/Disabled, WhereField, Where, spatial predicates, InRealm and OrderBy/Skip/Take on the source query are not supported; "
+                + "put source conditions in the navigation's Where((s, t) => ...) instead.");
+        }
+    }
+
+    /// <summary>
+    /// The archetypes carrying <paramref name="componentTypeId"/> this query admits, indexed by catalog id (#1741): a navigation's source set, taken once
+    /// so its view applies the query's mask as its <c>Execute</c> does. Archetypes registered later are not admitted, as the mask itself does not admit them.
+    /// </summary>
+    internal readonly bool[] AdmittedArchetypesCarrying(int componentTypeId)
+    {
+        var admitted = new bool[Math.Max(ArchetypeRegistry.MaxArchetypeId, 0) + 1];
+        foreach (var meta in ArchetypeRegistry.GetAllArchetypes())
+        {
+            if (meta.ArchetypeId < admitted.Length && meta.TryGetSlot(componentTypeId, out _) && MaskTest(meta.ArchetypeId))
+            {
+                admitted[meta.ArchetypeId] = true;
+            }
+        }
+
+        return admitted;
     }
 
     /// <summary>
@@ -920,12 +957,14 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// The link is indexed and read as its id's eight bytes, exactly as the <c>long</c> form's field, so both forms run the same join (QCLAUSE-03). This is
     /// a separate overload because a link has no conversion to <c>long</c>: the long selector cannot name it.
     /// </remarks>
-    /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>.</exception>
+    /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>, or this query carries a clause other than its
+    /// archetype set (see <see cref="RequireNavigableSource"/>).</exception>
     /// <exception cref="InvalidOperationException">The field is an <see cref="EntityLink{T}"/> and no archetype the link can point at carries
     /// <typeparamref name="TTarget"/>.</exception>
     public readonly EcsNavigationQueryBuilder<TArchetype, TSource, TTarget> NavigateField<TSource, TTarget>(Expression<Func<TSource, EntityId>> fkSelector)
         where TSource : unmanaged where TTarget : unmanaged
     {
+        RequireNavigableSource();
         var fkFieldName = ExpressionParser.ExtractFieldName(fkSelector);
         NavigationQueryBuilder<TSource, TTarget>.RequireLinkCanReachTarget(fkFieldName);
         return new EcsNavigationQueryBuilder<TArchetype, TSource, TTarget>(this, _tx, fkFieldName);
