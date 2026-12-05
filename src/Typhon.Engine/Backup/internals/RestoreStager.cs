@@ -52,6 +52,12 @@ internal sealed class RestoreOptions
 /// <summary>What a restore did.</summary>
 internal sealed class RestoreOutcome
 {
+    /// <summary>
+    /// The pack that stood for the point when the restore resolved its chain: the one it read. Never re-read from the store afterwards, where a
+    /// retention or a compaction that ran meanwhile has removed or replaced it (#1739).
+    /// </summary>
+    public CatalogPack Point { get; init; }
+
     public uint PointId { get; init; }
 
     public BackupKind Kind { get; init; }
@@ -240,6 +246,7 @@ internal static class RestoreStager
 
             return new RestoreOutcome
             {
+                Point = chain.Point,
                 PointId = chain.Point.BackupId,
                 Kind = chain.Point.Kind,
                 CheckpointLsn = chain.Point.CheckpointLsn,
