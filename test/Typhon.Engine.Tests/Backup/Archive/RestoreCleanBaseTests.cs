@@ -34,6 +34,45 @@ class RestoreCleanBaseTests : ArchiveTestBase<RestoreCleanBaseTests>
         RuleMutants.AssertDetects("BKP-11", Marker, () => AssertTargetState(run, dir, cut));
     }
 
+    /// <summary>
+    /// #1739: an archived segment the plan named and a concurrent prune removed before the staging read it fails the restore as an unreachable target
+    /// (a gap) — not a bare FileNotFoundException — and publishes nothing. Staged: the segments are deleted from inside the materializer's first
+    /// progress report, which runs before the WAL is written.
+    /// </summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public void AnArchivedSegmentPrunedMidRestore_FailsAsAGap_PublishingNothing()
+    {
+        var run = RunArchivedWorkload(TestSeed.For("bkp-archive-clean-base"), stepsPerPhase: 4);
+        var clean = StoreView.Open(StorePath, trustCatalog: false).Find(run.Points[1]).Original;
+        var target = run.Frames.Select(f => f.LastLsn).Where(l => l > clean.PointLsn && run.Expected(l) != run.Expected(clean.PointLsn)).Max();
+        var dir = Path.Combine(TestStorage.Root, nameof(RestoreCleanBaseTests), CurrentDatabaseName + ".pruned");
+        if (Directory.Exists(dir))
+        {
+            Directory.Delete(dir, true);
+        }
+
+        var pruned = 0;
+        var options = new RestoreOptions
+        {
+            Progress = (_, _) =>
+            {
+                if (System.Threading.Interlocked.Exchange(ref pruned, 1) == 0)
+                {
+                    foreach (var twal in Directory.EnumerateFiles(StorePath, "*" + ArchiveFormat.Extension, SearchOption.AllDirectories))
+                    {
+                        File.Delete(twal);
+                    }
+                }
+            },
+        };
+
+        var ex = Assert.Throws<RestoreTargetUnreachableException>(() => RestoreStager.Run(StorePath, PointSelector.AtLsn(target), dir, options));
+        Assert.That(pruned, Is.EqualTo(1), "precondition: the segments were pruned mid-restore");
+        Assert.That(ex.Reason, Is.EqualTo(RestoreUnreachableReason.Gap));
+        Assert.That(Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any(), Is.False, "a failed restore published a bundle");
+    }
+
     private (ArchivedWorkloadResult Run, string Dir, long Cut) RestorePastTheCleanBase(bool dropForce)
     {
         var run = RunArchivedWorkload(TestSeed.For("bkp-archive-clean-base"), stepsPerPhase: 4);
