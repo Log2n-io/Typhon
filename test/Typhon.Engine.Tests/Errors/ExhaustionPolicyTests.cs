@@ -2,7 +2,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 using Serilog;
+using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace Typhon.Engine.Tests;
 
@@ -92,6 +94,107 @@ class ExhaustionPolicyTests : TestBase<ExhaustionPolicyTests>
             foreach (var t in transactions)
             {
                 t.Rollback();
+                t.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// #1740: the limit holds under concurrent creation. With one slot left, four creators released together by a barrier admit exactly one; the check and
+    /// the take used to be separate steps, and all four saw the free slot. Each round holds the winners on their own threads (transactions are
+    /// thread-affine) until the round is counted.
+    /// </summary>
+    [Test]
+    public void TransactionPool_ConcurrentCreatorsAtLastSlot_AdmitExactlyOne()
+    {
+        using var scope = ServiceProvider.CreateScope();
+        var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
+        RegisterComponents(dbe);
+
+        const int workerCount = 4;
+        const int rounds = 30;
+        var timeout = TimeSpan.FromSeconds(10);
+        var held = new List<Transaction>();
+        var barrier = new Barrier(workerCount + 1);
+        var admitted = 0;
+        Exception unexpected = null;
+        var admittedPerRound = new int[rounds];
+        var activePerRound = new int[rounds];
+        var threads = new Thread[workerCount];
+        try
+        {
+            for (int i = 0; i < TestMaxActiveTransactions - 1; i++)
+            {
+                held.Add(dbe.CreateReadOnlyTransaction());
+            }
+
+            for (int w = 0; w < workerCount; w++)
+            {
+                threads[w] = new Thread(() =>
+                {
+                    for (int r = 0; r < rounds; r++)
+                    {
+                        if (!barrier.SignalAndWait(timeout))
+                        {
+                            return;
+                        }
+
+                        Transaction tx = null;
+                        try
+                        {
+                            tx = dbe.CreateReadOnlyTransaction();
+                            Interlocked.Increment(ref admitted);
+                        }
+                        catch (ResourceExhaustedException)
+                        {
+                            // The refusal the limit owes the others.
+                        }
+                        catch (Exception ex)
+                        {
+                            Interlocked.CompareExchange(ref unexpected, ex, null);
+                        }
+
+                        // Counted, then released: the winner holds its slot until the main thread has read the round.
+                        if (!barrier.SignalAndWait(timeout) || !barrier.SignalAndWait(timeout))
+                        {
+                            tx?.Dispose();
+                            return;
+                        }
+
+                        tx?.Dispose();
+                        if (!barrier.SignalAndWait(timeout))
+                        {
+                            return;
+                        }
+                    }
+                }) { IsBackground = true, Name = $"Creator{w}" };
+                threads[w].Start();
+            }
+
+            for (int r = 0; r < rounds; r++)
+            {
+                Assert.That(barrier.SignalAndWait(timeout), Is.True, "start barrier");
+                Assert.That(barrier.SignalAndWait(timeout), Is.True, "result barrier");
+                admittedPerRound[r] = Interlocked.Exchange(ref admitted, 0);
+                activePerRound[r] = dbe.TransactionChain.ActiveCount;
+                Assert.That(barrier.SignalAndWait(timeout), Is.True, "release barrier");
+                Assert.That(barrier.SignalAndWait(timeout), Is.True, "disposed barrier");
+            }
+
+            foreach (var t in threads)
+            {
+                t.Join(timeout);
+            }
+
+            Assert.That(unexpected, Is.Null);
+            Assert.That(admittedPerRound, Is.All.EqualTo(1), "one free slot admits one creator per round");
+            Assert.That(activePerRound, Is.All.EqualTo(TestMaxActiveTransactions), "never more live than the limit");
+            Assert.That(dbe.TransactionChain.ActiveCount, Is.EqualTo(TestMaxActiveTransactions - 1));
+        }
+        finally
+        {
+            foreach (var t in held)
+            {
                 t.Dispose();
             }
         }
