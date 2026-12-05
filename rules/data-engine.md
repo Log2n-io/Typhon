@@ -289,7 +289,9 @@ below names the invariant that proves it.
   invariant a history ages out once the snapshot floor passes its last stamp: every retirement of the tail transaction
             while any override lives prunes (EnabledBitsOverrides.Prune), whether or not a destroyed entity is due
             (DatabaseEngine.HasEcsCleanupWork) — gated on the destroy queue, a workload that destroys nothing kept every
-            override for ever, and every resolution off the zero-override fast path (#1747)
+            override for ever, and every resolution off the zero-override fast path (#1747). The prune walks the histories
+            only once the floor reaches the lowest published stamp no walk removed yet (or an abort emptied a history);
+            below it, it returns in O(1) without allocating — a publish lowers that bound after stamping its entry
   note two concurrent changes of one entity's bits keep last-publisher-wins on the inline copy, and a change recorded against
        bits another commit changed after this one's PREPARE carries stale old bits
   scope: Transaction.MarkEnableDisablePending, Transaction.UnmarkEnableDisablePending, EnabledBitsHistory.ResolveAt,

@@ -1073,6 +1073,57 @@ class EnableDisableTests : TestBase<EnableDisableTests>
     }
 
     /// <summary>
+    /// The prune runs at every tail retirement while an override lives, so it walks the histories only once the floor reaches the lowest stamp a walk can
+    /// remove: at an unchanged floor it returns without walking (#1747).
+    /// </summary>
+    [Test]
+    public void EnabledBitsOverrides_Prune_WalksOnlyWhenTheFloorReachesAPrunableStamp()
+    {
+        var overrides = new EnabledBitsOverrides();
+        var a = EntityId.FromParts(1, 1);
+        var b = EntityId.FromParts(1, 2);   // same key, other archetype: its own history
+        overrides.AddPending(a, 5, 0b11, 0b01);
+        overrides.Publish(a, 5, 10);
+        overrides.AddPending(b, 6, 0b11, 0b10);
+        overrides.Publish(b, 6, 20);
+        Assert.That(overrides._overrideCount, Is.EqualTo(2));
+
+        overrides.Prune(9);
+        overrides.Prune(9);
+        Assert.That(overrides._pruneWalks, Is.Zero, "below the lowest stamp nothing can go: no walk");
+
+        overrides.Prune(15);
+        Assert.Multiple(() =>
+        {
+            Assert.That(overrides._pruneWalks, Is.EqualTo(1));
+            Assert.That(overrides._overrideCount, Is.EqualTo(1), "a's history (stamp 10) is gone, b's (20) kept");
+        });
+
+        overrides.Prune(15);
+        overrides.Prune(19);
+        Assert.That(overrides._pruneWalks, Is.EqualTo(1), "the floor has not reached b's stamp: no walk");
+
+        overrides.Prune(20);
+        Assert.Multiple(() =>
+        {
+            Assert.That(overrides._pruneWalks, Is.EqualTo(2));
+            Assert.That(overrides._overrideCount, Is.Zero);
+        });
+
+        // A change still pending is not prunable; aborted, it empties its history, which the next prune removes at any floor.
+        overrides.AddPending(a, 30, 0b01, 0b11);
+        overrides.Prune(25);
+        Assert.That(overrides._pruneWalks, Is.EqualTo(2), "a pending change gives nothing to remove");
+        overrides.RemovePending(a, 30);
+        overrides.Prune(25);
+        Assert.Multiple(() =>
+        {
+            Assert.That(overrides._pruneWalks, Is.EqualTo(3));
+            Assert.That(overrides._overrideCount, Is.Zero, "the history the abort emptied is removed");
+        });
+    }
+
+    /// <summary>
     /// The overrides age out when the snapshot floor passes them, in a workload that destroys nothing: the prune ran only behind a due destroy, so the
     /// dictionary never emptied and every enabled-bits resolution stayed off the zero-override fast path (#1747).
     /// </summary>

@@ -32,6 +32,20 @@ internal partial class EnabledBitsOverrides
     /// <summary>Whether the high-water-mark warning has already been emitted (avoid log spam).</summary>
     private volatile bool _highWaterMarkWarned;
 
+    /// <summary>
+    /// The lowest snapshot floor at which <see cref="Prune"/> can remove something: the lowest published stamp no walk has removed yet, or
+    /// <see cref="long.MinValue"/> when an abort emptied a history. Below it a prune returns in O(1) without walking (#1747).
+    /// </summary>
+    /// <remarks>
+    /// Only lowered (<see cref="LowerPrunableAt"/>, an interlocked min) except by a walk, which raises it to <see cref="long.MaxValue"/> BEFORE it reads any
+    /// history and merges back the lowest stamp it kept. A publish lowers it AFTER stamping its entry: either the walk reads the stamped entry, or the publish's
+    /// lowering lands after the walk's reset — no prunable entry is ever left above the gate. Interlocked on both sides: full fences on x64 and arm64.
+    /// </remarks>
+    private long _prunableAt = long.MaxValue;
+
+    /// <summary>Number of walks <see cref="Prune"/> made. Test seam: a prune at an unchanged floor must not walk.</summary>
+    internal int _pruneWalks;
+
     internal EnabledBitsOverrides(ILogger log = null) => _log = log;
 
     /// <summary>
@@ -74,15 +88,31 @@ internal partial class EnabledBitsOverrides
         if (_overrides.TryGetValue(entityId, out var history))
         {
             history.Publish(owner, stamp);
+            LowerPrunableAt(stamp);
         }
     }
 
     /// <summary>An aborted commit's pending change of <paramref name="entityId"/> is dropped.</summary>
     public void RemovePending(EntityId entityId, long owner)
     {
-        if (_overrides.TryGetValue(entityId, out var history))
+        if (_overrides.TryGetValue(entityId, out var history) && history.RemovePending(owner))
         {
-            history.RemovePending(owner);
+            LowerPrunableAt(long.MinValue);   // emptied by the abort: the next prune removes it, whatever the floor
+        }
+    }
+
+    private void LowerPrunableAt(long floor)
+    {
+        var current = Interlocked.Read(ref _prunableAt);
+        while (floor < current)
+        {
+            var seen = Interlocked.CompareExchange(ref _prunableAt, floor, current);
+            if (seen == current)
+            {
+                return;
+            }
+
+            current = seen;
         }
     }
 
@@ -120,19 +150,39 @@ internal partial class EnabledBitsOverrides
     /// </summary>
     public void Prune(long minTSN)
     {
-        if (_overrideCount == 0)
+        // O(1) and allocation-free until the floor passes the lowest stamp a walk can remove: the prune runs at each tail retirement while any override lives.
+        if (_overrideCount == 0 || Interlocked.Read(ref _prunableAt) > minTSN)
         {
             return;
         }
 
-        // Allocated only when a history empties: the prune runs at each tail retirement while any override lives, most of them removing nothing.
+        // Reset before reading any history (see _prunableAt); a concurrent prune then sees the gate closed and leaves the walk to this one.
+        Interlocked.Exchange(ref _prunableAt, long.MaxValue);
+        Interlocked.Increment(ref _pruneWalks);
+
         List<EntityId> toRemove = null;
-        foreach (var kvp in _overrides)
+        var minKept = long.MaxValue;
+        var walked = false;
+        try
         {
-            if (kvp.Value.TryPrune(minTSN))
+            foreach (var kvp in _overrides)
             {
-                (toRemove ??= []).Add(kvp.Key);
+                if (kvp.Value.TryPrune(minTSN, out var kept))
+                {
+                    (toRemove ??= []).Add(kvp.Key);
+                }
+                else if (kept < minKept)
+                {
+                    minKept = kept;
+                }
             }
+
+            walked = true;
+        }
+        finally
+        {
+            // A walk cut short has not seen every history: the gate stays open for the next prune.
+            LowerPrunableAt(walked ? minKept : long.MinValue);
         }
 
         if (toRemove == null)
