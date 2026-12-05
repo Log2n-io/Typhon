@@ -604,8 +604,82 @@ internal sealed class GroupRequests
         return true;
     }
 
-    /// <summary>How many answers a session is owed: the most <see cref="Emit"/> can add to its next frame, which the frame budget reserves (15 § 4.4).</summary>
+    /// <summary>How many answers a session is owed.</summary>
     public int OwedAnswers(SessionId session) => Of(session)?.Answers.Count ?? 0;
+
+    /// <summary>The wire size of an <c>APPLIED</c> answer: kind, u16 request id (<see cref="FrameAssembler"/>'s <c>WriteSources</c>).</summary>
+    internal const int AppliedAnswerBytes = 1 + 2;
+
+    /// <summary>The wire size of an error answer: kind, u16 request id, u16 code.</summary>
+    internal const int ErrorAnswerBytes = 1 + 2 + 2;
+
+    /// <summary>
+    /// The most bytes <see cref="Emit"/> can add to the frame being assembled for <paramref name="session"/>, which the frame budget reserves before the
+    /// fit (15 § 4.4): each answer that can be due, at its exact size, and the SOURCES block's header. Emit's own test with <c>holdCompletions</c> off,
+    /// which only adds answers — a
+    /// subscription still waiting on its key is not due, and is not reserved: at a login asking for hundreds of keys, reserving those starved the
+    /// session's entity records. A waiting subscription the profile stops naming is reserved as the error it becomes.
+    /// </summary>
+    public int DueAnswerBytes(SessionId session, PushReplication push, string profileName)
+    {
+        var state = Of(session);
+        if (state == null || state.Answers.Count == 0)
+        {
+            return 0;
+        }
+
+        var named = profileName != null && _named.TryGetValue(profileName, out var n) ? n : null;
+        var answers = state.Answers;
+        var bytes = 0;
+        for (var i = 0; i < answers.Count; i++)
+        {
+            var answer = answers[i];
+            var due = DueOf(state, session, in answer, push, named, holdCompletions: false);
+            bytes += due == AnswerDue.NotInProfile || (due == AnswerDue.Due && answer.Code != 0) ? ErrorAnswerBytes
+                : due == AnswerDue.Due ? AppliedAnswerBytes : 0;
+        }
+
+        // The SOURCES block's own bytes when the gather left it empty: type, length prefix, record count.
+        return bytes > 0 ? bytes + 1 + 5 + 5 : 0;
+    }
+
+    private enum AnswerDue : byte
+    {
+        NotDue,
+        Due,
+
+        /// <summary>A subscription waiting on its key whose profile no longer names the set: due, as a NotInProfile error.</summary>
+        NotInProfile,
+    }
+
+    /// <summary>
+    /// Whether an answer is due in the frame being assembled: the one test <see cref="Emit"/> applies and <see cref="DueAnswerBytes"/> reserves for, so
+    /// the reservation is always a superset of what is emitted (holding completions only removes answers).
+    /// </summary>
+    private static AnswerDue DueOf(SessionGroupRequests state, SessionId session, in GroupAnswer answer, PushReplication push, bool[] named,
+        bool holdCompletions)
+    {
+        switch (answer.Due)
+        {
+            case GroupAnswer.Now:
+                return AnswerDue.Due;
+            case GroupAnswer.WhenComplete:
+                if (state.Find(answer.Set, answer.Key) >= 0 && (named == null || !named[answer.Set]))
+                {
+                    return AnswerDue.NotInProfile;
+                }
+
+                return state.Find(answer.Set, answer.Key) < 0
+                       || (!holdCompletions && push?.GroupKeyStateOf(session, answer.Set, answer.Key) == GroupKeyState.Complete)
+                    ? AnswerDue.Due
+                    : AnswerDue.NotDue;
+            default:
+                return state.Find(answer.Set, answer.Key) >= 0 || push == null
+                       || push.GroupKeyStateOf(session, answer.Set, answer.Key) == GroupKeyState.NotHeld
+                    ? AnswerDue.Due
+                    : AnswerDue.NotDue;
+        }
+    }
 
     /// <summary>
     /// The answers due in the frame being assembled for <paramref name="session"/>, after its group gather: each error, each subscription whose key is now
@@ -639,34 +713,17 @@ internal sealed class GroupRequests
         for (var i = 0; i < answers.Count; i++)
         {
             var answer = answers[i];
-            bool due;
-            switch (answer.Due)
-            {
-                case GroupAnswer.Now:
-                    due = true;
-                    break;
-                case GroupAnswer.WhenComplete:
-                    if (state.Find(answer.Set, answer.Key) >= 0 && (named == null || !named[answer.Set]))
-                    {
-                        state.Remove(answer.Set, answer.Key, SessionGroupRequests.FromClient);
-                        answer.Code = SourceErrorCodes.NotInProfile;
-                        answers[i] = answer;
-                        due = true;
-                        break;
-                    }
-
-                    due = state.Find(answer.Set, answer.Key) < 0
-                          || (!holdCompletions && push?.GroupKeyStateOf(session, answer.Set, answer.Key) == GroupKeyState.Complete);
-                    break;
-                default:
-                    due = state.Find(answer.Set, answer.Key) >= 0 || push == null
-                        || push.GroupKeyStateOf(session, answer.Set, answer.Key) == GroupKeyState.NotHeld;
-                    break;
-            }
-
-            if (!due)
+            var due = DueOf(state, session, in answer, push, named, holdCompletions);
+            if (due == AnswerDue.NotDue)
             {
                 continue;
+            }
+
+            if (due == AnswerDue.NotInProfile)
+            {
+                state.Remove(answer.Set, answer.Key, SessionGroupRequests.FromClient);
+                answer.Code = SourceErrorCodes.NotInProfile;
+                answers[i] = answer;
             }
 
             scratch.GroupRecords.Add(answer.Code == 0

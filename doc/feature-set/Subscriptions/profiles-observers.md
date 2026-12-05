@@ -19,7 +19,8 @@ what it holds.
 
 - **One entity observer per profile**: `World()`, `Sphere(r, leave:, max:)` or `ClientRegion(maxEdgeM)`, over the archetypes named with
   `.Of<T>()`. Beside it, at most one `Aggregate(tileM, rateHz, radiusM)`: per-tile, per-archetype counts in `AGG` blocks, refreshed at a
-  bounded rate, never entity records.
+  bounded rate, never entity records. An aggregate larger than its share of a frame — a whole map at a small frame limit — is spread over the
+  session's next frames by bytes.
 - **Held = geometry.** A Sphere session holds an entity when the entity's visibility position is within the radius of the session's anchor
   and its replication cell has been delivered; nothing is stored per (session, entity). The anchor moves only when the viewpoint drifts past
   a small slack, so a still session costs nothing.

@@ -946,6 +946,47 @@ sealed class EventDeliveryTests : TestBase<EventDeliveryTests>
     }
 
     /// <summary>
+    /// A session bound to no profile is held to its own frame limit (C10), as a push session is: a burst of broadcast chatter is shed to half of it, and no
+    /// frame it is sent exceeds it. Its frames were measured against the engine's ceiling instead — 128 KiB of events for a session admitted at 1 KiB.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-36")]
+    public void ASessionWithNoProfileIsHeldToItsOwnFrameLimit()
+    {
+        const int limit = 1024;
+        var dbe = ProjectionTestSchema.SetupEngine(ServiceProvider);
+        var creatures = Spawn(dbe, 1, 0f);
+        using var harness = Harness(dbe, nameof(ASessionWithNoProfileIsHeldToItsOwnFrameLimit));
+        harness.RunFence = true;
+        var lobby = harness.OpenSessions(1, "near")[0];
+        Assert.That(harness.Sessions.SetProfile(lobby, null), Is.True);
+        harness.Sessions.SetFrameBytesForTest(lobby, limit);
+        var tick = 0;
+        harness.RunTick(++tick);
+        harness.Deliver(lobby);
+
+        var commands = harness.Subscriptions.Commands;
+        var chatter = Utf8Text256.From("Utinni! ça va, señor? The dew harvest is late this year, and the Jawas are restless.");
+        for (var k = 0; k < 200; k++)
+        {
+            commands.Emit(new ProjChat { Speaker = creatures[0], Text = chatter, Seq = (ushort)k });
+        }
+
+        for (var t = 0; t < 3; t++)
+        {
+            harness.RunTick(++tick);
+            harness.Deliver(lobby);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Replica(lobby).Events.Received, Is.Not.Empty, "some chatter arrived");
+            Assert.That(harness.LargestFrame, Is.LessThanOrEqualTo(limit), "no frame past the session's limit");
+            Assert.That(harness.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero);
+        });
+    }
+
+    /// <summary>
     /// An event's text reaches a client byte for byte, beside the numbers and the entity it travels with.
     /// </summary>
     /// <remarks>

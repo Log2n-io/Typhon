@@ -107,10 +107,13 @@ internal sealed unsafe partial class FrameAssembler
         return largest;
     }
 
-    /// <summary>The bound of every block of a frame but its entity records (15 § 4.4): what the fit's target leaves for them.</summary>
-    private int OtherBlocksBound(FrameWorkerScratch scratch, bool emitStats, int eventCount, int eventBytes, bool aggWrite, int aggRows,
-        AggregateCounts aggCounts, bool debugWrite, int debugGeometry, in SelfDue self) =>
-        (emitStats ? Stats.MaxBlockBytes : 0) + (eventCount > 0 ? eventBytes + 16 : 0) + (aggWrite ? 24 + (aggRows * 5 * (1 + aggCounts.ArchetypeCount)) : 0)
+    /// <summary>
+    /// The bound of every block of a frame but its entity records (15 § 4.4): what the fit's target leaves for them. <paramref name="aggBytes"/> is the
+    /// AGG block's, metered (#1738), 0 when there is none.
+    /// </summary>
+    private int OtherBlocksBound(FrameWorkerScratch scratch, bool emitStats, int eventCount, int eventBytes, int aggBytes, bool debugWrite,
+        int debugGeometry, in SelfDue self) =>
+        (emitStats ? Stats.MaxBlockBytes : 0) + (eventCount > 0 ? eventBytes + 16 : 0) + aggBytes
         + (debugWrite ? 16 + DebugGrid.MaxBytes + debugGeometry : 0) + SelfBound(in self) + RealmBlockBound + SourcesBound(scratch);
 
     /// <summary>

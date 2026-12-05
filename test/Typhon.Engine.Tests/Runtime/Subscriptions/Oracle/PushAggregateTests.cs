@@ -46,21 +46,30 @@ sealed class PushAggregateTests : TestBase<PushAggregateTests>
 
     /// <summary>
     /// What a client holds of the aggregate is the server's counts: after churn and a quiet stretch in which every session drains, each session's store
-    /// holds, tile for tile and archetype for archetype, what the grid counts — the sums included.
+    /// holds, tile for tile and archetype for archetype, what the grid counts — the sums included. In frames too small for an AGG, too (#1738): carried over
+    /// frames under the same churn and skips, it converges all the same.
     /// </summary>
     /// <param name="skipPercent">The percentage of ticks some sessions' frames are left undrained.</param>
+    /// <param name="frameBytes">The sessions' frame limit; 0 for the default.</param>
     [Test]
     [VerifiesRule("SUB-24")]
-    public void TheClientsCountsAreTheServers([Values(0, 60)] int skipPercent)
+    [VerifiesRule("SUB-03")]
+    public void TheClientsCountsAreTheServers([Values(0, 60)] int skipPercent, [Values(0, 160)] int frameBytes)
     {
         using var oracle = OracleHarness.Create(ProjectionTestSchema.SetupEngine(ServiceProvider), seed: 8200 + skipPercent, [skipPercent, 0, 30, skipPercent],
-            nameof(PushAggregateTests), worldObserver: true, aggregateCells: 2);
+            nameof(PushAggregateTests), worldObserver: true, aggregateCells: frameBytes > 0 ? 1 : 2, frameBytes: frameBytes);
         for (var i = 0; i < 120; i++)
         {
             oracle.Step();
         }
 
         oracle.Quiesce();
+        if (frameBytes > 0)
+        {
+            Assert.That(oracle.Frames.Assembler.AggregatesCarried, Is.Positive, "no AGG was carried: the small frame did not bind");
+            Assert.That(oracle.Frames.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero, "no frame refused as oversize");
+        }
+
         var server = oracle.Push.Aggregates[0];
         var plans = oracle.Frames.Subscriptions.Plans;
         Assert.Multiple(() =>

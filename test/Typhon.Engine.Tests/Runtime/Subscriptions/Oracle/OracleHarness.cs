@@ -505,7 +505,8 @@ internal sealed unsafe class OracleHarness : IDisposable
     {
         foreach (var session in _sessions)
         {
-            if (_harness.StateOf(session) is { OwedCount: > 0 })
+            // Owed records, or an AGG with something still to say (#1738).
+            if (_harness.StateOf(session) is { OwedCount: > 0 } || _harness.Assembler.AggregatePendingOf(session))
             {
                 return true;
             }

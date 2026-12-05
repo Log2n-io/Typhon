@@ -1227,7 +1227,8 @@ public static class TickWriter
     /// <summary>Writes an <c>AGG</c> block. Cells must be in ascending order.</summary>
     /// <param name="w">The writer.</param>
     /// <param name="grid">The grid.</param>
-    /// <param name="reset">Whether unlisted cells are now empty.</param>
+    /// <param name="reset">Whether the grid is cleared before these cells apply. A RESET block may be continued by later frames' non-RESET blocks of the
+    /// grid (03 § 9): unlisted cells are empty only once the server stops sending.</param>
     /// <param name="cells">Each changed cell's index and its counts, one per grid archetype.</param>
     public static void WriteAggregate(ref WireWriter w, CatalogGrid grid, bool reset, IReadOnlyList<(uint Cell, uint[] Counts)> cells)
     {
