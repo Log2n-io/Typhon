@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <functional>
 
 #include "client/client.hpp"
 #include "fake_transport.hpp"
@@ -53,7 +54,16 @@ struct Recorder final : ConnectionListener {
     }
 
     void OnMessage(std::span<const std::uint8_t>, double) override { messages++; }
-    void OnKick(int code, const std::string& reason) override { kicks.emplace_back(code, reason); }
+    std::function<void()> kickHook;
+
+    void OnKick(int code, const std::string& reason) override
+    {
+        kicks.emplace_back(code, reason);
+        if (kickHook)
+        {
+            kickHook();
+        }
+    }
     void OnClose(const ConnectionClose& c) override { closes.push_back(c); }
 };
 
@@ -293,6 +303,37 @@ TEST(Connection_RefusesAPeerThatBreaksTheProtocol)
             CHECK(h.link->closed);
         }
     }
+}
+
+// #1751: the refusal ends the attempt at once — a WELCOME deadline that ran out later must not replace the KICK's code with 4002 — and the server
+// refused, so the client sends no BYE 4004 (which would say the client refused the stream).
+TEST(Connection_EndsTheAttemptOnAKickBeforeWelcomeOnceWithoutABye)
+{
+    Harness h;
+    h.connection->Connect();
+    h.link->Open();
+    h.link->Deliver(Kick(CloseCode::TryAgainLater, "full"));
+    h.Pump();
+    CHECK_EQ(h.recorder.closes.size(), 1u);
+    CHECK_EQ(h.recorder.closes[0].code, CloseCode::TryAgainLater);
+    CHECK_EQ(h.link->sent.size(), 1u);
+
+    h.link->ServerClose(CloseCode::Normal);
+    h.Pump();
+    h.now = 60000;
+    h.connection->Poll(0);
+    CHECK_EQ(h.recorder.closes.size(), 1u);
+}
+
+TEST(Connection_ReportsAKickBeforeWelcomeOnceWhenItsListenerCloses)
+{
+    Harness h;
+    h.recorder.kickHook = [&h] { h.connection->Close(CloseCode::Normal, "giving up"); };
+    h.connection->Connect();
+    h.link->Open();
+    h.link->Deliver(Kick(CloseCode::AuthenticationRejected, "log in again"));
+    h.Pump();
+    CHECK_EQ(h.recorder.closes.size(), 1u);
 }
 
 TEST(Connection_SendsNothingButHelloBeforeWelcomeAndCapsWhatItSends)

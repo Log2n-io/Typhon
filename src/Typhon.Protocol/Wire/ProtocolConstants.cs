@@ -113,6 +113,12 @@ public static class CloseCodes
     /// </summary>
     public const ushort PolicyViolation = 1008;
 
+    /// <summary>
+    /// Abnormal closure: the link ended without a close frame — a reset, a dropped network, a process that died. Never sent on the wire (RFC 6455 § 7.4.1);
+    /// a transport reports it. Transient: every SDK reconnects after it (03 § 3).
+    /// </summary>
+    public const ushort AbnormalClosure = 1006;
+
     /// <summary>A message above its size limit, detected before decoding.</summary>
     public const ushort MessageTooBig = 1009;
 

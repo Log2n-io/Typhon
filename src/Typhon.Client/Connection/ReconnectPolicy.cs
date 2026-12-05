@@ -22,10 +22,10 @@ public enum ReconnectDecision
 /// <remarks>
 /// <para>
 /// <b>The close code is the whole input.</b> [05 § 1](../../../claude/design/Subscriptions/05-sdks.md) splits the codes into three groups, and the split is
-/// about whether the condition can change on its own. A server going away (1001), an internal error (1011), overload (1013), a missed acknowledgement (4001)
-/// and a handshake timeout (4002) are all transient: the same client reconnecting later may well succeed. A protocol error (1002), a malformed payload
-/// (1007), an over-cap message (1009) and a rejected credential (4003) are not — the client would do the identical thing again and be closed for the identical
-/// reason, so retrying is a hot loop that looks like a network problem.
+/// about whether the condition can change on its own. A server going away (1001), a link that died without a close frame (1006), an internal error (1011),
+/// overload (1013), a missed acknowledgement (4001) and a handshake timeout (4002) are all transient: the same client reconnecting later may well succeed.
+/// A protocol error (1002), a malformed payload (1007), an over-cap message (1009) and a rejected credential (4003) are not — the client would do the
+/// identical thing again and be closed for the identical reason, so retrying is a hot loop that looks like a network problem.
 /// </para>
 /// <para>
 /// <b>1000 and the application range are not ours to decide.</b> A normal close is usually the application's own <c>BYE</c>, and 4100–4999 means whatever
@@ -63,9 +63,15 @@ public sealed class ReconnectPolicy
     /// <summary>What to do about a close code, ignoring the attempt cap.</summary>
     /// <param name="code">The close code.</param>
     /// <returns>The decision.</returns>
+    /// <remarks>
+    /// The table is the one the TypeScript and native SDKs implement, pinned for all three by the <c>reconnect</c> golden vector (#1751). A code it does not
+    /// name follows their fallback: the engine-reserved range 4005–4099 is fatal until a rule gives it a meaning, anything else — 1006 among them — transient.
+    /// The .NET client used to stop on every code it did not name, so the commonest real-world loss, a link that died without a close frame, ended it for good.
+    /// </remarks>
     public static ReconnectDecision DecideFor(ushort code) => code switch
     {
         CloseCodes.GoingAway => ReconnectDecision.Retry,
+        CloseCodes.AbnormalClosure => ReconnectDecision.Retry,
         CloseCodes.InternalError => ReconnectDecision.Retry,
         CloseCodes.TryAgainLater => ReconnectDecision.Retry,
         CloseCodes.PolicyViolation => ReconnectDecision.Retry,
@@ -75,8 +81,11 @@ public sealed class ReconnectPolicy
         CloseCodes.MalformedPayload => ReconnectDecision.Stop,
         CloseCodes.MessageTooBig => ReconnectDecision.Stop,
         CloseCodes.AuthenticationRejected => ReconnectDecision.Stop,
+        CloseCodes.ClientRefusedTheStream => ReconnectDecision.Stop,
         CloseCodes.Normal => ReconnectDecision.Application,
-        _ => code >= 4100 ? ReconnectDecision.Application : ReconnectDecision.Stop,
+        >= CloseCodes.FirstApplicationCode and <= CloseCodes.LastApplicationCode => ReconnectDecision.Application,
+        > CloseCodes.ClientRefusedTheStream and < CloseCodes.FirstApplicationCode => ReconnectDecision.Stop,
+        _ => ReconnectDecision.Retry,
     };
 
     /// <summary>
