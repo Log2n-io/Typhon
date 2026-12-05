@@ -80,6 +80,10 @@ public unsafe class EcsView<TArchetype> : ViewBase where TArchetype : class
     // Reusable scratch list for pull-mode refresh removals (avoids per-refresh allocation)
     private List<long> _pullRemoveScratch;
 
+    // The pull refresh's result set, refilled by every refresh (#1759): only the refresh reads it — membership is _entityIds — so one set serves them all and
+    // a steady-state refresh allocates none. It keeps its peak capacity, as _entityIds does.
+    private HashSet<EntityId> _pullResultScratch;
+
     // OR branch state (null for single-branch / pull mode)
     private readonly FieldEvaluator[][] _branchEvaluators;
     private readonly int[][] _branchEvalLookup;
@@ -234,14 +238,22 @@ public unsafe class EcsView<TArchetype> : ViewBase where TArchetype : class
     /// <summary>Build EntityId caches from ViewBase's internal delta dictionary.</summary>
     private void BuildEntityIdCaches()
     {
+        // DeltaView enumerates through an iterator, an allocation per foreach: an empty side is skipped, so a refresh that changed nothing allocates none.
         var delta = GetDelta();
-        foreach (var pk in delta.Added)
+        if (delta.Added.Count > 0)
         {
-            _addedCache.Add(EntityId.FromRaw(pk));
+            foreach (var pk in delta.Added)
+            {
+                _addedCache.Add(EntityId.FromRaw(pk));
+            }
         }
-        foreach (var pk in delta.Removed)
+
+        if (delta.Removed.Count > 0)
         {
-            _removedCache.Add(EntityId.FromRaw(pk));
+            foreach (var pk in delta.Removed)
+            {
+                _removedCache.Add(EntityId.FromRaw(pk));
+            }
         }
     }
 
@@ -672,8 +684,8 @@ public unsafe class EcsView<TArchetype> : ViewBase where TArchetype : class
         try
         {
             _query.UpdateTransaction(tx);
-            _query.ResultSizeHint = _entityIds.Count;
-            var newSet = _query.Execute();
+            _pullResultScratch ??= new HashSet<EntityId>(Math.Max(64, _entityIds.Count));
+            var newSet = _query.ExecuteInto(_pullResultScratch);
 
             // Compute deltas: Added/Removed
             foreach (var id in newSet)

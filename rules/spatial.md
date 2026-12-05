@@ -489,6 +489,10 @@
     the spatial index walks current occupancy and bounds, so the slots changed after the snapshot are decided again from their snapshot
     state, on every shape (EcsQuery.ApplySpatialSnapshot) — before, the destroyed entity was lost and the moved one found at its new place
   never gate on MaskTestByRouting alone: the routing mask is an archetype test and knows nothing about TSNs
+  never walk the index of an archetype the query's mask excludes: ExecuteSpatial tests the mask per ARCHETYPE (catalog id) before it opens
+    that archetype's index or map, and a polymorphic mask still visits every subtype. A cluster archetype's hits are its own entities, so a
+    per-hit routing test only discarded what the walk had paid for — a QueryExact over one of several archetypes sharing the component
+    opened all their clusters for a one-row answer (#1758)
   never stackalloc the record buffer inside the per-archetype loop — it is sized once, to the widest gated
     record, and reused, or the frame grows with the number of spatial archetypes in the query
   scope: EcsQuery`1.ExecuteSpatial, EcsQuery`1.CollectClusterRay, EcsQuery`1.CollectClusterFrustum,
@@ -497,7 +501,9 @@
   verified: SpatialSnapshotIsolationTests.ASpatialQueryDoesNotSeeEntitiesCommittedAfterItsSnapshot over both
     Versioned spatial shapes the axis kit builds (PureVersioned and VerPlusTransient): a reader takes its
     snapshot, five more entities are committed inside its query box and published by a fence, and the reader's
-    box count must not move. It failed 6 of 6 cells before the gate (Expected 40, But was 45)
+    box count must not move. It failed 6 of 6 cells before the gate (Expected 40, But was 45).
+    SpatialArchetypeMaskTests [VerifiesRule] — an exact query opens no cluster of an excluded archetype (telemetry), a polymorphic one still
+    visits the subtype. Mutant: the per-archetype mask test removed, the per-hit routing test restored (36 decoy clusters opened — red)
   on_violation:
     a spatial predicate and a scan predicate in ONE transaction disagree about which entities exist, silently
   requires: SQ-01 (the gate must not turn a phantom fix into a dropped entity)
