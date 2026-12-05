@@ -395,8 +395,16 @@ public static class TyphonSubscriptionsEndpoints
         }).ConfigureAwait(false);
 
         var link = new WebSocketLink(socket);
+        var served = transport.TryRegister(link);
         try
         {
+            if (!served)
+            {
+                // The transport began stopping during the upgrade: no session for a server going down, and no Accept after StopAsync has swept (#1762).
+                link.Close(CloseCodes.GoingAway, "server stopping");
+                return;
+            }
+
             // Step 5 — the acceptor may refuse: replication is not running, or the runtime is stopping.
             var connection = acceptor.Accept(link, new LinkInfo
             {
@@ -419,8 +427,16 @@ public static class TyphonSubscriptionsEndpoints
         {
             // Before the `using` above disposes the socket. A close frame the engine started is in flight at exactly this moment in the KICK case, and
             // disposing under it turns the code the client needed into an abort it reads as 1006.
-            await link.DrainCloseAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
-            link.Dispose();
+            try
+            {
+                await link.DrainCloseAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                link.Dispose();
+            }
+            finally
+            {
+                // Last: the receive loop has exited and reported, so a transport stop waiting on this connection may now complete.
+                transport.Unregister(link);
+            }
         }
     }
 

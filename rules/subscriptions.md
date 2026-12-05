@@ -1012,6 +1012,39 @@
 
 ---
 
+### SUB-42: A transport's stop is one shutdown, and it completes only after every receive loop exited and every link is gone `[fatal][silent]`
+  invariant for both built-in transports (TcpSubscriptionTransport, WebSocketSubscriptionTransport): every call to StopAsync — the first, an
+    overlapping one, a later one — returns the same task; the first call starts the shutdown and no caller's await completes before it has finished
+    (#1761)
+  invariant that task completes only after the accept loop has exited, every ServeAsync has ended — its link removed from ConnectionCount, its
+    receive loop returned, so no OnMessage is running — and no ISubscriptionAcceptor.Accept can run afterwards (#1762); a link registered after the
+    stop's sweep (TLS completing during the stop) closes itself and is never served
+  invariant WebSocket: that task completes only after every upgraded connection the endpoint tracked was closed with 1001, its receive loop exited
+    and reported OnClosed from its own finally, and the endpoint unregistered it (ConnectionCount zero); an upgrade that registers once the stop has
+    begun is closed 1001 without reaching the acceptor
+  invariant a stopped TcpSubscriptionTransport refuses Start: a listener bound after its stop completed is one nothing would ever close
+  invariant a link whose receive loop has started delivers OnClosed from that loop, after it exited and after the teardown finished, never from the
+    teardown thread: a connection is never called from two threads at once (ISubscriptionTransport)
+  scope: TcpSubscriptionTransport.StopAsync, TcpSubscriptionTransport.ServeAsync, TcpSubscriptionTransport.AcceptLoopAsync,
+    TcpSubscriptionTransport.Start, TcpSubscriptionLink.RunReceiveLoopAsync, TcpSubscriptionLink.CloseCoreAsync, ISubscriptionTransport.StopAsync,
+    WebSocketSubscriptionTransport.StopAsync, WebSocketSubscriptionTransport.TryRegister, WebSocketSubscriptionTransport.Unregister,
+    TyphonSubscriptionsEndpoints.HandleAsync, TyphonSubscriptionsEndpoints.ReceiveLoopAsync, WebSocketLink.Close
+  on_violation: a host that awaited the stop releases what its receive callbacks use — the runtime, the session table, the frame pool — while an
+    OnMessage is still running on a socket thread, or a second shutdown path proceeds while the first is still draining. The connection's own lock
+    hides the overlap of OnClosed and OnMessage for the built-in connection; any other ISubscriptionConnection sees two threads at once. Nothing
+    reports either: the measured symptom was a non-zero ConnectionCount on return in 22 of 24 sessions.
+  rationale: the contract (ISubscriptionTransport.StopAsync) already promised "no link remains and no receive loop is running"; the old drain awaited
+    each link's close notification, which the teardown thread completes independently of the receive loop. Counting the serves (the accept loop
+    holds one until it exits) makes "zero" mean exactly the promise, with no snapshot to go stale. The steady-state receive and send paths are
+    untouched: the bookkeeping is a few interlocked operations per connection, none per message.
+  verified: TcpTransportTests.AStopCompletesOnlyAfterTheReceiveLoopExitedAndTheLinkIsRemoved (a connection parked in OnMessage: the stop stays pending
+    after the client saw the FIN, no OnClosed while parked, the link still counted; once released, one OnClosed with 1001 and ConnectionCount zero),
+    its mutant AStopThatDoesNotWaitForItsServesIsDetected, and TcpTransportTests.OverlappingStopsShareOneCompletion (the second call returns the
+    first's task, pending while the first drains), TcpTransportTests.AStoppedTransportRefusesToStart; for WebSocket,
+    WebSocketStopTests.AStopClosesEveryConnectionAndWaitsForItsReceiveLoop (the same parked-OnMessage scenario through TestHost, overlapping calls
+    sharing the task), its mutant AStopThatDoesNotWaitForItsReceiveLoopsIsDetected, and WebSocketStopTests.AnUpgradeArrivingDuringAStopIsRefused. The
+    old WebSocket stop only flipped a flag and left the connections to Kestrel.
+
 ## Module: Per-Session Frames
 
 ### SUB-03: What a session holds advances only with a published frame, and a skipped session receives the union `[fatal][silent]`
