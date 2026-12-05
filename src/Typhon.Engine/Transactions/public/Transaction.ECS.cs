@@ -88,6 +88,15 @@ public unsafe partial class Transaction
             return entry.VerLoc[slot];
         }
 
+        // Already supplied by this transaction through another handle, opened before it: that handle's copy still reads the slot absent. The value goes
+        // into the revision this transaction created — a second creation would be a second chain for one component (ENABLE-02, #1743).
+        if (info.SingleCache.TryGetValue((long)id.RawValue, out var supplied))
+        {
+            var current = info.CompContentAccessor.GetChunkAsSpan(supplied.CurCompContentChunkId, true);
+            Unsafe.WriteUnaligned(ref current[table.ComponentOverhead], value);
+            return supplied.CurCompContentChunkId;
+        }
+
         // Same construction the spawn path uses, at the CURRENT TSN rather than the spawn's, so the revision is a normal mid-life creation: a reader on an
         // older snapshot resolves no chain for this slot and correctly sees the component as absent.
         var chunkId = AllocateVersionedSlotContent(meta, table, slot, id, out _);
@@ -2081,12 +2090,22 @@ public unsafe partial class Transaction
     // Enable/Disable staging (called from EntityRef)
     // ═══════════════════════════════════════════════════════════════════════
 
-    /// <summary>Stage an EnabledBits change for commit. Called from EntityRefMut.Enable/Disable.</summary>
-    internal override void StageEnableDisable(EntityId id, ushort newEnabledBits)
+    /// <summary>
+    /// Stage an EnabledBits change for commit, as a delta: <paramref name="setMask"/> set and <paramref name="clearMask"/> cleared on the mask this
+    /// transaction already staged for <paramref name="id"/>, or on <paramref name="handleBits"/> — the calling handle's — when it staged none. Returns the
+    /// staged mask, which the handle adopts. Called from EntityRefMut.Enable/Disable.
+    /// </summary>
+    /// <remarks>
+    /// A delta, not a whole mask (ENABLE-02): each handle carries its own copy of the bits, so two handles on one entity staging whole masks kept only the
+    /// last one's — a Disable through one handle undone by an unrelated Disable through the other (#1743).
+    /// </remarks>
+    internal override ushort StageEnableDisable(EntityId id, ushort handleBits, ushort setMask, ushort clearMask)
     {
         ResumeIfSuspended();
         _pendingEnableDisable ??= new Dictionary<EntityId, ushort>();
-        _pendingEnableDisable[id] = newEnabledBits;
+        ref var staged = ref CollectionsMarshal.GetValueRefOrAddDefault(_pendingEnableDisable, id, out var exists);
+        staged = (ushort)(((exists ? staged : handleBits) | setMask) & ~clearMask);
+        return staged;
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -2280,7 +2299,7 @@ public unsafe partial class Transaction
 
         // Resolve EnabledBits: committed entities check MVCC overrides
         {
-            ushort enabledBits = _dbe.EnabledBitsOverrides.ResolveEnabledBits(id.EntityKey, header.EnabledBits, TSN, CommitCards);
+            ushort enabledBits = _dbe.EnabledBitsOverrides.ResolveEnabledBits(id, header.EnabledBits, TSN, CommitCards);
 
             // Check for pending enable/disable override
             if (_pendingEnableDisable != null && _pendingEnableDisable.TryGetValue(id, out var pendingBits))
@@ -5865,7 +5884,7 @@ public unsafe partial class Transaction
 
         // The change PREPARE recorded pending takes the stamp — after both inline copies, before the card goes (VIS-10) — the record found or not: left
         // pending, it would never be stamped or pruned.
-        _dbe.EnabledBitsOverrides.Publish(entityId.EntityKey, TSN, PublishStamp);
+        _dbe.EnabledBitsOverrides.Publish(entityId, TSN, PublishStamp);
     }
 
     /// <summary>An enable/disable's publish: the record's enabled bits, and each chain root this commit created where the record has none, in place.</summary>
@@ -5942,7 +5961,7 @@ public unsafe partial class Transaction
                     var oldBits = EntityRecordAccessor.GetHeader(readBuf).EnabledBits;
                     if (oldBits != kvp.Value)
                     {
-                        _dbe.EnabledBitsOverrides.AddPending(entityId.EntityKey, TSN, oldBits, kvp.Value);
+                        _dbe.EnabledBitsOverrides.AddPending(entityId, TSN, oldBits, kvp.Value);
                     }
                 }
             }
@@ -5966,7 +5985,7 @@ public unsafe partial class Transaction
 
         foreach (var kvp in _pendingEnableDisable)
         {
-            _dbe.EnabledBitsOverrides.RemovePending(kvp.Key.EntityKey, TSN);
+            _dbe.EnabledBitsOverrides.RemovePending(kvp.Key, TSN);
         }
     }
 

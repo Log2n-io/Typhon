@@ -669,8 +669,9 @@ public unsafe ref struct EntityRefMut
         _ref._enabledBits &= (ushort)~(1 << slot);
 
         // Staged only. The cluster's EnabledBits copy is written at commit by FlushPendingEnableDisable, never from here: a write at staging reached every
-        // concurrent bulk scan before commit and survived a rollback (#998, rule ENABLE-01).
-        _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits);
+        // concurrent bulk scan before commit and survived a rollback (#998, rule ENABLE-01). Staged as a delta on what the transaction already staged,
+        // and the handle adopts the result: another handle's changes to the entity are kept and seen (ENABLE-02, #1743).
+        _ref._enabledBits = _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits, 0, (ushort)(1 << slot));
     }
 
     /// <summary>
@@ -719,21 +720,31 @@ public unsafe ref struct EntityRefMut
         // Enable AFTER the content exists: the bit is what makes the slot readable, so publishing it earlier would briefly expose a slot with no value.
         // Staged only — the cluster copy is written at commit (see Disable), and after the store: a store that refuses the value stages nothing (#1362).
         // The value supplies the component, so a collection the slot lacks is adopted, as a spawn's is.
+        var bitsBefore = _ref._enabledBits;
         _ref._enabledBits |= (ushort)(1 << slot);
         if (!needsContent)
         {
-            // The realm key and the position take Set's checked store: a realm change validated, a position given the barrier's bookkeeping.
-            if (isChecked)
+            try
             {
-                SetChecked(comp._componentTypeId, in value, adoptIntoEmpty: true);
+                // The realm key and the position take Set's checked store: a realm change validated, a position given the barrier's bookkeeping.
+                if (isChecked)
+                {
+                    SetChecked(comp._componentTypeId, in value, adoptIntoEmpty: true);
+                }
+                else
+                {
+                    Store(comp, in value, adoptIntoEmpty: true);
+                }
             }
-            else
+            catch
             {
-                Store(comp, in value, adoptIntoEmpty: true);
+                // Refused, the enable stages nothing, and the handle must not claim it either: its bits stay those of the staged mask (ENABLE-02).
+                _ref._enabledBits = bitsBefore;
+                throw;
             }
         }
 
-        _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits);
+        _ref._enabledBits = _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits, (ushort)(1 << slot), 0);   // a delta (see Disable)
     }
 
     /// <summary>Enable a component by handle. Stages the change for commit.</summary>
@@ -765,8 +776,8 @@ public unsafe ref struct EntityRefMut
               + "Use Enable(comp, in value) to supply one, or set it at Spawn.");
         }
 
-        // Staged only — the cluster copy is written at commit (see Disable).
+        // Staged only — the cluster copy is written at commit, and as a delta (see Disable).
         _ref._enabledBits |= (ushort)(1 << slot);
-        _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits);
+        _ref._enabledBits = _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits, (ushort)(1 << slot), 0);
     }
 }

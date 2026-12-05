@@ -237,6 +237,8 @@ class EcsCleanupDrainTests : TestBase<EcsCleanupDrainTests>
             ids[i] = SpawnOne(dbe, i);
         }
 
+        // Opened first, it holds the floor below every disable: since #1747 each tail retirement prunes, so without it the overrides age out as they go.
+        var holder = dbe.CreateQuickTransaction();
         foreach (var id in ids)
         {
             using var tx = dbe.CreateQuickTransaction();
@@ -248,6 +250,7 @@ class EcsCleanupDrainTests : TestBase<EcsCleanupDrainTests>
             "precondition: disabling must actually record overrides, or the assertion below is vacuous");
 
         // Retire the transactions behind the last disable so minTSN advances past them.
+        holder.Dispose();
         SpawnAndDestroyOne(dbe);
         SpawnAndDestroyOne(dbe);
 

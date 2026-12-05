@@ -630,7 +630,7 @@ public unsafe partial class Transaction : EntityAccessor
     /// </remarks>
     private void ProcessDeferredCleanups()
     {
-        if (_dbe.DeferredCleanupManager.QueueSize == 0 && _dbe.EcsCleanupQueueSize == 0)
+        if (_dbe.DeferredCleanupManager.QueueSize == 0 && !_dbe.HasEcsCleanupWork)
         {
             return;
         }
@@ -679,6 +679,8 @@ public unsafe partial class Transaction : EntityAccessor
     {
         if (_dbe.EcsCleanupQueueSize == 0)
         {
+            // No destroy due, yet the enabled-bits overrides still age out at this floor (#1747) — without a ChangeSet: the prune writes no page.
+            _dbe.EnabledBitsOverrides.Prune(nextMinTSN);
             return;
         }
 
@@ -708,7 +710,7 @@ public unsafe partial class Transaction : EntityAccessor
     /// </remarks>
     private void ProcessReadOnlyDeferredCleanups()
     {
-        if (_dbe.EcsCleanupQueueSize == 0)
+        if (!_dbe.HasEcsCleanupWork)
         {
             return;
         }
@@ -1842,7 +1844,7 @@ public unsafe partial class Transaction : EntityAccessor
 
             if (requireEnabled)
             {
-                var enabled = _dbe.EnabledBitsOverrides.ResolveEnabledBits(id.EntityKey, EntityRecordAccessor.GetHeader(record).EnabledBits, TSN, CommitCards);
+                var enabled = _dbe.EnabledBitsOverrides.ResolveEnabledBits(id, EntityRecordAccessor.GetHeader(record).EnabledBits, TSN, CommitCards);
                 if ((enabled & (1 << slot)) == 0)
                 {
                     return false;

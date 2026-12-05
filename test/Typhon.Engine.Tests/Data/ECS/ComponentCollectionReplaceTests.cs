@@ -740,4 +740,47 @@ class ComponentCollectionReplaceTests : TestBase<ComponentCollectionReplaceTests
         dbe.FlushDeferredCleanups();
         Assert.That(RefCount(dbe, committedBuffer), Is.EqualTo(0));
     }
+
+    /// <summary>
+    /// An <c>Enable(comp, value)</c> whose store is refused — here a stale copy's collection — leaves the handle's bits and the transaction's staged mask
+    /// agreeing: the component stays disabled for both, and the commit publishes the disable (#1743).
+    /// </summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void EnableWithValue_RefusedByTheStore_LeavesTheHandleAndTheStagedMaskDisabled()
+    {
+        using var dbe = SetupEngine();
+        var id = SpawnVersioned(dbe, Seed, out _);
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var entity = t.OpenMut(id);
+            var stale = entity.Read(CcrVersionedUnit.C);
+            var copy = stale;
+            using (var cca = entity.CreateComponentCollectionAccessor(CcrVersionedUnit.C, ref copy, ref copy.Items))
+            {
+                cca.Add(99);   // the collection moves: the stale copy no longer names the entity's buffer
+            }
+
+            entity.Disable(CcrVersionedUnit.C);
+            var refused = false;
+            try
+            {
+                entity.Enable(CcrVersionedUnit.C, stale);
+            }
+            catch (InvalidOperationException)
+            {
+                refused = true;
+            }
+
+            Assert.That(refused, Is.True, "premise: the store refuses the stale copy");
+
+            Assert.That(entity.IsEnabled(CcrVersionedUnit.C), Is.False, "the refused enable left no bit on the handle");
+            Assert.That(t.Open(id).IsEnabled(CcrVersionedUnit.C), Is.False, "nor in the staged mask");
+            Assert.That(t.Commit(), Is.True);
+        }
+
+        using var r = dbe.CreateQuickTransaction();
+        Assert.That(r.Open(id).IsEnabled(CcrVersionedUnit.C), Is.False);
+    }
 }
