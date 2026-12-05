@@ -102,8 +102,9 @@ internal class IndexStatistics
             return;
         }
 
-        long min = _index.GetMinKeyAsLong();
-        long max = _index.GetMaxKeyAsLong();
+        // Order-preserving bounds and keys, as the statistics rebuild publishes them and every estimator reads them (#1756).
+        long min = StatisticsRebuilder.ToOrderPreserving(_index.GetMinKeyAsLong(), KeyType);
+        long max = StatisticsRebuilder.ToOrderPreserving(_index.GetMaxKeyAsLong(), KeyType);
 
         var bucketCounts = new int[Histogram.BucketCount];
         int totalCount = 0;
@@ -112,34 +113,37 @@ internal class IndexStatistics
         switch (_index)
         {
             case BTree<sbyte, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             case BTree<byte, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             case BTree<short, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             case BTree<ushort, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             case BTree<char, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             case BTree<int, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             case BTree<uint, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             case BTree<long, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
+                break;
+            case BTree<ulong, PersistentStore> tree:
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             case BTree<float, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             case BTree<double, PersistentStore> tree:
-                ScanAndBucket(tree, min, max, bucketCounts, ref totalCount);
+                ScanAndBucket(tree, KeyType, min, max, bucketCounts, ref totalCount);
                 break;
             default:
                 throw new NotSupportedException($"Histogram rebuild not supported for index type {_index.GetType().Name}.");
@@ -148,10 +152,11 @@ internal class IndexStatistics
         Histogram = new Histogram(min, max, bucketCounts, totalCount);
     }
 
-    private static unsafe void ScanAndBucket<TKey>(BTree<TKey, PersistentStore> tree, long min, long max, int[] bucketCounts, ref int totalCount)
-        where TKey : unmanaged
+    private static unsafe void ScanAndBucket<TKey>(BTree<TKey, PersistentStore> tree, KeyType keyType, long min, long max, int[] bucketCounts,
+        ref int totalCount) where TKey : unmanaged
     {
-        long bucketWidth = (max == min) ? 0 : Math.Max(1, (max - min) / Histogram.BucketCount);
+        // The width Histogram itself derives from the same bounds, so a key is counted in the bucket the reader looks it up in.
+        long bucketWidth = (max == min) ? 0 : Math.Max(1L, (long)(((ulong)max - (ulong)min) / Histogram.BucketCount));
         bool allowMultiple = tree.AllowMultiple;
 
         using var guard = EpochGuard.Enter(tree.Segment.Store.EpochManager);
@@ -160,18 +165,8 @@ internal class IndexStatistics
         {
             foreach (var kv in tree.EnumerateLeaves())
             {
-                long encoded = BTree<TKey, PersistentStore>.KeyToLong(kv.Key);
-                int bucket;
-                if (bucketWidth == 0)
-                {
-                    bucket = 0;
-                }
-                else
-                {
-                    long offset = encoded - min;
-                    long b = offset / bucketWidth;
-                    bucket = (int)Math.Clamp(b, 0, Histogram.BucketCount - 1);
-                }
+                long encoded = StatisticsRebuilder.ToOrderPreserving(BTree<TKey, PersistentStore>.KeyToLong(kv.Key), keyType);
+                int bucket = Histogram.ComputeBucket(encoded, min, max, bucketWidth);
 
                 // For AllowMultiple indexes, the leaf Value is a VSBS root chunk ID.
                 // Read the buffer's TotalCount to weight this key by its actual entity count.

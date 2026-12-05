@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using System.Threading;
 using NUnit.Framework;
 using System;
+using Typhon.Engine.Internals;
 using Typhon.Schema.Definition;
 
 namespace Typhon.Engine.Tests;
@@ -27,6 +28,20 @@ public struct CompStr64
 class CompStr64Arch : Archetype<CompStr64Arch>
 {
     public static readonly Comp<CompStr64> Str64 = Register<CompStr64>();
+}
+
+[Component("Typhon.Test.Stats.ULongKey", 1)]
+[StructLayout(LayoutKind.Sequential)]
+struct StatsULong
+{
+    [Index(AllowMultiple = true)] public ulong Key;
+    public StatsULong(ulong key) => Key = key;
+}
+
+[Archetype]
+class StatsULongArch : Archetype<StatsULongArch>
+{
+    public static readonly Comp<StatsULong> Key = Register<StatsULong>();
 }
 
 class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
@@ -680,12 +695,16 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
     /// <summary>
     /// The bucket rule the rebuild and the reader share (#1756): clamped at both ends, so a value outside the bounds never wraps through the unsigned
-    /// subtraction; and a ULong range straddling 2^63 — its encoded max reads below its min in signed order — is ordered unsigned.
+    /// subtraction. Bounds and values are in the order-preserving encoding, where signed order is the key's order for every key type — ULong included,
+    /// whose raw encoding puts a key at or above 2^63 BELOW a small one.
     /// </summary>
     [Test]
-    public void Histogram_ComputeBucket_ClampsBothEnds_AndOrdersAStraddlingULongRangeUnsigned()
+    public void Histogram_ComputeBucket_ClampsBothEnds_InTheOrderPreservingEncoding()
     {
         const int last = Internals.Histogram.BucketCount - 1;
+        static long Op(ulong v) => StatisticsRebuilder.ToOrderPreserving(unchecked((long)v), KeyType.ULong);
+        static long Width(long min, long max) => (long)(((ulong)max - (ulong)min) / Internals.Histogram.BucketCount);
+
         Assert.Multiple(() =>
         {
             Assert.That(Internals.Histogram.ComputeBucket(-5, 1, 3, 1), Is.Zero, "below the minimum at width 1: the first bucket, not -6");
@@ -694,13 +713,85 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
             Assert.That(Internals.Histogram.ComputeBucket(0, -256, -2, 2), Is.EqualTo(last), "above an all-negative range's maximum: the last bucket");
             Assert.That(Internals.Histogram.ComputeBucket(1101, 1000, 1255, 2), Is.EqualTo(50));
 
-            // ULong keys 2^62 .. 2^63 + 2^62, encoded as long: min positive, max negative.
-            long min = 1L << 62;
-            long max = unchecked((long)((1UL << 63) + (1UL << 62)));
-            long width = (long)(((ulong)max - (ulong)min) / Internals.Histogram.BucketCount);
-            Assert.That(Internals.Histogram.ComputeBucket(unchecked((long)(1UL << 63)), min, max, width), Is.EqualTo(50), "the range's middle, in range");
-            Assert.That(Internals.Histogram.ComputeBucket(1, min, max, width), Is.Zero, "below an unsigned range's minimum");
-            Assert.That(Internals.Histogram.ComputeBucket(-1, min, max, width), Is.EqualTo(last), "ulong.MaxValue, above its maximum");
+            const ulong high = 1UL << 63;
+
+            // A small ULong range, a key above 2^63: raw, it reads negative — below the minimum.
+            Assert.That(Internals.Histogram.ComputeBucket(Op(high + 5), Op(1), Op(3), 1), Is.EqualTo(last), "2^63+5 over [1, 3]: the last bucket");
+
+            // A range above 2^63, a small key: raw, the bounds read negative and the key above them.
+            Assert.That(Internals.Histogram.ComputeBucket(Op(5), Op(high + 1), Op(high + 3), 1), Is.Zero, "5 over [2^63+1, 2^63+3]: the first bucket");
+            Assert.That(Internals.Histogram.ComputeBucket(Op(high + 2), Op(high + 1), Op(high + 3), 1), Is.EqualTo(1));
+
+            // A range straddling 2^63.
+            long min = Op(1UL << 62);
+            long max = Op(high + (1UL << 62));
+            long width = Width(min, max);
+            Assert.That(Internals.Histogram.ComputeBucket(Op(high), min, max, width), Is.EqualTo(50), "the straddling range's middle");
+            Assert.That(Internals.Histogram.ComputeBucket(Op(1), min, max, width), Is.Zero, "below a straddling range's minimum");
+            Assert.That(Internals.Histogram.ComputeBucket(Op(ulong.MaxValue), min, max, width), Is.EqualTo(last), "ulong.MaxValue, above its maximum");
+        });
+    }
+
+    /// <summary>
+    /// A ULong index whose keys straddle 2^63, rebuilt and estimated (#1756). In the raw encoding the upper half reads negative: the tree's max sat below
+    /// its min in signed order, so a range over the upper half read as empty, the uniform fallback's span was negative, and <c>&gt; ulong.MaxValue</c>
+    /// wrapped to the whole range. Both estimators must see two halves of 100 each.
+    /// </summary>
+    [Test]
+    public void ULongIndexStraddling2Pow63_RebuildsAndEstimatesEachHalf()
+    {
+        using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
+        dbe.RegisterComponentFromAccessor<StatsULong>();
+        dbe.InitializeArchetypes();
+
+        const ulong high = 1UL << 63;
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            for (ulong i = 0; i < 100; i++)
+            {
+                tx.Spawn<StatsULongArch>(StatsULongArch.Key.Set(new StatsULong(high - 100_000 + i * 1_000)));
+                tx.Spawn<StatsULongArch>(StatsULongArch.Key.Set(new StatsULong(high + i * 1_000)));
+            }
+
+            tx.Commit();
+        }
+
+        dbe.WriteTickFence(Interlocked.Increment(ref _tick));
+        var cluster = dbe._archetypeStates[Archetype<StatsULongArch>.Metadata.ArchetypeId].ClusterState;
+        var stats = cluster.IndexSlots[0].Stats;
+        Assert.That(stats[0].KeyType, Is.EqualTo(KeyType.ULong), "premise");
+
+        var basicUpper = BasicSelectivityEstimator.Instance.EstimateCardinality(stats, 0, CompareOp.GreaterThanOrEqual, unchecked((long)high));
+        var basicLower = BasicSelectivityEstimator.Instance.EstimateCardinality(stats, 0, CompareOp.LessThan, unchecked((long)high));
+
+        StatisticsRebuilder.RebuildClusterAll(cluster, dbe.EpochManager);
+        var histogram = stats[0].Histogram;
+        var advanced = AdvancedSelectivityEstimator.Instance;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(histogram.TotalCount, Is.EqualTo(200));
+            Assert.That(histogram.MinValue, Is.LessThan(histogram.MaxValue), "OP-encoded bounds are ordered");
+            Assert.That(histogram.BucketCounts[0] + histogram.BucketCounts[Internals.Histogram.BucketCount - 1], Is.LessThan(200),
+                "the keys spread over the range, not piled into its ends");
+
+            Assert.That(advanced.EstimateCardinality(stats, 0, CompareOp.GreaterThanOrEqual, unchecked((long)high)), Is.InRange(90, 110), "upper half");
+            Assert.That(advanced.EstimateCardinality(stats, 0, CompareOp.LessThan, unchecked((long)high)), Is.InRange(90, 110), "lower half");
+            Assert.That(advanced.EstimateCardinality(stats, 0, CompareOp.GreaterThan, unchecked((long)ulong.MaxValue)), Is.Zero,
+                "> ulong.MaxValue matches nothing; raw, its +1 wrapped to 0 and took the whole range");
+            Assert.That(advanced.EstimateCardinality(stats, 0, CompareOp.LessThan, 0), Is.Zero, "< 0 matches nothing");
+
+            Assert.That(basicUpper, Is.InRange(90, 110), "uniform fallback, upper half");
+            Assert.That(basicLower, Is.InRange(90, 110), "uniform fallback, lower half");
+        });
+
+        // The explicit leaf-scan rebuild publishes in the same encoding the cluster rebuild does.
+        stats[0].RebuildHistogram();
+        Assert.Multiple(() =>
+        {
+            Assert.That(stats[0].Histogram.TotalCount, Is.EqualTo(200));
+            Assert.That(stats[0].Histogram.BucketCounts, Is.EqualTo(histogram.BucketCounts), "the leaf scan buckets exactly as the cluster scan");
+            Assert.That(advanced.EstimateCardinality(stats, 0, CompareOp.GreaterThanOrEqual, unchecked((long)high)), Is.InRange(90, 110));
         });
     }
 }

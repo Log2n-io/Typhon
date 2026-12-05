@@ -36,14 +36,25 @@ internal class BasicSelectivityEstimator : ISelectivityEstimator
 
         var keyType = stats.KeyType;
 
+        // Range arithmetic for a ULong index runs in the order-preserving encoding, as in AdvancedSelectivityEstimator (#1756); equality keeps the raw key.
+        long rangeThreshold = threshold;
+        if (keyType == KeyType.ULong)
+        {
+            min = StatisticsRebuilder.ToOrderPreserving(min, keyType);
+            max = StatisticsRebuilder.ToOrderPreserving(max, keyType);
+            rangeThreshold = StatisticsRebuilder.ToOrderPreserving(threshold, keyType);
+        }
+
         switch (op)
         {
             case CompareOp.Equal:               return ExactEqualityCountDispatch(stats.Index, threshold);
             case CompareOp.NotEqual:            return Math.Max(0, total - ExactEqualityCountDispatch(stats.Index, threshold));
-            case CompareOp.GreaterThan:         return EstimateUniformRange(total, min, max, threshold + 1, max, keyType);
-            case CompareOp.GreaterThanOrEqual:  return EstimateUniformRange(total, min, max, threshold, max, keyType);
-            case CompareOp.LessThan:            return EstimateUniformRange(total, min, max, min, threshold - 1, keyType);
-            case CompareOp.LessThanOrEqual:     return EstimateUniformRange(total, min, max, min, threshold, keyType);
+            case CompareOp.GreaterThan:
+                return rangeThreshold == long.MaxValue ? 0 : EstimateUniformRange(total, min, max, rangeThreshold + 1, max, keyType);
+            case CompareOp.GreaterThanOrEqual:  return EstimateUniformRange(total, min, max, rangeThreshold, max, keyType);
+            case CompareOp.LessThan:
+                return rangeThreshold == long.MinValue ? 0 : EstimateUniformRange(total, min, max, min, rangeThreshold - 1, keyType);
+            case CompareOp.LessThanOrEqual:     return EstimateUniformRange(total, min, max, min, rangeThreshold, keyType);
             default:                            throw new ArgumentOutOfRangeException(nameof(op), op, null);
         }
     }
@@ -127,11 +138,11 @@ internal class BasicSelectivityEstimator : ISelectivityEstimator
         lo = Math.Max(lo, min);
         hi = Math.Min(hi, max);
 
-        long fullRange = max - min;
-        long queryRange = hi - lo;
+        // In double: a span over half the long range (a ULong range straddling 2^63, in the OP encoding) overflows a long subtraction.
+        double fullRange = (double)max - min;
+        double queryRange = (double)hi - lo;
 
-        // Use double to avoid long overflow on large ranges
-        return Math.Max(0L, (long)((double)total * queryRange / fullRange));
+        return Math.Max(0L, (long)(total * queryRange / fullRange));
     }
 
     /// <summary>
