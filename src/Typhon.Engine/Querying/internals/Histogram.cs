@@ -38,27 +38,36 @@ internal class Histogram
     }
 
     /// <summary>Returns the 0-based bucket index for <paramref name="value"/>, clamped to [0, BucketCount-1].</summary>
-    public int GetBucket(long value)
+    public int GetBucket(long value) => ComputeBucket(value, MinValue, MaxValue, BucketWidth);
+
+    /// <summary>
+    /// The bucket rule shared by the reader (<see cref="GetBucket"/>) and the statistics rebuild that fills the buckets, so a value is counted where it is
+    /// later looked up. Clamped at BOTH ends: a value outside [<paramref name="min"/>, <paramref name="max"/>] lands in the first or last bucket rather
+    /// than wrapping through the unsigned subtraction — the rebuild reads its bounds from the tree before it scans the data, and a write landing outside
+    /// them in between is legal (#1756).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int ComputeBucket(long value, long min, long max, long width)
     {
-        if (BucketWidth == 0)
+        if (width == 0)
         {
             return 0;
         }
 
-        // Bounds check using signed comparison (correct for OP-encoded values).
-        // Strict inequality: values AT the boundary are computed normally.
-        if (value < MinValue)
+        // Bounds check using signed comparison (correct for OP-encoded values). A range whose max reads below its min in signed order is a ULong range
+        // straddling 2^63: its order is unsigned. Strict inequality: values AT the boundary are computed normally.
+        if (max < min ? (ulong)value < (ulong)min : value < min)
         {
             return 0;
         }
-        if (value > MaxValue)
+        if (max < min ? (ulong)value > (ulong)max : value > max)
         {
             return BucketCount - 1;
         }
 
         // Unsigned subtraction: correctly computes distance even when min is negative
         // and value is positive (signed difference would overflow).
-        var bucket = (long)(((ulong)value - (ulong)MinValue) / (ulong)BucketWidth);
+        var bucket = (long)(((ulong)value - (ulong)min) / (ulong)width);
         return (int)Math.Min(bucket, BucketCount - 1);
     }
 

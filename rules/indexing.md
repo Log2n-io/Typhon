@@ -278,15 +278,22 @@ scoped.
             (`EcsQuery.ScanMissesSparseZero`, `KeyRange.AdmitsZero`) and the ordered merge falls back to the sort over data; a range that excludes 0 reads
             the tree as before. The integrity check's missing-entry finding (IDX-04) does not count a sparse field's 0s. The raw index enumeration
             (`Transaction.EnumerateIndex`) is the tree itself and never yields key 0 — documented, not a query
+  invariant statistics never observe a sparse field's 0: the rebuild cuts its histogram from the tree's bounds, so it skips 0 in the scan
+            (`StatisticsRebuilder.Accumulators`) and every denominator — the MCV total, the histogram total — is the field's own observed count, not
+            the entities visited; one population for observations, bounds and denominators. A value outside the bounds (written between the bound
+            read and the off-tick scan) clamps to the nearer end (`Histogram.ComputeBucket`) instead of wrapping (#1756: a 0 below a 1..3 tree threw
+            on every wake and left the archetype's statistics stale forever; a 0 below a wider range was folded into the last bucket)
   invariant the flag is persisted (`FieldR1.IndexSparse`); turning it on or off is an index-kind change: the tree is rebuilt from the data at open rather
             than loaded (`SchemaEvolutionEngine.GetNewIndexFieldIds`), and the catalog row is rewritten so the next open sees no change and the integrity
             check reads the kind the tree has
   scope: BTreeBase.Sparse, BTree.SkipsKey, BTree.Add, BTree.Remove, BTree.TryGet, BTree.RemoveValue, BTree.TryGetMultiple, BTree.Move,
          BTree.MoveValue, BTree.GatherMoveEvents, BTree.SampleMoveKeys, BTree.DeferredMultiMoves, ComponentTable.CreateIndexForFieldCore,
-         EcsQuery.ScanMissesSparseZero, KeyRange.AdmitsZero, Transaction.ClaimOwnKey, SchemaEvolutionEngine.GetNewIndexFieldIds, FieldR1.IndexSparse
+         EcsQuery.ScanMissesSparseZero, KeyRange.AdmitsZero, Transaction.ClaimOwnKey, SchemaEvolutionEngine.GetNewIndexFieldIds, FieldR1.IndexSparse,
+         StatisticsRebuilder.Accumulators, Histogram.ComputeBucket
   on_violation: a key-0 entry makes the index's size scale with every entity instead of the ones that set the field, and is never removed by a sparse
                 tree; a reader that trusts the tree for a range holding 0 silently drops every entity holding it; a unique sparse index that counts 0 as a
-                key refuses the second entity with no value
+                key refuses the second entity with no value; a statistics rebuild that observes 0 throws (and is retried, and throws, on every wake) or
+                skews the histogram's last bucket and the MCV denominator by every entity holding no value
   rationale: #1027 Phase 4 groups (step 4.0b): membership is an integer key field indexed `AllowMultiple`, and most entities belong to no group. A dense
              index files them all under 0 — one VSBS buffer holding most of the archetype, rewritten by every join and leave. The guard lives in the tree
              so that no caller (~25 index call sites across commit, fence, migration and destroy) tests for 0
@@ -299,7 +306,10 @@ scoped.
             red with ClaimOwnKey's skip removed); the ordered query (red with its fallback removed); a range excluding 0 still taking the selective
             path (QueryPathProbe); SparseBTreeTests' planted key-0 lookups (red with either lookup guard removed) and unique move off 0 onto a held key (red
             without its check: the insert threw); SparseSchemaToggleTests [VerifiesRule] (red with IndexTypeChanged not rebuilt; red with the catalog
-            not rewritten: the reopened kind unrecorded, the integrity check reading the old one). Mutants:
+            not rewritten: the reopened kind unrecorded, the integrity check reading the old one); SparseIndexTests.StatisticsRebuild_NeverObservesASparseZero,
+            StatisticsRebuild_AllNegativeSparseField_LeavesTheZerosOutOfTheLastBucket, StatisticsWorker_SparseZeros_PublishAndResetTheMutationCount
+            [VerifiesRule] (#1756: red without the skip — IndexOutOfRangeException, LastError set, MutationsSinceRebuild left at 4 096; the 0s in the
+            last bucket). Mutants:
             SparseIndexTests.Mutant_AKeyZeroEntry_IsReportedByTheOracle, Mutant_APlannerBlindToSparse_MissesTheZeros [RuleMutant]
 
 ## Module: IXS — Ordered index reads
