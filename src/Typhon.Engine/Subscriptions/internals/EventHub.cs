@@ -939,9 +939,9 @@ internal sealed class EventHub
             // distances also stay right across a uint wrap of the tick number. Ticks are encoded in increasing order.
             var skipped = _encodedAny ? tick - _lastEncoded - 1 : 0u;
             skipped = Math.Min(skipped, (uint)_reliable.Length - 1);
-            ReliableSkippedVisits += skipped;
             for (var t = tick - skipped; t != tick; t++)
             {
+                ReliableSkippedVisits++;
                 ReleaseReliable((int)(t & (uint)_reliableMask));
             }
 
