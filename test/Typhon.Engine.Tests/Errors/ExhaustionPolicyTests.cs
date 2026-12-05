@@ -201,6 +201,79 @@ class ExhaustionPolicyTests : TestBase<ExhaustionPolicyTests>
     }
 
     /// <summary>
+    /// #1740, staged: a creator held between its reservation and the building of its transaction already owns the last slot, so a second creator is
+    /// refused while the first is not yet in the chain. Taken by a later increment, as before, the slot was still free at that point.
+    /// </summary>
+    [Test]
+    public void TransactionPool_SlotIsTakenAtReservation_BeforeTheTransactionIsBuilt()
+    {
+        using var scope = ServiceProvider.CreateScope();
+        var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
+        RegisterComponents(dbe);
+
+        var timeout = TimeSpan.FromSeconds(10);
+        var held = new List<Transaction>();
+        using var reached = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        Thread creator = null;
+        Exception creatorFailure = null;
+        try
+        {
+            for (int i = 0; i < TestMaxActiveTransactions - 1; i++)
+            {
+                held.Add(dbe.CreateReadOnlyTransaction());
+            }
+
+            dbe.TransactionChain.ReservedSlotProbe = () =>
+            {
+                if (Thread.CurrentThread == creator)
+                {
+                    reached.Set();
+                    release.Wait(timeout);
+                }
+            };
+
+            creator = new Thread(() =>
+            {
+                try
+                {
+                    dbe.CreateReadOnlyTransaction().Dispose();
+                }
+                catch (Exception ex)
+                {
+                    creatorFailure = ex;
+                }
+            }) { IsBackground = true, Name = "HeldCreator" };
+            creator.Start();
+            Assert.That(reached.Wait(timeout), Is.True, "the creator reached its reserved-slot window");
+
+            try
+            {
+#pragma warning disable TYPHON004 // Expected to throw before returning
+                Assert.Throws<ResourceExhaustedException>(() => dbe.CreateReadOnlyTransaction(), "the held creator owns the last slot");
+#pragma warning restore TYPHON004
+                Assert.That(dbe.TransactionChain.ActiveCount, Is.EqualTo(TestMaxActiveTransactions));
+            }
+            finally
+            {
+                release.Set();
+                creator.Join(timeout);
+            }
+
+            Assert.That(creatorFailure, Is.Null);
+            Assert.That(dbe.TransactionChain.ActiveCount, Is.EqualTo(TestMaxActiveTransactions - 1));
+        }
+        finally
+        {
+            dbe.TransactionChain.ReservedSlotProbe = null;
+            foreach (var t in held)
+            {
+                t.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
     /// #1744: a <see cref="DatabaseEngine.BeginBulkLoad"/> refused by the transaction limit leaves nothing behind — not the bulk gate (the retry used to
     /// report <see cref="BulkSessionAlreadyActiveException"/> for a session that was never returned), not the UoW registry slot its constructor took.
     /// </summary>

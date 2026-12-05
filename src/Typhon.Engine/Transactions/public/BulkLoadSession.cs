@@ -98,6 +98,7 @@ public sealed class BulkLoadSession : IDisposable
             // Emit BulkBegin placeholder. Body is just the BulkManifestHeader with PageRangeCount=0 (allocation
             // tracking deferred to P3 where the recovery consumer is). The LSN claimed here anchors the bulk in
             // the WAL stream.
+            engine.BulkBeginProbe?.Invoke();
             BulkBeginLsn = EmitBulkManifestChunk(true, false);
         }
         catch
@@ -116,9 +117,10 @@ public sealed class BulkLoadSession : IDisposable
         {
             _currentTransaction?.Dispose();
         }
-        catch
+        catch (Exception ex)
         {
             // Best effort: the constructor's own exception surfaces.
+            _engine.LogBulkOpenUnwindFailed(ex, BulkSessionId, "transaction");
         }
 
         _currentTransaction = null;
@@ -126,9 +128,10 @@ public sealed class BulkLoadSession : IDisposable
         {
             _uow?.Dispose();
         }
-        catch
+        catch (Exception ex)
         {
             // Best effort: the constructor's own exception surfaces.
+            _engine.LogBulkOpenUnwindFailed(ex, BulkSessionId, "unit of work");
         }
 
         IsClosed = true;

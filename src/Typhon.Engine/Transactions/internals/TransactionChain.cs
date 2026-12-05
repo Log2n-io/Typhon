@@ -420,6 +420,9 @@ internal class TransactionChain : ResourceNode, IDebugPropertiesProvider
     /// </summary>
     internal bool PoolDisposedTransactions { get; set; } = !CheckConfig.PoisonDisposedTransactions;
 
+    /// <summary>Test seam (#1740): invoked by a creation that holds its reserved slot, before the transaction is built. A test holds a creator there.</summary>
+    internal Action ReservedSlotProbe { get; set; }
+
     /// <summary>Test seam (TXC-01): invoked inside a creation's window, between the push and the TSN draw. A test holds a creator there.</summary>
     internal Action CreationWindowProbe { get; set; }
 
@@ -513,24 +516,29 @@ internal class TransactionChain : ResourceNode, IDebugPropertiesProvider
     {
         CheckTsnHeadroom();
         ReserveActiveSlot();
+        ReservedSlotProbe?.Invoke();
+
+        // PS-05a (#1653): the refusal comes before anything but the slot is taken, so the slot is all it gives back — the chain never sees this creation,
+        // and Remove will not run for it. Init, after it, does not throw.
+        if (Transaction.SharesUowChangeSet(uow, readOnly, ownChangeSet))
+        {
+            try
+            {
+                uow.EnterSharedChangeSet();
+            }
+            catch
+            {
+                Interlocked.Decrement(ref _activeCount);
+                throw;
+            }
+        }
 
         if (!_pool.TryDequeue(out var t))
         {
             t = new Transaction();
         }
 
-        try
-        {
-            t.Init(dbe, uow, readOnly, discipline, ownChangeSet);
-        }
-        catch
-        {
-            // Init refuses before it registers (PS-05a's refusal is its first step), so the chain never saw this transaction and Remove will not give the
-            // slot back. Dropped, not pooled: its arena's native block is returned.
-            Interlocked.Decrement(ref _activeCount);
-            t.DisposeSpawnArena();
-            throw;
-        }
+        t.Init(dbe, uow, readOnly, discipline, ownChangeSet);
 
         // Gauge: cumulative "transactions created" counter. Single convergence point — every call path (UnitOfWork.CreateTransaction,
         // DatabaseEngine.CreateQuickTransaction, DatabaseEngine.CreateReadOnlyTransaction) funnels through this method, so one
