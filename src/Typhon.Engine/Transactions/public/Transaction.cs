@@ -242,6 +242,10 @@ public unsafe partial class Transaction : EntityAccessor
     /// <see cref="Dispose"/>.</summary>
     private bool _sharesUowChangeSet;
 
+    /// <summary>Whether a transaction created with these arguments writes through its unit of work's shared ChangeSet, and so takes a place in its PS-05a
+    /// guard (<see cref="UnitOfWork.EnterSharedChangeSet"/>) before <see cref="Init"/>.</summary>
+    internal static bool SharesUowChangeSet(UnitOfWork uow, bool readOnly, bool ownChangeSet) => !readOnly && !ownChangeSet && uow?.ChangeSet != null;
+
     /// <summary>
     /// (Re)initializes this pooled transaction instance for a new lease: enters an epoch scope, binds the engine and owning unit of work, selects the commit
     /// discipline, then registers in the transaction chain, which draws the TSN that fixes the MVCC snapshot (TXC-01: in the chain first, then the TSN).
@@ -258,14 +262,10 @@ public unsafe partial class Transaction : EntityAccessor
     public void Init(DatabaseEngine dbe, UnitOfWork uow = null, bool readOnly = false, CommitDiscipline discipline = CommitDiscipline.TickFence,
         bool ownChangeSet = false)
     {
-        // PS-05a (#1653, interim until #400): a transaction sharing its unit of work's ChangeSet is refused while another live one of that unit of work
-        // belongs to another thread. First, before the epoch, the chain or the ChangeSet is taken: a refusal leaves nothing to undo.
-        _sharesUowChangeSet = false;
-        if (!readOnly && !ownChangeSet && uow?.ChangeSet != null)
-        {
-            uow.EnterSharedChangeSet();   // the rest of Init does not throw: nothing can strand the place taken here
-            _sharesUowChangeSet = true;
-        }
+        // PS-05a (#1653, interim until #400): the place in the unit of work's shared-ChangeSet guard was taken by the caller,
+        // TransactionChain.CreateTransaction, before this object was dequeued: its refusal is that method's to undo (the chain slot it reserved, #1740),
+        // and Init has no refusal left. Init does not throw: nothing can strand the place taken.
+        _sharesUowChangeSet = SharesUowChangeSet(uow, readOnly, ownChangeSet);
 
         // Residual risk: _dbe.MMF.CreateChangeSet allocates and could throw OOM in extreme conditions, dropping the span.
         // Per project policy this is acceptable for a hot per-tx path.
@@ -630,7 +630,12 @@ public unsafe partial class Transaction : EntityAccessor
     /// </remarks>
     private void ProcessDeferredCleanups()
     {
-        if (_dbe.DeferredCleanupManager.QueueSize == 0 && _dbe.EcsCleanupQueueSize == 0)
+        if (_dbe.DeferredCleanupManager.QueueSize == 0 && !_dbe.HasEcsCleanupWork)
+        {
+            return;
+        }
+
+        if (_dbe.DeferredCleanupManager.QueueSize == 0 && _dbe.EcsCleanupQueueSize == 0 && !IsLikelyTail)
         {
             return;
         }
@@ -647,6 +652,13 @@ public unsafe partial class Transaction : EntityAccessor
 
         if (!isTail)
         {
+            return;
+        }
+
+        if (_dbe.DeferredCleanupManager.QueueSize == 0 && _dbe.EcsCleanupQueueSize == 0)
+        {
+            // Only the enabled-bits prune is due: it touches no page, so the epoch refresh the drains need is skipped (#1747).
+            _dbe.EnabledBitsOverrides.Prune(nextMinTSN);
             return;
         }
 
@@ -679,6 +691,8 @@ public unsafe partial class Transaction : EntityAccessor
     {
         if (_dbe.EcsCleanupQueueSize == 0)
         {
+            // No destroy due, yet the enabled-bits overrides still age out at this floor (#1747) — without a ChangeSet: the prune writes no page.
+            _dbe.EnabledBitsOverrides.Prune(nextMinTSN);
             return;
         }
 
@@ -700,6 +714,12 @@ public unsafe partial class Transaction : EntityAccessor
     }
 
     /// <summary>
+    /// Whether this transaction is the chain's tail, read without the chain's lock: when only the enabled-bits prune is due, a transaction that is not the tail
+    /// skips the lock it would take only to learn so. Racy by design — a miss leaves the prune to the next tail's retirement; the lock decides for real.
+    /// </summary>
+    private bool IsLikelyTail => ReferenceEquals(_dbe.TransactionChain.Tail, this);
+
+    /// <summary>
     /// The read-only disposal counterpart: establish tail-ness, then drain the ECS queue.
     /// </summary>
     /// <remarks>
@@ -708,7 +728,7 @@ public unsafe partial class Transaction : EntityAccessor
     /// </remarks>
     private void ProcessReadOnlyDeferredCleanups()
     {
-        if (_dbe.EcsCleanupQueueSize == 0)
+        if (!_dbe.HasEcsCleanupWork || (_dbe.EcsCleanupQueueSize == 0 && !IsLikelyTail))
         {
             return;
         }
@@ -723,11 +743,19 @@ public unsafe partial class Transaction : EntityAccessor
         var nextMinTSN = isTail ? _dbe.TransactionChain.ComputeNextMinTSN() : 0;
         _dbe.TransactionChain.Control.ExitSharedAccess();
 
-        if (isTail)
+        if (!isTail)
         {
-            RefreshEpochBeforeDrain();
-            DrainEcsCleanups(nextMinTSN);
+            return;
         }
+
+        if (_dbe.EcsCleanupQueueSize == 0)
+        {
+            _dbe.EnabledBitsOverrides.Prune(nextMinTSN);   // only the prune is due: no page, no epoch refresh (#1747)
+            return;
+        }
+
+        RefreshEpochBeforeDrain();
+        DrainEcsCleanups(nextMinTSN);
     }
 
     /// <summary>
@@ -1842,7 +1870,7 @@ public unsafe partial class Transaction : EntityAccessor
 
             if (requireEnabled)
             {
-                var enabled = _dbe.EnabledBitsOverrides.ResolveEnabledBits(id.EntityKey, EntityRecordAccessor.GetHeader(record).EnabledBits, TSN, CommitCards);
+                var enabled = _dbe.EnabledBitsOverrides.ResolveEnabledBits(id, EntityRecordAccessor.GetHeader(record).EnabledBits, TSN, CommitCards);
                 if ((enabled & (1 << slot)) == 0)
                 {
                     return false;

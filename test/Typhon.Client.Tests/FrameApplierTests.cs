@@ -63,6 +63,33 @@ public class FrameApplierTests
     }
 
     /// <summary>
+    /// 03 § 9 (#1738): a <c>RESET</c> AGG need not carry every cell — the server carries the rest over its next frames as plain AGGs of the same grid, which
+    /// add to what the RESET left rather than clear it.
+    /// </summary>
+    [Test]
+    public void AResetAggregateIsContinuedByLaterNonResetAggregates()
+    {
+        var store = new WorldStore(Plan);
+        var applier = new FrameApplier(store);
+        var realm = new RealmFrame(4, 1, 0, 7, 16, 64, deep: false, [0, 0, 0], [1024, 512, 64]);
+        var grid = Plan.Grids[0];
+
+        var w = new WireWriter(new byte[512]);
+        TickWriter.WriteHeader(ref w, 1, TickFlags.Reset);
+        TickWriter.WriteRealm(ref w, realm);
+        TickWriter.WriteAggregate(ref w, grid, reset: true, [(1u, [2u, 1u]), (2u, [3u, 0u])]);
+        applier.Apply(w.Written.ToArray());
+
+        w = new WireWriter(new byte[512]);
+        TickWriter.WriteHeader(ref w, 2, TickFlags.None);
+        TickWriter.WriteAggregate(ref w, grid, reset: false, [(5u, [0u, 4u])]);
+        applier.Apply(w.Written.ToArray());
+
+        var counts = store.Aggregates[grid.Idx].Counts;
+        Assert.That(counts, Is.EqualTo(new uint[] { 0, 0, 2, 1, 3, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0 }), "cells 1 and 2 from the RESET, 5 from its continuation");
+    }
+
+    /// <summary>
     /// 14 § 3.5: a group is complete from its <c>GROUP_COMPLETE</c> to its <c>GROUP_RELEASED</c> or a <c>RESET</c>; a release of a group never completed
     /// is a release mid-fill and nothing wrong; a second completion with no release between is the server's inconsistency, absorbed and counted.
     /// </summary>

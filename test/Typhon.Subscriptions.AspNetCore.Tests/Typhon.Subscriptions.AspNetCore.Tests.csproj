@@ -25,6 +25,9 @@
     <ItemGroup>
         <!-- The engine tests' in-process link and fake host (AC-15): the WebSocket parity test compares against the same oracle as the TCP one. -->
         <Compile Include="..\Typhon.Engine.Tests\Runtime\Subscriptions\InProcessLink.cs" Link="Shared\InProcessLink.cs" />
+        <!-- The rule-coverage attributes and the mutant harness, so a transport rule (SUB-42) is verified here as it is for TCP. -->
+        <Compile Include="..\Typhon.Engine.Tests\Durability\VerifiesRuleAttribute.cs" Link="Shared\VerifiesRuleAttribute.cs" />
+        <Compile Include="..\Typhon.Engine.Tests\Durability\RuleMutants.cs" Link="Shared\RuleMutants.cs" />
         <!-- What the engine tests' GlobalUsings.cs gives that file. -->
         <Using Include="Typhon.Engine.Internals" />
     </ItemGroup>

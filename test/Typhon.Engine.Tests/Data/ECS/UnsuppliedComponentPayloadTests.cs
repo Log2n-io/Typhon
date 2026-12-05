@@ -666,6 +666,92 @@ class UnsuppliedComponentPayloadTests : TestBase<UnsuppliedComponentPayloadTests
         Assert.That(ClusterSoAProbe.IsEnabled(dbe, meta.ArchetypeId, id, posSlot), Is.True);
     }
 
+    /// <summary>
+    /// Two handles opened before either supplies a never-supplied Versioned component: both read it absent, and both supply it. The second supply writes the
+    /// revision the first created — one chain, the later value — where it used to create a second one for the same component (#1743).
+    /// </summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void Versioned_SuppliedThroughTwoStaleHandles_CreatesOneChain_AndKeepsTheLaterValue()
+    {
+        using var dbe = SetupEngine();
+        var table = dbe.GetComponentTable<EcsVelocity>();
+        var b = SpawnRecycledVersioned(dbe);
+        EntityId c;
+        using (var spawn = dbe.CreateQuickTransaction())
+        {
+            var p = new EcsPosition(4, 5, 6);
+            c = spawn.Spawn<EcsUnit>(EcsUnit.Position.Set(in p));
+            spawn.Commit();
+        }
+
+        int Used() => table.ComponentSegment.AllocatedChunkCount + table.CompRevTableSegment.AllocatedChunkCount;
+
+        // The cost of one supply, through one handle.
+        var beforeOne = Used();
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            var v = new EcsVelocity(1, 1, 1);
+            tx.OpenMut(c).Enable(EcsUnit.Velocity, in v);
+            var oneSupply = Used() - beforeOne;
+            Assert.That(oneSupply, Is.GreaterThan(0), "premise: a supply allocates");
+
+            var beforeTwo = Used();
+            var first = tx.OpenMut(b);
+            var second = tx.OpenMut(b);
+            var v1 = new EcsVelocity(7, 8, 9);
+            var v2 = new EcsVelocity(10, 11, 12);
+            first.Enable(EcsUnit.Velocity, in v1);
+            second.Enable(EcsUnit.Velocity, in v2);
+            Assert.That(Used() - beforeTwo, Is.EqualTo(oneSupply), "two supplies through two handles allocate one chain");
+            Assert.That(first.Read(EcsUnit.Velocity).Dx, Is.EqualTo(10f), "the first handle reads the revision both wrote");
+            Assert.That(tx.Open(b).Read(EcsUnit.Velocity).Dx, Is.EqualTo(10f), "the later value, before the commit");
+            Assert.That(tx.Commit(), Is.True);
+        }
+
+        using var read = dbe.CreateQuickTransaction();
+        var stored = read.Open(b).Read(EcsUnit.Velocity);
+        Assert.That((stored.Dx, stored.Dy, stored.Dz), Is.EqualTo((10f, 11f, 12f)));
+    }
+
+    /// <summary>
+    /// A stale handle that adopts a staged mask holding another handle's first supply loads that supply's revision: it reads the value, and re-enables the
+    /// component without a value — where it read content chunk 0 behind a set bit, and refused the enable as never supplied (#1743).
+    /// </summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void Versioned_AStaleHandle_SeesAnotherHandlesSupply([Values] bool adoptThroughAnotherChange)
+    {
+        using var dbe = SetupEngine();
+        var b = SpawnRecycledVersioned(dbe);
+
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            var supplier = tx.OpenMut(b);
+            var stale = tx.OpenMut(b);
+            var v = new EcsVelocity(7, 8, 9);
+            supplier.Enable(EcsUnit.Velocity, in v);
+
+            if (adoptThroughAnotherChange)
+            {
+                stale.Disable(EcsUnit.Position);
+                Assert.That(stale.IsEnabled(EcsUnit.Velocity), Is.True, "premise: the stale handle adopted the supply's bit");
+                Assert.That(stale.Read(EcsUnit.Velocity).Dx, Is.EqualTo(7f), "the supplied value, not content chunk 0");
+                stale.Disable(EcsUnit.Velocity);
+            }
+
+            stale.Enable(EcsUnit.Velocity);   // a re-enable of a supplied component needs no value
+            Assert.That(stale.Read(EcsUnit.Velocity).Dy, Is.EqualTo(8f));
+            Assert.That(tx.Commit(), Is.True);
+        }
+
+        using var read = dbe.CreateQuickTransaction();
+        var e = read.Open(b);
+        Assert.That(e.IsEnabled(EcsUnit.Velocity), Is.True);
+        Assert.That(e.Read(EcsUnit.Velocity).Dz, Is.EqualTo(9f));
+        Assert.That(e.IsEnabled(EcsUnit.Position), Is.EqualTo(!adoptThroughAnotherChange));
+    }
+
     /// <summary>Spawns B against a chunk deliberately recycled from a destroyed A, omitting Velocity.</summary>
     private static EntityId SpawnRecycledVersioned(DatabaseEngine dbe)
     {

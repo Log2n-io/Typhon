@@ -435,6 +435,5 @@ internal sealed class NetIdAllocator : ResourceNode, IMemoryResource
 
         _disposed = true;
         base.Dispose(disposing);
-        Parent?.RemoveChild(this);
     }
 }

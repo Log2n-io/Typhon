@@ -28,7 +28,8 @@ namespace Typhon.Engine.Internals;
 /// <para>
 /// <b>One close, whoever caused it.</b> Every path out — the engine's <see cref="Close"/>, a framing refusal, a peer that vanished, the transport stopping —
 /// goes through the same single-shot teardown: drain the send in flight so a <c>KICK</c> reaches the peer ahead of the <c>FIN</c>, shut the socket down, then
-/// deliver exactly one <see cref="ISubscriptionConnection.OnClosed"/>.
+/// deliver exactly one <see cref="ISubscriptionConnection.OnClosed"/> — from the receive loop once it has exited, if one ever started, so the connection is
+/// never called from two threads at once.
 /// </para>
 /// </remarks>
 internal sealed class TcpSubscriptionLink : ISubscriptionLink, IAdmissionObserver
@@ -58,6 +59,7 @@ internal sealed class TcpSubscriptionLink : ISubscriptionLink, IAdmissionObserve
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private readonly CancellationTokenSource _receiveStopping = new();
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _tornDown = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly byte[] _sendHeader = new byte[FrameHeaderBytes];
     private readonly byte[] _receiveHeader = new byte[FrameHeaderBytes];
 
@@ -68,6 +70,7 @@ internal sealed class TcpSubscriptionLink : ISubscriptionLink, IAdmissionObserve
     private ushort _closeCode;
     private int _closeStarted;
     private int _closeReported;
+    private int _receiveLoopStarted;
 
     /// <summary>Wraps an accepted socket.</summary>
     /// <param name="socket">The accepted socket. Owned from here: this link disposes it.</param>
@@ -100,7 +103,10 @@ internal sealed class TcpSubscriptionLink : ISubscriptionLink, IAdmissionObserve
     /// <summary>The code this link closed with.</summary>
     public ushort CloseCode => Volatile.Read(ref _closeCode);
 
-    /// <summary>Completes when the teardown has finished and <see cref="ISubscriptionConnection.OnClosed"/> has been delivered.</summary>
+    /// <summary>
+    /// Completes when the teardown has finished and, once a connection is attached and a receive loop has started, that loop has exited and
+    /// <see cref="ISubscriptionConnection.OnClosed"/> has been delivered.
+    /// </summary>
     public Task Closed => _closed.Task;
 
     /// <inheritdoc />
@@ -164,14 +170,27 @@ internal sealed class TcpSubscriptionLink : ISubscriptionLink, IAdmissionObserve
     /// <summary>
     /// Runs the receive loop until the peer, the engine or a framing refusal ends it.
     /// </summary>
-    /// <returns>A task that completes when the loop has stopped and the teardown has been started.</returns>
+    /// <returns>
+    /// A task that completes when the loop has stopped, the teardown has finished and <see cref="ISubscriptionConnection.OnClosed"/> has been delivered.
+    /// </returns>
     /// <remarks>
+    /// <para>
     /// <b>Sequential by construction.</b> One loop per link, and <see cref="ISubscriptionConnection.OnMessage"/> is called from it synchronously, so the
     /// engine's "one message at a time, in order" guarantee costs no lock. The span it receives points into this link's own buffer and is never held past the
     /// call: the next message overwrites it.
+    /// </para>
+    /// <para>
+    /// <b>The close is told from here, after the loop has exited (#1762).</b> Once a loop has started, the teardown thread no longer delivers
+    /// <see cref="ISubscriptionConnection.OnClosed"/>: it would run while <see cref="ISubscriptionConnection.OnMessage"/> may still be on this thread, which
+    /// is calling into one connection from two threads at once (<see cref="ISubscriptionTransport"/>). The loop waits for the teardown and reports instead.
+    /// </para>
     /// </remarks>
     public async Task RunReceiveLoopAsync()
     {
+        // Full fence, paired with the one BeginClose's exchange makes before the teardown reads this flag: either the teardown sees the loop and leaves the
+        // report to it, or the loop sees IsClosing below and never calls OnMessage.
+        Interlocked.Exchange(ref _receiveLoopStarted, 1);
+
         var ct = _receiveStopping.Token;
         var first = true;
 
@@ -266,6 +285,19 @@ internal sealed class TcpSubscriptionLink : ISubscriptionLink, IAdmissionObserve
         catch (Exception e)
         {
             BeginClose(CloseCodes.Normal, e);
+        }
+        finally
+        {
+            await _tornDown.Task.ConfigureAwait(false);
+            try
+            {
+                ReportClosed();
+            }
+            finally
+            {
+                // Even past a throwing OnClosed: the serve awaits this, and a serve that never ends holds a transport stop open for ever.
+                _closed.TrySetResult();
+            }
         }
     }
 
@@ -451,8 +483,33 @@ internal sealed class TcpSubscriptionLink : ISubscriptionLink, IAdmissionObserve
         {
             // Neither the gate nor the token source is disposed: a send or a receive can still be unwinding through them on another thread, and an
             // ObjectDisposedException there would be a real failure reported for a link that had already closed cleanly. Both are managed-only.
-            ReportClosed();
-            _closed.TrySetResult();
+            try
+            {
+                // A receive loop that has started reports the close itself once it has exited (#1762); reporting here could overlap an OnMessage still
+                // running on the loop's thread. BeginClose's exchange fenced before this read, so a loop this misses has seen IsClosing and calls nothing but
+                // OnClosed.
+                if (Volatile.Read(ref _receiveLoopStarted) == 0)
+                {
+                    try
+                    {
+                        ReportClosed();
+                    }
+                    catch (Exception)
+                    {
+                        // A connection whose OnClosed throws has nobody above this thread to tell, the same as the serve's own catch on the loop's path.
+                    }
+                    finally
+                    {
+                        _closed.TrySetResult();
+                    }
+                }
+            }
+            finally
+            {
+                // Only after the report above has returned: a loop that starts while this thread is inside OnClosed waits here, so neither Closed nor the
+                // serve — nor a transport stop counting serves — completes in the middle of that call.
+                _tornDown.TrySetResult();
+            }
         }
     }
 

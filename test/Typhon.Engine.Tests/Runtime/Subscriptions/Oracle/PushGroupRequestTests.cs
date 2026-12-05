@@ -791,6 +791,44 @@ class PushGroupRequestTests : TestBase<PushGroupRequestTests>
     }
 
     /// <summary>
+    /// A login asking for a thousand keys at once fills them at the frame's pace (#1738's review, finding 1): an answer still waiting on its key's completion
+    /// reserves nothing in the frame, and a due one reserves its exact size (3 B, 5 B for an error) — not 16 B for every answer owed, which at a thousand
+    /// subscriptions left an 8 KiB frame's fit a negative target and carried one record a frame.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-36")]
+    public void AnswersStillWaitingOnTheirKeysReserveNothingInTheFrame()
+    {
+        const int keys = 1000;
+        const int budget = 20;
+        var dbe = GroupTestSchema.SetupEngine(ServiceProvider);
+        using var harness = Harness(dbe, nameof(AnswersStillWaitingOnTheirKeysReserveNothingInTheFrame), enterBudget: budget, maxGroups: 1024,
+            frameBytes: 8192);
+        for (var key = 1; key <= keys; key++)
+        {
+            Shards(dbe, key, 1);
+        }
+
+        var session = harness.OpenSessions(1, Profile)[0];
+        harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d));
+        Run(harness, session, 1, new Seen());
+
+        var requests = harness.Subscriptions.GroupRequests;
+        var set = (uint)harness.CatalogPlan.GroupSetIndex(Lists);
+        for (var key = 1; key <= keys; key++)
+        {
+            Assert.That(requests.Request(session, Profile, (ushort)key, set, key, BuiltInCommands.SubscribeOp), Is.True);
+        }
+
+        // Key 9 is refused at once (Admit): the one answer due before any fill, at its exact size.
+        Assert.That(requests.DueAnswerBytes(session, harness.Subscriptions.Push, Profile), Is.EqualTo(GroupRequests.ErrorAnswerBytes + 1 + 5 + 5),
+            "only the refusal is due, with the SOURCES header; the waiting subscriptions reserve nothing");
+
+        Run(harness, session, 5, new Seen());
+        Assert.That(ShardsHeld(harness, session), Is.GreaterThanOrEqualTo(3 * budget), "the fill went at the enter budget, not a record a frame");
+    }
+
+    /// <summary>
     /// A bound past the catalog's burst range (#1407): the SubscribeRequest burst stays 1 024 and the owed answers follow it, not the bound — a large bound
     /// grows no per-session answer list.
     /// </summary>

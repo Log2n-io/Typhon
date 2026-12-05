@@ -27,6 +27,9 @@ public sealed class PointInTimeAccessor : IDisposable
     private int _workerCount;
     private bool _disposed;
 
+    // The chain does not hold this reader, so its snapshot is pinned where the enabled-bits prune looks (VIS-10, #1747).
+    private Internals.EnabledBitsOverrides.SnapshotPin _pin;
+
     /// <summary>The runtime's own accessor (a parallel system's workers): its workers are never off-tick (#1651).</summary>
     internal bool RuntimeOwned;
 
@@ -35,22 +38,34 @@ public sealed class PointInTimeAccessor : IDisposable
     {
     }
 
-    private PointInTimeAccessor(DatabaseEngine dbe, long tsn, int workerCount)
+    private PointInTimeAccessor(DatabaseEngine dbe, int workerCount)
     {
         _dbe = dbe;
         _workerCount = workerCount;
         _workerAccessors = new EntityAccessor[workerCount];
-        TSN = tsn;
+        TSN = DrawPinnedTsn();
         IsAttached = true;
     }
 
     /// <summary>
     /// Creates a PointInTimeAccessor with a frozen MVCC snapshot at the current TSN.
     /// </summary>
-    public static PointInTimeAccessor Create(DatabaseEngine dbe, int workerCount = 1)
+    public static PointInTimeAccessor Create(DatabaseEngine dbe, int workerCount = 1) => new(dbe, workerCount);
+
+    /// <summary>
+    /// A fresh snapshot TSN, pinned against the enabled-bits prune before it is drawn. The pin is registered once, at the first draw (a lock); every later
+    /// draw writes only it: the pin moves to a bound at or below the TSN first, then to the TSN
+    /// (<c>EnabledBitsOverrides.MovePin</c>). Without it a tail retirement pruned a change stamped after this snapshot, which then read the newer bits.
+    /// </summary>
+    private long DrawPinnedTsn()
     {
-        var tsn = dbe.TransactionChain.AllocateTSN();
-        return new PointInTimeAccessor(dbe, tsn, workerCount);
+        var overrides = _dbe.EnabledBitsOverrides;
+        _pin ??= overrides.RegisterPin();
+        // Lock-free after the first call: only this accessor's own pin is written. The order is the argument of EnabledBitsOverrides.MovePin.
+        Internals.EnabledBitsOverrides.MovePin(_pin, _dbe.TransactionChain.NextFreeId);
+        var tsn = _dbe.TransactionChain.AllocateTSN();
+        Internals.EnabledBitsOverrides.MovePin(_pin, tsn);
+        return tsn;
     }
 
     /// <summary>The frozen MVCC snapshot timestamp. All workers see the same snapshot.</summary>
@@ -89,7 +104,7 @@ public sealed class PointInTimeAccessor : IDisposable
 
         _workerCount = workerCount;
 
-        var newTsn = _dbe.TransactionChain.AllocateTSN();
+        var newTsn = DrawPinnedTsn();
         TSN = newTsn;
         IsAttached = true;
 
@@ -218,7 +233,7 @@ public sealed class PointInTimeAccessor : IDisposable
     {
         CheckConfig.Require(CheckConfig.Enabled, !_disposed, $"PointInTimeAccessor used after disposal");
         CheckConfig.Require(CheckConfig.Enabled, IsAttached, $"PointInTimeAccessor.AdvanceSnapshot called before Attach");
-        var newTsn = _dbe.TransactionChain.AllocateTSN();
+        var newTsn = DrawPinnedTsn();
         TSN = newTsn;
 
         ResetWorkersForSnapshot(newTsn);
@@ -251,6 +266,11 @@ public sealed class PointInTimeAccessor : IDisposable
         }
         _disposed = true;
         IsAttached = false;
+        if (_pin != null)
+        {
+            _dbe.EnabledBitsOverrides.UnregisterPin(_pin);
+            _pin = null;
+        }
 
         if (_workerAccessors != null)
         {

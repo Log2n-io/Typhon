@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using JetBrains.Annotations;
@@ -669,8 +670,9 @@ public unsafe ref struct EntityRefMut
         _ref._enabledBits &= (ushort)~(1 << slot);
 
         // Staged only. The cluster's EnabledBits copy is written at commit by FlushPendingEnableDisable, never from here: a write at staging reached every
-        // concurrent bulk scan before commit and survived a rollback (#998, rule ENABLE-01).
-        _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits);
+        // concurrent bulk scan before commit and survived a rollback (#998, rule ENABLE-01). Staged as a delta on what the transaction already staged,
+        // and the handle adopts the result: another handle's changes to the entity are kept and seen (ENABLE-02, #1743).
+        AdoptStaged(_ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits, 0, (ushort)(1 << slot)));
     }
 
     /// <summary>
@@ -696,7 +698,8 @@ public unsafe ref struct EntityRefMut
             ThrowHelper.ThrowInvalidOp($"Component slot {slot} is out of range for archetype {_ref._archetype.ArchetypeId}");
         }
 
-        var needsContent = _ref.IsVersionedSlotAbsent(slot);
+        // Absent to this handle and not supplied through another one of the transaction (#1743): the value creates the component.
+        var needsContent = _ref.IsVersionedSlotAbsent(slot) && !TryLoadOwnSupply(slot);
         var isChecked = (_ref._archetype.CheckedSetSlotMask & (1 << slot)) != 0;
         if (isChecked && (_ref._archetype.SpatialSlotMask & (1 << slot)) != 0)
         {
@@ -719,21 +722,31 @@ public unsafe ref struct EntityRefMut
         // Enable AFTER the content exists: the bit is what makes the slot readable, so publishing it earlier would briefly expose a slot with no value.
         // Staged only — the cluster copy is written at commit (see Disable), and after the store: a store that refuses the value stages nothing (#1362).
         // The value supplies the component, so a collection the slot lacks is adopted, as a spawn's is.
+        var bitsBefore = _ref._enabledBits;
         _ref._enabledBits |= (ushort)(1 << slot);
         if (!needsContent)
         {
-            // The realm key and the position take Set's checked store: a realm change validated, a position given the barrier's bookkeeping.
-            if (isChecked)
+            try
             {
-                SetChecked(comp._componentTypeId, in value, adoptIntoEmpty: true);
+                // The realm key and the position take Set's checked store: a realm change validated, a position given the barrier's bookkeeping.
+                if (isChecked)
+                {
+                    SetChecked(comp._componentTypeId, in value, adoptIntoEmpty: true);
+                }
+                else
+                {
+                    Store(comp, in value, adoptIntoEmpty: true);
+                }
             }
-            else
+            catch
             {
-                Store(comp, in value, adoptIntoEmpty: true);
+                // Refused, the enable stages nothing, and the handle must not claim it either: its bits stay those of the staged mask (ENABLE-02).
+                _ref._enabledBits = bitsBefore;
+                throw;
             }
         }
 
-        _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits);
+        AdoptStaged(_ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits, (ushort)(1 << slot), 0));   // a delta (see Disable)
     }
 
     /// <summary>Enable a component by handle. Stages the change for commit.</summary>
@@ -758,15 +771,50 @@ public unsafe ref struct EntityRefMut
         // This is the case Disable/Enable cannot express: disabling preserves the payload, so a re-enable is fine and finds a non-zero location. There is no
         // way for a caller to initialise a never-supplied slot first, because Write is gated by the same EnabledBits as Read — which is why the old contract
         // (design decision #14) zero-initialised instead. Use the Enable(comp, in value) overload to supply the value and enable in one step.
-        if (_ref.IsVersionedSlotAbsent(slot))
+        if (_ref.IsVersionedSlotAbsent(slot) && !TryLoadOwnSupply(slot))
         {
             ThrowHelper.ThrowInvalidOp(
                 $"Component at slot {slot} was never supplied for this entity, so it has no value to enable. "
               + "Use Enable(comp, in value) to supply one, or set it at Spawn.");
         }
 
-        // Staged only — the cluster copy is written at commit (see Disable).
+        // Staged only — the cluster copy is written at commit, and as a delta (see Disable).
         _ref._enabledBits |= (ushort)(1 << slot);
-        _ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits);
+        AdoptStaged(_ref._accessor.StageEnableDisable(_ref._id, _ref._enabledBits, (ushort)(1 << slot), 0));
+    }
+
+    /// <summary>
+    /// The handle takes the transaction's staged mask (ENABLE-02). A Versioned component it gains there that its copy reads absent was supplied by another
+    /// handle of the transaction: its revision is loaded, or the handle would read content chunk 0 behind a set bit.
+    /// </summary>
+    private void AdoptStaged(ushort staged)
+    {
+        for (var gained = (uint)(staged & ~_ref._enabledBits & _ref._archetype.VersionedSlotMask); gained != 0; gained &= gained - 1)
+        {
+            var slot = (byte)BitOperations.TrailingZeroCount(gained);
+            if (_ref.IsVersionedSlotAbsent(slot) && !TryLoadOwnSupply(slot))
+            {
+                // Unreachable while a bit is set only over a value: never claim a component the handle cannot read.
+                staged &= (ushort)~(1 << slot);
+            }
+        }
+
+        _ref._enabledBits = staged;
+    }
+
+    /// <summary>
+    /// For a Versioned <paramref name="slot"/> this handle reads absent, the revision its transaction created through another handle opened before the supply
+    /// (#1743): loaded into the handle, which then reads and writes it as its own. False when the transaction holds none.
+    /// </summary>
+    private bool TryLoadOwnSupply(byte slot)
+    {
+        if (!_ref._accessor.TryGetOwnRevision(_ref._id, _ref._archetype._componentTypeIds[slot], out var revision))
+        {
+            return false;
+        }
+
+        _ref.SetLocation(slot, revision.CurCompContentChunkId);
+        _ref.SetChainRoot(slot, revision.CompRevTableFirstChunkId);
+        return true;
     }
 }

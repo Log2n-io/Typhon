@@ -2,6 +2,7 @@ using NUnit.Framework;
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using Typhon.Engine.Internals;
 using Typhon.Engine.Tests.Runtime.Subscriptions.Oracle;
 using Typhon.Schema.Definition;
 
@@ -183,6 +184,102 @@ class SteadyStateAllocationTests : TestBase<SteadyStateAllocationTests>
 
         TestContext.Out.WriteLine($"group track {track} B over {measured} ticks ({(double)track / measured:F2} B/tick){Remeasured(firstWindow)}");
         Assert.That(track, Is.Zero, $"the group paths allocated {track} B over {measured} ticks{Remeasured(firstWindow)}");
+    }
+
+    /// <summary>
+    /// The same claim over an AGG carried over frames (#1738): 4 096 creatures, one a tile, all shifted a tile every 20 ticks, so each shift's delta is past
+    /// an 8 KiB frame and goes over several — the owed rows' arrays reach their high-water mark in the warm-up, and the measured ticks allocate nothing.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-07")]
+    public void AnAggregateCarriedOverFramesAllocatesNothingInTheSteadyState()
+    {
+        const int side = 64;
+        const int warmUp = 120;
+        const int measured = 400;
+        using var harness = FrameHarness.Create(ProjectionTestSchema.SetupEngine(ServiceProvider), subs =>
+            {
+                ProjectionTestSchema.DeclareCreature(subs);
+                subs.Profile("map", p =>
+                {
+                    p.Sphere(72).Of<ProjCreature>();
+                    p.Aggregate(64, 1).Of<ProjCreature>();
+                });
+            }, nameof(AnAggregateCarriedOverFramesAllocatesNothingInTheSteadyState),
+            new SubscriptionsOptions
+            {
+                MaxSessions = 4, ReplicationCellM = 32, FrameBytes = 8192, StatePoolBudgetBytes = 128L << 20, FramePoolBudgetBytes = 16L << 20,
+            });
+        harness.RunFence = false;
+        using (var tx = harness.Engine.CreateQuickTransaction())
+        {
+            for (var i = 0; i < side * side; i++)
+            {
+                var bounds = At(-6048f + (i % side * 64f), -6048f + (i / side * 64f));
+                tx.Spawn<ProjCreature>(ProjCreature.Bounds.Set(in bounds));
+            }
+
+            tx.Commit();
+        }
+
+        var session = harness.OpenSessions(1, "map")[0];
+        harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d));
+        long track = 0;
+        long firstWindow = -1;
+        var end = warmUp + measured;
+        for (long tick = 1; tick <= end; tick++)
+        {
+            if (tick % 20 == 0)
+            {
+                Shift(harness, tick % 40 == 0 ? -64f : 64f);
+            }
+
+            harness.Engine.WriteTickFence(tick);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            harness.RunTick(tick);
+            var after = GC.GetAllocatedBytesForCurrentThread();
+            harness.Drain(session);
+            harness.Assembler.SendStateOf(session.Slot).NotePing(harness.Assembler.PolicyClockUs);
+            if (tick > end - measured)
+            {
+                track += after - before;
+            }
+
+            // A dirty window is measured again, once: see the class remarks.
+            if (tick == end && track != 0 && firstWindow < 0)
+            {
+                firstWindow = track;
+                track = 0;
+                end += measured;
+            }
+        }
+
+        TestContext.Out.WriteLine($"carried AGG track {track} B over {measured} ticks{Remeasured(firstWindow)}, {harness.Assembler.AggregatesCarried} carried");
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Assembler.AggregatesCarried, Is.GreaterThan(10), "the deltas were carried: the case ran");
+            Assert.That(harness.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero);
+            Assert.That(track, Is.Zero, $"the carried AGG allocated {track} B over {measured} ticks{Remeasured(firstWindow)}");
+        });
+    }
+
+    private static void Shift(FrameHarness harness, float dx)
+    {
+        using var tx = harness.Engine.CreateQuickTransaction();
+        var accessor = tx.For<ProjCreature>();
+        foreach (var cluster in accessor.GetClusterEnumerator())
+        {
+            var occupancy = cluster.OccupancyBits;
+            while (occupancy != 0)
+            {
+                var slot = BitOperations.TrailingZeroCount(occupancy);
+                occupancy &= occupancy - 1;
+                var b = cluster.GetReadOnly(ProjCreature.Bounds, slot).Bounds;
+                cluster.WriteSpatial(ProjCreature.Bounds, slot, At(b.MinX + dx, b.MinY));
+            }
+        }
+
+        tx.Commit();
     }
 
     private static (float X, float Y) TownAt(int key) => ((float)(600d * Math.Cos(key * Math.PI / 6d)), (float)(600d * Math.Sin(key * Math.PI / 6d)));

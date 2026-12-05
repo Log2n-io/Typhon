@@ -26,7 +26,8 @@ internal class TransactionChain : ResourceNode, IDebugPropertiesProvider
     /// Gets the count of active transactions in the chain.
     /// </summary>
     /// <remarks>
-    /// Maintained via atomic increment/decrement in PushHead/Remove for O(1) access.
+    /// A reservation, not a node count: <see cref="CreateTransaction"/> takes the slot (a CAS against the limit) before the transaction exists, and
+    /// <see cref="Remove"/> gives it back. Between the two the count includes a transaction still being initialized.
     /// </remarks>
     internal int ActiveCount => _activeCount;
 
@@ -141,7 +142,6 @@ internal class TransactionChain : ResourceNode, IDebugPropertiesProvider
     /// </summary>
     private void PushHead([TransfersOwnership] Transaction transaction)
     {
-        Interlocked.Increment(ref _activeCount);
         Transaction oldHead;
         do
         {
@@ -420,6 +420,9 @@ internal class TransactionChain : ResourceNode, IDebugPropertiesProvider
     /// </summary>
     internal bool PoolDisposedTransactions { get; set; } = !CheckConfig.PoisonDisposedTransactions;
 
+    /// <summary>Test seam (#1740): invoked by a creation that holds its reserved slot, before the transaction is built. A test holds a creator there.</summary>
+    internal Action ReservedSlotProbe { get; set; }
+
     /// <summary>Test seam (TXC-01): invoked inside a creation's window, between the push and the TSN draw. A test holds a creator there.</summary>
     internal Action CreationWindowProbe { get; set; }
 
@@ -511,12 +514,24 @@ internal class TransactionChain : ResourceNode, IDebugPropertiesProvider
     public Transaction CreateTransaction(DatabaseEngine dbe, UnitOfWork uow = null, bool readOnly = false, CommitDiscipline discipline = CommitDiscipline.TickFence,
         bool ownChangeSet = false)
     {
-        if (_activeCount >= _maxActiveTransactions)
-        {
-            ThrowHelper.ThrowResourceExhausted("Data/TransactionChain/CreateTransaction", ResourceType.Service, _activeCount, _maxActiveTransactions);
-        }
-
         CheckTsnHeadroom();
+        ReserveActiveSlot();
+        ReservedSlotProbe?.Invoke();
+
+        // PS-05a (#1653): the refusal comes before anything but the slot is taken, so the slot is all it gives back — the chain never sees this creation,
+        // and Remove will not run for it. Init, after it, does not throw.
+        if (Transaction.SharesUowChangeSet(uow, readOnly, ownChangeSet))
+        {
+            try
+            {
+                uow.EnterSharedChangeSet();
+            }
+            catch
+            {
+                Interlocked.Decrement(ref _activeCount);
+                throw;
+            }
+        }
 
         if (!_pool.TryDequeue(out var t))
         {
@@ -531,6 +546,31 @@ internal class TransactionChain : ResourceNode, IDebugPropertiesProvider
         Interlocked.Increment(ref _createdTotal);
 
         return t;
+    }
+
+    /// <summary>
+    /// Takes one of the <see cref="_maxActiveTransactions"/> slots, or throws <see cref="ResourceExhaustedException"/> (#1740). One CAS: the check and the
+    /// take are one atomic step, so N concurrent creators against one free slot admit exactly one. A check then a later increment let all of them through.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ReserveActiveSlot()
+    {
+        var cur = Volatile.Read(ref _activeCount);
+        while (true)
+        {
+            if (cur >= _maxActiveTransactions)
+            {
+                ThrowHelper.ThrowResourceExhausted("Data/TransactionChain/CreateTransaction", ResourceType.Service, cur, _maxActiveTransactions);
+            }
+
+            var prior = Interlocked.CompareExchange(ref _activeCount, cur + 1, cur);
+            if (prior == cur)
+            {
+                return;
+            }
+
+            cur = prior;
+        }
     }
 
     protected override void Dispose(bool disposing)

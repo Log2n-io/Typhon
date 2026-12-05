@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using System;
 using System.Threading;
 
 namespace Typhon.Engine;
@@ -52,7 +54,17 @@ public partial class DatabaseEngine
             throw new BulkSessionAlreadyActiveException(prev);
         }
 
-        return new BulkLoadSession(this, options, newSessionId);
+        // The gate is the session's: a constructor that throws (no WAL, no UoW slot, the transaction limit, the BulkBegin append) returns no session to
+        // release it, so it is released here, after the constructor has unwound what it built (#1744).
+        try
+        {
+            return new BulkLoadSession(this, options, newSessionId);
+        }
+        catch
+        {
+            ReleaseBulkSessionGate();
+            throw;
+        }
     }
 
     /// <summary>
@@ -60,6 +72,17 @@ public partial class DatabaseEngine
     /// (which is in turn called by <c>CompleteBulkLoad</c>'s closing path and by the explicit discard path).
     /// </summary>
     internal void ReleaseBulkSessionGate() => Interlocked.Exchange(ref _bulkSessionGate, 0L);
+
+    /// <summary>
+    /// Test seam (#1744): invoked by the bulk session's constructor after its UoW and transaction exist, just before the <c>BulkBegin</c> append. A test
+    /// throws from it to fail the constructor at its last step.
+    /// </summary>
+    internal Action BulkBeginProbe { get; set; }
+
+    [LoggerMessage(LogLevel.Warning,
+        "BulkLoad session {bulkSessionId}: a failed open could not dispose its {step}; the open's own exception is the one reported, and what the dispose "
+        + "did not release stays held")]
+    internal partial void LogBulkOpenUnwindFailed(Exception exception, long bulkSessionId, string step);
 
     /// <summary>
     /// Internal helper used by <see cref="BulkLoadSession"/>'s constructor to allocate a <see cref="UnitOfWork"/> with <c>SuppressWalSerialization=true</c>.

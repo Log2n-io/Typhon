@@ -38,9 +38,14 @@ public unsafe class NavigationView<TSource, TTarget> : ViewBase where TSource : 
     // target delta entry, so anything built inside it is rebuilt on every fan-out (#662 AC: no allocation per target PK).
     private readonly FkCandidates _candidates;
 
+    // The source archetypes the creating query admits, by catalog id; null admits every archetype carrying TSource (a builder made from the engine). The
+    // view applies it where its Execute does — population, a source's delta, the fan-out's candidates — or it held sources of archetypes its query
+    // excluded (#1741).
+    private readonly bool[] _admittedSources;
+
     internal NavigationView(FieldEvaluator[] sourceEvaluators, FieldEvaluator[] targetEvaluators, ComponentTable sourceTable, ComponentTable targetTable,
-        int fkFieldIndex, int fkFieldOffset, int bufferCapacity = ViewDeltaRingBuffer.DefaultCapacity, long baseTSN = 0, string sourceFile = null, 
-        int sourceLine = 0, string sourceMethod = null) :
+        int fkFieldIndex, int fkFieldOffset, bool[] admittedSources, int bufferCapacity = ViewDeltaRingBuffer.DefaultCapacity, long baseTSN = 0,
+        string sourceFile = null, int sourceLine = 0, string sourceMethod = null) :
         base(CombineEvaluators(sourceEvaluators, targetEvaluators), [], sourceTable.DBE.MemoryAllocator, sourceTable, bufferCapacity, baseTSN, sourceFile, 
             sourceLine, sourceMethod)
     {
@@ -53,7 +58,24 @@ public unsafe class NavigationView<TSource, TTarget> : ViewBase where TSource : 
         _fkFieldIndex = fkFieldIndex;
         _fkFieldOffset = fkFieldOffset;
         _fkFieldOrdinal = PipelineExecutor.FindFKIndexOrdinal(sourceTable, fkFieldOffset);
-        _candidates = FkReverseLookup.ResolveCandidates(sourceTable.DBE, ArchetypeRegistry.GetComponentTypeId<TSource>());
+        _admittedSources = admittedSources;
+        _candidates = FkReverseLookup.ResolveCandidates(sourceTable.DBE, ArchetypeRegistry.GetComponentTypeId<TSource>(), admittedSources);
+    }
+
+    /// <summary>
+    /// Whether a source entity's archetype is one the view admits. Takes the entity id's ROUTING id and translates it to the catalog id the set is keyed
+    /// on (SCHEMA-03: the two spaces are never mixed).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool AdmitsSource(EntityId sourceId)
+    {
+        if (_admittedSources == null)
+        {
+            return true;
+        }
+
+        var meta = _sourceTable.DBE.GetMetaByRouting(sourceId.ArchetypeId);
+        return meta != null && FkReverseLookup.Admits(_admittedSources, meta.ArchetypeId);
     }
 
     /// <summary>
@@ -65,7 +87,7 @@ public unsafe class NavigationView<TSource, TTarget> : ViewBase where TSource : 
         var sourceTypeId = ArchetypeRegistry.GetComponentTypeId<TSource>();
         foreach (var meta in ArchetypeRegistry.GetAllArchetypes())
         {
-            if (!meta.TryGetSlot(sourceTypeId, out _))
+            if (!meta.TryGetSlot(sourceTypeId, out _) || !FkReverseLookup.Admits(_admittedSources, meta.ArchetypeId))
             {
                 continue;
             }
@@ -186,6 +208,12 @@ public unsafe class NavigationView<TSource, TTarget> : ViewBase where TSource : 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ProcessEntry(ref ViewDeltaEntry entry, int fieldIndex, bool isCreation, bool isDeletion, byte componentTag, Transaction tx)
     {
+        // A source of an archetype the query excludes is never a member: the source registry announces every archetype carrying TSource.
+        if (componentTag == 0 && !AdmitsSource(entry.EntityPK))
+        {
+            return;
+        }
+
         // An enable carries no key (NotifyViewsForEnableDisable): the source is re-evaluated from what it reads, a target's sources are fanned out to.
         if (isCreation && entry.AfterKey.IsZero)
         {

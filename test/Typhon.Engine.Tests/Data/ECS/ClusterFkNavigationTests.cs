@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Typhon.Schema.Definition;
 
@@ -75,6 +76,28 @@ class FlatNavPlayerArch : Archetype<FlatNavPlayerArch>
     public static readonly Comp<MixNavPlayer> Player = Register<MixNavPlayer>();
 }
 
+[Component("Typhon.Test.Nav.PolyExtra", 1, StorageMode = StorageMode.SingleVersion)]
+[StructLayout(LayoutKind.Sequential)]
+public struct PolyNavExtra
+{
+    public int Value;
+    public int Pad;
+}
+
+// A hierarchy over the same FK source: Query<PolyNavBaseArch> admits base and derived, never FlatNavPlayerArch or MixNavPlayerArch (#1741).
+[Archetype]
+class PolyNavBaseArch : Archetype<PolyNavBaseArch>
+{
+    public static readonly Comp<MixNavPlayer> Player = Register<MixNavPlayer>();
+    public static readonly Comp<MixNavTag> Tag = Register<MixNavTag>();
+}
+
+[Archetype]
+class PolyNavDerivedArch : Archetype<PolyNavDerivedArch, PolyNavBaseArch>
+{
+    public static readonly Comp<PolyNavExtra> Extra = Register<PolyNavExtra>();
+}
+
 /// <summary>
 /// FK navigation when the source archetype keeps its indexes on the ARCHETYPE rather than the ComponentTable — issue #662.
 /// </summary>
@@ -98,6 +121,7 @@ class ClusterFkNavigationTests : TestBase<ClusterFkNavigationTests>
         dbe.RegisterComponentFromAccessor<MixNavGuild>();
         dbe.RegisterComponentFromAccessor<MixNavPlayer>();
         dbe.RegisterComponentFromAccessor<MixNavTag>();
+        dbe.RegisterComponentFromAccessor<PolyNavExtra>();
     }
 
     private DatabaseEngine SetupEngine()
@@ -305,5 +329,279 @@ class ClusterFkNavigationTests : TestBase<ClusterFkNavigationTests>
         // The helper under test allocates nothing per target; the small residue is the fixture's own per-call setup (ResolveCandidates' array, the epoch
         // guard). A per-target rebuild of the reverse-lookup state would put this in the kilobytes.
         Assert.That(perCall, Is.LessThan(512), $"reverse lookup allocated {perCall} bytes per target PK");
+    }
+
+    // ── #1741: a navigation view keeps to its query's archetype set ───────────────────────────────────────────────────────────────────────────────────
+
+    private static EntityId SpawnMix(DatabaseEngine dbe, EntityId guild, int score)
+    {
+        using var tx = dbe.CreateQuickTransaction();
+        var id = tx.Spawn<MixNavPlayerArch>(MixNavPlayerArch.Player.Set(new MixNavPlayer((long)guild.RawValue, score)),
+            MixNavPlayerArch.Tag.Set(new MixNavTag(score)));
+        tx.Commit();
+        return id;
+    }
+
+    private static EntityId SpawnFlat(DatabaseEngine dbe, EntityId guild, int score)
+    {
+        using var tx = dbe.CreateQuickTransaction();
+        var id = tx.Spawn<FlatNavPlayerArch>(FlatNavPlayerArch.Player.Set(new MixNavPlayer((long)guild.RawValue, score)));
+        tx.Commit();
+        return id;
+    }
+
+    private static EntityId SpawnGuild(DatabaseEngine dbe, int level)
+    {
+        using var tx = dbe.CreateQuickTransaction();
+        var id = tx.Spawn<MixNavGuildArch>(MixNavGuildArch.Guild.Set(new MixNavGuild(level)));
+        tx.Commit();
+        return id;
+    }
+
+    private static void SetLevel(DatabaseEngine dbe, EntityId guild, int level)
+    {
+        using var tx = dbe.CreateQuickTransaction();
+        tx.OpenMut(guild).Set(MixNavGuildArch.Guild, new MixNavGuild(level));
+        tx.Commit();
+    }
+
+    private static void Retarget(DatabaseEngine dbe, EntityId player, EntityId guild)
+    {
+        using var tx = dbe.CreateQuickTransaction();
+        tx.OpenMut(player).Set(FlatNavPlayerArch.Player, new MixNavPlayer((long)guild.RawValue, 99));
+        tx.Commit();
+    }
+
+    private static void Refresh(DatabaseEngine dbe, ViewBase view)
+    {
+        using var r = dbe.CreateQuickTransaction();
+        view.Refresh(r);
+    }
+
+    /// <summary>
+    /// A navigation view built from <c>QueryExact</c> holds what that query's <c>Execute</c> returns — at population, after a spawn of the excluded archetype,
+    /// after a target's boundary crossing fans out, and after an excluded source is retargeted onto a qualifying target. It held all five sources of both
+    /// archetypes, and an excluded spawn arrived as an Added delta (#1741).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-13")]
+    public void ANavigationViewFromAnExactQuery_KeepsToItsArchetype_AsItsExecuteDoes()
+    {
+        using var dbe = SetupEngine();
+        var guild = SpawnGuild(dbe, 50);
+        var low = SpawnGuild(dbe, 10);
+        dbe.WriteTickFence(1);
+        var mix = new[] { SpawnMix(dbe, guild, 1), SpawnMix(dbe, guild, 2), SpawnMix(dbe, guild, 3) };
+        SpawnFlat(dbe, guild, 4);
+        SpawnFlat(dbe, guild, 5);
+        var flatOnLow = SpawnFlat(dbe, low, 6);
+        dbe.WriteTickFence(2);
+
+        ViewBase view;
+        using (var txQ = dbe.CreateQuickTransaction())
+        {
+            var q = txQ.QueryExact<MixNavPlayerArch>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId).Where((p, g) => g.Level >= 30);
+            var found = q.Execute();
+            view = q.ToView();
+            Assert.That(found.Count, Is.EqualTo(3), "Execute: the exact archetype's three");
+            Assert.That(view.Count, Is.EqualTo(found.Count), "the view's population answers what Execute does");
+            foreach (var id in mix)
+            {
+                Assert.That(view.Contains((long)id.RawValue), Is.True);
+            }
+        }
+
+        using (view)
+        {
+            Refresh(dbe, view);
+            view.ClearDelta();
+
+            // A source delta from the excluded archetype.
+            SpawnFlat(dbe, guild, 7);
+            dbe.WriteTickFence(3);
+            Refresh(dbe, view);
+            Assert.That(view.Count, Is.EqualTo(3), "an excluded spawn is not a member");
+            Assert.That(view.GetDelta().Added.Count, Is.Zero, "nor an Added delta");
+
+            // An excluded source retargeted onto a qualifying target: an FK delta of the excluded archetype.
+            Retarget(dbe, flatOnLow, guild);
+            dbe.WriteTickFence(4);
+            Refresh(dbe, view);
+            Assert.That(view.Count, Is.EqualTo(3), "an excluded retarget is not a member");
+
+            // The target crosses out and back: each crossing fans out to the target's sources, the excluded ones among them in storage.
+            SetLevel(dbe, guild, 10);
+            dbe.WriteTickFence(5);
+            Refresh(dbe, view);
+            Assert.That(view.Count, Is.Zero);
+            view.ClearDelta();
+            SetLevel(dbe, guild, 50);
+            dbe.WriteTickFence(6);
+            Refresh(dbe, view);
+            Assert.That(view.Count, Is.EqualTo(3), "the fan-out re-admits the exact archetype's sources only");
+            Assert.That(view.GetDelta().Added.Count, Is.EqualTo(3));
+
+            using var txE = dbe.CreateQuickTransaction();
+            var again = txE.QueryExact<MixNavPlayerArch>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId).Where((p, g) => g.Level >= 30)
+                .Execute();
+            Assert.That(again.Count, Is.EqualTo(view.Count), "the view still answers what Execute does");
+        }
+    }
+
+    /// <summary>A polymorphic <c>Query&lt;Base&gt;</c> view admits the base and every subtype, and nothing outside the hierarchy (#1741).</summary>
+    [Test]
+    [VerifiesRule("VIS-13")]
+    public void ANavigationViewFromAPolymorphicQuery_AdmitsTheSubtypes_AndNothingElse()
+    {
+        using var dbe = SetupEngine();
+        var guild = SpawnGuild(dbe, 50);
+        dbe.WriteTickFence(1);
+        EntityId b, d;
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            b = tx.Spawn<PolyNavBaseArch>(PolyNavBaseArch.Player.Set(new MixNavPlayer((long)guild.RawValue, 1)), PolyNavBaseArch.Tag.Set(new MixNavTag(1)));
+            d = tx.Spawn<PolyNavDerivedArch>(PolyNavBaseArch.Player.Set(new MixNavPlayer((long)guild.RawValue, 2)), PolyNavBaseArch.Tag.Set(new MixNavTag(2)),
+                PolyNavDerivedArch.Extra.Set(new PolyNavExtra { Value = 2 }));
+            tx.Commit();
+        }
+
+        SpawnMix(dbe, guild, 3);
+        SpawnFlat(dbe, guild, 4);
+        dbe.WriteTickFence(2);
+
+        ViewBase view;
+        using (var txQ = dbe.CreateQuickTransaction())
+        {
+            var q = txQ.Query<PolyNavBaseArch>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId).Where((p, g) => g.Level >= 30);
+            var found = q.Execute();
+            view = q.ToView();
+            Assert.That(found, Is.EquivalentTo(new[] { b, d }), "Execute: base and derived");
+            Assert.That(view.Count, Is.EqualTo(2));
+            Assert.That(view.Contains((long)b.RawValue) && view.Contains((long)d.RawValue), Is.True);
+        }
+
+        using (view)
+        {
+            Refresh(dbe, view);
+            view.ClearDelta();
+            EntityId d2;
+            using (var tx = dbe.CreateQuickTransaction())
+            {
+                d2 = tx.Spawn<PolyNavDerivedArch>(PolyNavBaseArch.Player.Set(new MixNavPlayer((long)guild.RawValue, 5)),
+                    PolyNavBaseArch.Tag.Set(new MixNavTag(5)), PolyNavDerivedArch.Extra.Set(new PolyNavExtra { Value = 5 }));
+                tx.Commit();
+            }
+
+            SpawnMix(dbe, guild, 6);
+            SpawnFlat(dbe, guild, 7);
+            dbe.WriteTickFence(3);
+            Refresh(dbe, view);
+            Assert.That(view.Count, Is.EqualTo(3), "the derived spawn is admitted, the two outside the hierarchy are not");
+            Assert.That(view.GetDelta().Added.Count, Is.EqualTo(1));
+            Assert.That(view.Contains((long)d2.RawValue), Is.True);
+        }
+    }
+
+    /// <summary>
+    /// A clause on the source query that neither a navigation's <c>Execute</c> nor its view applies is refused where it meets the navigation (#1741): they
+    /// answered a wider set than the query read.
+    /// </summary>
+    /// <remarks>A spatial predicate needs a spatial engine: SpatialArchetypeMaskTests covers it.</remarks>
+    [TestCase(SourceClause.Enabled)]
+    [TestCase(SourceClause.Disabled)]
+    [TestCase(SourceClause.WhereField)]
+    [TestCase(SourceClause.WhereLambda)]
+    [TestCase(SourceClause.OrderBy)]
+    [TestCase(SourceClause.OrderBySkipTake)]
+    [TestCase(SourceClause.InRealm)]
+    public void NavigateField_OnAQueryCarryingAClauseItCannotApply_Throws(SourceClause clause)
+    {
+        using var dbe = SetupEngine();
+        using var tx = dbe.CreateQuickTransaction();
+        var q = tx.QueryExact<MixNavPlayerArch>();
+        q = clause switch
+        {
+            SourceClause.Enabled => q.Enabled<MixNavTag>(),
+            SourceClause.Disabled => q.Disabled<MixNavTag>(),
+            SourceClause.WhereField => q.WhereField<MixNavPlayer>(p => p.Score > 2),
+            SourceClause.WhereLambda => q.Where<MixNavPlayer>(p => p.Score > 2),
+            SourceClause.OrderBy => q.WhereField<MixNavPlayer>(p => p.Score > 2).OrderByField<MixNavPlayer, int>(p => p.Score),   // OrderBy requires WhereField
+            SourceClause.OrderBySkipTake => q.WhereField<MixNavPlayer>(p => p.Score > 2).OrderByField<MixNavPlayer, int>(p => p.Score).Skip(1).Take(2),
+            SourceClause.InRealm => q.InRealm(RealmId.Default),
+            _ => throw new ArgumentOutOfRangeException(nameof(clause)),
+        };
+
+        var ex = Assert.Throws<NotSupportedException>(() => q.NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId));
+        Assert.That(ex.Message, Does.Contain("NavigateField"));
+    }
+
+    /// <summary>The source-query clauses a navigation refuses (an enum, not strings: the case name becomes the test database's name).</summary>
+    public enum SourceClause
+    {
+        Enabled,
+        Disabled,
+        WhereField,
+        WhereLambda,
+        OrderBy,
+        OrderBySkipTake,
+        InRealm,
+    }
+
+    /// <summary>The archetype-set clauses are what a navigation applies: they never throw.</summary>
+    [Test]
+    public void NavigateField_OnAQueryCarryingOnlyArchetypeSetClauses_DoesNotThrow()
+    {
+        using var dbe = SetupEngine();
+        using var tx = dbe.CreateQuickTransaction();
+        Assert.DoesNotThrow(() => tx.Query<PolyNavBaseArch>().Without<PolyNavExtra>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId));
+        Assert.DoesNotThrow(() => tx.Query<PolyNavBaseArch>().With<PolyNavExtra>().NavigateField<MixNavPlayer, MixNavGuild>(p => p.GuildId));
+    }
+
+    /// <summary>
+    /// A warm targeted execution (WhereField, no <c>.Where(lambda)</c>) into a caller's set allocates its plan and nothing else: the post-filter closure
+    /// was captured from a method-scope local, so it was allocated on every call whether a filter was set or not (#1759).
+    /// </summary>
+    [Test]
+    public void AWarmTargetedExecution_AllocatesItsPlanAndNothingElse()
+    {
+        using var dbe = SetupEngine();
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            for (var i = 0; i < 256; i++)
+            {
+                tx.Spawn<MixNavPlayerArch>(MixNavPlayerArch.Player.Set(new MixNavPlayer(0, i)), MixNavPlayerArch.Tag.Set(new MixNavTag(i)));
+            }
+
+            tx.Commit();
+        }
+
+        dbe.WriteTickFence(1);
+
+        using var reader = dbe.CreateQuickTransaction();
+        var q = reader.QueryExact<MixNavPlayerArch>().WhereField<MixNavPlayer>(p => p.Score >= 10);
+        var into = new HashSet<EntityId>();
+        for (var i = 0; i < 3; i++)
+        {
+            q.ExecuteInto(into);
+            q.PlanTargeted();
+        }
+
+        const int runs = 20;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < runs; i++)
+        {
+            q.PlanTargeted();
+        }
+
+        var planBytes = (GC.GetAllocatedBytesForCurrentThread() - before) / runs;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < runs; i++)
+        {
+            q.ExecuteInto(into);
+        }
+
+        var executeBytes = (GC.GetAllocatedBytesForCurrentThread() - before) / runs;
+        Assert.That(into.Count, Is.EqualTo(246));
+        Assert.That(executeBytes, Is.EqualTo(planBytes), $"a warm targeted execution allocated {executeBytes} bytes, its plan {planBytes}");
     }
 }

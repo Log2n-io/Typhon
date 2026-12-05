@@ -149,6 +149,7 @@ class TransactionLifetimeTests : TestBase<TransactionLifetimeTests>
         var ex = OnAnotherThread(() => uow.CreateTransaction().Dispose());
         Assert.That(ex, Is.TypeOf<InvalidOperationException>());
         Assert.That(ex.Message, Does.Contain("PS-05a"));
+        Assert.That(dbe.TransactionChain.ActiveCount, Is.EqualTo(1), "the refusal gives back the slot it reserved (#1740)");
 
         using (var sameThread = uow.CreateTransaction())   // a second one on the owning thread shares the set legally
         {

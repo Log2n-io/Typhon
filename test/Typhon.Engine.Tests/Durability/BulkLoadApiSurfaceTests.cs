@@ -146,6 +146,40 @@ internal sealed class BulkLoadApiSurfaceTests
         Assert.That(bulk2.BulkSessionId, Is.GreaterThan(firstId));
     }
 
+    /// <summary>
+    /// #1744: an open that fails at its last step, the BulkBegin append, after its UoW and transaction exist, gives back all three things it took — the
+    /// transaction (a chain slot and the thread's epoch pin), the UoW's registry slot, and the bulk gate — and a retry opens a session.
+    /// </summary>
+    [Test]
+    public void BeginBulkLoad_BulkBeginFails_ReleasesTransactionUowAndGate_RetrySucceeds()
+    {
+        var chainBaseline = _engine.TransactionChain.ActiveCount;
+        var uowBaseline = _engine.UowRegistry.ActiveCount;
+        Assert.That(_engine.EpochManager.IsCurrentThreadInScope, Is.False, "precondition: the test thread holds no epoch");
+
+        var pinnedAtProbe = false;
+        var chainAtProbe = 0;
+        _engine.BulkBeginProbe = () =>
+        {
+            pinnedAtProbe = _engine.EpochManager.IsCurrentThreadInScope;
+            chainAtProbe = _engine.TransactionChain.ActiveCount;
+            throw new InvalidOperationException("injected BulkBegin failure");
+        };
+
+        var ex = Assert.Throws<InvalidOperationException>(() => _engine.BeginBulkLoad().Dispose());
+        Assert.That(ex.Message, Is.EqualTo("injected BulkBegin failure"), "the open's own exception surfaces");
+        Assert.That(pinnedAtProbe, Is.True, "staged: the transaction existed and pinned the epoch when BulkBegin failed");
+        Assert.That(chainAtProbe, Is.EqualTo(chainBaseline + 1));
+
+        Assert.That(_engine.EpochManager.IsCurrentThreadInScope, Is.False, "the transaction's epoch pin is released");
+        Assert.That(_engine.TransactionChain.ActiveCount, Is.EqualTo(chainBaseline), "the transaction left the chain");
+        Assert.That(_engine.UowRegistry.ActiveCount, Is.EqualTo(uowBaseline), "the UoW's registry slot is released");
+
+        _engine.BulkBeginProbe = null;
+        using var bulk = _engine.BeginBulkLoad();
+        Assert.That(bulk.IsClosed, Is.False, "the gate is released");
+    }
+
     [Test]
     public void Dispose_WithoutComplete_IsSafe_AndIdempotent()
     {

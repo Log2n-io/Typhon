@@ -520,6 +520,22 @@ public partial class EntityAccessor : IDisposable
     }
 
     /// <summary>
+    /// The revision of <paramref name="componentTypeId"/> this accessor created or wrote for <paramref name="id"/> — a supply or a write not yet committed —
+    /// or false. Asks without creating the component's entry.
+    /// </summary>
+    internal bool TryGetOwnRevision(EntityId id, int componentTypeId, out ComponentInfo.CompRevInfo revision)
+    {
+        var info = TryGetExistingComponentInfo(componentTypeId);
+        if (info != null && info.SingleCache.TryGetValue((long)id.RawValue, out revision))
+        {
+            return true;
+        }
+
+        revision = default;
+        return false;
+    }
+
+    /// <summary>
     /// The already-created <see cref="ComponentInfo"/> for <paramref name="componentTypeId"/>, or null — never creates one.
     /// </summary>
     /// <remarks>

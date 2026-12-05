@@ -524,6 +524,23 @@
     a query returns another realm's entities: interior NPCs answer an overworld aggro query, silently
   requires: SQ-01
 
+### SQ-09: A spatial query walks only the spatial indexes of the archetypes its mask admits `[perf][silent]`
+  invariant ExecuteSpatial tests the query's mask per ARCHETYPE, by catalog id, before it opens that archetype's spatial index or its entity
+    map — the record-buffer sizing loop included: ∀ cluster archetype a walked: MaskTest(a). A polymorphic mask admits every subtype, so each
+    is still visited; Count() and Any() take the same path
+  invariant a cluster archetype's hits are its own entities, so no per-hit archetype test is needed (Debug.Assert only); the MVCC gate
+    (SQ-07) is not an archetype test and stays per hit
+  never walk an excluded archetype and discard its hits by routing id after: the walk is the cost, and the answer stays right, so nothing
+    but the time shows it
+  scope: EcsQuery`1.ExecuteSpatial
+  verified: SpatialArchetypeMaskTests [VerifiesRule] — an exact query, and a polymorphic one, open no cluster and test no candidate of a
+    decoy archetype sharing the spatial component (telemetry); the polymorphic one still visits its subtype. Mutant: the per-archetype mask
+    test removed, the per-hit routing test restored (36 decoy clusters opened, both red)
+  on_violation:
+    a QueryExact over one of several archetypes sharing a spatial component opens all their clusters for a one-row answer (#1758: 94
+    clusters, 4 096 candidates of an excluded type)
+  requires: SQ-07
+
 ---
 
 ## Module: Fat AABB Updates

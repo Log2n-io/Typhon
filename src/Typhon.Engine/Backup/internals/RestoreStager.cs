@@ -688,7 +688,21 @@ internal static class RestoreStager
                 uint declared;
                 if (segment.Archived != null)
                 {
-                    using var reader = ArchivedSegmentReader.Open(fs, ArchiveRestorePlanner.SegmentPath(view, segment.Archived));
+                    ArchivedSegmentReader reader;
+                    try
+                    {
+                        reader = ArchivedSegmentReader.Open(fs, ArchiveRestorePlanner.SegmentPath(view, segment.Archived));
+                    }
+                    catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        // Planned, then pruned before it was read (a concurrent retention — the segment, or the whole timeline directory when the
+                        // prune keeps nothing in it): the WAL the target needs is gone. The caller discards the staging, so nothing is published (#1739).
+                        throw new RestoreTargetUnreachableException(RestoreUnreachableReason.Gap, plan.TimelineId, segment.FirstLsn, plan.TargetLsn, [],
+                            $"archived WAL segment {segment.SegmentId} was removed from the store while the restore was reading it; the restore was "
+                            + "discarded, retry it");
+                    }
+
+                    using var _ = reader;
                     reader.Decode(bytes);
                     declared = segment.Archived.Header.DeclaredSize;
                 }

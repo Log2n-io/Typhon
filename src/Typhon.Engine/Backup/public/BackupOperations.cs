@@ -35,16 +35,17 @@ public static partial class BackupOperations
         ArgumentException.ThrowIfNullOrEmpty(bundle);
         ArgumentException.ThrowIfNullOrEmpty(store);
         options ??= new BackupCreateOptions();
-        var point = OfflineCapture.Create(bundle, store, new CreateOptions
+        OfflineCapture.Create(bundle, store, new CreateOptions
         {
             Full = options.Full,
             WalDirectory = options.WalDirectory,
             Cancellation = options.Cancellation,
             Progress = options.Progress,
             Logger = options.Logger,
-        });
-        var view = StoreView.Open(store, log: options.Logger, trustCatalog: false);
-        return Summarize(view.Find(point.BackupId).Original);
+        }, out var published);
+
+        // The point as the store recorded it when it published it: no second read of the store, which a concurrent retention could change (#1739).
+        return Summarize(published);
     }
 
     /// <summary>

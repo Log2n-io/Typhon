@@ -1036,4 +1036,72 @@ sealed class ReliableEventTests : TestBase<ReliableEventTests>
         Assert.That(() => FrameHarness.Create(dbe, Declare, nameof(AReliableEventWithoutItsBudgetIsRefusedAtStart), Options(reliableBytes: 0)),
             Throws.InvalidOperationException.With.Message.Contains("ReliableEventBytes is not set"));
     }
+
+    /// <summary>
+    /// #1757: consecutive encodes reclaim only their own slot — no skipped-slot visit, whatever the tick number against the ring's depth. Before, below
+    /// depth - 1 the unsigned window start wrapped and every encode walked the ring's future empty slots. Counted, not timed.
+    /// </summary>
+    [Test]
+    public void ConsecutiveEncodes_VisitNoSkippedSlot_EvenBelowTheRingsDepth()
+    {
+        var dbe = ProjectionTestSchema.SetupEngine(ServiceProvider);
+        Spawn(dbe, 1, 0f);
+        using var harness = Harness(dbe, nameof(ConsecutiveEncodes_VisitNoSkippedSlot_EvenBelowTheRingsDepth));
+        var session = harness.OpenSessions(1, "near")[0];
+        var events = harness.Subscriptions.Events;
+
+        // Below the ring's depth (where the window start wrapped) and past it.
+        for (var tick = 1; tick <= events.ReliableDepth + 8; tick++)
+        {
+            harness.RunTick(tick);
+            harness.Deliver(session);
+        }
+
+        Assert.That(events.ReliableSkippedVisits, Is.Zero, "a consecutive encode visited slots of ticks it did not skip");
+    }
+
+    /// <summary>
+    /// #1757: ticks genuinely skipped are still reclaimed — at most the ring's depth less this tick's own slot — and the bytes a skipped tick's slot held a
+    /// ring ago leave the budget.
+    /// </summary>
+    [Test]
+    public void SkippedTicks_AreReclaimed_AndTheirBytesLeaveTheBudget()
+    {
+        var dbe = ProjectionTestSchema.SetupEngine(ServiceProvider);
+        Spawn(dbe, 1, 0f);
+        using var harness = Harness(dbe, nameof(SkippedTicks_AreReclaimed_AndTheirBytesLeaveTheBudget), Options(closeAfter: TimeSpan.FromMilliseconds(1)));
+        var session = harness.OpenSessions(1, "near")[0];
+        var events = harness.Subscriptions.Events;
+        var depth = events.ReliableDepth;
+
+        long tick = 0;
+        while (tick < FillTicks)
+        {
+            harness.RunTick(++tick);
+            harness.Deliver(session);
+        }
+
+        Assert.That(harness.Subscriptions.Commands.Emit(new RelNotice { Seq = 1 }), Is.True);
+        harness.RunTick(++tick);
+        var held = tick;
+        Assert.That(events.ReliableRetained, Is.GreaterThan(0), "precondition: the ring holds the event's tick");
+
+        harness.SkipTick(++tick);   // one tick no encode reaches
+        harness.RunTick(++tick);
+        Assert.That(events.ReliableSkippedVisits, Is.EqualTo(1));
+
+        // More ticks skipped than the ring is deep, so the window is clamped to the ring less this tick's slot; the held tick's slot (held + depth) is
+        // among the skipped ones, not this tick's own (held + depth + 5): reclaimed as a skipped slot, its bytes released.
+        while (tick < held + depth + 4)
+        {
+            harness.SkipTick(++tick);
+        }
+
+        harness.RunTick(++tick);
+        Assert.Multiple(() =>
+        {
+            Assert.That(events.ReliableSkippedVisits, Is.EqualTo(1 + (depth - 1)), "the skipped window is the ring less this tick's slot");
+            Assert.That(events.ReliableRetained, Is.Zero, "the skipped tick's bytes stayed in the budget");
+        });
+    }
 }

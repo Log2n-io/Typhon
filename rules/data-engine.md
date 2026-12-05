@@ -284,13 +284,48 @@ below names the invariant that proves it.
             counts by its owner's card; with no card holding the owner the history is read again. Ordered by stamp: with
             two changes after a snapshot, the newest one's old bits are the wrong answer (#1248)
   invariant the history is an immutable array a writer replaces under a lock; readers take no lock (#1248)
+  invariant one history per entity, keyed by its full EntityId — never its EntityKey alone, which is unique within one
+            archetype only: two archetypes' entities sharing a key resolved each other's changes (#1747)
+  invariant a history ages out once the snapshot floor passes its last stamp: every retirement of the tail transaction
+            while any override lives prunes (EnabledBitsOverrides.Prune), whether or not a destroyed entity is due
+            (DatabaseEngine.HasEcsCleanupWork) — gated on the destroy queue, a workload that destroys nothing kept every
+            override for ever, and every resolution off the zero-override fast path (#1747). The prune walks the histories
+            only once the floor reaches the lowest published stamp no walk removed yet (or an abort emptied a history);
+            below it, it returns in O(1) without allocating — a publish lowers that bound after stamping its entry. A dispose
+            asks for the floor only when that bound is at or under the next TSN and every pin (PruneMayRemove), and a
+            transaction that is not the tail skips the chain's lock to learn so
+  invariant one count per history: a history is counted by the insertion that won, never by a racing creation that lost —
+            or the count never returns to zero and the fast path never comes back (#1747)
+  never pruning a change stamped above a live snapshot. The floor is the chain's (ComputeNextMinTSN) bounded by every
+        unregistered reader's pin: a PointInTimeAccessor moves its own pin, lock-free, to a bound at or below the TSN it is
+        about to draw (an interlocked exchange) before the draw, then to the TSN, and drops it at dispose
+        (EnabledBitsOverrides.MovePin, UnregisterPin); the prune reads every pin after a full fence that follows its floor's
+        computation. Each pin keeps its TSN on a cache line of its own. A point-in-time snapshot
+        is held by no transaction, so without its pin a tail retirement pruned a change stamped after it, which it then
+        read as the newer inline bits — silently, there being no chain walk to fail (#1747)
   note two concurrent changes of one entity's bits keep last-publisher-wins on the inline copy, and a change recorded against
        bits another commit changed after this one's PREPARE carries stale old bits
   scope: Transaction.MarkEnableDisablePending, Transaction.UnmarkEnableDisablePending, EnabledBitsHistory.ResolveAt,
-         EnabledBitsHistory.AddPending, EnabledBitsHistory.Publish, EnabledBitsOverrides.ResolveEnabledBits
+         EnabledBitsHistory.AddPending, EnabledBitsHistory.Publish, EnabledBitsOverrides.ResolveEnabledBits,
+         EnabledBitsOverrides.Prune, EnabledBitsOverrides.PruneMayRemove, EnabledBitsOverrides.MovePin,
+         EnabledBitsOverrides.UnregisterPin, DatabaseEngine.HasEcsCleanupWork, PointInTimeAccessor.Attach,
+         PointInTimeAccessor.AdvanceSnapshot, PointInTimeAccessor.Dispose
   on_violation: a reader between a commit's append and its publish sees its revisions and the entity's old enabled bits; an
-                older reader with two later changes sees bits the entity had only between them
+                older reader with two later changes sees bits the entity had only between them; an entity of another
+                archetype with the same key reads the changed entity's bits; a point-in-time snapshot reads bits committed
+                after it
   requires: VIS-01, VIS-04
+  verified: EnableDisableTests.EnabledBitsHistory_TwoLaterChanges_ResolveToTheBitsBeforeTheFirst [VerifiesRule] and
+            EnabledBitsHistory_APendingChange_IsInvisibleUntilItsOwnerCommits [VerifiesRule] (stamp order, pending),
+            TwoArchetypesSharingAKey_EachResolveOnlyTheirOwnEnabledHistory [VerifiesRule] (the key),
+            EnabledBitsOverrides_AgeOut_WithNoDestroy [VerifiesRule] (ageing without destroys, both disposal paths),
+            EnabledBitsOverrides_Prune_WalksOnlyWhenTheFloorReachesAPrunableStamp [VerifiesRule] (the walk gate),
+            EnabledBitsOverrides_PruneMayRemove_OnlyForAPublishedStampUnderEveryFloor [VerifiesRule] (the dispose gate),
+            EnabledBitsOverrides_ARacedHistoryCreation_IsCountedOnce [VerifiesRule] (the count),
+            APointInTimeSnapshot_KeepsTheChangesStampedAfterIt_UntilDisposed [VerifiesRule] (the pin), and
+            ConcurrentPointInTimeSnapshots_AgainstPrunes_NeverLoseTheHistoryTheyRead [VerifiesRule] (pins moving lock-free
+            against concurrent prunes; it catches a prune that ignores the pins, not the provisional-pin window, which the
+            ordering argument at EnabledBitsOverrides.MovePin carries)
 
 ### VIS-11: A view delta carries its commit's stamp `[fatal]` `[silent]`
   invariant every view delta a commit appends — index moves, spawns, destroys, membership, enable/disable — is appended at
@@ -405,6 +440,14 @@ below names the invariant that proves it.
             children committed now (CASC-01). A navigation's predicates and a view's refresh read committed values at S (Transaction.TryReadCommitted), never
             t's own unpublished writes — a refresh folded the refresher's write and kept it past its rollback; a navigation view built from t's query
             is populated at t's snapshot (NavigationQueryBuilder.ToViewAt)
+  invariant a navigation view built from a query answers what that query's navigation does over the same SOURCE ARCHETYPES: the query's mask
+            (Query/QueryExact, With, Without), taken once (EcsQuery.AdmittedArchetypesCarrying), bounds its population, its FK candidates (so its
+            fan-out and FkSnapshot) and every source delta it applies — a delta's routing id translated to the catalog id first (SCHEMA-03). A
+            source query clause neither applies (Enabled/Disabled, WhereField, Where, spatial, InRealm, OrderBy/Skip/Take) is refused at
+            NavigateField (#1741: QueryExact's view held the other archetype's sources and took an excluded spawn as an Added delta). The set is
+            taken when the view is built: an archetype registered later is not admitted, as the query's mask does not admit it; a builder made
+            from the engine holds no set: its population and source deltas admit every archetype carrying the source component, later ones
+            included, while its FK candidates (its fan-out), like every navigation view's, are resolved when it is built
   invariant a spatial query, in each archetype that promises isolation, takes out of its HEAD answer every slot whose VALUE stamp is above S
             (a move of a Versioned spatial field is an update: it moves no index key) — every slot with a destroy pending or a died watermark
             recorded without a stamp — and decides it again: visible at S, in the queried realm, its bounds at S (a Versioned field through its
@@ -423,7 +466,7 @@ below names the invariant that proves it.
             once per target: an exact key needs no floor. Early termination stays proportional to what is read
   scope: Transaction.EnumerateIndex, Transaction.NoteVersionedUpdate, IndexEntityEnumerator.MoveNext, IndexEntityEnumerator.TryResolve,
          IndexEntityEnumerator.CheckChangesSinceLastRead, FkSnapshot.Admits, FkReverseLookup.ForEachSource, NavigationView.SourcesAt,
-         NavigationQueryBuilder.ToViewAt, Transaction.TryReadCommitted, EcsViewFieldReader.EvaluateAllFields, EcsQuery.ApplySpatialSnapshot,
+         NavigationQueryBuilder.ToViewAt, NavigationView.AdmitsSource, EcsQuery.AdmittedArchetypesCarrying, Transaction.TryReadCommitted, EcsViewFieldReader.EvaluateAllFields, EcsQuery.ApplySpatialSnapshot,
          EcsQuery.MatchesSpatialShape,
          IndexEntityEnumerator.AttachSnapshotSide, IndexSnapshotSide.Create, IndexSnapshotSide.Refresh, IndexSnapshotSide.IsDropped
   on_violation: an older reader lost an entity a destroy newer than its snapshot took out of the tree, returned an updated entity under its newer key
@@ -446,5 +489,7 @@ below names the invariant that proves it.
             fan-out at HEAD, the committed read seeing own writes, a fresh transaction populating, a tree candidate not gated, the side's rows not
             added — each red. SpatialSnapshotTests [VerifiesRule] — a destroy newer than the snapshot and a later spawn, on every shape; a Versioned
             spatial field moved after the snapshot, on every shape. Mutants: no spatial snapshot, Versioned bounds from the HEAD, the HEAD answer
-            kept, the shape test admitting all — each red
+            kept, the shape test admitting all — each red. ClusterFkNavigationTests [VerifiesRule] — an exact query's view against its Execute at
+            population, after an excluded spawn, an excluded retarget and a target's crossing out and back; a polymorphic query's view admitting the
+            subtypes only. Mutants: the view built unfiltered, source deltas unfiltered, the candidates unfiltered — each red
   requires: VIS-09, VIS-12, VIS-11, QENABLE-01

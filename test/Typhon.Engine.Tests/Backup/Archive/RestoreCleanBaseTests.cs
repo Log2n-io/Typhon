@@ -34,6 +34,61 @@ class RestoreCleanBaseTests : ArchiveTestBase<RestoreCleanBaseTests>
         RuleMutants.AssertDetects("BKP-11", Marker, () => AssertTargetState(run, dir, cut));
     }
 
+    /// <summary>
+    /// #1739: an archived segment the plan named and a concurrent prune removed before the staging read it fails the restore as an unreachable target
+    /// (a gap) — not a bare FileNotFoundException — and publishes nothing. Staged: the segments are deleted from inside the materializer's first
+    /// progress report, which runs before the WAL is written — the segment files, or their whole timeline directory as a prune that keeps nothing in it
+    /// does.
+    /// </summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public void AnArchivedSegmentPrunedMidRestore_FailsAsAGap_PublishingNothing([Values] bool wholeTimelineDirectory)
+    {
+        var run = RunArchivedWorkload(TestSeed.For("bkp-archive-clean-base"), stepsPerPhase: 4);
+        var clean = StoreView.Open(StorePath, trustCatalog: false).Find(run.Points[1]).Original;
+        var target = run.Frames.Select(f => f.LastLsn).Where(l => l > clean.PointLsn && run.Expected(l) != run.Expected(clean.PointLsn)).Max();
+        var dir = Path.Combine(TestStorage.Root, nameof(RestoreCleanBaseTests), CurrentDatabaseName + ".pruned" + (wholeTimelineDirectory ? "-dir" : ""));
+        if (Directory.Exists(dir))
+        {
+            Directory.Delete(dir, true);
+        }
+
+        var pruned = 0;
+        var options = new RestoreOptions
+        {
+            Progress = (_, _) =>
+            {
+                if (System.Threading.Interlocked.Exchange(ref pruned, 1) == 0)
+                {
+                    var segments = Directory.EnumerateFiles(StorePath, "*" + ArchiveFormat.Extension, SearchOption.AllDirectories).ToList();
+                    foreach (var twal in segments)
+                    {
+                        File.Delete(twal);
+                    }
+
+                    if (wholeTimelineDirectory)
+                    {
+                        foreach (var timelineDir in segments.Select(Path.GetDirectoryName).Distinct())
+                        {
+                            Directory.Delete(timelineDir, true);
+                        }
+                    }
+                }
+            },
+        };
+
+        var ex = Assert.Throws<RestoreTargetUnreachableException>(() => RestoreStager.Run(StorePath, PointSelector.AtLsn(target), dir, options));
+        Assert.That(pruned, Is.EqualTo(1), "precondition: the segments were pruned mid-restore");
+        Assert.That(ex.Reason, Is.EqualTo(RestoreUnreachableReason.Gap));
+        // Neither the bundle nor its staging. The restore's lock file is not a leftover to flag: Unix keeps it, unheld, by design (StoreFileSystem's
+        // TryLockTransient — unlinking it would let two claimants lock different inodes under one name); Windows removes it on release.
+        var leftovers = Directory.Exists(dir)
+            ? Directory.EnumerateFileSystemEntries(dir).Select(Path.GetFileName).Where(n => !n.EndsWith(RestoreStager.LockSuffix, StringComparison.Ordinal))
+                .ToList()
+            : [];
+        Assert.That(leftovers, Is.Empty, "a failed restore published a bundle or left its staging");
+    }
+
     private (ArchivedWorkloadResult Run, string Dir, long Cut) RestorePastTheCleanBase(bool dropForce)
     {
         var run = RunArchivedWorkload(TestSeed.For("bkp-archive-clean-base"), stepsPerPhase: 4);

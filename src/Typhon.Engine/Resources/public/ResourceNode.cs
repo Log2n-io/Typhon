@@ -15,10 +15,10 @@ namespace Typhon.Engine;
 public class ResourceNode : IResource
 {
     /// <inheritdoc />
-    public string Id { get; }
+    public string Id { get; private set; }
 
     /// <inheritdoc />
-    public string Name { get; }
+    public string Name { get; private set; }
 
     /// <summary>
     /// Default: no count. Subclasses that wrap a countable resource (ComponentTable, Segments folder, Index, …) override this to surface a live count to the
@@ -77,7 +77,8 @@ public class ResourceNode : IResource
     /// <inheritdoc />
     public bool RemoveChild(IResource resource)
     {
-        if (!_children.TryRemove(resource.Id, out _))
+        // Remove this exact instance only: a disposing node must never evict a newer sibling registered under the same id (#1746).
+        if (!_children.TryRemove(new KeyValuePair<string, IResource>(resource.Id, resource)))
         {
             return false;
         }
@@ -97,7 +98,10 @@ public class ResourceNode : IResource
     /// <summary>
     /// Creates a node and registers it under <paramref name="parent"/>, inheriting the parent's <see cref="Owner"/>.
     /// </summary>
-    /// <param name="id">Stable identifier, unique among <paramref name="parent"/>'s children. Defaults to the runtime type name when <c>null</c>.</param>
+    /// <param name="id">
+    /// Stable identifier among <paramref name="parent"/>'s children. Defaults to the runtime type name when <c>null</c>. When a live sibling already holds
+    /// it under a <see cref="ResourceNode"/> parent, the node takes the first free <c>id_n</c> (n ≥ 2), which <see cref="Id"/> reports.
+    /// </param>
     /// <param name="type">Resource classification.</param>
     /// <param name="parent">Parent node; must be non-null (the root is created internally). This node is added to its children.</param>
     /// <param name="exhaustionPolicy">
@@ -115,7 +119,26 @@ public class ResourceNode : IResource
         CreatedAt = DateTime.UtcNow;
         // _children is already initialized (field initializer) so subscribers to NodeMutated
         // can safely walk our (empty) child set during the Added event.
-        Parent.RegisterChild(this);
+        // An id a LIVE sibling holds is legitimate — two runtimes alive on one engine both build a "DagScheduler", two live exporters both a "TcpExporter" —
+        // so the later node takes the first free numbered id ("DagScheduler_2" — a separator a URL path segment and an OTel instrument name both accept)
+        // instead of staying out of the tree. A DISPOSED node no longer holds its id, since Dispose detaches it, so a node recreated after its
+        // predecessor's disposal gets the plain id back (#1746). Only a ResourceNode parent refuses for a taken id alone: other IResource implementations
+        // (memory blocks, bitmaps) hold no children and refuse every registration, so retrying under them would never end.
+        if (Parent.RegisterChild(this) || Parent is not ResourceNode)
+        {
+            return;
+        }
+
+        var baseId = Id;
+        for (var n = 2; ; n++)
+        {
+            Id = $"{baseId}_{n}";
+            Name = name ?? Id;
+            if (Parent.RegisterChild(this))
+            {
+                break;
+            }
+        }
     }
 
     internal static ResourceNode CreateRoot(ResourceRegistry registry) => new(registry);
@@ -140,7 +163,8 @@ public class ResourceNode : IResource
 
     /// <summary>
     /// Releases child resources. When <paramref name="disposing"/> is <c>true</c>, cascades disposal to each child except those whose
-    /// <see cref="DisposeWithParent"/> is <c>false</c> (their lifecycle is owned elsewhere), then clears the child set.
+    /// <see cref="DisposeWithParent"/> is <c>false</c> (their lifecycle is owned elsewhere), clears the child set, then detaches this node from its
+    /// <see cref="Parent"/> — last, so the subtree stays walkable while the children dispose, and so a node recreated under the same id can register.
     /// </summary>
     /// <param name="disposing"><c>true</c> when called from <see cref="Dispose()"/>; <c>false</c> from a finalizer, in which case this is a no-op.</param>
     protected virtual void Dispose(bool disposing)
@@ -159,5 +183,6 @@ public class ResourceNode : IResource
             resource.Dispose();
         }
         _children.Clear();
+        Parent?.RemoveChild(this);
     }
 }

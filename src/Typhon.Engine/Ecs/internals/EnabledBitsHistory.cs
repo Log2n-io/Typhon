@@ -159,15 +159,29 @@ internal sealed class EnabledBitsHistory
     /// Prune published entries whose stamp is at or below minTSN (no live snapshot needs them). Returns true if the history is completely empty after pruning
     /// (the caller can remove it). Pending entries are kept.
     /// </summary>
-    public bool TryPrune(long minTSN)
+    public bool TryPrune(long minTSN) => TryPrune(minTSN, out _);
+
+    /// <inheritdoc cref="TryPrune(long)"/>
+    /// <param name="minTSN">The snapshot floor.</param>
+    /// <param name="minKeptStamp">The lowest stamp among the published entries kept, <see cref="long.MaxValue"/> with none: the floor the next prune of this
+    /// history can remove something at.</param>
+    public bool TryPrune(long minTSN, out long minKeptStamp)
     {
         lock (_writeLock)
         {
             var entries = _entries;
             var kept = 0;
+            minKeptStamp = long.MaxValue;
             foreach (var e in entries)
             {
-                kept += Keeps(e, minTSN) ? 1 : 0;
+                if (Keeps(e, minTSN))
+                {
+                    kept++;
+                    if ((e.Stamp & EntityRecordHeader.PendingBit) == 0 && e.Stamp < minKeptStamp)
+                    {
+                        minKeptStamp = e.Stamp;
+                    }
+                }
             }
 
             if (kept != entries.Length)

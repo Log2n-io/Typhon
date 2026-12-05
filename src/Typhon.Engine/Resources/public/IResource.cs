@@ -158,6 +158,8 @@ public interface IResource : IDisposable
     /// <see cref="ResourceMutationKind.Removed"/>.
     /// </summary>
     /// <param name="resource">The child resource to detach.</param>
-    /// <returns><c>true</c> if detached; <c>false</c> if it was not a child of this node.</returns>
+    /// <returns>
+    /// <c>true</c> if detached; <c>false</c> if this instance was not a child of this node — including when a different instance now holds its id.
+    /// </returns>
     bool RemoveChild(IResource resource);
 }

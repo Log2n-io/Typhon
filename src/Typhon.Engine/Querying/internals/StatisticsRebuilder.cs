@@ -194,10 +194,16 @@ internal static class StatisticsRebuilder
     /// over the ComponentSegment's occupancy bitmaps versus a walk of the archetype's active clusters — while the accumulation, sample scaling and publication
     /// are identical, and a second copy of them is a second thing to keep in step. Histogram encoding and bucketing belong to <see cref="HistogramBuilder"/>,
     /// shared with <see cref="IndexStatistics.RebuildHistogram"/> (#1750).
+    /// <para>
+    /// One population per field (#1756, IX-09): the histogram's bounds come from the field's tree, so the observations and every denominator must describe
+    /// the entities that tree holds. The scan leaves out a sparse field's skipped key, and each field counts its own observations — the MCV total is that
+    /// count, not the number of entities visited; the histogram total already sums the buckets.
+    /// </para>
     /// </remarks>
-    private sealed class Accumulators
+    internal sealed class Accumulators
     {
         private readonly bool[] _supported;
+        private readonly int[] _observed;
         private readonly Dictionary<long, int>[] _freqs;
         private readonly HistogramBuilder[] _histograms;
         private int _sampledEntities;
@@ -206,6 +212,7 @@ internal static class StatisticsRebuilder
         {
             int fieldCount = indexStats.Length;
             _supported = new bool[fieldCount];
+            _observed = new int[fieldCount];
             _freqs = new Dictionary<long, int>[fieldCount];
             _histograms = new HistogramBuilder[fieldCount];
 
@@ -232,9 +239,13 @@ internal static class StatisticsRebuilder
         /// <summary>Records that one entity was visited. Called once per entity, not once per field.</summary>
         internal void CountEntity() => _sampledEntities++;
 
+        /// <summary>Number of values field <paramref name="f"/> has folded in: the entities its tree describes, a sparse skipped key excluded.</summary>
+        internal int Observed(int f) => _observed[f];
+
         /// <summary>Folds one entity's value for field <paramref name="f"/> into that field's accumulators.</summary>
         internal void Observe(long key, int f)
         {
+            _observed[f]++;
             ref var count = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(_freqs[f], key, out _);
             count++;
 
@@ -253,7 +264,6 @@ internal static class StatisticsRebuilder
             }
 
             double scaleFactor = (samplingInterval > 1) ? (double)estimatedTotalEntities / _sampledEntities : 1.0;
-            long scaledTotal = (long)(_sampledEntities * scaleFactor);
 
             for (int f = 0; f < indexStats.Length; f++)
             {
@@ -263,7 +273,8 @@ internal static class StatisticsRebuilder
                 }
 
                 // Atomic swap: volatile writes ensure visibility to concurrent readers
-                indexStats[f].MostCommonValues = MostCommonValues.Build(_freqs[f], scaledTotal, scaleFactor);
+                // The field's own population, not every entity visited: a sparse field's skipped keys are not in its tree and must not be in its denominator.
+                indexStats[f].MostCommonValues = MostCommonValues.Build(_freqs[f], (long)(_observed[f] * scaleFactor), scaleFactor);
                 indexStats[f].Histogram = _histograms[f].Build(scaleFactor);
             }
         }

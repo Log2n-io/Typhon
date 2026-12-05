@@ -112,7 +112,16 @@ internal sealed class WebSocketLink : ISubscriptionLink
         // neither may block on a network round trip. The task is kept so the endpoint can await it before it disposes the socket; dropping it was a race that
         // aborted the connection and lost the engine's close code in exactly the KICK case it exists for.
         _closeTask = CloseSocketAsync(code, reason);
-        _closing.Cancel();
+
+        try
+        {
+            _closing.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // A transport stop's sweep can reach a link whose endpoint has just finished with it and disposed it; its loop is gone, so there is nothing
+            // left to wake.
+        }
     }
 
     /// <summary>

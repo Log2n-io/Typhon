@@ -78,7 +78,13 @@ internal static unsafe class FkReverseLookup
     /// <summary>
     /// Partitions the archetypes holding <paramref name="sourceTypeId"/> by index home. Call once per query / per view, never per target PK.
     /// </summary>
-    internal static FkCandidates ResolveCandidates(DatabaseEngine dbe, int sourceTypeId)
+    /// <param name="dbe">Owning engine — resolves each archetype's cluster state.</param>
+    /// <param name="sourceTypeId">The FK source component's type id.</param>
+    /// <param name="admitted">
+    /// The archetypes the navigation's source query admits, indexed by catalog id (<c>EcsQuery.AdmittedArchetypesCarrying</c>); null admits every one. An
+    /// archetype outside it is not a candidate, so its tree is never walked and its sources never reach the action (#1741).
+    /// </param>
+    internal static FkCandidates ResolveCandidates(DatabaseEngine dbe, int sourceTypeId, bool[] admitted = null)
     {
         ArgumentNullException.ThrowIfNull(dbe);
 
@@ -87,7 +93,7 @@ internal static unsafe class FkReverseLookup
 
         foreach (var meta in ArchetypeRegistry.GetAllArchetypes())
         {
-            if (!meta.TryGetSlot(sourceTypeId, out var componentSlot))
+            if (!meta.TryGetSlot(sourceTypeId, out var componentSlot) || !Admits(admitted, meta.ArchetypeId))
             {
                 continue;
             }
@@ -103,6 +109,9 @@ internal static unsafe class FkReverseLookup
 
         return new FkCandidates(cluster?.ToArray() ?? [], hasNonCluster);
     }
+
+    /// <summary>Whether <paramref name="archetypeId"/> (catalog space) is in <paramref name="admitted"/>; a null set admits every archetype.</summary>
+    internal static bool Admits(bool[] admitted, ushort archetypeId) => admitted == null || (archetypeId < admitted.Length && admitted[archetypeId]);
 
     /// <summary>
     /// Partitions a SINGLE known archetype by index home, for callers that already know which archetype holds the sources.

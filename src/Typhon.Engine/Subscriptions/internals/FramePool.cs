@@ -607,15 +607,13 @@ internal sealed unsafe class FramePool : ResourceNode, IMemoryResource, IMetricS
         {
             // Unlink anyway. The slab leak on this path is deliberate; leaking the NODE too is not, and it was the more visible of the two: `RemoveChild`
             // only drops this node from the parent's child map and raises the mutation event — it disposes nothing — so the slabs and their pointers are
-            // untouched by it, while the resource tree stops advertising a pool that no longer works. Skipping it also broke the very thing the removal below
-            // exists for: a pool recreated under the same id found the dead one still occupying it.
+            // untouched by it, while the resource tree stops advertising a pool that no longer works. Skipping it also broke what base.Dispose's own
+            // detach exists for: a pool recreated under the same id found the dead one still occupying it.
             Parent?.RemoveChild(this);
             return;
         }
 
+        // Detaches this node from its parent last, after the slabs (#1746).
         base.Dispose(disposing);
-
-        // Last, so the tree stays walkable while the children dispose — and so a pool recreated under the same id is not silently absent from the tree.
-        Parent?.RemoveChild(this);
     }
 }

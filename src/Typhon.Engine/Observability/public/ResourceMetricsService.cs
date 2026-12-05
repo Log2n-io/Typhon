@@ -44,9 +44,18 @@ public sealed class ResourceMetricsService : IDisposable
     private readonly ObservabilityBridgeOptions _options;
     private readonly Timer _snapshotTimer;
 
-    private HealthStatus _previousStatus = HealthStatus.Healthy;
-    private bool _isRunning;
-    private bool _disposed;
+    // #1742: guards the run state (_isRunning, _disposed, _timerArmed) and every _snapshotTimer.Change/Dispose, so Start never arms a timer that a handler
+    // of its own first sample stopped or disposed, and Stop/Dispose never race an arm.
+    private readonly Lock _stateLock = new();
+
+    // Serializes samples: a timer tick, Start's first sample and ForceUpdate each read-modify-write _previousStatus. Handlers run under it; they may call
+    // Stop, Dispose or ForceUpdate (Monitor-style re-entrance on the same thread), but must not block on another thread that samples.
+    private readonly Lock _sampleLock = new();
+
+    private volatile HealthStatus _previousStatus = HealthStatus.Healthy;
+    private volatile bool _isRunning;
+    private volatile bool _disposed;
+    private bool _timerArmed;
 
     /// <summary>
     /// Event raised when a resource crosses health thresholds.
@@ -107,39 +116,74 @@ public sealed class ResourceMetricsService : IDisposable
     /// </summary>
     public HealthStatus CurrentStatus => _previousStatus;
 
-    /// <summary>
-    /// Start the background refresh service.
-    /// </summary>
-    public void Start()
+    /// <summary>Test seam (#1742): whether the periodic timer is armed.</summary>
+    internal bool IsTimerArmed
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        if (_isRunning)
+        get
         {
-            return;
+            lock (_stateLock)
+            {
+                return _timerArmed;
+            }
         }
-
-        _isRunning = true;
-
-        // Take initial snapshot immediately
-        OnTimerTick(null);
-
-        // Start periodic timer
-        _snapshotTimer.Change(_options.SnapshotInterval, _options.SnapshotInterval);
     }
 
     /// <summary>
-    /// Stop the background refresh service.
+    /// Start the background refresh service. The first sample runs synchronously; the periodic timer is armed after it only if the service is still
+    /// running — a <see cref="HealthStatusChanged"/> or <see cref="AlertRaised"/> handler that stops or disposes the service from that sample leaves it
+    /// stopped.
+    /// </summary>
+    public void Start()
+    {
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_isRunning)
+            {
+                return;
+            }
+            _isRunning = true;
+        }
+
+        // Take initial snapshot immediately — outside the state lock, since its handlers may call Stop or Dispose.
+        Sample(fromTimer: false);
+
+        lock (_stateLock)
+        {
+            if (_isRunning && !_disposed && !_timerArmed)
+            {
+                _snapshotTimer.Change(_options.SnapshotInterval, _options.SnapshotInterval);
+                _timerArmed = true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Stop the background refresh service. A timer tick that starts after this returns takes no sample; one already sampling completes (Stop does not
+    /// wait for it, so it can be called from a handler).
     /// </summary>
     public void Stop()
     {
-        if (!_isRunning)
+        lock (_stateLock)
         {
-            return;
-        }
+            if (!_isRunning)
+            {
+                return;
+            }
 
-        _snapshotTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        _isRunning = false;
+            _isRunning = false;
+            Disarm();
+        }
+    }
+
+    // Caller holds _stateLock.
+    private void Disarm()
+    {
+        if (_timerArmed && !_disposed)
+        {
+            _snapshotTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        _timerArmed = false;
     }
 
     /// <summary>
@@ -150,11 +194,35 @@ public sealed class ResourceMetricsService : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        OnTimerTick(null);
+        Sample(fromTimer: false);
         return _previousStatus;
     }
 
-    private void OnTimerTick(object state)
+    // Internal for the #1742 tests: they hand it a tick the timer queued before Stop.
+    internal void OnTimerTick(object state) => Sample(fromTimer: true);
+
+    private void Sample(bool fromTimer)
+    {
+        lock (_sampleLock)
+        {
+            // A tick the timer queued before Stop (or Dispose) must not sample after it, nor a ForceUpdate that raced Dispose: Dispose waits for this
+            // lock, so once it returns no sample touches the exporter or the registry.
+            if (fromTimer && !_isRunning)
+            {
+                return;
+            }
+
+            ObjectDisposedException.ThrowIf(_disposed && !fromTimer, this);
+            if (_disposed)
+            {
+                return;
+            }
+
+            SampleCore();
+        }
+    }
+
+    private void SampleCore()
     {
         try
         {
@@ -196,18 +264,31 @@ public sealed class ResourceMetricsService : IDisposable
     }
 
     /// <summary>
-    /// Disposes the timer and stops the service.
+    /// Disposes the timer and stops the service. Waits for a sample in flight on another thread, so an owner may dispose the exporter or the registry as
+    /// soon as this returns; called from a handler of the sample itself, it cannot wait for it, and that sample completes after it returns.
     /// </summary>
     public void Dispose()
     {
-        if (_disposed)
+        lock (_stateLock)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _isRunning = false;
+            Disarm();
+            _disposed = true;
+            _snapshotTimer.Dispose();
         }
 
-        _disposed = true;
-        Stop();
-        _snapshotTimer.Dispose();
+        // Outside the state lock: a sample holds the sample lock and its handlers may take the state lock (the order is sample, then state).
+        if (!_sampleLock.IsHeldByCurrentThread)
+        {
+            lock (_sampleLock)
+            {
+            }
+        }
     }
 }
 

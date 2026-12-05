@@ -1127,6 +1127,39 @@ second copy is not derived on demand, so every path that changes one copy has to
             EnableDisableTests.ConcurrentCommitsInOneCluster_LoseNoBit guards the atomicity clause but is not counted as
             a verifier: a timing race can be caught, never forced.
 
+### ENABLE-02: A transaction's staged mask is the union of every handle's changes `[fatal]` `[silent]`
+  invariant ∀ transaction t, ∀ entity e: t's staged enabled mask for e is e's bits at t's first change, with every
+            Enable/Disable t made on e applied in the order made, whichever `EntityRefMut` made it. A handle stages a
+            DELTA — the bit it sets or clears — on the mask t already staged for e (on its own bits only when t staged
+            none), and adopts the result (`Transaction.StageEnableDisable`)
+  invariant an `Enable(comp, value)` whose store is refused stages nothing and leaves the handle's bits as they were: the
+            handle and the staged mask agree on every path out of an Enable/Disable
+  invariant a Versioned component t first-supplied through one handle exists for every other handle of t whose copy still
+            reads it absent, once that handle asks: its adoption of a staged mask holding the bit, its `Enable(comp)` and
+            its `Enable(comp, value)` load t's own revision into the handle (`EntityRefMut.TryLoadOwnSupply`,
+            `EntityAccessor.TryGetOwnRevision`) — it reads the supplied value, re-enables without a value, and a second
+            supply writes that revision: one chain per component. A handle never holds a set bit over a slot it reads absent
+  never staging a handle's whole mask: each handle carries its own copy of e's bits, taken at its open, so a whole-mask
+        stage from one handle overwrote every change another made — a Disable undone by an unrelated Disable (#1743)
+  note a handle sees another handle's changes from its own next Enable/Disable on; until then its IsEnabled answers from
+       its copy. A handle opened after the change sees it (the open overlays the staged mask)
+  scope: EntityRefMut.Enable, EntityRefMut.Disable, EntityRefMut.AdoptStaged, EntityRefMut.TryLoadOwnSupply,
+         Transaction.StageEnableDisable, EntityAccessor.StageEnableDisable, EntityAccessor.TryGetOwnRevision
+  on_violation: a committed transaction loses one of its own enable/disable changes, with no error (#1743); a refused
+                enable leaves a handle claiming a component the commit will not enable; a stale handle reads content
+                chunk 0 behind an adopted bit, refuses a re-enable as never supplied, or allocates a second chain and
+                then throws on the transaction's revision cache
+  requires: ENABLE-01
+  verified: EnableDisableTests.TwoHandles_DisableAndDisable_BothReachTheCommit [VerifiesRule],
+            EnableDisableTests.TwoHandles_DisableAndEnable_BothReachTheCommit [VerifiesRule] (both orders each),
+            EnableDisableTests.TwoHandles_SameComponent_TheLaterOperationWins [VerifiesRule],
+            ComponentCollectionReplaceTests.EnableWithValue_RefusedByTheStore_LeavesTheHandleAndTheStagedMaskDisabled
+            [VerifiesRule] (the refused store),
+            UnsuppliedComponentPayloadTests.Versioned_SuppliedThroughTwoStaleHandles_CreatesOneChain_AndKeepsTheLaterValue
+            [VerifiesRule] (the second supply), and
+            UnsuppliedComponentPayloadTests.Versioned_AStaleHandle_SeesAnotherHandlesSupply [VerifiesRule] (adoption, and
+            the re-enable without a value)
+
 ## Module: ACCESS — Entity handles
 
 An entity is reached by point access through a handle: `EntityRef` (read-only) or `EntityRefMut` (read + write). Which one a

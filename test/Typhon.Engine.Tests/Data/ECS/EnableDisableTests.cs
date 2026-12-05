@@ -167,7 +167,7 @@ class EnableDisableTests : TestBase<EnableDisableTests>
         var overrides = new EnabledBitsOverrides();
         Assert.That(overrides._overrideCount, Is.EqualTo(0));
 
-        ushort result = overrides.ResolveEnabledBits(42L, 0b1111, 100, null);
+        ushort result = overrides.ResolveEnabledBits(EntityId.FromRaw(42L), 0b1111, 100, null);
         Assert.That(result, Is.EqualTo(0b1111));
     }
 
@@ -997,6 +997,541 @@ class EnableDisableTests : TestBase<EnableDisableTests>
                 "the commit must publish the Disable to the TransientStore copy");
             Assert.That(ClusterSoAProbe.IsEnabled(dbe, meta.ArchetypeId, id, aSlot), Is.True);
         });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // #1747 — the MVCC history is per entity, and ages out with the snapshot floor
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// An EcsUnit and an EcsSoldier spawned first in a fresh engine share an EntityKey (keys are per archetype). Disabling the unit's Velocity must leave
+    /// the soldier alone, for a reader that began after the disable and for one that began before it (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void TwoArchetypesSharingAKey_EachResolveOnlyTheirOwnEnabledHistory([Values] bool holdOlderReader)
+    {
+        using var dbe = SetupEngine();
+
+        EntityId unitId, soldierId;
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            var hp = new EcsHealth(100, 100);
+            unitId = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            soldierId = t.Spawn<EcsSoldier>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel), EcsSoldier.Health.Set(in hp));
+            t.Commit();
+        }
+
+        Assert.That(unitId.EntityKey, Is.EqualTo(soldierId.EntityKey), "premise: the two entities share a key");
+        Assert.That(unitId.ArchetypeId, Is.Not.EqualTo(soldierId.ArchetypeId), "premise: in different archetypes");
+
+        // Held across the disable, it keeps the history alive: the newer reader below then resolves through it rather than the inline bits.
+        var older = holdOlderReader ? dbe.CreateQuickTransaction() : null;
+        try
+        {
+            using (var writer = dbe.CreateQuickTransaction())
+            {
+                writer.OpenMut(unitId).Disable(EcsUnit.Velocity);
+                writer.Commit();
+            }
+
+            using (var newer = dbe.CreateQuickTransaction())
+            {
+                var unitVelocity = newer.Open(unitId).IsEnabled(EcsUnit.Velocity);
+                var soldierVelocity = newer.Open(soldierId).IsEnabled(EcsUnit.Velocity);
+                var soldierHealth = newer.Open(soldierId).IsEnabled(EcsSoldier.Health);
+                var soldiersWithVelocity = newer.Query<EcsSoldier>().Enabled<EcsVelocity>().Count();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(unitVelocity, Is.False, "the unit's disable");
+                    Assert.That(soldierVelocity, Is.True, "the soldier was never disabled");
+                    Assert.That(soldierHealth, Is.True);
+                    Assert.That(soldiersWithVelocity, Is.EqualTo(1), "the broad scan resolves the soldier's own bits");
+                });
+            }
+
+            if (older != null)
+            {
+                var unitVelocity = older.Open(unitId).IsEnabled(EcsUnit.Velocity);
+                var soldierVelocity = older.Open(soldierId).IsEnabled(EcsUnit.Velocity);
+                var soldierHealth = older.Open(soldierId).IsEnabled(EcsSoldier.Health);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(unitVelocity, Is.True, "the older snapshot predates the disable");
+                    Assert.That(soldierVelocity, Is.True);
+                    // The unit's old bits name two slots: read for the soldier, its Health (slot 2) would come back disabled.
+                    Assert.That(soldierHealth, Is.True, "the unit's old bits are not the soldier's");
+                });
+            }
+        }
+        finally
+        {
+            older?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The prune runs at every tail retirement while an override lives, so it walks the histories only once the floor reaches the lowest stamp a walk can
+    /// remove: at an unchanged floor it returns without walking (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void EnabledBitsOverrides_Prune_WalksOnlyWhenTheFloorReachesAPrunableStamp()
+    {
+        var overrides = new EnabledBitsOverrides();
+        var a = EntityId.FromParts(1, 1);
+        var b = EntityId.FromParts(1, 2);   // same key, other archetype: its own history
+        overrides.AddPending(a, 5, 0b11, 0b01);
+        overrides.Publish(a, 5, 10);
+        overrides.AddPending(b, 6, 0b11, 0b10);
+        overrides.Publish(b, 6, 20);
+        Assert.That(overrides._overrideCount, Is.EqualTo(2));
+
+        overrides.Prune(9);
+        overrides.Prune(9);
+        Assert.That(overrides._pruneWalks, Is.Zero, "below the lowest stamp nothing can go: no walk");
+
+        overrides.Prune(15);
+        Assert.Multiple(() =>
+        {
+            Assert.That(overrides._pruneWalks, Is.EqualTo(1));
+            Assert.That(overrides._overrideCount, Is.EqualTo(1), "a's history (stamp 10) is gone, b's (20) kept");
+        });
+
+        overrides.Prune(15);
+        overrides.Prune(19);
+        Assert.That(overrides._pruneWalks, Is.EqualTo(1), "the floor has not reached b's stamp: no walk");
+
+        overrides.Prune(20);
+        Assert.Multiple(() =>
+        {
+            Assert.That(overrides._pruneWalks, Is.EqualTo(2));
+            Assert.That(overrides._overrideCount, Is.Zero);
+        });
+
+        // A change still pending is not prunable; aborted, it empties its history, which the next prune removes at any floor.
+        overrides.AddPending(a, 30, 0b01, 0b11);
+        overrides.Prune(25);
+        Assert.That(overrides._pruneWalks, Is.EqualTo(2), "a pending change gives nothing to remove");
+        overrides.RemovePending(a, 30);
+        overrides.Prune(25);
+        Assert.Multiple(() =>
+        {
+            Assert.That(overrides._pruneWalks, Is.EqualTo(3));
+            Assert.That(overrides._overrideCount, Is.Zero, "the history the abort emptied is removed");
+        });
+    }
+
+    /// <summary>
+    /// The overrides age out when the snapshot floor passes them, in a workload that destroys nothing: the prune ran only behind a due destroy, so the
+    /// dictionary never emptied and every enabled-bits resolution stayed off the zero-override fast path (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void EnabledBitsOverrides_AgeOut_WithNoDestroy([Values] bool readOnlyHolder)
+    {
+        using var dbe = SetupEngine();
+
+        var ids = new EntityId[8];
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            for (var i = 0; i < ids.Length; i++)
+            {
+                ids[i] = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            }
+            t.Commit();
+        }
+
+        // Opened first, it holds the floor below every disable; its retirement is what lets them go — both disposal paths, read-only and read-write.
+        var holder = readOnlyHolder ? dbe.TransactionChain.CreateTransaction(dbe, readOnly: true) : dbe.CreateQuickTransaction();
+        foreach (var id in ids)
+        {
+            using var t = dbe.CreateQuickTransaction();
+            t.OpenMut(id).Disable(EcsUnit.Velocity);
+            t.Commit();
+        }
+
+        Assert.That(dbe.EnabledBitsOverrides._overrideCount, Is.EqualTo(ids.Length), "premise: the holder keeps every override alive");
+        Assert.That(dbe.EcsCleanupQueueSize, Is.Zero, "premise: no destroy is queued");
+
+        holder.Dispose();
+
+        Assert.That(dbe.EnabledBitsOverrides._overrideCount, Is.Zero, "the tail's retirement prunes the overrides the floor passed, with no destroy due");
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            Assert.That(t.Open(ids[0]).IsEnabled(EcsUnit.Velocity), Is.False, "the inline bits carry the change once its history is gone");
+        }
+    }
+
+    /// <summary>
+    /// A point-in-time accessor is no transaction: the chain does not hold its snapshot, so a tail retirement computed a floor above it and pruned a change
+    /// stamped after it — which it then read as the newer inline bits. Its pin bounds the prune; once disposed, the change ages out (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void APointInTimeSnapshot_KeepsTheChangesStampedAfterIt_UntilDisposed()
+    {
+        using var dbe = SetupEngine();
+        EntityId id;
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            id = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            t.Commit();
+        }
+
+        var pta = PointInTimeAccessor.Create(dbe);
+        try
+        {
+            using (var writer = dbe.CreateQuickTransaction())
+            {
+                writer.OpenMut(id).Disable(EcsUnit.Velocity);
+                writer.Commit();
+            }
+
+            // The writer retired as the tail, alone in the chain: its floor is past the disable's stamp, and the snapshot older.
+            using (var t = dbe.CreateQuickTransaction())
+            {
+                Assert.That(t.Open(id).IsEnabled(EcsUnit.Velocity), Is.False, "premise: the disable is committed");
+            }
+
+            Assert.That(dbe.EnabledBitsOverrides._overrideCount, Is.EqualTo(1), "the snapshot's pin keeps the history");
+            using (var lease = pta.Enter(0))
+            {
+                Assert.That(lease.Accessor.Open(id).IsEnabled(EcsUnit.Velocity), Is.True, "the snapshot predates the disable");
+            }
+        }
+        finally
+        {
+            pta.Dispose();
+        }
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            t.Commit();
+        }
+
+        Assert.That(dbe.EnabledBitsOverrides._overrideCount, Is.Zero, "the pin gone, the next tail retirement prunes");
+    }
+
+    /// <summary>
+    /// Point-in-time snapshots moving concurrently (each <see cref="PointInTimeAccessor.AdvanceSnapshot"/> writes its own pin, lock-free) against a writer
+    /// whose every commit retires as the tail and prunes: a snapshot reads the same enabled state before and after commits land behind it. A prune that
+    /// missed a live pin removed the history, and the second read saw the newest inline bits (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void ConcurrentPointInTimeSnapshots_AgainstPrunes_NeverLoseTheHistoryTheyRead()
+    {
+        const int Readers = 4;
+        const int Iterations = 150;
+        using var dbe = SetupEngine();
+        EntityId id;
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            id = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            t.Commit();
+        }
+
+        long commits = 0;
+        var readersLeft = Readers;
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var start = new Barrier(Readers + 1);
+
+        var writer = new Thread(() =>
+        {
+            start.SignalAndWait();
+            var enable = false;
+            while (Volatile.Read(ref readersLeft) > 0)
+            {
+                using (var t = dbe.CreateQuickTransaction())
+                {
+                    var e = t.OpenMut(id);
+                    if (enable)
+                    {
+                        e.Enable(EcsUnit.Velocity);
+                    }
+                    else
+                    {
+                        e.Disable(EcsUnit.Velocity);
+                    }
+
+                    t.Commit();
+                }   // alone in the chain: the tail, and its retirement prunes
+
+                enable = !enable;
+                Interlocked.Increment(ref commits);
+            }
+        });
+
+        var readers = new Thread[Readers];
+        for (var r = 0; r < Readers; r++)
+        {
+            readers[r] = new Thread(() =>
+            {
+                try
+                {
+                    using var pta = PointInTimeAccessor.Create(dbe);
+                    start.SignalAndWait();
+                    for (var i = 0; i < Iterations && failures.IsEmpty; i++)
+                    {
+                        pta.AdvanceSnapshot();
+                        bool before;
+                        using (var lease = pta.Enter(0))
+                        {
+                            before = lease.Accessor.Open(id).IsEnabled(EcsUnit.Velocity);
+                        }
+
+                        // Two commits behind the snapshot, each retiring as the tail and pruning what the floor allows.
+                        var target = Volatile.Read(ref commits) + 2;
+                        var spin = new SpinWait();
+                        var deadline = Environment.TickCount64 + 5_000;
+                        while (Volatile.Read(ref commits) < target)
+                        {
+                            if (Environment.TickCount64 > deadline)
+                            {
+                                failures.Enqueue("the writer stalled");
+                                return;
+                            }
+
+                            spin.SpinOnce(-1);
+                        }
+
+                        using (var lease = pta.Enter(0))
+                        {
+                            var after = lease.Accessor.Open(id).IsEnabled(EcsUnit.Velocity);
+                            if (after != before)
+                            {
+                                failures.Enqueue($"iteration {i}: the snapshot at TSN {pta.TSN} read {before}, then {after}");
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failures.Enqueue(ex.ToString());
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref readersLeft);
+                }
+            });
+        }
+
+        writer.Start();
+        foreach (var reader in readers)
+        {
+            reader.Start();
+        }
+
+        foreach (var reader in readers)
+        {
+            reader.Join();
+        }
+
+        writer.Join();
+        Assert.That(failures, Is.Empty, string.Join(Environment.NewLine, failures));
+        Assert.That(Volatile.Read(ref commits), Is.GreaterThanOrEqualTo(2 * Iterations), "premise: commits landed behind every snapshot");
+    }
+
+    /// <summary>
+    /// Two threads creating one entity's history at once: only the insertion that won counts. The factory of GetOrAdd ran on both and counted twice, so the
+    /// count never came back to zero (#1747). Staged on one thread through the seam between creation and insertion.
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void EnabledBitsOverrides_ARacedHistoryCreation_IsCountedOnce()
+    {
+        var overrides = new EnabledBitsOverrides();
+        var id = EntityId.FromParts(1, 1);
+        var raced = false;
+        overrides.HistoryRaceProbeForTest = key =>
+        {
+            if (!raced)
+            {
+                raced = true;
+                overrides.AddPending(key, 6, 0b11, 0b01);   // the other thread's insertion, between this one's creation and its insertion
+            }
+        };
+
+        overrides.AddPending(id, 5, 0b11, 0b10);
+        Assert.Multiple(() =>
+        {
+            Assert.That(raced, Is.True, "premise: the race was staged");
+            Assert.That(overrides._overrideCount, Is.EqualTo(1));
+        });
+
+        overrides.Publish(id, 5, 10);
+        overrides.Publish(id, 6, 11);
+        overrides.Prune(11);
+        Assert.That(overrides._overrideCount, Is.Zero, "both changes in one history, gone at the floor past them");
+    }
+
+    /// <summary>
+    /// The dispose-time gate: a prune is worth computing a floor for only once something published can go under the bound — never for a pending change,
+    /// nor under a point-in-time snapshot's pin (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void EnabledBitsOverrides_PruneMayRemove_OnlyForAPublishedStampUnderEveryFloor()
+    {
+        var overrides = new EnabledBitsOverrides();
+        var id = EntityId.FromParts(1, 1);
+        overrides.AddPending(id, 5, 0b11, 0b01);
+        Assert.That(overrides.PruneMayRemove(100), Is.False, "a pending change gives nothing to prune");
+
+        overrides.Publish(id, 5, 10);
+        Assert.Multiple(() =>
+        {
+            Assert.That(overrides.PruneMayRemove(9), Is.False);
+            Assert.That(overrides.PruneMayRemove(10), Is.True);
+        });
+
+        var pin = overrides.RegisterPin();
+        EnabledBitsOverrides.MovePin(pin, 7);
+        Assert.That(overrides.PruneMayRemove(100), Is.False, "a snapshot pinned below the stamp holds it");
+        overrides.Prune(100);
+        Assert.That(overrides._overrideCount, Is.EqualTo(1), "nor does the prune remove it");
+
+        overrides.UnregisterPin(pin);
+        Assert.That(overrides.PruneMayRemove(100), Is.True);
+        overrides.Prune(100);
+        Assert.That(overrides._overrideCount, Is.Zero);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // #1743 — two writable handles on one entity in one transaction
+    // ═══════════════════════════════════════════════════════════════════════
+
+    private static EntityId SpawnUnit(DatabaseEngine dbe, bool positionEnabled)
+    {
+        EntityId id;
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            id = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            t.Commit();
+        }
+
+        if (!positionEnabled)
+        {
+            using var t = dbe.CreateQuickTransaction();
+            t.OpenMut(id).Disable(EcsUnit.Position);
+            t.Commit();
+        }
+
+        return id;
+    }
+
+    private static (bool Position, bool Velocity) CommittedBits(DatabaseEngine dbe, EntityId id)
+    {
+        using var t = dbe.CreateQuickTransaction();
+        var e = t.Open(id);
+        return (e.IsEnabled(EcsUnit.Position), e.IsEnabled(EcsUnit.Velocity));
+    }
+
+    /// <summary>
+    /// Both handles opened before either changes anything; each disables a different component. The transaction stages both, in either order, and the
+    /// handle that acted last sees the other's change (#1743).
+    /// </summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void TwoHandles_DisableAndDisable_BothReachTheCommit([Values] bool movementFirst)
+    {
+        using var dbe = SetupEngine();
+        var id = SpawnUnit(dbe, positionEnabled: true);
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var movement = t.OpenMut(id);
+            var location = t.OpenMut(id);
+            if (movementFirst)
+            {
+                movement.Disable(EcsUnit.Velocity);
+                location.Disable(EcsUnit.Position);
+                Assert.That(location.IsEnabled(EcsUnit.Velocity), Is.False, "the acting handle adopts the staged mask");
+            }
+            else
+            {
+                location.Disable(EcsUnit.Position);
+                movement.Disable(EcsUnit.Velocity);
+                Assert.That(movement.IsEnabled(EcsUnit.Position), Is.False, "the acting handle adopts the staged mask");
+            }
+
+            var fresh = t.Open(id);
+            Assert.That((fresh.IsEnabled(EcsUnit.Position), fresh.IsEnabled(EcsUnit.Velocity)), Is.EqualTo((false, false)), "the transaction's own view");
+            Assert.That(t.Commit(), Is.True);
+        }
+
+        Assert.That(CommittedBits(dbe, id), Is.EqualTo((false, false)));
+    }
+
+    /// <summary>
+    /// One handle disables Velocity, the other enables the disabled Position — in either order. Neither undoes the other (#1743).
+    /// </summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void TwoHandles_DisableAndEnable_BothReachTheCommit([Values] bool disableFirst)
+    {
+        using var dbe = SetupEngine();
+        var id = SpawnUnit(dbe, positionEnabled: false);
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var movement = t.OpenMut(id);
+            var location = t.OpenMut(id);
+            if (disableFirst)
+            {
+                movement.Disable(EcsUnit.Velocity);
+                location.Enable(EcsUnit.Position);
+            }
+            else
+            {
+                location.Enable(EcsUnit.Position);
+                movement.Disable(EcsUnit.Velocity);
+            }
+
+            Assert.That(t.Commit(), Is.True);
+        }
+
+        Assert.That(CommittedBits(dbe, id), Is.EqualTo((true, false)));
+    }
+
+    /// <summary>The same component through both handles: the operations apply in the order they were made, as through one handle.</summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void TwoHandles_SameComponent_TheLaterOperationWins([Values] bool endEnabled)
+    {
+        using var dbe = SetupEngine();
+        var id = SpawnUnit(dbe, positionEnabled: true);
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var first = t.OpenMut(id);
+            var second = t.OpenMut(id);
+            if (endEnabled)
+            {
+                first.Disable(EcsUnit.Velocity);
+                second.Enable(EcsUnit.Velocity);
+            }
+            else
+            {
+                first.Enable(EcsUnit.Velocity);
+                second.Disable(EcsUnit.Velocity);
+            }
+
+            Assert.That(t.Commit(), Is.True);
+        }
+
+        Assert.That(CommittedBits(dbe, id), Is.EqualTo((true, endEnabled)));
     }
 }
 

@@ -287,6 +287,22 @@ internal sealed unsafe class OracleHarness : IDisposable
         }
     }
 
+    /// <summary>
+    /// Pans every session's region by more than a cell, with no churn and no tick: only the aggregate coverage changes, so a test can tell an AGG measured
+    /// from a stale coverage from one that measured the new one (#1760).
+    /// </summary>
+    public void PanRegions()
+    {
+        Assert.That(_regionEdge, Is.GreaterThan(0), "only a region oracle's sessions have regions");
+        var limit = ProjectionTestSchema.WorldExtentM - _regionEdge;
+        for (var i = 0; i < _sessions.Length; i++)
+        {
+            ref var shape = ref _shapes[i];
+            shape.X = Math.Clamp(shape.X + (Push.CellSize * 1.5), -limit, limit);
+            SendRegion(i);
+        }
+    }
+
     /// <summary>How many entities the most recent <see cref="AssertConverged"/> REQUIRED a session to hold — in geometric mode, the ones well inside a disc.</summary>
     public long RequiredAtLastPoint { get; private set; }
 
@@ -505,7 +521,8 @@ internal sealed unsafe class OracleHarness : IDisposable
     {
         foreach (var session in _sessions)
         {
-            if (_harness.StateOf(session) is { OwedCount: > 0 })
+            // Owed records, or an AGG with something still to say (#1738).
+            if (_harness.StateOf(session) is { OwedCount: > 0 } || _harness.Assembler.AggregatePendingOf(session))
             {
                 return true;
             }

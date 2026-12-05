@@ -1012,6 +1012,47 @@
 
 ---
 
+### SUB-42: A transport's stop is one shutdown, and it completes only after every receive loop exited and every link is gone `[fatal][silent]`
+  invariant for both built-in transports (TcpSubscriptionTransport, WebSocketSubscriptionTransport): every call to StopAsync — the first, an
+    overlapping one, a later one — returns the same task; the first call starts the shutdown and no caller's await completes before it has finished
+    (#1761)
+  invariant that task completes only after the accept loop has exited, every ServeAsync has ended — its link removed from ConnectionCount, its
+    receive loop returned, so no OnMessage is running — and no ISubscriptionAcceptor.Accept can run afterwards (#1762); a link registered after the
+    stop's sweep (TLS completing during the stop) closes itself and is never served
+  invariant WebSocket: that task completes only after every upgraded connection the endpoint tracked was closed with 1001, its receive loop exited
+    and reported OnClosed from its own finally, and the endpoint unregistered it (ConnectionCount zero); an upgrade that registers once the stop has
+    begun is closed 1001 without reaching the acceptor
+  invariant a stopped TcpSubscriptionTransport refuses Start: a listener bound after its stop completed is one nothing would ever close; a Start
+    that races a stop either has its accept loop seen and drained by that stop or sees the stop itself, disposes its listener and throws
+  invariant a link whose receive loop has started delivers OnClosed from that loop, after it exited and after the teardown finished, never from the
+    teardown thread: a connection is never called from two threads at once (ISubscriptionTransport); when the teardown does report (the close
+    landed before the loop started), the loop that starts next waits for that OnClosed to return, so Closed, the serve and the stop never complete
+    inside it
+  invariant an OnClosed that throws still completes the link's Closed and ends its serve, on either transport: the stop never hangs on it
+  scope: TcpSubscriptionTransport.StopAsync, TcpSubscriptionTransport.ServeAsync, TcpSubscriptionTransport.AcceptLoopAsync,
+    TcpSubscriptionTransport.Start, TcpSubscriptionLink.RunReceiveLoopAsync, TcpSubscriptionLink.CloseCoreAsync, ISubscriptionTransport.StopAsync,
+    WebSocketSubscriptionTransport.StopAsync, WebSocketSubscriptionTransport.TryRegister, WebSocketSubscriptionTransport.Unregister,
+    TyphonSubscriptionsEndpoints.HandleAsync, TyphonSubscriptionsEndpoints.ReceiveLoopAsync, WebSocketLink.Close
+  on_violation: a host that awaited the stop releases what its receive callbacks use — the runtime, the session table, the frame pool — while an
+    OnMessage is still running on a socket thread, or a second shutdown path proceeds while the first is still draining. The connection's own lock
+    hides the overlap of OnClosed and OnMessage for the built-in connection; any other ISubscriptionConnection sees two threads at once. Nothing
+    reports either: the measured symptom was a non-zero ConnectionCount on return in 22 of 24 sessions.
+  rationale: the contract (ISubscriptionTransport.StopAsync) already promised "no link remains and no receive loop is running"; the old drain awaited
+    each link's close notification, which the teardown thread completes independently of the receive loop. Counting the serves (the accept loop
+    holds one until it exits) makes "zero" mean exactly the promise, with no snapshot to go stale. The steady-state receive and send paths are
+    untouched: the bookkeeping is a few interlocked operations per connection, none per message.
+  verified: TcpTransportTests.AStopCompletesOnlyAfterTheReceiveLoopExitedAndTheLinkIsRemoved (a connection parked in OnMessage: the stop stays pending
+    after the client saw the FIN, no OnClosed while parked, the link still counted; once released, one OnClosed with 1001 and ConnectionCount zero),
+    its mutant AStopThatDoesNotWaitForItsServesIsDetected, and TcpTransportTests.OverlappingStopsShareOneCompletion (the second call returns the
+    first's task, pending while the first drains), TcpTransportTests.AStoppedTransportRefusesToStart,
+    TcpTransportTests.ACloseBeforeTheLoopStartsHoldsTheStopUntilOnClosedReturns (a seam between Attach and the loop's start),
+    TcpTransportTests.AThrowingOnClosedStillLetsTheStopComplete (both paths) and TcpTransportTests.ALinkRegisteredAfterTheSweepClosesItselfAndIsNeverAccepted
+    (a seam before registration); for WebSocket,
+    WebSocketStopTests.AStopClosesEveryConnectionAndWaitsForItsReceiveLoop (the same parked-OnMessage scenario through TestHost, overlapping calls
+    sharing the task), its mutant AStopThatDoesNotWaitForItsReceiveLoopsIsDetected, WebSocketStopTests.AnUpgradeArrivingDuringAStopIsClosedWith1001AndNeverAccepted
+    (end to end through a seam before registration: the client reads 1001) and WebSocketStopTests.AThrowingOnClosedStillLetsTheStopComplete. The
+    old WebSocket stop only flipped a flag and left the connections to Kestrel.
+
 ## Module: Per-Session Frames
 
 ### SUB-03: What a session holds advances only with a published frame, and a skipped session receives the union `[fatal][silent]`
@@ -1029,7 +1070,8 @@
     changed meanwhile and every rejection the acknowledgement history still holds. They record WHICH groups and WHICH ticks, never values — the values
     are read, current, from the owner entry when SELF is written — so they are not the per-session value memory the next line forbids
   invariant a session's owed records (SUB-36) are committed state like the geometry: pending until the frame is published, committed with it, kept as
-    they were by a skip, emptied by a published RESET
+    they were by a skip, emptied by a published RESET. So are its owed AGG rows (SUB-24): a skip — after the encode included — leaves them as they were,
+    and the next frame sends the same ones
   invariant a session's held group keys, their fill cursors and its count of Region keys met and not held (SUB-33) are geometry: pending until the
     frame is published, committed with it, left as they were by a skip; a skipped session's next frame folds the member log's entries for every key it
     held before or holds now, like the cells, and a RESET reads the committed keys as empty and the count as 0, so every key is filled and completed
@@ -1058,6 +1100,8 @@
     (rate classes replay the log by design) and PushOracleTests.AFarFlushMetFirstAsASecondaryReachesACaughtUpSession (a far flush carried by catch-up).
     Falsifiability is proved by FrameAssemblerTests.ASessionCommittedOnASkippedTickIsDetected, which turns on the push path's own
     `CommitOnSkipForTest` — the one move this rule forbids, applied to the production path — and requires the verifier's assertion to reject it.
+    The owed AGG rows: PushAggregateCarryTests.ASkippedFrameReplaysTheAggregateChunk (a carry the pool refuses after its encode; red when the rows move
+    before the publish).
     The owner-state clause: SelfBlockTests.OwnerGroupsChangedWhileSkippedArriveAsTheirUnion (groups changed on skipped ticks arrive together, current;
     red when a skip clears the pending mask) and SelfBlockTests.LastSeqAndRejectionsReachTheClient (a rejection on a skipped tick still arrives).
     The group clause: PushGroupTests.SessionsHoldExactlyTheTownsTheyMeet at skip rates of 0, 30, 70 and 90 %, teleports resetting sessions mid-fill.
@@ -1633,7 +1677,11 @@
     a wide one at its stored length, a gap at 5 bytes), take at most the frame's limit — s's SessionLimits.FrameBytes, at least twice the largest enter
     record and at most min(FrameBytes, the pool's largest class) — less every other block's bound, the events' half of that limit included; or F carries
     s's oldest owed enter — or, with none owed, its oldest owed update — and only the records that must go with it. The oversize backstop judges F by the
-    same limit
+    same limit, and so does a session bound to no profile: its events are shed to half of its own limit, never the engine's ceiling
+  invariant the AGG (SUB-24) is metered exactly — each row's tile gap and counts at their varint sizes — never bounded by its row count: before the fit
+    it takes what the events and the other blocks leave of the frame's other half, at most a quarter of the frame, at least one row; after the fit, the
+    room the entity records left. The answers due are reserved at their exact sizes (APPLIED 3 B, an error 5 B), and a subscription still waiting on its
+    key reserves nothing: a reservation per answer owed, or five bytes per AGG count, left a small frame's fit a negative target and froze the session
   invariant ∀ record R the gather produced for s and F does not carry: R's entity is in owed(s) — an Enter when s's client lacks it, an Update (the
     groups, and the segment, R named, OR-merged with the entity's earlier owed change) when it holds it. An owed record carries no value: it is sent from
     the slot's state of the frame that sends it, so a newer change replaces an older one and is never queued behind it
@@ -1667,12 +1715,13 @@
     a SOURCE_APPLIED for a key already complete included (GroupRequests.Emit holds it). The gate is global (C3): an already complete view drops
     VIEW_COMPLETE for the frames a burst's enters are owed, and sets it again once they are not
   never accept at Start an archetype whose worst-case enter record — onEnter and every group at their widest — exceeds half the frame
-  note the oversize check after the encode stays, as a backstop counted in OversizeSkips: a frame whose events, SELF, AGG and STATS are all at their
-    bounds together with the oldest owed record. It is not fed to the budget loop (SUB-22: a refused frame is not quiet)
+  note the oversize check after the encode stays, as a backstop counted in OversizeSkips: a frame whose events, SELF and STATS are all at their
+    bounds together with the oldest owed record and the AGG's one row. It is not fed to the budget loop (SUB-22: a refused frame is not quiet)
   scope: FrameAssembler.FitEntities, FrameAssembler.CommitOwed, FrameAssembler.FillAllowanceOf, FrameAssembler.FrameLimitOf, FrameAssembler.AssemblePush,
     SessionFrameState.Owed, SessionFrameState.OwesEnter, FrameWorkerScratch.FillAllowance, FrameWorkerScratch.PendingOwed, ArchetypeEncodePlan.EnterBytes,
     ArchetypeEncodePlan.StateBytes, PushReplication.Room, PushReplication.MeterEnter, PushReplication.WithholdCompletions, FrameAssembler.TryHeldNetId,
-    FrameAssembler.Located, FrameAssembler.CarryOwed, GroupSessionState.HeldAll, GroupRequests.Emit, ProjectionCompiler, SessionTable.FrameBytesOf
+    FrameAssembler.Located, FrameAssembler.CarryOwed, GroupSessionState.HeldAll, GroupRequests.Emit, ProjectionCompiler, SessionTable.FrameBytesOf,
+    FrameAssembler.MeterAggregate, FrameAssembler.OtherBlocksBound, GroupRequests.DueAnswerBytes, FrameAssembler.AssembleEventsOnly
   on_violation: silent. A frame refused for its size is retried larger, then a RESET refills it under the same budget and is refused again — the session
     stalls until it is closed with 1013, reconnects and stalls again (#1408). A record owed and then dropped is an entity the client never sees, or a value
     it keeps for ever.
@@ -1690,7 +1739,9 @@
     updates, or with the owed records carried in plain age order) and PushWorldChurnTests.AWorldFillPacesTheMoversOfTheCellsItDelivers (World and
     ClientRegion; red with the event-owned entities of a delivered cell unmetered), PushWorldChurnTests.AWorldWithAFillOfItsOwnFillsInAFractionOfTheFrames
     (red with the observer's Fill ignored), PushWorldChurnTests.UpdatesOwedUnderAFillAndAStreamOfEventsAreNeverStarved (red with the enters' half
-    lifted, or with owed updates carried only once no enter is owed);
+    lifted, or with owed updates carried only once no enter is owed), PushAggregateCarryTests.AnAggregateReservesItsEncodingNotFiveTimesIt (red with the
+    five-fold AGG bound), PushGroupRequestTests.AnswersStillWaitingOnTheirKeysReserveNothingInTheFrame (red with 16 B per answer owed),
+    EventDeliveryTests.ASessionWithNoProfileIsHeldToItsOwnFrameLimit (red with the engine's ceiling);
     mutant committed: PushFrameBudgetTests.Mutant_WithoutTheFrameBudgetABurstStalls. Mutants run red: a leave of an owed enter kept, the owed set not
     committed, completion not withheld, the allowance ignored, or counting owed updates, the owed set flushed newest first, an owed entity held for a
     command, the refusal removed, the meter under-counting an enter, an overflow on a frame that does not grow the set, no identity fallback, no HeldAll
@@ -1769,18 +1820,27 @@
   invariant the aggregate grids (09 § 8) take the same deltas per archetype and tile: after every index, ∀ grid, tile, counted archetype a: count = the
     live, identified entries of a whose last pushed position lies in the tile; a recount of the occupancy recounts them. A tile is a whole number of
     replication cells over the same origin — a move within a cell never crosses a tile edge — and a grid counts only archetypes push replication serves
-  invariant a session's AGG block carries, on its aggregate tick (at most the declared rate, staggered by slot), the tiles of its region (every tile,
+  invariant a session's AGG is selected, on its aggregate tick (at most the declared rate, staggered by slot), as the tiles of its region (every tile,
     or those meeting the declared radius around its anchor) that changed since its last AGG or that the region newly covers; the first, or one after a
-    reset, sets RESET and carries every non-empty tile. Counts are absolute, so a skipped session's next AGG is the union. A ClientRegion session's
+    reset — or after a change of the grid its profile names — sets RESET and selects every non-empty tile. Counts are absolute, so a skipped session's
+    next AGG is the union. An AGG past its share of the frame (SUB-36) sends its rows in tile order as far as the share allows — always at least one —
+    and owes the rest (#1738): the AGG is committed with its first frame (its tick the next AGG's base, its anchor and region what the next measures
+    "newly covers" against), and the owed rows go, with their counts current, in every frame the session gets until none is left — not only on
+    aggregate ticks — while nothing new is selected; a RESET replaces them. An owed row is sent even if its tile left the region since: the next AGG,
+    based on the first frame's tick and anchor, sends every tile that changed or entered during the carry. A ClientRegion session's
     region is its hull less the cells its near tier delivered — the tiles with a cell inside the hull's cell box that meets the hull and was not
     delivered, a deep grid's tiles always with their z extent — and "newly covers" is measured against its region at its last AGG, kept with it; a tile
     that left the region is sent as zero, since the client knows its hull but not which cells were delivered
+  invariant a fresh AGG due — not a RESET, not a carry — with no row stamped after the session's last AGG (AggregateCounts.MaxStamp) and the same
+    anchor, or for a ClientRegion the same coverage (its pending hull and near window, by PushReplication.RegionAggregateFingerprint), selects nothing
+    and looks at no row (#1760): nothing a selection is measured from moved. A destroy stamps the row it leaves, so a drop to zero is never skipped
   invariant the near budgets' per-cell counts (SUB-23) take the same deltas, one map per distinct archetype set a budgeted profile observes: after every
     index, ∀ cell: count = the live, identified entries of the set's archetypes whose last pushed position lies in the cell; recounted with the occupancy
   never skip a cell delivery or a sweep on a cell whose count is not zero
   scope: ReplicationOccupancy, PushReplication.MergeChunk, PushReplication.FinishIndex, PushReplication.Recount, PushReplication.PrepareBlocks,
     PushReplication.DeliverCell, PushReplication.SweepCell, FrameAssembler.BeginPushTick, AggregateCounts, PushReplication.RecountAggregates,
-    PushReplication.RegionAggregates, FrameAssembler.SelectRegionAggregateRows
+    PushReplication.RegionAggregates, FrameAssembler.SelectRegionAggregateRows, FrameAssembler.CommitAggregate, FrameAssembler.CommitAggregateOwed,
+    FrameAssembler.MeterAggregate, PushReplication.RegionAggregateFingerprint
   on_violation: an under-count skips a cell that holds entities — a session never receives them until they move, silently. An over-count only costs
     a query.
   rationale: the empty-cell skip is what makes a sparse or 3D fill cheap; it is sound only because every change of cell makes an event (SUB-19).
@@ -1790,7 +1850,16 @@
     PushAggregateTests.TheClientsCountsAreTheServers, PushRegionTests.ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest (the near counts and the
     tiles against a recount at every quiet point; a region's aggregate tile for tile against a region derived in the test — red when "newly covers" or
     the zero rows are dropped), PushOracle3DTests.ABudgetedPolyhedronHoldsWholeCellsAndItsAggregateTheRest (also an aggregate one tile as tall as the
-    world — red when its z extent is taken as the grid's). Falsifiability: PushIndexTests.AnOccupancyThatKeepsMoversInTheCellTheyLeftIsCaught runs the
+    world — red when its z extent is taken as the grid's). The idle clause (#1760): PushAggregateIdleTests.AnIdleAggregateLooksAtNoRow (World and
+    Sphere: 4 096 rows all zero, red with the idle check removed; a spawn after the idle stretch still reaches the client) and
+    PushAggregateIdleTests.AnIdleRegionAggregateLooksAtNoRow_AndAPannedRegionIsMeasuredAgain (red with the fingerprint comparison removed: a region
+    panned with no entity change keeps the old tiles' counts). The carry (#1738): PushAggregateCarryTests — a map aggregate past an 8 KiB frame reaches a
+    joining session over two frames and within a 16 KiB one in one (red on main: oversize until the lagging close; red without the room the fit left),
+    a delta past the frame, a tile changed during a carry (red when a carried frame commits the AGG), a RESET during a carry, a radius whose anchor
+    walks during a carry (red when it does), a slot reused mid-carry; TheClientsCountsAreTheServers and ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest
+    at a frame small enough to carry, under churn and skips. Mutant committed: PushAggregateCarryTests.Mutant_WithoutTheAggregateBudgetAJoinStalls (the
+    budget off, every row in one block); the carry's own mutants are run, not committed (09 § 8, "Built (#1738)").
+    Falsifiability: PushIndexTests.AnOccupancyThatKeepsMoversInTheCellTheyLeftIsCaught runs the
     mutant that drops a secondary's decrement; dropping it from the aggregate deltas turns TheCountsEqualARecountUnderChurn red.
     RealmSessionTests.AWokenRealmsOccupancyCountsItsOwnEntitiesOnly (two realms, one dormant across a spawn and a move; red when the recount walks
     every realm's blocks).

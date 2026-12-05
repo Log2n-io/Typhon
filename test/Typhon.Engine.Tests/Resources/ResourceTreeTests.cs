@@ -407,4 +407,175 @@ public class ResourceTreeTests
     }
 
     #endregion
+
+    #region Lifecycle Tests (#1746)
+
+    [Test]
+    public void DisposingANode_DetachesItFromItsParent_SoItsIdCanBeReused()
+    {
+        var first = new ResourceNode("Scheduler", ResourceType.Service, _registry.DataEngine);
+        Assert.That(_registry.FindByPath("Root/DataEngine/Scheduler"), Is.SameAs(first), "precondition");
+
+        first.Dispose();
+        Assert.That(_registry.FindByPath("Root/DataEngine/Scheduler"), Is.Null, "a disposed node stays in the tree");
+
+        var second = new ResourceNode("Scheduler", ResourceType.Service, _registry.DataEngine);
+        Assert.That(_registry.FindByPath("Root/DataEngine/Scheduler"), Is.SameAs(second));
+    }
+
+    [Test]
+    public void ACascadeDispose_DetachesEveryDisposedChild()
+    {
+        var parent = new ResourceNode("Parent", ResourceType.Node, _registry.DataEngine);
+        var child = new ResourceNode("Child", ResourceType.Node, parent);
+        _ = new ResourceNode("Grandchild", ResourceType.Node, child);
+
+        parent.Dispose();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parent.Children, Is.Empty);
+            Assert.That(child.Children, Is.Empty);
+            Assert.That(_registry.DataEngine.Children.Any(c => c.Id == "Parent"), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Two live nodes under one id (two runtimes alive on one engine): the first keeps the path, the second takes the first free numbered id and is in the
+    /// tree too; its disposal leaves the first where it was and frees its numbered id, and a third takes "#2" again.
+    /// </summary>
+    [Test]
+    public void ALiveDuplicate_TakesTheFirstFreeNumberedId_AndItsDisposalLeavesTheHolder()
+    {
+        var holder = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
+        var duplicate = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
+        var third = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "the first keeps the path");
+            Assert.That(duplicate.Id, Is.EqualTo("DagScheduler_2"));
+            Assert.That(duplicate.Name, Is.EqualTo("DagScheduler_2"));
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler_2"), Is.SameAs(duplicate), "the second is in the tree");
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler_3"), Is.SameAs(third));
+        });
+
+        duplicate.Dispose();
+        var fourth = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "the duplicate's disposal evicted the live holder");
+            Assert.That(fourth.Id, Is.EqualTo("DagScheduler_2"), "a disposed duplicate's numbered id is free again");
+        });
+    }
+
+    /// <summary>
+    /// Under a parent that is not a <see cref="ResourceNode"/> — a memory block, which holds no children and refuses every registration — a node is built
+    /// once and left out of the tree, as before: no numbered retry, which would never end.
+    /// </summary>
+    [Test]
+    public void UnderAParentThatRefusesEveryChild_ANodeIsBuiltWithoutRetrying()
+    {
+        var parent = new RefusingParent(_registry.DataEngine);
+        var node = new ResourceNode("Leaf", ResourceType.Node, parent);
+        Assert.Multiple(() =>
+        {
+            Assert.That(node.Id, Is.EqualTo("Leaf"));
+            Assert.That(parent.Attempts, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// A cascade raises one Removed per disposed node (the child-level detach, which an emptied child set alone does not show), and a child whose lifecycle
+    /// is owned elsewhere survives it in its own right: its later disposal evicts nothing.
+    /// </summary>
+    [Test]
+    public void ACascadeRaisesOneRemovedPerDisposedNode_AndSparesAChildOwnedElsewhere()
+    {
+        var parent = new ResourceNode("Parent", ResourceType.Node, _registry.DataEngine);
+        var child = new ResourceNode("Child", ResourceType.Node, parent);
+        _ = new ResourceNode("Grandchild", ResourceType.Node, child);
+        var owned = new OwnedElsewhere(parent);
+        var removed = new System.Collections.Generic.List<string>();
+        _registry.NodeMutated += e =>
+        {
+            if (e.Kind == ResourceMutationKind.Removed)
+            {
+                removed.Add(e.NodeId);
+            }
+        };
+
+        parent.Dispose();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(removed, Is.EquivalentTo(new[] { "Grandchild", "Child", "Parent" }));
+            Assert.That(owned.IsDisposed, Is.False, "a child owned elsewhere was disposed by the cascade");
+        });
+
+        owned.Dispose();
+        Assert.That(removed, Has.Count.EqualTo(3), "disposing a child the cascade already dropped evicted something");
+    }
+
+    private sealed class OwnedElsewhere(IResource parent) : ResourceNode("Owned", ResourceType.Node, parent)
+    {
+        public bool IsDisposed { get; private set; }
+
+        public override bool DisposeWithParent => false;
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    // An IResource that holds no children, like a memory block: every registration is refused.
+    private sealed class RefusingParent(IResource parent) : IResource
+    {
+        public int Attempts { get; private set; }
+
+        public string Id => "Refusing";
+
+        public string Name => Id;
+
+        public int? Count => null;
+
+        public ResourceType Type => ResourceType.Memory;
+
+        public IResource Parent { get; } = parent;
+
+        public System.Collections.Generic.IEnumerable<IResource> Children => [];
+
+        public System.DateTime CreatedAt { get; } = System.DateTime.UtcNow;
+
+        public IResourceRegistry Owner => Parent.Owner;
+
+        public bool RegisterChild(IResource child)
+        {
+            Attempts++;
+            return false;
+        }
+
+        public bool RemoveChild(IResource resource) => false;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [Test]
+    public void DisposingAStaleNode_DoesNotEvictTheNewerSiblingThatTookItsId()
+    {
+        var stale = new ResourceNode("Pool", ResourceType.Node, _registry.DataEngine);
+        Assert.That(_registry.DataEngine.RemoveChild(stale), Is.True, "precondition: detached without being disposed");
+        var newer = new ResourceNode("Pool", ResourceType.Node, _registry.DataEngine);
+
+        Assert.That(_registry.DataEngine.RemoveChild(stale), Is.False, "RemoveChild of a stale instance must not remove the newer one");
+        stale.Dispose();
+
+        Assert.That(_registry.FindByPath("Root/DataEngine/Pool"), Is.SameAs(newer));
+    }
+
+    #endregion
 }
