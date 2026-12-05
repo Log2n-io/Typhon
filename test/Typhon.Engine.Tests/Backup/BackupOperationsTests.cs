@@ -108,6 +108,52 @@ internal sealed class BackupOperationsTests
 
     [Test]
     [CancelAfter(60_000)]
+    public void Restore_ReportsThePointItRead_WhenRetentionRemovesItMidRestore()
+    {
+        // #1739: the result was summarized from a second read of the store after the restore, so a retention that removed the point meanwhile left
+        // Point null (and a compaction that replaced it would have reported a pack the restore never read). Packs open with delete sharing: the
+        // restore keeps reading the deleted pack, so the data is right; only the summary came from the wrong place.
+        var image = Database("BkOpsRet", unclean: false);
+        var first = BackupOperations.Create(image.BundlePath, Store);
+        var second = BackupOperations.Create(image.BundlePath, Store, new BackupCreateOptions { Full = true });
+
+        using var writing = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        var options = new BackupRestoreOptions
+        {
+            Progress = (_, _) =>
+            {
+                if (!writing.IsSet)
+                {
+                    writing.Set();
+                    release.Wait();
+                }
+            },
+        };
+        var restore = System.Threading.Tasks.Task.Run(() =>
+            BackupOperations.Restore(Store, PointSelector.ById(first.BackupId), Path.Combine(_root, "restored"), options));
+        try
+        {
+            Assert.That(writing.Wait(TimeSpan.FromSeconds(30)), Is.True, "premise: the restore reached its writes");
+            BackupOperations.ApplyRetention(Store, new BackupRetentionPolicy
+            {
+                MaxAge = TimeSpan.Zero, MaxCount = 1, MaxTotalBytes = 0, MinKeep = 1, CompactThreshold = 0, KeepLastDrilled = false,
+            });
+            Assert.That(BackupOperations.List(Store).Points.Select(p => p.BackupId).Distinct(), Is.EqualTo(new[] { second.BackupId }),
+                "premise: retention removed the point being restored");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        var restored = restore.Result;
+        Assert.That(restored.Point, Is.EqualTo(first));
+        Assert.That(restored.PagesWritten, Is.EqualTo(image.PageCount));
+    }
+
+    [Test]
+    [CancelAfter(60_000)]
     public void Create_IsIncrementalWhenTheLineageAllows_AndFullWhenAsked()
     {
         // A lineage starts online: an engine backs up into the store, then closes cleanly with a backup-state its meta vouches for.
