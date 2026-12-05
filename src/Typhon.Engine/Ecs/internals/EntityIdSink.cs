@@ -44,3 +44,23 @@ internal readonly struct PkMapSink : IEntityIdSink
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add(EntityId id) => _target.TryAdd((long)id.RawValue);
 }
+
+/// <summary>Appends to a <see cref="List{T}"/> of <see cref="EntityId"/> — a query enumerator's own pending spawns.</summary>
+internal readonly struct EntityIdListSink : IEntityIdSink
+{
+    private readonly List<EntityId> _target;
+
+    public EntityIdListSink(List<EntityId> target) => _target = target;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Add(EntityId id) => _target.Add(id);
+}
+
+/// <summary>Counts what it is handed. Holds its count by value: pass it by <c>ref</c>, never through a copy such as a scan action.</summary>
+internal struct EntityIdCountSink : IEntityIdSink
+{
+    public int Count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Add(EntityId id) => Count++;
+}

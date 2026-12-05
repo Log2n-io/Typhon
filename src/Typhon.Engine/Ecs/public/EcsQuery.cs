@@ -1387,8 +1387,8 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     private readonly HashSet<EntityId> NewResultSet() => new(_take > 0 ? _take : 64);
 
     /// <summary>
-    /// The broad path of <see cref="ExecuteInto"/>: every entity the mask and T2 admit, then the <c>.Where(lambda)</c> post-filter. Its own method so its
-    /// closures are allocated only when it runs, never on the spatial or targeted paths.
+    /// The broad path of <see cref="ExecuteInto"/>: every entity the mask and T2 admit, then the <c>.Where(lambda)</c> post-filter. The scan deposits
+    /// through a struct sink, so a warm broad pull refresh allocates nothing; only a set <c>.Where(lambda)</c> allocates its closure (#1759).
     /// </summary>
     private HashSet<EntityId> ExecuteBroad(HashSet<EntityId> into)
     {
@@ -1398,7 +1398,8 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             _explain.ResultSet = result;
         }
 
-        CollectMatching((id, _) => result.Add(id));
+        var sink = new EntityIdSetSink(result);
+        CollectMatching(ref sink);
 
         // T3 post-filter: evaluate WHERE predicate per entity via Transaction.Open
         if (_whereFilter != null)
@@ -4790,11 +4791,13 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             spawns = [];
             if (_useLargeMask)
             {
-                CollectPendingSpawns(_maskLarge, (id, _) => spawns.Add(id), false);
+                var sink = new EntityIdListSink(spawns);
+                CollectPendingSpawns(_maskLarge, ref sink, false);
             }
             else
             {
-                CollectPendingSpawns(_mask256, (id, _) => spawns.Add(id), false);
+                var sink = new EntityIdListSink(spawns);
+                CollectPendingSpawns(_mask256, ref sink, false);
             }
         }
 
@@ -5339,20 +5342,20 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// Dispatches to the generic core once — the JIT fully specializes per TMask type.
     /// Also includes pending spawns for read-your-own-writes support.
     /// </summary>
-    private void CollectMatching(Action<EntityId, ushort> onMatch, bool stopOnFirst = false)
+    private void CollectMatching<TSink>(ref TSink sink, bool stopOnFirst = false) where TSink : struct, IEntityIdSink
     {
         if (_useLargeMask)
         {
-            CollectMatchingCore(_maskLarge, onMatch, stopOnFirst);
+            CollectMatchingCore(_maskLarge, sink, stopOnFirst);
             var before = _explain?.ResultCountNow ?? 0;
-            CollectPendingSpawns(_maskLarge, onMatch, stopOnFirst);
+            CollectPendingSpawns(_maskLarge, ref sink, stopOnFirst);
             _explain?.PendingSpawnRows = _explain.ResultCountNow - before;
         }
         else
         {
-            CollectMatchingCore(_mask256, onMatch, stopOnFirst);
+            CollectMatchingCore(_mask256, sink, stopOnFirst);
             var before = _explain?.ResultCountNow ?? 0;
-            CollectPendingSpawns(_mask256, onMatch, stopOnFirst);
+            CollectPendingSpawns(_mask256, ref sink, stopOnFirst);
             _explain?.PendingSpawnRows = _explain.ResultCountNow - before;
         }
     }
@@ -5369,17 +5372,17 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         var pending = _tx.PendingSpawns;
         if (pending != null && pending.Count > 0)
         {
-            var pendingCount = 0;
+            var counter = new EntityIdCountSink();
             if (_useLargeMask)
             {
-                CollectPendingSpawns(_maskLarge, (_, _) => pendingCount++, false);
+                CollectPendingSpawns(_maskLarge, ref counter, false);
             }
             else
             {
-                CollectPendingSpawns(_mask256, (_, _) => pendingCount++, false);
+                CollectPendingSpawns(_mask256, ref counter, false);
             }
-            total += pendingCount;
-            _explain?.PendingSpawnRows = pendingCount;
+            total += counter.Count;
+            _explain?.PendingSpawnRows = counter.Count;
         }
 
         return total;
@@ -5399,16 +5402,16 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         var pending = _tx.PendingSpawns;
         if (pending != null && pending.Count > 0)
         {
-            var found = false;
+            var counter = new EntityIdCountSink();
             if (_useLargeMask)
             {
-                CollectPendingSpawns(_maskLarge, (_, _) => found = true, true);
+                CollectPendingSpawns(_maskLarge, ref counter, true);
             }
             else
             {
-                CollectPendingSpawns(_mask256, (_, _) => found = true, true);
+                CollectPendingSpawns(_mask256, ref counter, true);
             }
-            return found;
+            return counter.Count > 0;
         }
 
         return false;
@@ -5418,7 +5421,8 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// Scan the transaction's pending spawns for entities matching the query (read-your-own-writes).
     /// Pending spawns are not yet in the EntityMap — without this, Query().Execute() would miss them.
     /// </summary>
-    private void CollectPendingSpawns<TMask>(TMask mask, Action<EntityId, ushort> onMatch, bool stopOnFirst) where TMask : struct, IArchetypeMask<TMask>
+    private void CollectPendingSpawns<TMask, TSink>(TMask mask, ref TSink sink, bool stopOnFirst)
+        where TMask : struct, IArchetypeMask<TMask> where TSink : struct, IEntityIdSink
     {
         var pending = _tx.PendingSpawns;
         if (pending == null || pending.Count == 0)
@@ -5471,7 +5475,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
                 }
             }
 
-            onMatch(entry.Id, enabledBits);
+            sink.Add(entry.Id);
 
             if (stopOnFirst)
             {
@@ -5484,7 +5488,9 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// JIT-specialized broad scan. TMask.Test() is inlined — zero virtual dispatch, zero branch per entity.
     /// Two native code paths emitted: one for ArchetypeMask256 (fixed ulong[4]), one for ArchetypeMaskLarge (ulong[]).
     /// </summary>
-    private void CollectMatchingCore<TMask>(TMask mask, Action<EntityId, ushort> onMatch, bool stopOnFirst) where TMask : struct, IArchetypeMask<TMask>
+    /// <remarks>The sink is copied into each archetype's scan action, so it must carry its state by reference (a set, a list), never by value.</remarks>
+    private void CollectMatchingCore<TMask, TSink>(TMask mask, TSink sink, bool stopOnFirst)
+        where TMask : struct, IArchetypeMask<TMask> where TSink : struct, IEntityIdSink
     {
         var txTsn = _tx.TSN;
         var dbe = _tx.DBE;
@@ -5517,7 +5523,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
 
             var rowsBefore = _explain?.ResultCountNow ?? 0;
             var accessor = engineState.EntityMap.Segment.CreateScanAccessor();
-            var action = new BroadScanAction
+            var action = new BroadScanAction<TSink>
             {
                 Meta = meta,
                 RoutingId = _tx.DBE.RoutingIdOf(meta),
@@ -5528,7 +5534,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
                 Map = engineState.EntityMap,
                 RequiredEnabled = reqEnabled,
                 RequiredDisabled = reqDisabled,
-                OnMatch = onMatch,
+                Sink = sink,
                 StopOnFirst = stopOnFirst,
                 Found = false,
                 PendingEnableDisable = _tx.PendingEnableDisable,
@@ -5820,7 +5826,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     // Broad scan action structs (JIT-specialized callbacks for ForEachEntry)
     // ═══════════════════════════════════════════════════════════════════════
 
-    private struct BroadScanAction : RawValuePagedHashMap<long, PersistentStore>.IEntryAction<long>
+    private struct BroadScanAction<TSink> : RawValuePagedHashMap<long, PersistentStore>.IEntryAction<long> where TSink : struct, IEntityIdSink
     {
         public ArchetypeMetadata Meta;
         public ushort RoutingId;
@@ -5831,7 +5837,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         public RawValuePagedHashMap<long, PersistentStore> Map;
         public ushort RequiredEnabled;
         public ushort RequiredDisabled;
-        public Action<EntityId, ushort> OnMatch;
+        public TSink Sink;
         public bool StopOnFirst;
         public bool Found;
         public Dictionary<EntityId, ushort> PendingEnableDisable;
@@ -5875,7 +5881,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
                 }
             }
 
-            OnMatch(entityId, bits);
+            Sink.Add(entityId);
 
             if (StopOnFirst)
             {
@@ -5888,9 +5894,9 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
 
     /// <summary>
     /// Side-effect-free match test for the optimistic, copy-free aggregation paths (<see cref="CountMatchingCore"/> / <see cref="AnyMatchingCore"/>). Mirrors
-    /// the filter half of <see cref="BroadScanAction"/> (MVCC visibility + pending-destroy + resolved EnabledBits + T2) with no callback, so it is pure and safe
-    /// to re-evaluate when an optimistic bucket read is rejected. Reads only the EntityRecord header and lookup dictionaries — never dereferences past the value
-    /// pointer — so a torn read produces a wrong-but-harmless bool that the map's version validation discards.
+    /// the filter half of <see cref="BroadScanAction{TSink}"/> (MVCC visibility + pending-destroy + resolved EnabledBits + T2) with no callback, so it is
+    /// pure and safe to re-evaluate when an optimistic bucket read is rejected. Reads only the EntityRecord header and lookup dictionaries — never
+    /// dereferences past the value pointer — so a torn read produces a wrong-but-harmless bool that the map's version validation discards.
     /// </summary>
     private struct BroadScanPredicate : RawValuePagedHashMap<long, PersistentStore>.IEntryPredicate<long>
     {
