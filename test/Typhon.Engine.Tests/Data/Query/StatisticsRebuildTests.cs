@@ -106,7 +106,7 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
 
     [Test]
-    public void RebuildAll_PopulatesHLL_MCV_Histogram()
+    public void RebuildAll_PopulatesMCV_Histogram()
     {
         using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
         RegisterComponents(dbe);
@@ -121,10 +121,9 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
         RebuildStats(dbe, ct);
 
-        // HLL should estimate ~200 distinct values
+        // Distinct values are read live from the B+Tree: exact, one leaf entry per distinct key
         var stats = ArchStats(dbe, ct)[1]; // B field
-        Assert.That(stats.HyperLogLog, Is.Not.Null);
-        Assert.That(stats.DistinctValues, Is.InRange(180, 220));
+        Assert.That(stats.DistinctValues, Is.EqualTo(200));
 
         // MCV should be populated
         Assert.That(stats.MostCommonValues, Is.Not.Null);
@@ -155,8 +154,8 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct, interval: 2);
 
         var stats = ArchStats(dbe, ct)[1]; // B field
-        Assert.That(stats.HyperLogLog, Is.Not.Null, "sampling a small segment must reach data page 1 — not skip it under an even stride starting at the empty root");
-        Assert.That(stats.DistinctValues, Is.GreaterThan(0), "the sampled small segment must yield distinct values, not an empty estimate");
+        Assert.That(stats.MostCommonValues, Is.Not.Null,
+            "sampling a small segment must reach data page 1 — not skip it under an even stride starting at the empty root");
         Assert.That(stats.Histogram, Is.Not.Null);
         Assert.That(stats.Histogram.TotalCount, Is.GreaterThan(0), "the histogram must be populated from data page 1");
     }
@@ -176,10 +175,9 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
         RebuildStats(dbe, ct);
 
-        // All 3 indexed fields (A, B, C) should have HLL, MCV, and Histogram
+        // All 3 indexed fields (A, B, C) should have MCV and Histogram
         for (int f = 0; f < ArchStats(dbe, ct).Length; f++)
         {
-            Assert.That(ArchStats(dbe, ct)[f].HyperLogLog, Is.Not.Null, $"Field {f} HLL missing");
             Assert.That(ArchStats(dbe, ct)[f].MostCommonValues, Is.Not.Null, $"Field {f} MCV missing");
             Assert.That(ArchStats(dbe, ct)[f].Histogram, Is.Not.Null, $"Field {f} Histogram missing");
             Assert.That(ArchStats(dbe, ct)[f].Histogram.TotalCount, Is.EqualTo(100), $"Field {f} Histogram count wrong");
@@ -231,11 +229,9 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
         // First rebuild
         RebuildStats(dbe, ct);
-        var firstHll = ArchStats(dbe, ct)[1].HyperLogLog;
         var firstMcv = ArchStats(dbe, ct)[1].MostCommonValues;
         var firstHisto = ArchStats(dbe, ct)[1].Histogram;
 
-        Assert.That(firstHll, Is.Not.Null);
         Assert.That(firstMcv, Is.Not.Null);
         Assert.That(firstHisto, Is.Not.Null);
 
@@ -248,7 +244,6 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct);
 
         // New references should be different objects (atomic swap, not in-place mutation)
-        Assert.That(ArchStats(dbe, ct)[1].HyperLogLog, Is.Not.SameAs(firstHll));
         Assert.That(ArchStats(dbe, ct)[1].MostCommonValues, Is.Not.SameAs(firstMcv));
         Assert.That(ArchStats(dbe, ct)[1].Histogram, Is.Not.SameAs(firstHisto));
         Assert.That(ArchStats(dbe, ct)[1].Histogram.TotalCount, Is.EqualTo(200));
@@ -320,7 +315,8 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct);
 
         // No statistics built (0 entities)
-        Assert.That(ArchStats(dbe, ct)[1].HyperLogLog, Is.Null);
+        Assert.That(ArchStats(dbe, ct)[1].MostCommonValues, Is.Null);
+        Assert.That(ArchStats(dbe, ct)[1].Histogram, Is.Null);
     }
 
     [Test]
@@ -404,12 +400,12 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
 
         // Wait briefly for the rebuild to complete
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (ArchStats(dbe, ct)[1].HyperLogLog == null && DateTime.UtcNow < deadline)
+        while (ArchStats(dbe, ct)[1].MostCommonValues == null && DateTime.UtcNow < deadline)
         {
             System.Threading.Thread.Sleep(1);
         }
 
-        Assert.That(ArchStats(dbe, ct)[1].HyperLogLog, Is.Not.Null, "ForceRebuild should trigger statistics rebuild");
+        Assert.That(ArchStats(dbe, ct)[1].MostCommonValues, Is.Not.Null, "ForceRebuild should trigger statistics rebuild");
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -439,7 +435,7 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         Assert.DoesNotThrow(() => RebuildStats(dbe, ct));
 
         // String64 field should have no statistics (skipped)
-        Assert.That(ArchStats(dbe, ct)[0].HyperLogLog, Is.Null);
+        Assert.That(ArchStats(dbe, ct)[0].MostCommonValues, Is.Null);
         Assert.That(ArchStats(dbe, ct)[0].MostCommonValues, Is.Null);
         Assert.That(ArchStats(dbe, ct)[0].Histogram, Is.Null);
     }
@@ -494,13 +490,13 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         Assert.That(statsD, Is.Not.Null, "premise: CompDArch owns statistics for CompD");
 
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (statsD[1].HyperLogLog == null && DateTime.UtcNow < deadline)
+        while (statsD[1].MostCommonValues == null && DateTime.UtcNow < deadline)
         {
             System.Threading.Thread.Sleep(1);
         }
 
         Assert.That(worker.IsRunning, Is.True, "Worker should survive String64 table processing");
-        Assert.That(statsD[1].HyperLogLog, Is.Not.Null, "CompD stats should be rebuilt");
+        Assert.That(statsD[1].MostCommonValues, Is.Not.Null, "CompD stats should be rebuilt");
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -524,14 +520,12 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct);
 
         // Float field (A, index 0): all three statistics should work
-        Assert.That(ArchStats(dbe, ct)[0].HyperLogLog, Is.Not.Null, "Float field should have HLL");
         Assert.That(ArchStats(dbe, ct)[0].MostCommonValues, Is.Not.Null, "Float field should have MCV");
         Assert.That(ArchStats(dbe, ct)[0].Histogram, Is.Not.Null, "Float field should have histogram (order-preserving encoding)");
         Assert.That(ArchStats(dbe, ct)[0].Histogram.TotalCount, Is.EqualTo(100));
-        Assert.That(ArchStats(dbe, ct)[0].DistinctValues, Is.InRange(90, 110), "Float HLL should estimate ~100 distinct values");
+        Assert.That(ArchStats(dbe, ct)[0].DistinctValues, Is.EqualTo(100), "Float field: 100 distinct keys, read live from the B+Tree");
 
         // Double field (C, index 2): same — full statistics with order-preserving histogram
-        Assert.That(ArchStats(dbe, ct)[2].HyperLogLog, Is.Not.Null, "Double field should have HLL");
         Assert.That(ArchStats(dbe, ct)[2].MostCommonValues, Is.Not.Null, "Double field should have MCV");
         Assert.That(ArchStats(dbe, ct)[2].Histogram, Is.Not.Null, "Double field should have histogram (order-preserving encoding)");
         Assert.That(ArchStats(dbe, ct)[2].Histogram.TotalCount, Is.EqualTo(100));
@@ -638,13 +632,13 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         worker.ForceRebuild();
 
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (ArchStats(dbe, ct)[1].HyperLogLog == null && DateTime.UtcNow < deadline)
+        while (ArchStats(dbe, ct)[1].MostCommonValues == null && DateTime.UtcNow < deadline)
         {
             System.Threading.Thread.Sleep(1);
         }
 
         // After successful rebuild, counter should be reset
-        Assert.That(ArchStats(dbe, ct)[1].HyperLogLog, Is.Not.Null);
+        Assert.That(ArchStats(dbe, ct)[1].MostCommonValues, Is.Not.Null);
         Assert.That(ClusterOf(dbe, ct).MutationsSinceRebuild, Is.LessThan(2000), "Counter should be reset after successful rebuild");
     }
 
@@ -680,13 +674,10 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         RebuildStats(dbe, ct, interval: 2);
 
         var stats = ArchStats(dbe, ct)[1]; // B field
-        Assert.That(stats.HyperLogLog, Is.Not.Null, "HLL should be populated even with sampling");
+        Assert.That(stats.MostCommonValues, Is.Not.Null, "MCV should be populated even with sampling");
 
-        // HLL only sees sampled pages (~half the entities with pageInterval=2), so its raw estimate is ~100.
-        // The key invariant: HLL is populated and gives a positive estimate.
-        long hllEstimate = stats.DistinctValues;
-        Assert.That(hllEstimate, Is.GreaterThan(40), $"HLL estimate {hllEstimate} should reflect sampled entities");
-        Assert.That(hllEstimate, Is.LessThan(200), $"HLL estimate {hllEstimate} should be less than total (only sampled half)");
+        // Distinct values come from the B+Tree, not the sample: exact whatever the stride.
+        Assert.That(stats.DistinctValues, Is.EqualTo(200));
 
         // Histogram should be populated with scaled counts (scaleFactor ~ 2x)
         Assert.That(stats.Histogram, Is.Not.Null, "Histogram should be populated even with sampling");
@@ -694,48 +685,51 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
     }
 
     /// <summary>
-    /// The bucket rule the rebuild and the reader share (#1756): clamped at both ends, so a value outside the bounds never wraps through the unsigned
-    /// subtraction. Bounds and values are in the order-preserving encoding, where signed order is the key's order for every key type — ULong included,
-    /// whose raw encoding puts a key at or above 2^63 BELOW a small one.
+    /// The one raw-key-to-bucket path (<see cref="HistogramBuilder"/>) clamps at both ends in the KEY's order (#1756): a key outside the tree's bounds —
+    /// written between the bound read and the off-tick scan — lands in the nearer edge bucket, never wrapped through the unsigned subtraction. ULong is the
+    /// case the raw encoding gets wrong: a key at or above 2^63 reads negative, below a small one.
     /// </summary>
     [Test]
-    public void Histogram_ComputeBucket_ClampsBothEnds_InTheOrderPreservingEncoding()
+    public void HistogramBuilder_AKeyOutsideTheBounds_ClampsToTheNearerEnd_InKeyOrder()
     {
         const int last = Internals.Histogram.BucketCount - 1;
-        static long Op(ulong v) => StatisticsRebuilder.ToOrderPreserving(unchecked((long)v), KeyType.ULong);
-        static long Width(long min, long max) => (long)(((ulong)max - (ulong)min) / Internals.Histogram.BucketCount);
+        const ulong high = 1UL << 63;
+
+        // The bucket the single key lands in, over a histogram spanning [rawMin, rawMax].
+        static int BucketOf(long rawMin, long rawMax, KeyType keyType, long rawKey)
+        {
+            var builder = new HistogramBuilder(rawMin, rawMax, keyType);
+            builder.Add(rawKey);
+            return Array.IndexOf(builder.Build().BucketCounts, 1);
+        }
+
+        static long U(ulong v) => unchecked((long)v);
 
         Assert.Multiple(() =>
         {
-            Assert.That(Internals.Histogram.ComputeBucket(-5, 1, 3, 1), Is.Zero, "below the minimum at width 1: the first bucket, not -6");
-            Assert.That(Internals.Histogram.ComputeBucket(0, 1000, 1255, 2), Is.Zero, "below the minimum: the first bucket, not wrapped into the last");
-            Assert.That(Internals.Histogram.ComputeBucket(5000, 1000, 1255, 2), Is.EqualTo(last));
-            Assert.That(Internals.Histogram.ComputeBucket(0, -256, -2, 2), Is.EqualTo(last), "above an all-negative range's maximum: the last bucket");
-            Assert.That(Internals.Histogram.ComputeBucket(1101, 1000, 1255, 2), Is.EqualTo(50));
+            Assert.That(BucketOf(1, 3, KeyType.Int, -5), Is.Zero, "below the minimum at width 1: the first bucket, not -6");
+            Assert.That(BucketOf(1, 3, KeyType.Int, 1_000_000), Is.EqualTo(last));
+            Assert.That(BucketOf(1000, 1255, KeyType.Int, 0), Is.Zero, "below the minimum: the first bucket, not wrapped into the last");
+            Assert.That(BucketOf(1000, 1255, KeyType.Int, 5000), Is.EqualTo(last));
+            Assert.That(BucketOf(1000, 1255, KeyType.Int, 1101), Is.EqualTo(50));
+            Assert.That(BucketOf(-256, -2, KeyType.Int, 0), Is.EqualTo(last), "above an all-negative range's maximum: the last bucket");
 
-            const ulong high = 1UL << 63;
+            Assert.That(BucketOf(U(1), U(3), KeyType.ULong, U(high + 5)), Is.EqualTo(last), "2^63+5 over [1, 3]: the last bucket");
+            Assert.That(BucketOf(U(high + 1), U(high + 3), KeyType.ULong, U(5)), Is.Zero, "5 over [2^63+1, 2^63+3]: the first bucket");
+            Assert.That(BucketOf(U(high + 1), U(high + 3), KeyType.ULong, U(high + 2)), Is.EqualTo(1));
 
-            // A small ULong range, a key above 2^63: raw, it reads negative — below the minimum.
-            Assert.That(Internals.Histogram.ComputeBucket(Op(high + 5), Op(1), Op(3), 1), Is.EqualTo(last), "2^63+5 over [1, 3]: the last bucket");
-
-            // A range above 2^63, a small key: raw, the bounds read negative and the key above them.
-            Assert.That(Internals.Histogram.ComputeBucket(Op(5), Op(high + 1), Op(high + 3), 1), Is.Zero, "5 over [2^63+1, 2^63+3]: the first bucket");
-            Assert.That(Internals.Histogram.ComputeBucket(Op(high + 2), Op(high + 1), Op(high + 3), 1), Is.EqualTo(1));
-
-            // A range straddling 2^63.
-            long min = Op(1UL << 62);
-            long max = Op(high + (1UL << 62));
-            long width = Width(min, max);
-            Assert.That(Internals.Histogram.ComputeBucket(Op(high), min, max, width), Is.EqualTo(50), "the straddling range's middle");
-            Assert.That(Internals.Histogram.ComputeBucket(Op(1), min, max, width), Is.Zero, "below a straddling range's minimum");
-            Assert.That(Internals.Histogram.ComputeBucket(Op(ulong.MaxValue), min, max, width), Is.EqualTo(last), "ulong.MaxValue, above its maximum");
+            ulong min = 1UL << 62;
+            ulong max = high + (1UL << 62);
+            Assert.That(BucketOf(U(min), U(max), KeyType.ULong, U(high)), Is.EqualTo(50), "a range straddling 2^63: its middle");
+            Assert.That(BucketOf(U(min), U(max), KeyType.ULong, U(1)), Is.Zero, "below a straddling range's minimum");
+            Assert.That(BucketOf(U(min), U(max), KeyType.ULong, U(ulong.MaxValue)), Is.EqualTo(last), "ulong.MaxValue, above its maximum");
         });
     }
 
     /// <summary>
     /// A ULong index whose keys straddle 2^63, rebuilt and estimated (#1756). In the raw encoding the upper half reads negative: the tree's max sat below
     /// its min in signed order, so a range over the upper half read as empty, the uniform fallback's span was negative, and <c>&gt; ulong.MaxValue</c>
-    /// wrapped to the whole range. Both estimators must see two halves of 100 each.
+    /// wrapped to the whole range. The histogram and the uniform fallback must each see two halves of 100.
     /// </summary>
     [Test]
     public void ULongIndexStraddling2Pow63_RebuildsAndEstimatesEachHalf()
@@ -761,8 +755,9 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         var stats = cluster.IndexSlots[0].Stats;
         Assert.That(stats[0].KeyType, Is.EqualTo(KeyType.ULong), "premise");
 
-        var basicUpper = BasicSelectivityEstimator.Instance.EstimateCardinality(stats, 0, CompareOp.GreaterThanOrEqual, unchecked((long)high));
-        var basicLower = BasicSelectivityEstimator.Instance.EstimateCardinality(stats, 0, CompareOp.LessThan, unchecked((long)high));
+        // Before any rebuild there is no histogram: the estimator falls back to the uniform estimate over the tree's bounds.
+        var uniformUpper = AdvancedSelectivityEstimator.Instance.EstimateCardinality(stats, 0, CompareOp.GreaterThanOrEqual, unchecked((long)high));
+        var uniformLower = AdvancedSelectivityEstimator.Instance.EstimateCardinality(stats, 0, CompareOp.LessThan, unchecked((long)high));
 
         StatisticsRebuilder.RebuildClusterAll(cluster, dbe.EpochManager);
         var histogram = stats[0].Histogram;
@@ -771,7 +766,7 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         Assert.Multiple(() =>
         {
             Assert.That(histogram.TotalCount, Is.EqualTo(200));
-            Assert.That(histogram.MinValue, Is.LessThan(histogram.MaxValue), "OP-encoded bounds are ordered");
+            Assert.That(histogram.MinValue, Is.LessThan(histogram.MaxValue), "the bounds' coordinates are in key order");
             Assert.That(histogram.BucketCounts[0] + histogram.BucketCounts[Internals.Histogram.BucketCount - 1], Is.LessThan(200),
                 "the keys spread over the range, not piled into its ends");
 
@@ -781,8 +776,8 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
                 "> ulong.MaxValue matches nothing; raw, its +1 wrapped to 0 and took the whole range");
             Assert.That(advanced.EstimateCardinality(stats, 0, CompareOp.LessThan, 0), Is.Zero, "< 0 matches nothing");
 
-            Assert.That(basicUpper, Is.InRange(90, 110), "uniform fallback, upper half");
-            Assert.That(basicLower, Is.InRange(90, 110), "uniform fallback, lower half");
+            Assert.That(uniformUpper, Is.InRange(90, 110), "uniform fallback, upper half");
+            Assert.That(uniformLower, Is.InRange(90, 110), "uniform fallback, lower half");
         });
 
         // The explicit leaf-scan rebuild publishes in the same encoding the cluster rebuild does.

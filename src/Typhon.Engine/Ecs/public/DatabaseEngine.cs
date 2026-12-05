@@ -386,7 +386,7 @@ public class DatabaseEngineOptions
     public TransientOptions Transient { get; set; } = new();
 
     /// <summary>
-    /// Background statistics rebuild configuration (HyperLogLog, MCV, Histogram).
+    /// Background statistics rebuild configuration (MCV, Histogram).
     /// Null disables the background statistics worker (statistics can still be rebuilt manually).
     /// </summary>
     public StatisticsOptions Statistics { get; set; }

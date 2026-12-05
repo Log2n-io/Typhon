@@ -120,8 +120,9 @@ The script:
 2. `python3 scripts/test-affected.py <file>` — fast feedback (1–3 s typical).
 3. Once green, run the **full suite** once before declaring the change done:
    ```bash
-   dotnet test test/Typhon.Engine.Tests/Typhon.Engine.Tests.csproj -c Debug --no-build --filter "TestCategory!=Quarantine"
+   dotnet test test/Typhon.Engine.Tests/Typhon.Engine.Tests.csproj -c Debug --no-build --filter "TestCategory!=Quarantine&TestCategory!=TelemetryGated&TestCategory!=ChecksOffGated&TestCategory!=CorrelationScopeGated"
    ```
+   or `python3 bench/aws/shard.py run`, which also runs the gated categories, each in its own process with the environment it needs.
 4. **Before pushing, run `bash scripts/pre-push.sh`** — see below.
 5. For perf-claim work (measuring wall-clock impact), run Release × 3 with `--logger trx`.
 
@@ -130,6 +131,12 @@ The script:
 > them**, but a bare `dotnet test` does — so the quarantined set is pure local cost that CI already declined to
 > pay. Measured on 2026-08-13: **~4 min → 1 m 20 s**, 19 tests excluded, of which one stress case alone was
 > 2 m 38 s. The nightly still runs them, which is where a quarantined test is supposed to be observed.
+>
+> **Exclude the gated categories too** (`TelemetryGated`, `ChecksOffGated`, `CorrelationScopeGated` — the
+> `GATED_PASSES` in `bench/aws/shard.py`). Their subject is a setting `TelemetryConfig` reads once per process, so the
+> gate runs each in a separate pass with its environment set (e.g. `TYPHON__CHECKS__ENABLED=false`). A bare
+> `dotnet test` runs them under the suite's `typhon.telemetry.json` instead, and they fail for that reason alone: on
+> 2026-12-05 three of six "failures" in a local full run were these, and one was filed as a bug (#1768, closed).
 >
 > Do **not** reach for `[Ignore]` to get the same effect — `scripts/lint-test-suppressions.py` rejects an
 > `[Ignore]` whose reason mentions flakiness or cost, and it is right to: `[Ignore]` is unconditional (`--filter`

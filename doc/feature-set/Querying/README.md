@@ -22,7 +22,7 @@ description: 'The query and view engine: a single archetype-rooted fluent API (t
 | [Persistent Views — Incremental Refresh & Delta Tracking](persistent-views.md) | TSN-anchored persistent Views (`ToView()`) refreshed via lock-free MPSC ring-buffer change capture at commit time, exposing Added/Removed/Modified deltas | 🚧 Partial | 🔵 Core |
 | [Spatial Query Predicates](spatial-predicates.md) | R-Tree-backed AABB, radius, and ray filters attached directly to a fluent ECS query | ✅ Implemented | 🟣 Advanced |
 | [Execution Planning & Pipeline Execution](execution-planning-pipeline.md) | Picks the most selective index as the scan driver and streams results into the caller's collection | ✅ Implemented | 🟣 Advanced |
-| [Statistics Infrastructure (HLL / MCV / Histogram)](statistics-infrastructure.md) | Background-maintained per-field statistics feeding the selectivity estimator, refreshed by a tunable polling worker thread | ✅ Implemented | 🟣 Advanced |
+| [Statistics Infrastructure (MCV / Histogram)](statistics-infrastructure.md) | Background-maintained per-field statistics feeding the selectivity estimator, refreshed by a tunable polling worker thread | ✅ Implemented | 🟣 Advanced |
 | [ViewFactory — Parameterized Queries & View Pooling](view-factory-pooling.md) | Reusable query templates with a Rent/Return view pool, to remove per-session view setup cost | 📋 Planned | 🟣 Advanced |
 
 ## Internal Features

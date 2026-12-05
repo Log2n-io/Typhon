@@ -79,8 +79,8 @@ public static partial class BackupOperations
             Logger = options.Logger,
             ApprovedPlan = options.ApprovedPlan,
         });
-        var view = StoreView.Open(store, trustCatalog: false);
-        return new BackupRestoreResult(Summarize(Standing(view, outcome.PointId)), outcome.Target, outcome.DisplacedBundle, outcome.ChainDepth,
+        // The point the stager resolved and read, not a re-read of the store: a retention or a compaction may have removed or replaced it since (#1739).
+        return new BackupRestoreResult(Summarize(outcome.Point), outcome.Target, outcome.DisplacedBundle, outcome.ChainDepth,
             outcome.PagesWritten, outcome.ZeroPages, outcome.TailSegments, outcome.BytesRead, outcome.BytesWritten, outcome.Duration, outcome.SuspectPages,
             outcome.DamagedPages.Select(d => new PackPageDamage(d.PageId, d.PackFile, d.Reason)).ToList(), outcome.NewTimelineId,
             outcome.SettleFailure?.Message, outcome.TargetLsn, outcome.EffectiveLsn, outcome.TimelineId, outcome.ArchivedSegments,
