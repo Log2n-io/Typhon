@@ -15,10 +15,10 @@ namespace Typhon.Engine;
 public class ResourceNode : IResource
 {
     /// <inheritdoc />
-    public string Id { get; }
+    public string Id { get; private set; }
 
     /// <inheritdoc />
-    public string Name { get; }
+    public string Name { get; private set; }
 
     /// <summary>
     /// Default: no count. Subclasses that wrap a countable resource (ComponentTable, Segments folder, Index, …) override this to surface a live count to the
@@ -98,7 +98,10 @@ public class ResourceNode : IResource
     /// <summary>
     /// Creates a node and registers it under <paramref name="parent"/>, inheriting the parent's <see cref="Owner"/>.
     /// </summary>
-    /// <param name="id">Stable identifier, unique among <paramref name="parent"/>'s children. Defaults to the runtime type name when <c>null</c>.</param>
+    /// <param name="id">
+    /// Stable identifier among <paramref name="parent"/>'s children. Defaults to the runtime type name when <c>null</c>. When a live sibling already holds
+    /// it, the node takes the first free <c>id#n</c> (n ≥ 2), which <see cref="Id"/> reports.
+    /// </param>
     /// <param name="type">Resource classification.</param>
     /// <param name="parent">Parent node; must be non-null (the root is created internally). This node is added to its children.</param>
     /// <param name="exhaustionPolicy">
@@ -116,9 +119,15 @@ public class ResourceNode : IResource
         CreatedAt = DateTime.UtcNow;
         // _children is already initialized (field initializer) so subscribers to NodeMutated
         // can safely walk our (empty) child set during the Added event.
-        // A false return (the id is taken by a LIVE sibling) is not an error: two runtimes alive on one engine both build a "DagScheduler", two live
-        // exporters both a "TcpExporter". The first keeps the path; a DISPOSED node no longer holds it, since Dispose detaches it (#1746).
-        Parent.RegisterChild(this);
+        // An id a LIVE sibling holds is legitimate — two runtimes alive on one engine both build a "DagScheduler", two live exporters both a "TcpExporter" —
+        // so the later node takes the first free numbered id ("DagScheduler#2") instead of staying out of the tree. A DISPOSED node no longer holds its id,
+        // since Dispose detaches it, so a node recreated after its predecessor's disposal gets the plain id back (#1746).
+        var baseId = Id;
+        for (var n = 2; !Parent.RegisterChild(this); n++)
+        {
+            Id = $"{baseId}#{n}";
+            Name = name ?? Id;
+        }
     }
 
     internal static ResourceNode CreateRoot(ResourceRegistry registry) => new(registry);

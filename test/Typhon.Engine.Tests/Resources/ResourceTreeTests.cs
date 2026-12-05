@@ -440,17 +440,33 @@ public class ResourceTreeTests
         });
     }
 
-    /// <summary>Two live nodes under one id (two runtimes alive on one engine): the first keeps the path, and the second's disposal leaves it there.</summary>
+    /// <summary>
+    /// Two live nodes under one id (two runtimes alive on one engine): the first keeps the path, the second takes the first free numbered id and is in the
+    /// tree too; its disposal leaves the first where it was and frees its numbered id, and a third takes "#2" again.
+    /// </summary>
     [Test]
-    public void DisposingALiveDuplicate_DoesNotEvictTheNodeHoldingThePath()
+    public void ALiveDuplicate_TakesTheFirstFreeNumberedId_AndItsDisposalLeavesTheHolder()
     {
         var holder = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
         var duplicate = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
-        Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "precondition: the first keeps the path");
+        var third = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "the first keeps the path");
+            Assert.That(duplicate.Id, Is.EqualTo("DagScheduler#2"));
+            Assert.That(duplicate.Name, Is.EqualTo("DagScheduler#2"));
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler#2"), Is.SameAs(duplicate), "the second is in the tree");
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler#3"), Is.SameAs(third));
+        });
 
         duplicate.Dispose();
+        var fourth = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
 
-        Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "the duplicate's disposal evicted the live holder");
+        Assert.Multiple(() =>
+        {
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "the duplicate's disposal evicted the live holder");
+            Assert.That(fourth.Id, Is.EqualTo("DagScheduler#2"), "a disposed duplicate's numbered id is free again");
+        });
     }
 
     [Test]
