@@ -155,10 +155,12 @@ internal static class StatisticsRebuilder
     }
 
     /// <summary>
-    /// Transforms IEEE 754 float/double bit patterns into order-preserving integer representations.
+    /// Maps a long-encoded key (<see cref="BTree{TKey,TStore}.KeyToLong"/>) to the order-preserving (OP) encoding statistics bucket and compare in: SIGNED
+    /// long order is the key type's own order, for every key type, so histogram bounds, clamps and range estimates are plain signed comparisons.
     /// Positive floats: flip the sign bit (so they sort above negatives as integers).
     /// Negative floats: flip ALL bits (reverses their magnitude order and moves them below positives).
-    /// Identity for non-floating-point types.
+    /// ULong: flip the sign bit — the raw encoding is the ulong's bits, so a key at or above 2^63 reads negative and sorts below a small one (#1756).
+    /// Identity for the signed and narrower unsigned integer types, whose long encoding is already their value.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static long ToOrderPreserving(long rawBits, KeyType keyType)
@@ -176,6 +178,11 @@ internal static class StatisticsRebuilder
             // Negative double: XOR with long.MaxValue flips all bits except sign → maps to [long.MinValue+ε, -1] in signed space, preserving magnitude ordering.
             // Positive double: already in [0, long.MaxValue], no transform needed.
             return rawBits < 0 ? rawBits ^ long.MaxValue : rawBits;
+        }
+
+        if (keyType == KeyType.ULong)
+        {
+            return rawBits ^ long.MinValue;
         }
 
         return rawBits;

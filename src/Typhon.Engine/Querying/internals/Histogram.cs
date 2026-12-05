@@ -10,6 +10,10 @@ namespace Typhon.Engine.Internals;
 /// <see cref="MaxValue"/>]. Bucket lookup is O(1).
 /// </summary>
 /// <remarks>
+/// Bounds, and every value handed to it, are in the order-preserving encoding (<see cref="StatisticsRebuilder.ToOrderPreserving"/>), whose signed long
+/// order is the key type's order for every key type — the only property the comparisons below rely on.
+/// </remarks>
+/// <remarks>
 /// Memory footprint: ~1.6 KB per indexed field (100 × 4-byte ints + metadata).
 /// Built during <see cref="IndexStatistics.RebuildHistogram"/> by scanning all leaf entries.
 /// </remarks>
@@ -54,13 +58,13 @@ internal class Histogram
             return 0;
         }
 
-        // Bounds check using signed comparison (correct for OP-encoded values). A range whose max reads below its min in signed order is a ULong range
-        // straddling 2^63: its order is unsigned. Strict inequality: values AT the boundary are computed normally.
-        if (max < min ? (ulong)value < (ulong)min : value < min)
+        // Bounds check using signed comparison (correct for OP-encoded values, of every key type).
+        // Strict inequality: values AT the boundary are computed normally.
+        if (value < min)
         {
             return 0;
         }
-        if (max < min ? (ulong)value > (ulong)max : value > max)
+        if (value > max)
         {
             return BucketCount - 1;
         }

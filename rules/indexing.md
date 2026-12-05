@@ -282,14 +282,16 @@ scoped.
             (`StatisticsRebuilder.Accumulators`) and every denominator — the MCV total, the histogram total — is the field's own observed count, not
             the entities visited; one population for observations, bounds and denominators. A value outside the bounds (written between the bound
             read and the off-tick scan) clamps to the nearer end (`Histogram.ComputeBucket`) instead of wrapping (#1756: a 0 below a 1..3 tree threw
-            on every wake and left the archetype's statistics stale forever; a 0 below a wider range was folded into the last bucket)
+            on every wake and left the archetype's statistics stale forever; a 0 below a wider range was folded into the last bucket). "Nearer" is
+            the key's own order: bounds, keys and estimator range thresholds are in the order-preserving encoding
+            (`StatisticsRebuilder.ToOrderPreserving`), total over every key type — ULong flips its sign bit — so signed comparison is key order
   invariant the flag is persisted (`FieldR1.IndexSparse`); turning it on or off is an index-kind change: the tree is rebuilt from the data at open rather
             than loaded (`SchemaEvolutionEngine.GetNewIndexFieldIds`), and the catalog row is rewritten so the next open sees no change and the integrity
             check reads the kind the tree has
   scope: BTreeBase.Sparse, BTree.SkipsKey, BTree.Add, BTree.Remove, BTree.TryGet, BTree.RemoveValue, BTree.TryGetMultiple, BTree.Move,
          BTree.MoveValue, BTree.GatherMoveEvents, BTree.SampleMoveKeys, BTree.DeferredMultiMoves, ComponentTable.CreateIndexForFieldCore,
          EcsQuery.ScanMissesSparseZero, KeyRange.AdmitsZero, Transaction.ClaimOwnKey, SchemaEvolutionEngine.GetNewIndexFieldIds, FieldR1.IndexSparse,
-         StatisticsRebuilder.Accumulators, Histogram.ComputeBucket
+         StatisticsRebuilder.Accumulators, Histogram.ComputeBucket, StatisticsRebuilder.ToOrderPreserving
   on_violation: a key-0 entry makes the index's size scale with every entity instead of the ones that set the field, and is never removed by a sparse
                 tree; a reader that trusts the tree for a range holding 0 silently drops every entity holding it; a unique sparse index that counts 0 as a
                 key refuses the second entity with no value; a statistics rebuild that observes 0 throws (and is retried, and throws, on every wake) or

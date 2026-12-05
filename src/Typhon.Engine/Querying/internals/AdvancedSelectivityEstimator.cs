@@ -56,6 +56,17 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
         var mcv = stats.MostCommonValues;
         var keyType = stats.KeyType;
 
+        // Range arithmetic for a ULong index runs in the order-preserving encoding (#1756): its raw long encoding puts keys at or above 2^63 below the small
+        // ones in signed order, so a range straddling 2^63 read as empty (lo > hi) and the ±1 below wrapped at ulong's ends. Equality keeps the raw key: the
+        // MCV and the tree are keyed by it. Float/double convert inside EstimateRange instead, because their uniform fallback decodes raw bit patterns.
+        long rangeThreshold = threshold;
+        if (keyType == KeyType.ULong)
+        {
+            min = StatisticsRebuilder.ToOrderPreserving(min, keyType);
+            max = StatisticsRebuilder.ToOrderPreserving(max, keyType);
+            rangeThreshold = StatisticsRebuilder.ToOrderPreserving(threshold, keyType);
+        }
+
         switch (op)
         {
             case CompareOp.Equal:
@@ -69,22 +80,22 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
                 // The approximation error is at most 1 entity — negligible for selectivity estimation.
                 if (keyType is KeyType.Float or KeyType.Double)
                 {
-                    return EstimateRange(histogram, total, min, max, threshold, max, keyType);
+                    return EstimateRange(histogram, total, min, max, rangeThreshold, max, keyType);
                 }
-                return threshold == long.MaxValue ? 0 : EstimateRange(histogram, total, min, max, threshold + 1, max, keyType);
+                return rangeThreshold == long.MaxValue ? 0 : EstimateRange(histogram, total, min, max, rangeThreshold + 1, max, keyType);
 
             case CompareOp.GreaterThanOrEqual:
-                return EstimateRange(histogram, total, min, max, threshold, max, keyType);
+                return EstimateRange(histogram, total, min, max, rangeThreshold, max, keyType);
 
             case CompareOp.LessThan:
                 if (keyType is KeyType.Float or KeyType.Double)
                 {
-                    return EstimateRange(histogram, total, min, max, min, threshold, keyType);
+                    return EstimateRange(histogram, total, min, max, min, rangeThreshold, keyType);
                 }
-                return threshold == long.MinValue ? 0 : EstimateRange(histogram, total, min, max, min, threshold - 1, keyType);
+                return rangeThreshold == long.MinValue ? 0 : EstimateRange(histogram, total, min, max, min, rangeThreshold - 1, keyType);
 
             case CompareOp.LessThanOrEqual:
-                return EstimateRange(histogram, total, min, max, min, threshold, keyType);
+                return EstimateRange(histogram, total, min, max, min, rangeThreshold, keyType);
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(op), op, null);
@@ -200,10 +211,11 @@ internal sealed class AdvancedSelectivityEstimator : ISelectivityEstimator
         lo = Math.Max(lo, min);
         hi = Math.Min(hi, max);
 
-        long fullRange = max - min;
-        long queryRange = hi - lo;
+        // In double: a span over half the long range (a ULong range straddling 2^63, in the OP encoding) overflows a long subtraction.
+        double fullRange = (double)max - min;
+        double queryRange = (double)hi - lo;
 
-        return Math.Max(0L, (long)((double)total * queryRange / fullRange));
+        return Math.Max(0L, (long)(total * queryRange / fullRange));
     }
 
     /// <summary>
