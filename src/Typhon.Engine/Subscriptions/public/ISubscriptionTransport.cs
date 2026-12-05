@@ -49,6 +49,14 @@ public interface ISubscriptionTransport
     /// <remarks>
     /// Every live link is closed with <see cref="Typhon.Protocol.CloseCodes.GoingAway"/> and each connection is told through
     /// <see cref="ISubscriptionConnection.OnClosed"/>, so a transport that returns without doing so leaves session rows the engine will never reclaim.
+    /// <para>
+    /// Every call returns the same shutdown; one that overlaps a running stop completes with it.
+    /// </para>
+    /// <para>
+    /// <b>Never await or block on it from a connection's own callbacks</b> — <see cref="ISubscriptionConnection.OnMessage"/>,
+    /// <see cref="ISubscriptionConnection.OnClosed"/>, or an admission hook they run. The stop waits for that callback's receive loop to exit, and the loop
+    /// is the thread doing the waiting: it deadlocks. Start the stop from there without waiting on it, or stop from a host path.
+    /// </para>
     /// </remarks>
     ValueTask StopAsync();
 }

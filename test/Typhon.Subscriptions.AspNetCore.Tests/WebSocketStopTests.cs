@@ -5,7 +5,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NUnit.Framework;
 using System;
-using System.IO;
 using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -46,29 +45,58 @@ public class WebSocketStopTests
         RuleMutants.AssertDetects("SUB-42", StopBeforeDrainMarker, () => AssertStopDrainsReceiveLoopsAsync(skipDrain: true).GetAwaiter().GetResult());
 
     /// <summary>
-    /// A connection that registers once a stop has begun — an upgrade completing during the stop — is refused, and does not hold the stop open once released.
+    /// An upgrade that completes once a stop has begun is closed with 1001 — the client reads that code — and never reaches the acceptor, and it does not
+    /// hold the stop open.
     /// </summary>
     [Test]
     [VerifiesRule("SUB-42")]
-    public void AnUpgradeArrivingDuringAStopIsRefused()
+    public async Task AnUpgradeArrivingDuringAStopIsClosedWith1001AndNeverAccepted()
     {
-        var transport = new WebSocketSubscriptionTransport();
-        transport.Start(new GatedAcceptor());
+        var acceptor = new GatedAcceptor();
+        using var host = await StartAsync(acceptor).ConfigureAwait(false);
+        var transport = host.Services.GetRequiredService<WebSocketSubscriptionTransport>();
+        Task stop = null;
+        transport.BeforeRegisterForTest = () => stop = transport.StopAsync().AsTask();
 
-        var stop = transport.StopAsync().AsTask();
-        Assert.That(stop.Wait(TimeoutMs), Is.True, "a stop with nothing connected completes at once");
+        using var socket = await ConnectAsync(host).ConfigureAwait(false);
+        var result = await socket.ReceiveAsync(new byte[16], CancellationToken.None).WaitAsync(TimeSpan.FromMilliseconds(TimeoutMs)).ConfigureAwait(false);
 
-        using var socket = WebSocket.CreateFromStream(Stream.Null, new WebSocketCreationOptions { IsServer = true });
-        var link = new WebSocketLink(socket);
+        Assert.That(stop, Is.Not.Null, "the seam never ran");
+        Assert.That(stop.Wait(TimeoutMs), Is.True, "the late connection held the stop open");
         Assert.Multiple(() =>
         {
-            Assert.That(transport.TryRegister(link), Is.False, "a connection registered after the stop began must not reach the acceptor");
-            Assert.That(transport.Acceptor, Is.Null);
+            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Close));
+            Assert.That((int?)result.CloseStatus, Is.EqualTo((int)CloseCodes.GoingAway), "the client is told the server is going away");
+            Assert.That(acceptor.Accepts, Is.Zero, "a connection registered after the stop began reached the acceptor");
+            Assert.That(transport.ConnectionCount, Is.Zero);
         });
+    }
 
-        transport.Unregister(link);
-        link.Dispose();
-        Assert.That(transport.ConnectionCount, Is.Zero);
+    /// <summary>A connection whose <see cref="ISubscriptionConnection.OnClosed"/> throws still lets the stop complete.</summary>
+    [Test]
+    [VerifiesRule("SUB-42")]
+    public async Task AThrowingOnClosedStillLetsTheStopComplete()
+    {
+        var acceptor = new GatedAcceptor { ThrowOnClosed = true };
+        using var host = await StartAsync(acceptor).ConfigureAwait(false);
+        var transport = host.Services.GetRequiredService<WebSocketSubscriptionTransport>();
+
+        using var socket = await ConnectAsync(host).ConfigureAwait(false);
+        Assert.That(SpinWait.SpinUntil(() => acceptor.Accepts == 1, TimeoutMs), Is.True, "never adopted");
+
+        Assert.That(transport.StopAsync().AsTask().Wait(TimeoutMs), Is.True, "a throwing OnClosed held the stop open");
+        Assert.Multiple(() =>
+        {
+            Assert.That(acceptor.Connection.Closes, Is.EqualTo(1));
+            Assert.That(transport.ConnectionCount, Is.Zero);
+        });
+    }
+
+    private static async Task<WebSocket> ConnectAsync(IHost host)
+    {
+        var client = host.GetTestServer().CreateWebSocketClient();
+        client.ConfigureRequest = request => request.Headers["Sec-WebSocket-Protocol"] = ProtocolConstants.WebSocketSubprotocol;
+        return await client.ConnectAsync(new Uri("http://localhost/ws"), CancellationToken.None).ConfigureAwait(false);
     }
 
     private static async Task AssertStopDrainsReceiveLoopsAsync(bool skipDrain)
@@ -78,9 +106,7 @@ public class WebSocketStopTests
         var transport = host.Services.GetRequiredService<WebSocketSubscriptionTransport>();
         transport.SkipDrainForTest = skipDrain;
 
-        var client = host.GetTestServer().CreateWebSocketClient();
-        client.ConfigureRequest = request => request.Headers["Sec-WebSocket-Protocol"] = ProtocolConstants.WebSocketSubprotocol;
-        using var socket = await client.ConnectAsync(new Uri("http://localhost/ws"), CancellationToken.None).ConfigureAwait(false);
+        using var socket = await ConnectAsync(host).ConfigureAwait(false);
         await socket.SendAsync(new byte[] { MessageTypes.Hello }, WebSocketMessageType.Binary, true, CancellationToken.None).ConfigureAwait(false);
 
         Assert.That(acceptor.Entered.Wait(TimeoutMs), Is.True, "the connection never entered OnMessage");
@@ -143,14 +169,21 @@ public class WebSocketStopTests
     /// <summary>Adopts every connection with one whose first <c>OnMessage</c> parks behind a gate.</summary>
     private sealed class GatedAcceptor : ISubscriptionAcceptor
     {
+        private int _accepts;
+
         public ManualResetEventSlim Entered { get; } = new(false);
+
+        public bool ThrowOnClosed { get; init; }
+
+        public int Accepts => Volatile.Read(ref _accepts);
 
         public GatedConnection Connection { get; private set; }
 
         public ISubscriptionConnection Accept(ISubscriptionLink link, in LinkInfo info)
         {
-            var connection = new GatedConnection(Entered);
+            var connection = new GatedConnection(Entered) { ThrowOnClosed = ThrowOnClosed };
             Connection = connection;
+            Interlocked.Increment(ref _accepts);
             return connection;
         }
     }
@@ -171,6 +204,8 @@ public class WebSocketStopTests
         public bool MessageReturned => Volatile.Read(ref _returned) != 0;
 
         public ushort CloseCode { get; private set; }
+
+        public bool ThrowOnClosed { get; init; }
 
         public void Release() => _release.Set();
 
@@ -196,6 +231,11 @@ public class WebSocketStopTests
             if (Interlocked.Increment(ref _closes) == 1)
             {
                 CloseCode = code;
+            }
+
+            if (ThrowOnClosed)
+            {
+                throw new InvalidOperationException("the connection's OnClosed threw");
             }
         }
     }

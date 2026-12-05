@@ -35,6 +35,7 @@ public sealed class WebSocketSubscriptionTransport : ISubscriptionTransport
 
     // The transport's own hold plus one per tracked connection: zero only once a stop has released its hold and every connection has finished.
     private int _serving = 1;
+    private int _connections;
 
     /// <summary>The acceptor the runtime handed over, or <see langword="null"/> before it started.</summary>
     public ISubscriptionAcceptor Acceptor => Volatile.Read(ref _acceptor);
@@ -43,10 +44,13 @@ public sealed class WebSocketSubscriptionTransport : ISubscriptionTransport
     public bool IsStopped => Volatile.Read(ref _stopped) != 0;
 
     /// <summary>How many upgraded connections are being served right now, the ones not yet handed to the acceptor included.</summary>
-    public int ConnectionCount => _links.Count;
+    public int ConnectionCount => Volatile.Read(ref _connections);
 
     /// <summary>SUB-42's mutant: a stop completes after closing every link, without waiting for the receive loops to end.</summary>
     internal bool SkipDrainForTest { get; set; }
+
+    /// <summary>Test seam: runs on the request's thread after the upgrade, just before the connection registers.</summary>
+    internal Action BeforeRegisterForTest { get; set; }
 
     /// <inheritdoc />
     public void Start(ISubscriptionAcceptor acceptor)
@@ -93,6 +97,7 @@ public sealed class WebSocketSubscriptionTransport : ISubscriptionTransport
     internal bool TryRegister(WebSocketLink link)
     {
         _links[link] = 0;
+        Interlocked.Increment(ref _connections);
 
         // Full fence, paired with the one StopCoreAsync's exchange makes: either the stop's sweep sees this link and counts it, or this sees the stop.
         Interlocked.Increment(ref _serving);
@@ -103,7 +108,11 @@ public sealed class WebSocketSubscriptionTransport : ISubscriptionTransport
     /// <param name="link">The link passed to <see cref="TryRegister"/>.</param>
     internal void Unregister(WebSocketLink link)
     {
-        _links.TryRemove(link, out _);
+        if (_links.TryRemove(link, out _))
+        {
+            Interlocked.Decrement(ref _connections);
+        }
+
         ReleaseServing();
     }
 

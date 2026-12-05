@@ -73,6 +73,7 @@ partial class TcpTransportTests
 
     /// <summary>A transport stopped before it started refuses to start: binding then would open a listener whose stop has already completed.</summary>
     [Test]
+    [VerifiesRule("SUB-42")]
     public void AStoppedTransportRefusesToStart()
     {
         var transport = new TcpSubscriptionTransport();
@@ -80,6 +81,116 @@ partial class TcpTransportTests
 
         Assert.Throws<InvalidOperationException>(() => transport.Start(new RecordingAcceptor()));
         Assert.That(transport.BoundEndPoint, Is.Null, "nothing was bound");
+    }
+
+    /// <summary>
+    /// A close that lands between <c>Attach</c> and the receive loop's start is reported from the teardown thread; the loop that starts next waits for that
+    /// report to return, so neither the serve nor the stop completes in the middle of <see cref="ISubscriptionConnection.OnClosed"/>.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-42")]
+    public void ACloseBeforeTheLoopStartsHoldsTheStopUntilOnClosedReturns()
+    {
+        var acceptor = new GatedAcceptor { HoldOnClosed = true };
+        var endpoint = StartTransport(acceptor);
+        var transport = _transport;
+        using var hookDone = new ManualResetEventSlim(false);
+        transport.BeforeReceiveLoopForTest = link =>
+        {
+            link.Close(CloseCodes.Normal, null);
+            acceptor.Connection.ClosedEntered.Wait(TimeoutMs);
+            hookDone.Set();
+        };
+
+        var client = Connect(endpoint);
+        client.Send(ProtocolConstants.TcpPreamble);
+        Assert.That(client.ReadExactly(4), Is.EqualTo(ProtocolConstants.TcpPreamble.ToArray()), "the server's preamble");
+        Assert.That(hookDone.Wait(TimeoutMs), Is.True, "the close never reached OnClosed");
+        var connection = acceptor.Connection;
+
+        Task stop;
+        try
+        {
+            stop = transport.StopAsync().AsTask();
+            Assert.That(stop.Wait(50), Is.False, "StopAsync completed while OnClosed was still running on the teardown thread");
+            Assert.That(transport.ServesEndedForTest, Is.Zero, "the serve ended in the middle of OnClosed");
+        }
+        finally
+        {
+            connection.Release();
+        }
+
+        Assert.That(stop.Wait(TimeoutMs), Is.True, "the stop did not drain once OnClosed returned");
+        Assert.Multiple(() =>
+        {
+            Assert.That(connection.Closes, Is.EqualTo(1), "exactly one OnClosed");
+            Assert.That(transport.ConnectionCount, Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// A connection whose <see cref="ISubscriptionConnection.OnClosed"/> throws still lets its serve end and the stop complete — on the receive loop's path
+    /// and on the teardown's, when the close lands before the loop starts.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    [VerifiesRule("SUB-42")]
+    public void AThrowingOnClosedStillLetsTheStopComplete(bool closeBeforeTheLoop)
+    {
+        var acceptor = new GatedAcceptor { ThrowOnClosed = true };
+        var endpoint = StartTransport(acceptor);
+        var transport = _transport;
+        if (closeBeforeTheLoop)
+        {
+            transport.BeforeReceiveLoopForTest = link =>
+            {
+                link.Close(CloseCodes.Normal, null);
+                acceptor.Connection.ClosedEntered.Wait(TimeoutMs);
+            };
+        }
+
+        var client = Connect(endpoint);
+        client.Send(ProtocolConstants.TcpPreamble);
+        Assert.That(client.ReadExactly(4), Is.EqualTo(ProtocolConstants.TcpPreamble.ToArray()), "the server's preamble");
+        Assert.That(SpinUntil(() => acceptor.Connection != null), Is.True, "never adopted");
+
+        Assert.That(transport.StopAsync().AsTask().Wait(TimeoutMs), Is.True, "a throwing OnClosed held the stop open");
+        Assert.Multiple(() =>
+        {
+            Assert.That(acceptor.Connection.Closes, Is.EqualTo(1));
+            Assert.That(transport.ConnectionCount, Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// A connection whose link is registered after the stop's sweep — TLS completing during the stop — closes itself: it is never handed to the acceptor and
+    /// does not hold the stop open.
+    /// </summary>
+    /// <remarks>
+    /// Not distinguishing on its own: without the registration's own check, the handshake deadline's token (linked to the stop) fails the preamble
+    /// instead. What it pins is the observable outcome either way.
+    /// </remarks>
+    [Test]
+    [VerifiesRule("SUB-42")]
+    public void ALinkRegisteredAfterTheSweepClosesItselfAndIsNeverAccepted()
+    {
+        var acceptor = new GatedAcceptor();
+        var endpoint = StartTransport(acceptor);
+        var transport = _transport;
+        Task stop = null;
+        transport.BeforeRegisterForTest = () => stop = transport.StopAsync().AsTask();
+
+        var client = Connect(endpoint);
+        Assert.That(client.ReadWhatever(), Is.Empty, "the server closes without a preamble");
+
+        Assert.That(SpinUntil(() => Volatile.Read(ref stop) != null), Is.True, "the seam never ran");
+        Assert.That(stop.Wait(TimeoutMs), Is.True, "the late connection held the stop open");
+        Assert.Multiple(() =>
+        {
+            Assert.That(acceptor.Accepts, Is.Zero, "a connection registered after the stop began reached the acceptor");
+            Assert.That(transport.ConnectionCount, Is.Zero);
+            Assert.That(transport.ServesEndedForTest, Is.EqualTo(1));
+        });
     }
 
     private void AssertStopDrainsReceiveLoops(bool skipDrain)
@@ -139,14 +250,23 @@ partial class TcpTransportTests
     /// <summary>Adopts one connection whose <c>OnMessage</c> parks behind a gate.</summary>
     private sealed class GatedAcceptor : ISubscriptionAcceptor
     {
+        private int _accepts;
+
         public ManualResetEventSlim Entered { get; } = new(false);
+
+        public bool HoldOnClosed { get; init; }
+
+        public bool ThrowOnClosed { get; init; }
+
+        public int Accepts => Volatile.Read(ref _accepts);
 
         public GatedConnection Connection { get; private set; }
 
         public ISubscriptionConnection Accept(ISubscriptionLink link, in LinkInfo info)
         {
-            var connection = new GatedConnection(Entered);
+            var connection = new GatedConnection(Entered) { HoldOnClosed = HoldOnClosed, ThrowOnClosed = ThrowOnClosed };
             Connection = connection;
+            Interlocked.Increment(ref _accepts);
             return connection;
         }
     }
@@ -161,6 +281,12 @@ partial class TcpTransportTests
         private int _returned;
 
         public TestClient Client { get; set; }
+
+        public bool HoldOnClosed { get; init; }
+
+        public bool ThrowOnClosed { get; init; }
+
+        public ManualResetEventSlim ClosedEntered { get; } = new(false);
 
         public int Closes => Volatile.Read(ref _closes);
 
@@ -194,6 +320,17 @@ partial class TcpTransportTests
             if (Interlocked.Increment(ref _closes) == 1)
             {
                 CloseCode = code;
+            }
+
+            ClosedEntered.Set();
+            if (HoldOnClosed)
+            {
+                _release.Wait(TimeoutMs);
+            }
+
+            if (ThrowOnClosed)
+            {
+                throw new InvalidOperationException("the connection's OnClosed threw");
             }
         }
     }

@@ -94,6 +94,12 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
     /// <summary>SUB-42's mutant: a stop completes after closing every link, without waiting for the serves and their receive loops to end.</summary>
     internal bool SkipDrainForTest { get; set; }
 
+    /// <summary>Test seam: runs on a serve's thread after TLS, just before its link is created and registered.</summary>
+    internal Action BeforeRegisterForTest { get; set; }
+
+    /// <summary>Test seam: runs on a serve's thread after the connection is attached, just before its receive loop starts.</summary>
+    internal Action<ISubscriptionLink> BeforeReceiveLoopForTest { get; set; }
+
     /// <inheritdoc />
     public void Start(ISubscriptionAcceptor acceptor)
     {
@@ -126,10 +132,20 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
             throw;
         }
 
-        _listener = listener;
+        Volatile.Write(ref _listener, listener);
         BoundEndPoint = (IPEndPoint)listener.LocalEndPoint;
         Volatile.Write(ref _serving, 1);
-        _acceptLoop = Task.Run(AcceptLoopAsync);
+        Volatile.Write(ref _acceptLoop, Task.Run(AcceptLoopAsync));
+
+        // Full fence, paired with the compare-exchange that installs a stop: either that stop reads the accept loop published above and drains it, or this
+        // sees the stop. A stop that raced the check at the top and took its never-started path would otherwise leave this listener open for ever.
+        Interlocked.MemoryBarrier();
+        if (Volatile.Read(ref _stop) != null)
+        {
+            _stopping.Cancel();
+            listener.Dispose();
+            throw new InvalidOperationException("This TCP subscription transport was stopped while it was starting.");
+        }
     }
 
     /// <inheritdoc />
@@ -182,9 +198,9 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
         // and closes it itself. A link that neither saw would keep its receive loop running and this drain waiting on it.
         Interlocked.MemoryBarrier();
 
-        _listener?.Dispose();
+        Volatile.Read(ref _listener)?.Dispose();
 
-        var accepting = _acceptLoop;
+        var accepting = Volatile.Read(ref _acceptLoop);
         if (accepting == null)
         {
             // Never started: nothing was accepted and nothing is served.
@@ -369,6 +385,7 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
                 handshake.CancelAfter(_options.HandshakeTimeoutMs);
 
                 var stream = await AuthenticateAsync(socket, handshake.Token).ConfigureAwait(false);
+                BeforeRegisterForTest?.Invoke();
                 link = new TcpSubscriptionLink(socket, stream, _options, slot.Admitted);
                 _links[link] = 0;
 
@@ -413,6 +430,7 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
             }
 
             link.Attach(connection);
+            BeforeReceiveLoopForTest?.Invoke(link);
 
             await link.RunReceiveLoopAsync().ConfigureAwait(false);
             await link.Closed.ConfigureAwait(false);

@@ -395,6 +395,7 @@ public static class TyphonSubscriptionsEndpoints
         }).ConfigureAwait(false);
 
         var link = new WebSocketLink(socket);
+        transport.BeforeRegisterForTest?.Invoke();
         var served = transport.TryRegister(link);
         try
         {
@@ -546,8 +547,14 @@ public static class TyphonSubscriptionsEndpoints
         }
         finally
         {
-            connection.OnClosed(closeCode == 0 ? CloseCodes.GoingAway : closeCode, null);
-            ArrayPool<byte>.Shared.Return(buffer);
+            try
+            {
+                connection.OnClosed(closeCode == 0 ? CloseCodes.GoingAway : closeCode, null);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
     }
 
