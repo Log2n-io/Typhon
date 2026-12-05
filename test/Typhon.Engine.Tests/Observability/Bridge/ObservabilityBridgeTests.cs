@@ -747,6 +747,47 @@ public class ObservabilityBridgeTests
         Assert.That(service.IsTimerArmed, Is.False);
     }
 
+    /// <summary>
+    /// #1742: Dispose from another thread waits for the sample in flight, so its owner can tear down the exporter as soon as it returns. Staged: the sample
+    /// is held inside its HealthStatusChanged handler. The not-yet-returned check is a bounded wait for something that, correct, never happens — a fault
+    /// shows as Dispose returning while the sample is held, and no timing makes a correct implementation fail.
+    /// </summary>
+    [Test]
+    public void ResourceMetricsService_DisposeFromAnotherThread_WaitsForTheSampleInFlight()
+    {
+        var resource = new TestMetricResource("PageCache", _registry.Storage) { CapacityCurrent = 85, CapacityMax = 100 };
+        _registry.Storage.RegisterChild(resource);
+
+        var options = new ObservabilityBridgeOptions { SnapshotInterval = TimeSpan.FromMinutes(10) };
+        using var exporter = new ResourceMetricsExporter(_graph, options);
+        var checker = new ResourceHealthChecker(exporter, options);
+        var generator = new ResourceAlertGenerator(options);
+        var service = new ResourceMetricsService(exporter, checker, generator, options);
+        using var inSample = new System.Threading.ManualResetEventSlim(false);
+        using var release = new System.Threading.ManualResetEventSlim(false);
+        service.HealthStatusChanged += (_, _) =>
+        {
+            inSample.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+        };
+
+        var sample = System.Threading.Tasks.Task.Run(() => service.ForceUpdate());
+        Assert.That(inSample.Wait(TimeSpan.FromSeconds(30)), Is.True, "precondition: the sample is in flight");
+        var dispose = System.Threading.Tasks.Task.Run(service.Dispose);
+        try
+        {
+            Assert.That(dispose.Wait(100), Is.False, "Dispose returned while a sample was still running");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.That(dispose.Wait(TimeSpan.FromSeconds(30)), Is.True, "Dispose completed once the sample did");
+        Assert.That(sample.Wait(TimeSpan.FromSeconds(30)), Is.True);
+        Assert.Throws<ObjectDisposedException>(() => service.ForceUpdate());
+    }
+
     /// <summary>#1742: a timer tick that starts after Stop — one the timer had already queued — takes no sample.</summary>
     [Test]
     public void ResourceMetricsService_ATimerTickAfterStop_TakesNoSample()
