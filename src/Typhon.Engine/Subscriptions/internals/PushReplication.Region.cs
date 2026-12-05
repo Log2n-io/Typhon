@@ -1363,6 +1363,50 @@ internal sealed unsafe partial class PushReplication<TEvent>
         PushGeometry.WriteWindow(ref w, r.POriginX, r.POriginY, r.POriginZ, RegionWindow, r.P);
     }
 
+    public override ulong RegionAggregateFingerprint(SessionId session)
+    {
+        var r = RegionGatheredNow(session);
+        if (r == null)
+        {
+            return 0;
+        }
+
+        // Everything RegionAggregates reads: the hull's vertices (its planes derive from them), its cell box, and the near window with its origin.
+        ref readonly var hull = ref r.PHull;
+        var h = Mix(0x9E3779B97F4A7C15UL, (ulong)(uint)hull.VertexCount | ((ulong)hull.Dims << 32) | ((ulong)(uint)hull.PlaneCount << 40));
+        for (var i = 0; i < hull.VertexCount; i++)
+        {
+            h = Mix(h, (ulong)BitConverter.DoubleToInt64Bits(hull.Vertices[i].X));
+            h = Mix(h, (ulong)BitConverter.DoubleToInt64Bits(hull.Vertices[i].Y));
+            h = Mix(h, (ulong)BitConverter.DoubleToInt64Bits(hull.Vertices[i].Z));
+        }
+
+        h = Mix(h, (ulong)(uint)r.PMinCx | ((ulong)(uint)r.PMaxCx << 32));
+        h = Mix(h, (ulong)(uint)r.PMinCy | ((ulong)(uint)r.PMaxCy << 32));
+        h = Mix(h, (ulong)(uint)r.PMinCz | ((ulong)(uint)r.PMaxCz << 32));
+        h = Mix(h, (ulong)(uint)r.POriginX | ((ulong)(uint)r.POriginY << 32));
+        h = Mix(h, (ulong)(uint)r.POriginZ);
+        var rows = RegionRows;
+        for (var i = 0; i < rows; i++)
+        {
+            h = Mix(h, r.P[i]);
+        }
+
+        return h | 1;
+
+        static ulong Mix(ulong h, ulong v)
+        {
+            // A 64-bit multiply-xorshift round per word (the murmur3 finalizer's constants): a coverage that changed and kept its fingerprint would skip
+            // one AGG, so the mix spreads every input bit over the whole word.
+            h ^= v + 0x9E3779B97F4A7C15UL + (h << 6) + (h >> 2);
+            h ^= h >> 33;
+            h *= 0xFF51AFD7ED558CCDUL;
+            h ^= h >> 33;
+            h *= 0xC4CEB9FE1A85EC53UL;
+            return h ^ (h >> 33);
+        }
+    }
+
     public override bool RegionAggregates(SessionId session, AggregateCounts counts, uint tile)
     {
         var r = RegionGatheredNow(session);

@@ -51,6 +51,12 @@ internal struct FrameCounters
     /// <summary>Frames refused for exceeding the ceiling.</summary>
     public long OversizeSkips;
 
+    /// <summary>Aggregate rows an AGG's selection looked at (#1760).</summary>
+    public long AggregateRowsScanned;
+
+    /// <summary>Published frames whose AGG left rows for the pass's next page (#1738).</summary>
+    public long AggregatePages;
+
     /// <summary>The largest owed set (15 § 4.3) a frame of the chunk committed.</summary>
     public int OwedLargest;
 
@@ -111,6 +117,9 @@ internal sealed unsafe class FrameWorkerScratch : IDisposable
 
     /// <inheritdoc cref="AggRows"/>
     internal uint[] AggTiles = new uint[64];
+
+    /// <summary>The encoded bytes of the <see cref="AggRows"/> the current frame's <c>AGG</c> carries, its header aside (#1738).</summary>
+    internal int AggBytes;
 
     /// <summary>A ClientRegion session's aggregate region this frame, sorted: the tiles its next AGG measures "newly covered" against.</summary>
     internal uint[] AggRegion = new uint[64];
@@ -1382,6 +1391,8 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     private long _entersEmitted;
     private long _leavesEmitted;
     private long _oversizeSkips;
+    private long _aggregateRowsScanned;
+    private long _aggregatePages;
     private long _sessionsDegraded;
     private long _sessionsClosedLagging;
     private long _sessionsClosedSilent;
@@ -1427,6 +1438,14 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         _aggAnchor = new Vector3D[options.MaxSessions];
         _aggRegion = new uint[options.MaxSessions][];
         _aggRegionCount = new int[options.MaxSessions];
+        _aggCursor = new long[options.MaxSessions];
+        Array.Fill(_aggCursor, -1L);
+        _aggPassReset = new bool[options.MaxSessions];
+        _aggPassTick = new uint[options.MaxSessions];
+        _aggPassAnchor = new Vector3D[options.MaxSessions];
+        _aggPassRegion = new uint[options.MaxSessions][];
+        _aggPassRegionCount = new int[options.MaxSessions];
+        _aggFingerprint = new ulong[options.MaxSessions];
         _followedValid = new bool[options.MaxSessions];
         _encodePlans = BuildEncodePlans(plans, catalog);
         _lagBoundTicks = SkipPolicy.LagBoundTicks(options, tickPeriodUs);
@@ -1517,6 +1536,12 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
 
     /// <summary>Frames the ceiling refused, which the pool would have refused too.</summary>
     public long OversizeSkips => Volatile.Read(ref _oversizeSkips);
+
+    /// <summary>Aggregate rows the AGG selections looked at since start (#1760).</summary>
+    public long AggregateRowsScanned => Volatile.Read(ref _aggregateRowsScanned);
+
+    /// <summary>Published frames whose AGG was one page of a pass that continues in the next (#1738).</summary>
+    public long AggregatePages => Volatile.Read(ref _aggregatePages);
 
     /// <summary>Times a session was dropped a rate class for a run of skips.</summary>
     public long SessionsDegraded => Volatile.Read(ref _sessionsDegraded);
@@ -1835,6 +1860,8 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         Add(ref _entersEmitted, counters.EntersEmitted);
         Add(ref _leavesEmitted, counters.LeavesEmitted);
         Add(ref _oversizeSkips, counters.OversizeSkips);
+        Add(ref _aggregateRowsScanned, counters.AggregateRowsScanned);
+        Add(ref _aggregatePages, counters.AggregatePages);
         RaiseTo(ref _owedLargestStage, counters.OwedLargest);
         Add(ref SelfBlocks, counters.SelfBlocks);
         Add(ref AcksWritten, counters.AcksWritten);

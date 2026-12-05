@@ -107,10 +107,16 @@ internal sealed unsafe partial class FrameAssembler
         return largest;
     }
 
-    /// <summary>The bound of every block of a frame but its entity records (15 § 4.4): what the fit's target leaves for them.</summary>
-    private int OtherBlocksBound(FrameWorkerScratch scratch, bool emitStats, int eventCount, int eventBytes, bool aggWrite, int aggRows,
-        AggregateCounts aggCounts, bool debugWrite, int debugGeometry, in SelfDue self) =>
-        (emitStats ? Stats.MaxBlockBytes : 0) + (eventCount > 0 ? eventBytes + 16 : 0) + (aggWrite ? 24 + (aggRows * 5 * (1 + aggCounts.ArchetypeCount)) : 0)
+    /// <summary>An <c>AGG</c> block's bytes before its rows: the block header, the grid, RESET and the row count, at their widest.</summary>
+    private const int AggregateHeaderBytes = 24;
+
+    /// <summary>
+    /// The bound of every block of a frame but its entity records (15 § 4.4): what the fit's target leaves for them. The AGG's rows are counted exactly
+    /// (<see cref="CutAggregatePage"/>), so a large aggregate does not starve the entity records of a frame it fits (#1738).
+    /// </summary>
+    private int OtherBlocksBound(FrameWorkerScratch scratch, bool emitStats, int eventCount, int eventBytes, bool aggWrite, bool debugWrite,
+        int debugGeometry, in SelfDue self) =>
+        (emitStats ? Stats.MaxBlockBytes : 0) + (eventCount > 0 ? eventBytes + 16 : 0) + (aggWrite ? AggregateHeaderBytes + scratch.AggBytes : 0)
         + (debugWrite ? 16 + DebugGrid.MaxBytes + debugGeometry : 0) + SelfBound(in self) + RealmBlockBound + SourcesBound(scratch);
 
     /// <summary>

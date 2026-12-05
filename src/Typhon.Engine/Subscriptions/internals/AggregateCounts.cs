@@ -70,6 +70,12 @@ internal sealed class AggregateCounts
 
     public int Rows;
 
+    /// <summary>
+    /// The latest of every row's stamp: no row changed after it. An aggregate refresh whose last AGG is at or past it, with nothing else moved, has no row to
+    /// send and need not look at any (#1760).
+    /// </summary>
+    public uint MaxStamp;
+
     /// <summary>The tile a point lies in, clamped to the grid.</summary>
     public uint TileOf(float x, float y, float z)
     {
@@ -113,6 +119,7 @@ internal sealed class AggregateCounts
         var row = RowOf(TileOf(x, y, z));
         Counts[(row * ArchetypeCount) + column] += delta;
         Stamps[row] = tick;
+        MaxStamp = Math.Max(MaxStamp, tick);
     }
 
     /// <summary>Zeroes every count before a recount, stamping every row: a recount may have moved any of them.</summary>
@@ -120,6 +127,7 @@ internal sealed class AggregateCounts
     {
         Array.Clear(Counts, 0, Rows * ArchetypeCount);
         Array.Fill(Stamps, tick, 0, Rows);
+        MaxStamp = Math.Max(MaxStamp, tick);
     }
 
     /// <summary>An empty grid of the same shape: a recount's target.</summary>
