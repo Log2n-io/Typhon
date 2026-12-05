@@ -167,7 +167,7 @@ internal unsafe struct EnabledGate
     private readonly bool PassesResolved(long rawId, ushort bits)
     {
         var id = EntityId.FromRaw(rawId);
-        bits = _overrides.ResolveEnabledBits(id.EntityKey, bits, _txTsn, _cards);
+        bits = _overrides.ResolveEnabledBits(id, bits, _txTsn, _cards);
         if (_pending != null && _pending.TryGetValue(id, out var pendingBits))
         {
             // A component this transaction supplied to the entity is absent to its own field queries until it commits: the scans read the committed slot,

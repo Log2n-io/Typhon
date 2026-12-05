@@ -167,7 +167,7 @@ class EnableDisableTests : TestBase<EnableDisableTests>
         var overrides = new EnabledBitsOverrides();
         Assert.That(overrides._overrideCount, Is.EqualTo(0));
 
-        ushort result = overrides.ResolveEnabledBits(42L, 0b1111, 100, null);
+        ushort result = overrides.ResolveEnabledBits(EntityId.FromRaw(42L), 0b1111, 100, null);
         Assert.That(result, Is.EqualTo(0b1111));
     }
 
@@ -997,6 +997,121 @@ class EnableDisableTests : TestBase<EnableDisableTests>
                 "the commit must publish the Disable to the TransientStore copy");
             Assert.That(ClusterSoAProbe.IsEnabled(dbe, meta.ArchetypeId, id, aSlot), Is.True);
         });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // #1747 — the MVCC history is per entity, and ages out with the snapshot floor
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// An EcsUnit and an EcsSoldier spawned first in a fresh engine share an EntityKey (keys are per archetype). Disabling the unit's Velocity must leave
+    /// the soldier alone, for a reader that began after the disable and for one that began before it (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void TwoArchetypesSharingAKey_EachResolveOnlyTheirOwnEnabledHistory([Values] bool holdOlderReader)
+    {
+        using var dbe = SetupEngine();
+
+        EntityId unitId, soldierId;
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            var hp = new EcsHealth(100, 100);
+            unitId = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            soldierId = t.Spawn<EcsSoldier>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel), EcsSoldier.Health.Set(in hp));
+            t.Commit();
+        }
+
+        Assert.That(unitId.EntityKey, Is.EqualTo(soldierId.EntityKey), "premise: the two entities share a key");
+        Assert.That(unitId.ArchetypeId, Is.Not.EqualTo(soldierId.ArchetypeId), "premise: in different archetypes");
+
+        // Held across the disable, it keeps the history alive: the newer reader below then resolves through it rather than the inline bits.
+        var older = holdOlderReader ? dbe.CreateQuickTransaction() : null;
+        try
+        {
+            using (var writer = dbe.CreateQuickTransaction())
+            {
+                writer.OpenMut(unitId).Disable(EcsUnit.Velocity);
+                writer.Commit();
+            }
+
+            using (var newer = dbe.CreateQuickTransaction())
+            {
+                var unitVelocity = newer.Open(unitId).IsEnabled(EcsUnit.Velocity);
+                var soldierVelocity = newer.Open(soldierId).IsEnabled(EcsUnit.Velocity);
+                var soldierHealth = newer.Open(soldierId).IsEnabled(EcsSoldier.Health);
+                var soldiersWithVelocity = newer.Query<EcsSoldier>().Enabled<EcsVelocity>().Count();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(unitVelocity, Is.False, "the unit's disable");
+                    Assert.That(soldierVelocity, Is.True, "the soldier was never disabled");
+                    Assert.That(soldierHealth, Is.True);
+                    Assert.That(soldiersWithVelocity, Is.EqualTo(1), "the broad scan resolves the soldier's own bits");
+                });
+            }
+
+            if (older != null)
+            {
+                var unitVelocity = older.Open(unitId).IsEnabled(EcsUnit.Velocity);
+                var soldierVelocity = older.Open(soldierId).IsEnabled(EcsUnit.Velocity);
+                var soldierHealth = older.Open(soldierId).IsEnabled(EcsSoldier.Health);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(unitVelocity, Is.True, "the older snapshot predates the disable");
+                    Assert.That(soldierVelocity, Is.True);
+                    // The unit's old bits name two slots: read for the soldier, its Health (slot 2) would come back disabled.
+                    Assert.That(soldierHealth, Is.True, "the unit's old bits are not the soldier's");
+                });
+            }
+        }
+        finally
+        {
+            older?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The overrides age out when the snapshot floor passes them, in a workload that destroys nothing: the prune ran only behind a due destroy, so the
+    /// dictionary never emptied and every enabled-bits resolution stayed off the zero-override fast path (#1747).
+    /// </summary>
+    [Test]
+    public void EnabledBitsOverrides_AgeOut_WithNoDestroy([Values] bool readOnlyHolder)
+    {
+        using var dbe = SetupEngine();
+
+        var ids = new EntityId[8];
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            for (var i = 0; i < ids.Length; i++)
+            {
+                ids[i] = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            }
+            t.Commit();
+        }
+
+        // Opened first, it holds the floor below every disable; its retirement is what lets them go — both disposal paths, read-only and read-write.
+        var holder = readOnlyHolder ? dbe.TransactionChain.CreateTransaction(dbe, readOnly: true) : dbe.CreateQuickTransaction();
+        foreach (var id in ids)
+        {
+            using var t = dbe.CreateQuickTransaction();
+            t.OpenMut(id).Disable(EcsUnit.Velocity);
+            t.Commit();
+        }
+
+        Assert.That(dbe.EnabledBitsOverrides._overrideCount, Is.EqualTo(ids.Length), "premise: the holder keeps every override alive");
+        Assert.That(dbe.EcsCleanupQueueSize, Is.Zero, "premise: no destroy is queued");
+
+        holder.Dispose();
+
+        Assert.That(dbe.EnabledBitsOverrides._overrideCount, Is.Zero, "the tail's retirement prunes the overrides the floor passed, with no destroy due");
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            Assert.That(t.Open(ids[0]).IsEnabled(EcsUnit.Velocity), Is.False, "the inline bits carry the change once its history is gone");
+        }
     }
 }
 

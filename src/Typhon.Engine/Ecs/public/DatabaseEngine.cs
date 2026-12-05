@@ -1978,6 +1978,12 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// </remarks>
     internal int EcsCleanupQueueSize => Volatile.Read(ref _ecsCleanupCount);
 
+    /// <summary>
+    /// Whether a tail transaction's retirement has ECS cleanup to do: a destroyed entity queued, or an enabled-bits override to age out. The overrides are
+    /// asked on their own — gated on the destroy queue alone, a workload that destroys nothing never pruned them (#1747).
+    /// </summary>
+    internal bool HasEcsCleanupWork => EcsCleanupQueueSize != 0 || EnabledBitsOverrides._overrideCount != 0;
+
     /// <summary>Enqueue an ECS entity for deferred cleanup (LinearHash removal + chunk freeing).</summary>
     internal void EnqueueEcsCleanup(EntityId id, ArchetypeMetadata meta, long diedTSN)
     {
@@ -2024,6 +2030,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
         if (toProcess.Count == 0)
         {
+            // The overrides age with the snapshot floor, not with the destroys: returning before the prune left them for ever in a workload that destroys
+            // nothing, and every enabled-bits resolution off the zero-override fast path (#1747).
+            EnabledBitsOverrides.Prune(minTSN);
             return 0;
         }
 
