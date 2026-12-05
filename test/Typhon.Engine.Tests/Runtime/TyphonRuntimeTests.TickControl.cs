@@ -873,10 +873,11 @@ partial class TyphonRuntimeTests
     }
 
     /// <summary>
-    /// #1745: OnFirstTick belongs to tick 0. A handler attached after tick 0 ran without one is never invoked — before, it fired on the next tick.
+    /// #1745: OnFirstTick belongs to tick 0. Subscribing after tick 0 ran without a handler throws, and the handler is never invoked — before, it
+    /// was accepted and fired on the next tick.
     /// </summary>
     [Test]
-    public void OnFirstTick_AttachedAfterTheFirstTick_NeverFires()
+    public void OnFirstTick_SubscribedAfterTheFirstTick_Throws_AndNeverFires()
     {
         using var dbe = SetupEngine();
         var runs = new StrongBox<int>();
@@ -885,7 +886,8 @@ partial class TyphonRuntimeTests
         Assert.That(runtime.Step(3).Wait(StepTimeoutMs), Is.True, "precondition: ticks 0-2 ran with no subscriber");
 
         var observed = new ConcurrentQueue<long>();
-        runtime.OnFirstTick += ctx => observed.Enqueue(ctx.TickNumber);
+        var ex = Assert.Throws<InvalidOperationException>(() => runtime.OnFirstTick += ctx => observed.Enqueue(ctx.TickNumber));
+        Assert.That(ex.Message, Does.Contain("Subscribe before Start"));
         Assert.That(runtime.Step(2).Wait(StepTimeoutMs), Is.True, "the step completed");
 
         Assert.That(observed, Is.Empty, "a late subscriber was handed a first tick");
