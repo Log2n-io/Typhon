@@ -91,6 +91,10 @@ internal sealed unsafe partial class FrameAssembler
     private readonly uint[][] _aggRegion = [];
     private readonly int[] _aggRegionCount = [];
 
+    // A ClientRegion session's aggregate coverage at its last fresh AGG (#1760), committed with it: a fingerprint of the hull and near window its region was
+    // measured from. A fresh AGG due with no row changed since and the same coverage has nothing to say and selects nothing.
+    private readonly ulong[] _aggFingerprint = [];
+
     // The grid the session's last AGG described: a session whose profile names another grid starts it with a RESET, never a delta on the other's base.
     private readonly AggregateCounts[] _aggGrid = [];
 
@@ -1296,9 +1300,10 @@ internal sealed unsafe partial class FrameAssembler
         return false;
     }
 
-    private void CommitAggregate(SessionId session, Vector3D anchor, FrameWorkerScratch region, AggregateCounts counts)
+    private void CommitAggregate(SessionId session, Vector3D anchor, FrameWorkerScratch region, AggregateCounts counts, ulong fingerprint)
     {
         var slot = session.Slot;
+        _aggFingerprint[slot] = fingerprint;
         _aggLastTick[slot] = (uint)_tick;
         _aggAnchor[slot] = anchor;
         _aggGeneration[slot] = session.Generation;
@@ -1563,6 +1568,8 @@ internal sealed unsafe partial class FrameAssembler
         var aggCarry = false;
         var aggReset = false;
         var aggAnchor = default(Vector3D);
+        var aggIdle = false;
+        var aggFingerprint = 0UL;
         AggregateCounts aggCounts = null;
         ReadOnlySpan<int> aggRowsOf = default;
         ReadOnlySpan<uint> aggTiles = default;
@@ -1578,9 +1585,24 @@ internal sealed unsafe partial class FrameAssembler
             if (aggDue)
             {
                 aggAnchor = aggRadius > 0 ? push.PendingAnchorOf(session) : default;
-                var rows = _pushRegion[index]
-                    ? SelectRegionAggregateRows(push, session, aggCounts, scratch, aggReset, sent ? _aggLastTick[slot] : 0u)
-                    : SelectAggregateRows(aggCounts, scratch, aggReset, sent ? _aggLastTick[slot] : 0u, aggRadius, aggAnchor, _aggAnchor[slot]);
+                var last = sent ? _aggLastTick[slot] : 0u;
+                aggFingerprint = _pushRegion[index] ? push.RegionAggregateFingerprint(session) : 0UL;
+
+                // Nothing changed since the last AGG and it was measured from the same coverage — the same anchor, or a ClientRegion's same hull and near
+                // window — so no row can be selected and none need be looked at (#1760). Only a fresh AGG: never instead of a RESET, and a carry never gets here.
+                aggIdle = !aggReset && aggCounts.MaxStamp <= last
+                          && (_pushRegion[index]
+                              ? aggFingerprint != 0 && aggFingerprint == _aggFingerprint[slot]
+                              : aggRadius <= 0 || aggAnchor.Equals(_aggAnchor[slot]));
+                var rows = 0;
+                if (!aggIdle)
+                {
+                    rows = _pushRegion[index]
+                        ? SelectRegionAggregateRows(push, session, aggCounts, scratch, aggReset, last)
+                        : SelectAggregateRows(aggCounts, scratch, aggReset, last, aggRadius, aggAnchor, _aggAnchor[slot]);
+                    counters.AggregateRowsScanned += aggCounts.Rows;
+                }
+
                 aggRowsOf = new ReadOnlySpan<int>(scratch.AggRows, 0, rows);
                 aggTiles = new ReadOnlySpan<uint>(scratch.AggTiles, 0, rows);
             }
@@ -1722,7 +1744,7 @@ internal sealed unsafe partial class FrameAssembler
             if (aggDue)
             {
                 // An empty AGG, which owes nothing.
-                CommitAggregate(session, aggAnchor, _pushRegion[index] ? scratch : null, aggCounts);
+                CommitAggregate(session, aggAnchor, _pushRegion[index] && !aggIdle ? scratch : null, aggCounts, aggFingerprint);
                 CommitAggregateOwed(session.Slot, default, default, 0, ref counters);
             }
 
@@ -1843,7 +1865,7 @@ internal sealed unsafe partial class FrameAssembler
         if (aggDue)
         {
             // The AGG is committed with its first rows; the rest are owed (#1738).
-            CommitAggregate(session, aggAnchor, _pushRegion[index] ? scratch : null, aggCounts);
+            CommitAggregate(session, aggAnchor, _pushRegion[index] && !aggIdle ? scratch : null, aggCounts, aggFingerprint);
             CommitAggregateOwed(session.Slot, aggRowsOf, aggTiles, aggSent, ref counters);
         }
         else if (aggCarry)

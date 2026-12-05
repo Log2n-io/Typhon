@@ -51,6 +51,9 @@ internal struct FrameCounters
     /// <summary>Frames refused for exceeding the ceiling.</summary>
     public long OversizeSkips;
 
+    /// <summary>Aggregate rows a fresh AGG's selection looked at (#1760).</summary>
+    public long AggregateRowsScanned;
+
     /// <summary>Frames published with <c>AGG</c> rows left owed to the next frames (09 § 8, #1738).</summary>
     public long AggregatesCarried;
 
@@ -1385,6 +1388,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
     private long _entersEmitted;
     private long _leavesEmitted;
     private long _oversizeSkips;
+    private long _aggregateRowsScanned;
     private long _aggregatesCarried;
     private long _sessionsDegraded;
     private long _sessionsClosedLagging;
@@ -1432,6 +1436,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         _aggRegion = new uint[options.MaxSessions][];
         _aggRegionCount = new int[options.MaxSessions];
         _aggGrid = new AggregateCounts[options.MaxSessions];
+        _aggFingerprint = new ulong[options.MaxSessions];
         _aggOwedRows = new int[options.MaxSessions][];
         _aggOwedTiles = new uint[options.MaxSessions][];
         _aggOwedStart = new int[options.MaxSessions];
@@ -1527,6 +1532,9 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
 
     /// <summary>Frames the ceiling refused, which the pool would have refused too.</summary>
     public long OversizeSkips => Volatile.Read(ref _oversizeSkips);
+
+    /// <summary>Aggregate rows the fresh AGG selections looked at since start (#1760).</summary>
+    public long AggregateRowsScanned => Volatile.Read(ref _aggregateRowsScanned);
 
     /// <summary>
     /// Frames published with <c>AGG</c> rows left owed (09 § 8, #1738): an aggregate past its share of the frame, carried over the session's next frames.
@@ -1850,6 +1858,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         Add(ref _entersEmitted, counters.EntersEmitted);
         Add(ref _leavesEmitted, counters.LeavesEmitted);
         Add(ref _oversizeSkips, counters.OversizeSkips);
+        Add(ref _aggregateRowsScanned, counters.AggregateRowsScanned);
         Add(ref _aggregatesCarried, counters.AggregatesCarried);
         RaiseTo(ref _owedLargestStage, counters.OwedLargest);
         Add(ref SelfBlocks, counters.SelfBlocks);

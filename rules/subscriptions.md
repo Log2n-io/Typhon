@@ -1823,13 +1823,16 @@
     region is its hull less the cells its near tier delivered — the tiles with a cell inside the hull's cell box that meets the hull and was not
     delivered, a deep grid's tiles always with their z extent — and "newly covers" is measured against its region at its last AGG, kept with it; a tile
     that left the region is sent as zero, since the client knows its hull but not which cells were delivered
+  invariant a fresh AGG due — not a RESET, not a carry — with no row stamped after the session's last AGG (AggregateCounts.MaxStamp) and the same
+    anchor, or for a ClientRegion the same coverage (its pending hull and near window, by PushReplication.RegionAggregateFingerprint), selects nothing
+    and looks at no row (#1760): nothing a selection is measured from moved. A destroy stamps the row it leaves, so a drop to zero is never skipped
   invariant the near budgets' per-cell counts (SUB-23) take the same deltas, one map per distinct archetype set a budgeted profile observes: after every
     index, ∀ cell: count = the live, identified entries of the set's archetypes whose last pushed position lies in the cell; recounted with the occupancy
   never skip a cell delivery or a sweep on a cell whose count is not zero
   scope: ReplicationOccupancy, PushReplication.MergeChunk, PushReplication.FinishIndex, PushReplication.Recount, PushReplication.PrepareBlocks,
     PushReplication.DeliverCell, PushReplication.SweepCell, FrameAssembler.BeginPushTick, AggregateCounts, PushReplication.RecountAggregates,
     PushReplication.RegionAggregates, FrameAssembler.SelectRegionAggregateRows, FrameAssembler.CommitAggregate, FrameAssembler.CommitAggregateOwed,
-    FrameAssembler.MeterAggregate
+    FrameAssembler.MeterAggregate, PushReplication.RegionAggregateFingerprint
   on_violation: an under-count skips a cell that holds entities — a session never receives them until they move, silently. An over-count only costs
     a query.
   rationale: the empty-cell skip is what makes a sparse or 3D fill cheap; it is sound only because every change of cell makes an event (SUB-19).
@@ -1839,7 +1842,10 @@
     PushAggregateTests.TheClientsCountsAreTheServers, PushRegionTests.ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest (the near counts and the
     tiles against a recount at every quiet point; a region's aggregate tile for tile against a region derived in the test — red when "newly covers" or
     the zero rows are dropped), PushOracle3DTests.ABudgetedPolyhedronHoldsWholeCellsAndItsAggregateTheRest (also an aggregate one tile as tall as the
-    world — red when its z extent is taken as the grid's). The carry (#1738): PushAggregateCarryTests — a map aggregate past an 8 KiB frame reaches a
+    world — red when its z extent is taken as the grid's). The idle clause (#1760): PushAggregateIdleTests.AnIdleAggregateLooksAtNoRow (World and
+    Sphere: 4 096 rows all zero, red with the idle check removed; a spawn after the idle stretch still reaches the client) and
+    PushAggregateIdleTests.AnIdleRegionAggregateLooksAtNoRow_AndAPannedRegionIsMeasuredAgain (red with the fingerprint comparison removed: a region
+    panned with no entity change keeps the old tiles' counts). The carry (#1738): PushAggregateCarryTests — a map aggregate past an 8 KiB frame reaches a
     joining session over two frames and within a 16 KiB one in one (red on main: oversize until the lagging close; red without the room the fit left),
     a delta past the frame, a tile changed during a carry (red when a carried frame commits the AGG), a RESET during a carry, a radius whose anchor
     walks during a carry (red when it does), a slot reused mid-carry; TheClientsCountsAreTheServers and ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest
