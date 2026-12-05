@@ -32,7 +32,7 @@ class PlanBuilderAndExecutorTests : TestBase<PlanBuilderAndExecutorTests>
         var fieldPredicates = ExpressionParser.Parse<CompD>(predicate);
         var ct = dbe.GetComponentTable<CompD>();
         var allEvaluators = QueryResolverHelper.ResolveEvaluators(fieldPredicates, ct, 0);
-        var estimator = BasicSelectivityEstimator.Instance;
+        var estimator = AdvancedSelectivityEstimator.Instance;
 
         var plan = orderBy.HasValue ? PlanBuilder.Instance.BuildPlan(allEvaluators, ct, estimator, orderBy.Value) : PlanBuilder.Instance.BuildPlan(allEvaluators, ct, estimator);
 

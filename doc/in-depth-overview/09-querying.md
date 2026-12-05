@@ -350,11 +350,9 @@ Dedicated background thread. Wakes every `PollIntervalMs`. For each archetype wi
 | `SamplingMinEntities` | 10000 | Above this, page-sample instead of full-scan |
 | `Enabled` | `true` | Master switch |
 
-### `HyperLogLog`
+### Distinct values
 
-[`Querying/internals/HyperLogLog.cs`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Querying/internals/HyperLogLog.cs)
-
-Cardinality estimator. **Precision 12 → 4096 registers → 4 KB per sketch**. Hashes input via the Murmur3 64-bit finalizer (3 xor-shifts + 2 multiplies — keys are already long-encoded). `EstimateCardinality()` applies the Flajolet et al. harmonic-mean estimator with LinearCounting small-range correction (no 32-bit large-range correction — the 64-bit hash space doesn't need it). Immutable after build; rebuilds produce a fresh instance and atomic-swap onto `IndexStatistics`.
+There is no cardinality sketch. `IndexStatistics.DistinctValues` returns the B+Tree's `EntryCount`: the tree holds one leaf entry per distinct key, for a unique and an AllowMultiple index alike, so the count is exact, live and free. A HyperLogLog used to be rebuilt alongside the other statistics; nothing read it, and it was removed.
 
 ### `MostCommonValues` (MCV)
 
@@ -368,6 +366,8 @@ Top-100 values by count. Entries are sorted by value (not by count) for **O(log 
 
 Equi-width: **100 buckets** spanning `[MinValue, MaxValue]`. ~1.6 KB per field. `BucketCount[i]` is the number of entries falling into bucket *i*. O(1) bucket lookup. Handles ranges that span the signed-long boundary (e.g., order-preserving float encoding) via unsigned subtraction.
 
+Bounds and buckets are coordinates on a `HistogramAxis` fixed at build time from the live min/max. Integer keys keep their order (a `ulong` is sign-flipped so values at or above 2^63 sort last); float/double keys map **linearly in value**, so equi-width buckets cut the numeric range evenly — bucketing the IEEE bit pattern instead would put the two sides of zero ~2^63 apart. Both producers, the background rebuild and the shell's `stats-rebuild` (`IndexStatistics.RebuildHistogram`), go through [`HistogramBuilder`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Querying/internals/HistogramBuilder.cs), and the estimator queries with keys (`EstimateKeyRange`), so all three agree on one coordinate system.
+
 ### `AdvancedSelectivityEstimator`
 
 [`Querying/internals/AdvancedSelectivityEstimator.cs`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Querying/internals/AdvancedSelectivityEstimator.cs)
@@ -380,7 +380,7 @@ Singleton (`AdvancedSelectivityEstimator.Instance`). The priority chain:
 | `!=` | `total − Equal(threshold)` | same |
 | `<`, `<=`, `>`, `>=` | Histogram range estimation | uniform distribution over `[min, max]` |
 
-Floats/doubles skip the ±1 boundary adjustment for `>` / `<` (bit-level ±1 can cross NaN boundaries); the approximation error is at most 1 entity. Replaces the older `BasicSelectivityEstimator` and the removed `HistogramSelectivityEstimator`. When no stats exist, it degrades gracefully to a B+Tree point-seek (equality) or a uniform-distribution guess (range).
+Floats/doubles skip the ±1 boundary adjustment for `>` / `<` (bit-level ±1 can cross NaN boundaries); the approximation error is at most 1 entity. Replaces the older `BasicSelectivityEstimator` and `HistogramSelectivityEstimator`, both removed. When no stats exist, it degrades gracefully to a B+Tree point-seek (equality) or a uniform-distribution guess (range).
 
 ---
 

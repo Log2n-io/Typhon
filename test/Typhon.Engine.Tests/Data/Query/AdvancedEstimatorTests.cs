@@ -185,34 +185,4 @@ class AdvancedEstimatorTests : TestBase<AdvancedEstimatorTests>
         var card = estimator.EstimateCardinality(Stats(dbe, ct), 0, CompareOp.NotEqual, 42);
         Assert.That(card, Is.EqualTo(20));
     }
-
-    [Test]
-    public void GracefulDegradation_NoStatistics_SameAsBasic()
-    {
-        using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
-        RegisterComponents(dbe);
-        dbe.InitializeArchetypes();
-        var ct = dbe.GetComponentTable<CompD>();
-        var advanced = AdvancedSelectivityEstimator.Instance;
-        var basic = BasicSelectivityEstimator.Instance;
-
-        for (int i = 0; i < 50; i++)
-        {
-            CreateAndCommitCompD(dbe, 1.0f, i, 1.0);
-        }
-
-        // Without statistics, advanced should produce identical results to basic
-        for (int threshold = 0; threshold < 50; threshold += 10)
-        {
-            Assert.That(
-                advanced.EstimateCardinality(Stats(dbe, ct), 1, CompareOp.Equal, threshold),
-                Is.EqualTo(basic.EstimateCardinality(Stats(dbe, ct), 1, CompareOp.Equal, threshold)),
-                $"Equality mismatch at threshold {threshold}");
-
-            Assert.That(
-                advanced.EstimateCardinality(Stats(dbe, ct), 1, CompareOp.GreaterThan, threshold),
-                Is.EqualTo(basic.EstimateCardinality(Stats(dbe, ct), 1, CompareOp.GreaterThan, threshold)),
-                $"GreaterThan mismatch at threshold {threshold}");
-        }
-    }
 }

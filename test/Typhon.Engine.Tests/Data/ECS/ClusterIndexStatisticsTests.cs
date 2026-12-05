@@ -238,7 +238,6 @@ class ClusterIndexStatisticsTests : TestBase<ClusterIndexStatisticsTests>
             Assert.That(stats[0].Histogram.TotalCount, Is.EqualTo(60),
                 "and must account for every live entity — the scan walks clusters, not ComponentSegment pages");
             Assert.That(stats[0].MostCommonValues, Is.Not.Null);
-            Assert.That(stats[0].HyperLogLog, Is.Not.Null);
         });
     }
 

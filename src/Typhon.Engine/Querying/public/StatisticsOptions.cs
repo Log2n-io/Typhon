@@ -6,7 +6,7 @@ namespace Typhon.Engine;
 
 /// <summary>
 /// Configuration for the background statistics rebuild subsystem.
-/// Controls when and how HyperLogLog, MostCommonValues, and Histogram statistics
+/// Controls when and how MostCommonValues and Histogram statistics
 /// are rebuilt for indexed fields.
 /// </summary>
 [PublicAPI]
