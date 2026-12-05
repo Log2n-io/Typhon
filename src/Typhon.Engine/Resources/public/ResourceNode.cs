@@ -100,7 +100,7 @@ public class ResourceNode : IResource
     /// </summary>
     /// <param name="id">
     /// Stable identifier among <paramref name="parent"/>'s children. Defaults to the runtime type name when <c>null</c>. When a live sibling already holds
-    /// it, the node takes the first free <c>id#n</c> (n ≥ 2), which <see cref="Id"/> reports.
+    /// it under a <see cref="ResourceNode"/> parent, the node takes the first free <c>id_n</c> (n ≥ 2), which <see cref="Id"/> reports.
     /// </param>
     /// <param name="type">Resource classification.</param>
     /// <param name="parent">Parent node; must be non-null (the root is created internally). This node is added to its children.</param>
@@ -120,13 +120,24 @@ public class ResourceNode : IResource
         // _children is already initialized (field initializer) so subscribers to NodeMutated
         // can safely walk our (empty) child set during the Added event.
         // An id a LIVE sibling holds is legitimate — two runtimes alive on one engine both build a "DagScheduler", two live exporters both a "TcpExporter" —
-        // so the later node takes the first free numbered id ("DagScheduler#2") instead of staying out of the tree. A DISPOSED node no longer holds its id,
-        // since Dispose detaches it, so a node recreated after its predecessor's disposal gets the plain id back (#1746).
-        var baseId = Id;
-        for (var n = 2; !Parent.RegisterChild(this); n++)
+        // so the later node takes the first free numbered id ("DagScheduler_2" — a separator a URL path segment and an OTel instrument name both accept)
+        // instead of staying out of the tree. A DISPOSED node no longer holds its id, since Dispose detaches it, so a node recreated after its
+        // predecessor's disposal gets the plain id back (#1746). Only a ResourceNode parent refuses for a taken id alone: other IResource implementations
+        // (memory blocks, bitmaps) hold no children and refuse every registration, so retrying under them would never end.
+        if (Parent.RegisterChild(this) || Parent is not ResourceNode)
         {
-            Id = $"{baseId}#{n}";
+            return;
+        }
+
+        var baseId = Id;
+        for (var n = 2; ; n++)
+        {
+            Id = $"{baseId}_{n}";
             Name = name ?? Id;
+            if (Parent.RegisterChild(this))
+            {
+                break;
+            }
         }
     }
 

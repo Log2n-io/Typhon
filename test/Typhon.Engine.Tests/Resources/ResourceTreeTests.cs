@@ -453,10 +453,10 @@ public class ResourceTreeTests
         Assert.Multiple(() =>
         {
             Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "the first keeps the path");
-            Assert.That(duplicate.Id, Is.EqualTo("DagScheduler#2"));
-            Assert.That(duplicate.Name, Is.EqualTo("DagScheduler#2"));
-            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler#2"), Is.SameAs(duplicate), "the second is in the tree");
-            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler#3"), Is.SameAs(third));
+            Assert.That(duplicate.Id, Is.EqualTo("DagScheduler_2"));
+            Assert.That(duplicate.Name, Is.EqualTo("DagScheduler_2"));
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler_2"), Is.SameAs(duplicate), "the second is in the tree");
+            Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler_3"), Is.SameAs(third));
         });
 
         duplicate.Dispose();
@@ -465,8 +465,103 @@ public class ResourceTreeTests
         Assert.Multiple(() =>
         {
             Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "the duplicate's disposal evicted the live holder");
-            Assert.That(fourth.Id, Is.EqualTo("DagScheduler#2"), "a disposed duplicate's numbered id is free again");
+            Assert.That(fourth.Id, Is.EqualTo("DagScheduler_2"), "a disposed duplicate's numbered id is free again");
         });
+    }
+
+    /// <summary>
+    /// Under a parent that is not a <see cref="ResourceNode"/> — a memory block, which holds no children and refuses every registration — a node is built
+    /// once and left out of the tree, as before: no numbered retry, which would never end.
+    /// </summary>
+    [Test]
+    public void UnderAParentThatRefusesEveryChild_ANodeIsBuiltWithoutRetrying()
+    {
+        var parent = new RefusingParent(_registry.DataEngine);
+        var node = new ResourceNode("Leaf", ResourceType.Node, parent);
+        Assert.Multiple(() =>
+        {
+            Assert.That(node.Id, Is.EqualTo("Leaf"));
+            Assert.That(parent.Attempts, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// A cascade raises one Removed per disposed node (the child-level detach, which an emptied child set alone does not show), and a child whose lifecycle
+    /// is owned elsewhere survives it in its own right: its later disposal evicts nothing.
+    /// </summary>
+    [Test]
+    public void ACascadeRaisesOneRemovedPerDisposedNode_AndSparesAChildOwnedElsewhere()
+    {
+        var parent = new ResourceNode("Parent", ResourceType.Node, _registry.DataEngine);
+        var child = new ResourceNode("Child", ResourceType.Node, parent);
+        _ = new ResourceNode("Grandchild", ResourceType.Node, child);
+        var owned = new OwnedElsewhere(parent);
+        var removed = new System.Collections.Generic.List<string>();
+        _registry.NodeMutated += e =>
+        {
+            if (e.Kind == ResourceMutationKind.Removed)
+            {
+                removed.Add(e.NodeId);
+            }
+        };
+
+        parent.Dispose();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(removed, Is.EquivalentTo(new[] { "Grandchild", "Child", "Parent" }));
+            Assert.That(owned.IsDisposed, Is.False, "a child owned elsewhere was disposed by the cascade");
+        });
+
+        owned.Dispose();
+        Assert.That(removed, Has.Count.EqualTo(3), "disposing a child the cascade already dropped evicted something");
+    }
+
+    private sealed class OwnedElsewhere(IResource parent) : ResourceNode("Owned", ResourceType.Node, parent)
+    {
+        public bool IsDisposed { get; private set; }
+
+        public override bool DisposeWithParent => false;
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    // An IResource that holds no children, like a memory block: every registration is refused.
+    private sealed class RefusingParent(IResource parent) : IResource
+    {
+        public int Attempts { get; private set; }
+
+        public string Id => "Refusing";
+
+        public string Name => Id;
+
+        public int? Count => null;
+
+        public ResourceType Type => ResourceType.Memory;
+
+        public IResource Parent { get; } = parent;
+
+        public System.Collections.Generic.IEnumerable<IResource> Children => [];
+
+        public System.DateTime CreatedAt { get; } = System.DateTime.UtcNow;
+
+        public IResourceRegistry Owner => Parent.Owner;
+
+        public bool RegisterChild(IResource child)
+        {
+            Attempts++;
+            return false;
+        }
+
+        public bool RemoveChild(IResource resource) => false;
+
+        public void Dispose()
+        {
+        }
     }
 
     [Test]
