@@ -295,9 +295,5 @@ internal sealed unsafe class ReplicationBlockPool : ResourceNode, IMemoryResourc
 
         // ResourceNode.Dispose frees the slabs, which are children of this node.
         base.Dispose(disposing);
-
-        // Last, so the tree stays walkable while the children dispose. Without this the disposed pool keeps its id in the parent's child map, and because
-        // RegisterChild's false return is ignored, a pool recreated under the same id would be silently absent from the resource tree.
-        Parent?.RemoveChild(this);
     }
 }

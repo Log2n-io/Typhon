@@ -357,6 +357,5 @@ internal sealed unsafe class WideBodyArena : ResourceNode, IMemoryResource
 
         // ResourceNode.Dispose frees the slabs, which are children of this node.
         base.Dispose(disposing);
-        Parent?.RemoveChild(this);
     }
 }

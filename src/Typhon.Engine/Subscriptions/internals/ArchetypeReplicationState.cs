@@ -1571,7 +1571,5 @@ internal sealed unsafe class ArchetypeReplicationState : ResourceNode, IMemoryRe
         Directory.Dispose();
 
         base.Dispose(disposing);
-
-        Parent?.RemoveChild(this);
     }
 }

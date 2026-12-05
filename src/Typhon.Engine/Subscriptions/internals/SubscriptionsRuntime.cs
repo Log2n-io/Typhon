@@ -1439,13 +1439,9 @@ internal sealed unsafe class SubscriptionsRuntime : ISubscriptionsHost, IDisposa
         _frames?.Dispose(pumpsStillRunning: (_sendPump?.PumpsStillRunningAtDispose ?? 0) > 0);
 
         // Last, and only now (#1508): every object above has unregistered what it freed, and a frame pool keeping its slabs for a send still on a socket has
-        // unregistered itself with them, so what this frees is whatever a constructor that threw part way left behind. Then off the tree, which this node's
-        // own Dispose does not do and the scheduler's — already gone, or not yet — will not do for it.
-        if (_resources != null)
-        {
-            _resources.Dispose();
-            _resources.Parent.RemoveChild(_resources);
-        }
+        // unregistered itself with them, so what this frees is whatever a constructor that threw part way left behind. Its Dispose also takes it off the tree
+        // (#1746), which the scheduler's — already gone, or not yet — will not do for it.
+        _resources?.Dispose();
     }
 
     /// <summary>

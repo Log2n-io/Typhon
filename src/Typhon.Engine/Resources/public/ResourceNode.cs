@@ -77,7 +77,8 @@ public class ResourceNode : IResource
     /// <inheritdoc />
     public bool RemoveChild(IResource resource)
     {
-        if (!_children.TryRemove(resource.Id, out _))
+        // Remove this exact instance only: a disposing node must never evict a newer sibling registered under the same id (#1746).
+        if (!_children.TryRemove(new KeyValuePair<string, IResource>(resource.Id, resource)))
         {
             return false;
         }
@@ -115,6 +116,8 @@ public class ResourceNode : IResource
         CreatedAt = DateTime.UtcNow;
         // _children is already initialized (field initializer) so subscribers to NodeMutated
         // can safely walk our (empty) child set during the Added event.
+        // A false return (the id is taken by a LIVE sibling) is not an error: two runtimes alive on one engine both build a "DagScheduler", two live
+        // exporters both a "TcpExporter". The first keeps the path; a DISPOSED node no longer holds it, since Dispose detaches it (#1746).
         Parent.RegisterChild(this);
     }
 
@@ -140,7 +143,8 @@ public class ResourceNode : IResource
 
     /// <summary>
     /// Releases child resources. When <paramref name="disposing"/> is <c>true</c>, cascades disposal to each child except those whose
-    /// <see cref="DisposeWithParent"/> is <c>false</c> (their lifecycle is owned elsewhere), then clears the child set.
+    /// <see cref="DisposeWithParent"/> is <c>false</c> (their lifecycle is owned elsewhere), clears the child set, then detaches this node from its
+    /// <see cref="Parent"/> — last, so the subtree stays walkable while the children dispose, and so a node recreated under the same id can register.
     /// </summary>
     /// <param name="disposing"><c>true</c> when called from <see cref="Dispose()"/>; <c>false</c> from a finalizer, in which case this is a no-op.</param>
     protected virtual void Dispose(bool disposing)
@@ -159,5 +163,6 @@ public class ResourceNode : IResource
             resource.Dispose();
         }
         _children.Clear();
+        Parent?.RemoveChild(this);
     }
 }
