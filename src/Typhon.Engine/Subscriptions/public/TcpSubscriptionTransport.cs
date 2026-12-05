@@ -99,6 +99,12 @@ public sealed class TcpSubscriptionTransport : ISubscriptionTransport
     {
         ArgumentNullException.ThrowIfNull(acceptor);
 
+        // A stopped transport stays stopped: binding now would open a listener whose stop has already completed, which nothing would ever close.
+        if (Volatile.Read(ref _stop) != null)
+        {
+            throw new InvalidOperationException("This TCP subscription transport has been stopped and cannot be started.");
+        }
+
         if (Interlocked.Exchange(ref _started, 1) != 0)
         {
             throw new InvalidOperationException("This TCP subscription transport has already been started.");

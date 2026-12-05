@@ -71,6 +71,17 @@ partial class TcpTransportTests
         });
     }
 
+    /// <summary>A transport stopped before it started refuses to start: binding then would open a listener whose stop has already completed.</summary>
+    [Test]
+    public void AStoppedTransportRefusesToStart()
+    {
+        var transport = new TcpSubscriptionTransport();
+        Assert.That(transport.StopAsync().AsTask().Wait(TimeoutMs), Is.True);
+
+        Assert.Throws<InvalidOperationException>(() => transport.Start(new RecordingAcceptor()));
+        Assert.That(transport.BoundEndPoint, Is.Null, "nothing was bound");
+    }
+
     private void AssertStopDrainsReceiveLoops(bool skipDrain)
     {
         var (transport, connection) = ParkAConnectionInOnMessage();
