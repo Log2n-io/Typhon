@@ -112,6 +112,10 @@ tx.Destroy(bagId);
 - `NavigateField` takes an `EntityLink<T>` field (`i => i.Owner`) with no `[ForeignKey]`: the join's target
   component must be carried by `T` or an archetype derived from it, or the join throws. A `long` or `EntityId` FK
   field still declares its target with `[ForeignKey(typeof(TargetComponent))]`.
+- A navigation takes only its source query's archetype set (`Query`/`QueryExact`, `With`, `Without`): `Execute` and
+  `ToView()` hold the same sources. `Enabled`/`Disabled`, `WhereField`, `Where`, spatial predicates and
+  `OrderBy`/`Skip`/`Take` on the source query throw `NotSupportedException` at `NavigateField`; put source
+  conditions in the navigation's own `Where((s, t) => ...)`.
 
 ## 🧪 Tests
 

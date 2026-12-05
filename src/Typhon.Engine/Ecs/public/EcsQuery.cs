@@ -905,12 +905,49 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// rather than the archetype's composition.
     /// </para>
     /// </remarks>
-    /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>.</exception>
+    /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>, or this query carries a clause other than its
+    /// archetype set (see <see cref="RequireNavigableSource"/>).</exception>
     public readonly EcsNavigationQueryBuilder<TArchetype, TSource, TTarget> NavigateField<TSource, TTarget>(Expression<Func<TSource, long>> fkSelector)
         where TSource : unmanaged where TTarget : unmanaged
     {
+        RequireNavigableSource();
         var fkFieldName = ExpressionParser.ExtractFieldName(fkSelector);
         return new EcsNavigationQueryBuilder<TArchetype, TSource, TTarget>(this, _tx, fkFieldName);
+    }
+
+    /// <summary>
+    /// Throws at the <c>NavigateField</c> call when this query carries a clause a navigation does not apply (#1741): a navigation takes from its source
+    /// query the archetype set alone — <c>Query</c>/<c>QueryExact</c>, <c>With</c>, <c>Without</c> — and both its <c>Execute</c> and its view ignored
+    /// <c>Enabled</c>/<c>Disabled</c>, <c>WhereField</c>, <c>Where</c>, a spatial predicate and <c>OrderBy</c>/<c>Skip</c>/<c>Take</c>, answering a wider
+    /// set than the query read. Raised where the clause meets the navigation, as QCLAUSE-02 raises a clause that cannot hold.
+    /// </summary>
+    private readonly void RequireNavigableSource()
+    {
+        if (!IsMembershipQuery || _orderBy.HasValue || _realmNamed)
+        {
+            throw new NotSupportedException(
+                $"NavigateField on Query<{typeof(TArchetype).Name}>: a navigation applies only the query's archetype set (Query/QueryExact, With, Without). "
+                + "Enabled/Disabled, WhereField, Where, spatial predicates, InRealm and OrderBy/Skip/Take on the source query are not supported; "
+                + "put source conditions in the navigation's Where((s, t) => ...) instead.");
+        }
+    }
+
+    /// <summary>
+    /// The archetypes carrying <paramref name="componentTypeId"/> this query admits, indexed by catalog id (#1741): a navigation's source set, taken once
+    /// so its view applies the query's mask as its <c>Execute</c> does. Archetypes registered later are not admitted, as the mask itself does not admit them.
+    /// </summary>
+    internal readonly bool[] AdmittedArchetypesCarrying(int componentTypeId)
+    {
+        var admitted = new bool[Math.Max(ArchetypeRegistry.MaxArchetypeId, 0) + 1];
+        foreach (var meta in ArchetypeRegistry.GetAllArchetypes())
+        {
+            if (meta.ArchetypeId < admitted.Length && meta.TryGetSlot(componentTypeId, out _) && MaskTest(meta.ArchetypeId))
+            {
+                admitted[meta.ArchetypeId] = true;
+            }
+        }
+
+        return admitted;
     }
 
     /// <summary>
@@ -920,12 +957,14 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// The link is indexed and read as its id's eight bytes, exactly as the <c>long</c> form's field, so both forms run the same join (QCLAUSE-03). This is
     /// a separate overload because a link has no conversion to <c>long</c>: the long selector cannot name it.
     /// </remarks>
-    /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>.</exception>
+    /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>, or this query carries a clause other than its
+    /// archetype set (see <see cref="RequireNavigableSource"/>).</exception>
     /// <exception cref="InvalidOperationException">The field is an <see cref="EntityLink{T}"/> and no archetype the link can point at carries
     /// <typeparamref name="TTarget"/>.</exception>
     public readonly EcsNavigationQueryBuilder<TArchetype, TSource, TTarget> NavigateField<TSource, TTarget>(Expression<Func<TSource, EntityId>> fkSelector)
         where TSource : unmanaged where TTarget : unmanaged
     {
+        RequireNavigableSource();
         var fkFieldName = ExpressionParser.ExtractFieldName(fkSelector);
         NavigationQueryBuilder<TSource, TTarget>.RequireLinkCanReachTarget(fkFieldName);
         return new EcsNavigationQueryBuilder<TArchetype, TSource, TTarget>(this, _tx, fkFieldName);
@@ -963,9 +1002,6 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         _orderBy = ResolveOrderBy(keySelector, true);
         return this;
     }
-
-    /// <summary>The set a refresh expects <see cref="Execute"/> to return, for its capacity: a pull view's last size. Advisory.</summary>
-    internal int ResultSizeHint;
 
     /// <summary>Skip the first <paramref name="count"/> results. Requires OrderBy.</summary>
     public EcsQuery<TArchetype> Skip(int count)
@@ -1282,7 +1318,16 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         [CallerMemberName] string callerMethod = null)
     {
         // callerFile/Line/Method captured at user call site; consumed by trace emission in P2 (issue #335).
-        _ = callerFile; _ = callerLine; _ = callerMethod;
+        return ExecuteInto(null, callerFile, callerLine, callerMethod);
+    }
+
+    /// <summary>
+    /// <see cref="Execute"/>, filling <paramref name="into"/> — cleared first — rather than a new set: a pull view's refresh re-executes its query every
+    /// time and keeps one scratch set for it, so a steady-state refresh allocates no result set (#1759). Null allocates one, as <see cref="Execute"/> does.
+    /// Each path fills the set it returns; the spatial and targeted paths used to be handed a capacity-sized set they never used.
+    /// </summary>
+    internal HashSet<EntityId> ExecuteInto(HashSet<EntityId> into, string callerFile = null, int callerLine = 0, string callerMethod = null)
+    {
         CheckRealmScope();
         if (_orderBy.HasValue)
         {
@@ -1292,17 +1337,18 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         var scope = TyphonEvent.BeginEcsQueryExecute(0);
         try
         {
-            var result = new HashSet<EntityId>(_take > 0 ? _take : Math.Max(64, ResultSizeHint));
-            if (_explain != null)
-            {
-                _explain.ResultSet = result;
-            }
+            into?.Clear();
             if (MaskIsEmpty)
             {
+                var empty = into ?? [];
+                if (_explain != null)
+                {
+                    _explain.ResultSet = empty;
+                }
                 scope.ScanMode = EcsQueryScanMode.Empty;
                 scope.ResultCount = 0;
                 _explain?.QueryPath = QueryAccessPath.Empty;
-                return result;
+                return empty;
             }
 
             // Spatial-driven scan: the spatial index produces candidates; ExecuteSpatial then ANDs any field/Where
@@ -1311,7 +1357,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             if (_spatialQueryType != SpatialQueryType.None)
             {
                 _explain?.QueryPath = QueryAccessPath.Spatial;
-                var spatial = ExecuteSpatial();
+                var spatial = ExecuteSpatial(into);
                 scope.ScanMode = EcsQueryScanMode.Spatial;
                 scope.ResultCount = spatial.Count;
                 return spatial;
@@ -1320,24 +1366,13 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             // Targeted scan via PipelineExecutor when field predicates are present (and no spatial predicate)
             if (HasFieldPredicates)
             {
-                var targeted = ExecuteTargeted(callerFile, callerLine, callerMethod);
+                var targeted = ExecuteTargeted(into, callerFile, callerLine, callerMethod);
                 scope.ScanMode = EcsQueryScanMode.Targeted;
                 scope.ResultCount = targeted.Count;
                 return targeted;
             }
 
-            CollectMatching((id, _) => result.Add(id));
-
-            // T3 post-filter: evaluate WHERE predicate per entity via Transaction.Open
-            var filter = _whereFilter;
-            var tx = _tx;
-            var readDisabled = DisabledNames;
-            if (filter != null)
-            {
-                var removed = result.RemoveWhere(id => !filter(id, tx, readDisabled));
-                _explain?.WhereFilterRemoved = removed;
-            }
-
+            var result = ExecuteBroad(into);
             scope.ScanMode = EcsQueryScanMode.Broad;
             scope.ResultCount = result.Count;
             return result;
@@ -1346,6 +1381,36 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
         {
             scope.Dispose();
         }
+    }
+
+    /// <summary>A new result set, sized for a Take when there is one.</summary>
+    private readonly HashSet<EntityId> NewResultSet() => new(_take > 0 ? _take : 64);
+
+    /// <summary>
+    /// The broad path of <see cref="ExecuteInto"/>: every entity the mask and T2 admit, then the <c>.Where(lambda)</c> post-filter. Its own method so its
+    /// closures are allocated only when it runs, never on the spatial or targeted paths.
+    /// </summary>
+    private HashSet<EntityId> ExecuteBroad(HashSet<EntityId> into)
+    {
+        var result = into ?? NewResultSet();
+        if (_explain != null)
+        {
+            _explain.ResultSet = result;
+        }
+
+        CollectMatching((id, _) => result.Add(id));
+
+        // T3 post-filter: evaluate WHERE predicate per entity via Transaction.Open
+        var filter = _whereFilter;
+        var tx = _tx;
+        var readDisabled = DisabledNames;
+        if (filter != null)
+        {
+            var removed = result.RemoveWhere(id => !filter(id, tx, readDisabled));
+            _explain?.WhereFilterRemoved = removed;
+        }
+
+        return result;
     }
 
     /// <summary>Execute the query with ordering support. Requires <see cref="OrderByField{T,TKey}"/>.</summary>
@@ -2613,7 +2678,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     }
 
     /// <summary>Execute targeted scan via PipelineExecutor with archetype mask post-filter.</summary>
-    private HashSet<EntityId> ExecuteTargeted(string callerFile = null, int callerLine = 0, string callerMethod = null)
+    private HashSet<EntityId> ExecuteTargeted(HashSet<EntityId> into = null, string callerFile = null, int callerLine = 0, string callerMethod = null)
     {
         var ct = _whereComponentTable;
 
@@ -2622,7 +2687,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             1, (uint)EcsQueryId, SourceFile, SourceLine, SourceMethod, callerFile, callerLine, callerMethod);
 
         // Scan for matching entities across all matching archetypes.
-        var result = new HashSet<EntityId>(_take > 0 ? _take : Math.Max(64, ResultSizeHint));
+        var result = into ?? NewResultSet();
         if (_explain != null)
         {
             _explain.ResultSet = result;
@@ -3878,10 +3943,14 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// <summary>
     /// Execute a spatial-driven query: spatial index produces candidate EntityIds, filtered by archetype mask, visibility, and WHERE.
     /// </summary>
-    private HashSet<EntityId> ExecuteSpatial()
+    private HashSet<EntityId> ExecuteSpatial(HashSet<EntityId> into = null)
     {
         var state = _spatialTable.SpatialIndex;
-        var result = new HashSet<EntityId>(_take > 0 ? _take : Math.Max(64, ResultSizeHint));
+        var result = into ?? NewResultSet();
+        if (_explain != null)
+        {
+            _explain.ResultSet = result;
+        }
         var tx = _tx;
 
         // Fan out to the per-archetype cluster spatial index — the only index home there is. Before #872 step 13 an entity-level R-Tree was traversed first
@@ -3903,11 +3972,16 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             //
             // The record buffer is sized ONCE, to the widest record among the gated archetypes, and reused across them: a stackalloc inside the loop below
             // would grow the frame once per archetype rather than once per query.
+            //
+            // An archetype the query's mask excludes is skipped whole, before its index is walked or its map opened (#1758): every hit a cluster archetype
+            // yields is its own entity, so a per-hit routing test only discarded, after the walk, what a QueryExact over one of several archetypes sharing
+            // the spatial component never wanted — 94 clusters and 4 096 candidates of an excluded type for a one-row answer. A polymorphic query's mask
+            // admits every subtype, so each is still visited.
             var txTsn = _tx.TSN;
             var visRecordSize = 0;
             foreach (var cs in state.ClusterArchetypes)
             {
-                if (!cs.SpatialSlot.HasSpatialIndex)
+                if (!cs.SpatialSlot.HasSpatialIndex || !MaskTest((ushort)cs.ArchetypeId))
                 {
                     continue;
                 }
@@ -3923,7 +3997,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
 
             foreach (var cs in state.ClusterArchetypes)
             {
-                if (!cs.SpatialSlot.HasSpatialIndex)
+                if (!cs.SpatialSlot.HasSpatialIndex || !MaskTest((ushort)cs.ArchetypeId))
                 {
                     continue;
                 }
@@ -3967,10 +4041,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
                         foreach (var hit in cs.QueryAabb(grid, qMinX, qMinY, qMinZ, qMaxX, qMaxY, qMaxZ))
                         {
                             var entityId = hit.Entity;
-                            if (!MaskTestByRouting(entityId.ArchetypeId))
-                            {
-                                continue;
-                            }
+                            Debug.Assert(MaskTestByRouting(entityId.ArchetypeId), "a cluster archetype's spatial hit is its own entity");
 
                             // The per-cluster summary first, exactly as the SoA scan uses it: a cluster every one of whose entities was born at or before
                             // this snapshot, with every death already visible to it, needs no per-entity EntityMap probe. The hit carries its
@@ -4013,10 +4084,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
                         foreach (var hit in cs.QueryRadius(grid, cX, cY, cZ, radius))
                         {
                             var entityId = hit.Entity;
-                            if (!MaskTestByRouting(entityId.ArchetypeId))
-                            {
-                                continue;
-                            }
+                            Debug.Assert(MaskTestByRouting(entityId.ArchetypeId), "a cluster archetype's spatial hit is its own entity");
 
                             if (visGated && hit.ClusterChunkId != memoChunkId)
                             {
@@ -4090,6 +4158,22 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             }
         }
 
+        if (_whereFilter != null || _pendingSpawnFieldFilter != null)
+        {
+            ApplySpatialPostFilters(result);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The spatial answer's <c>.Where(lambda)</c> and <c>WhereField</c> post-filters. Its own method so their closures are allocated only when a filter is
+    /// set: captured in <see cref="ExecuteSpatial"/> they were allocated on every spatial query, a pull view's refresh included (#1759).
+    /// </summary>
+    private void ApplySpatialPostFilters(HashSet<EntityId> result)
+    {
+        var tx = _tx;
+
         // Opaque WHERE post-filter (.Where(lambda))
         var readDisabled = DisabledNames;
         var filter = _whereFilter;
@@ -4108,8 +4192,6 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             var predicateTypeId = ArchetypeRegistry.GetComponentTypeId(_whereComponentTable.Definition.POCOType);
             result.RemoveWhere(id => tx.FirstSuppliedHere((long)id.RawValue, predicateTypeId) || !fieldFilter(id, tx, readDisabled));
         }
-
-        return result;
     }
 
     /// <summary>
@@ -4190,7 +4272,8 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
                     var visible = (pend & (1UL << slot)) != 0
                         ? IsReservedSpawnVisible(rawId, clusterChunkId, slot, es, record, txTsn, cards, ref mapAccessor)
                         : IsVisibleAtSnapshot(rawId, true, es, record, meta._entityRecordSize, txTsn, cards, ref mapAccessor);
-                    if (!visible || !MaskTestByRouting(id.ArchetypeId))
+                    Debug.Assert(MaskTestByRouting(id.ArchetypeId), "a cluster archetype's slot holds its own entity");
+                    if (!visible)
                     {
                         continue;
                     }
@@ -4346,8 +4429,8 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
                 for (var i = 0; i < hits; i++)
                 {
                     var entityId = EntityId.FromRaw(span[i].entityId);
-                    if (MaskTestByRouting(entityId.ArchetypeId)
-                        && IsVisibleAtSnapshot(span[i].entityId, visGated, visState, visBuf, visRecordSize, txTsn, _tx.DBE.CommitCards, ref visAccessor))
+                    Debug.Assert(MaskTestByRouting(entityId.ArchetypeId), "a cluster archetype's spatial hit is its own entity");
+                    if (IsVisibleAtSnapshot(span[i].entityId, visGated, visState, visBuf, visRecordSize, txTsn, _tx.DBE.CommitCards, ref visAccessor))
                     {
                         result.Add(entityId);
                     }
@@ -4418,8 +4501,8 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
                 for (var i = 0; i < hits; i++)
                 {
                     var entityId = EntityId.FromRaw(span[i]);
-                    if (MaskTestByRouting(entityId.ArchetypeId)
-                        && IsVisibleAtSnapshot(span[i], visGated, visState, visBuf, visRecordSize, txTsn, _tx.DBE.CommitCards, ref visAccessor))
+                    Debug.Assert(MaskTestByRouting(entityId.ArchetypeId), "a cluster archetype's spatial hit is its own entity");
+                    if (IsVisibleAtSnapshot(span[i], visGated, visState, visBuf, visRecordSize, txTsn, _tx.DBE.CommitCards, ref visAccessor))
                     {
                         result.Add(entityId);
                     }
