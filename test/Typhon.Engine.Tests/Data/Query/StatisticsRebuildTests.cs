@@ -677,4 +677,30 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         Assert.That(stats.Histogram, Is.Not.Null, "Histogram should be populated even with sampling");
         Assert.That(stats.Histogram.TotalCount, Is.InRange(120, 280), $"Histogram total {stats.Histogram.TotalCount} should be scaled toward 200");
     }
+
+    /// <summary>
+    /// The bucket rule the rebuild and the reader share (#1756): clamped at both ends, so a value outside the bounds never wraps through the unsigned
+    /// subtraction; and a ULong range straddling 2^63 — its encoded max reads below its min in signed order — is ordered unsigned.
+    /// </summary>
+    [Test]
+    public void Histogram_ComputeBucket_ClampsBothEnds_AndOrdersAStraddlingULongRangeUnsigned()
+    {
+        const int last = Internals.Histogram.BucketCount - 1;
+        Assert.Multiple(() =>
+        {
+            Assert.That(Internals.Histogram.ComputeBucket(-5, 1, 3, 1), Is.Zero, "below the minimum at width 1: the first bucket, not -6");
+            Assert.That(Internals.Histogram.ComputeBucket(0, 1000, 1255, 2), Is.Zero, "below the minimum: the first bucket, not wrapped into the last");
+            Assert.That(Internals.Histogram.ComputeBucket(5000, 1000, 1255, 2), Is.EqualTo(last));
+            Assert.That(Internals.Histogram.ComputeBucket(0, -256, -2, 2), Is.EqualTo(last), "above an all-negative range's maximum: the last bucket");
+            Assert.That(Internals.Histogram.ComputeBucket(1101, 1000, 1255, 2), Is.EqualTo(50));
+
+            // ULong keys 2^62 .. 2^63 + 2^62, encoded as long: min positive, max negative.
+            long min = 1L << 62;
+            long max = unchecked((long)((1UL << 63) + (1UL << 62)));
+            long width = (long)(((ulong)max - (ulong)min) / Internals.Histogram.BucketCount);
+            Assert.That(Internals.Histogram.ComputeBucket(unchecked((long)(1UL << 63)), min, max, width), Is.EqualTo(50), "the range's middle, in range");
+            Assert.That(Internals.Histogram.ComputeBucket(1, min, max, width), Is.Zero, "below an unsigned range's minimum");
+            Assert.That(Internals.Histogram.ComputeBucket(-1, min, max, width), Is.EqualTo(last), "ulong.MaxValue, above its maximum");
+        });
+    }
 }

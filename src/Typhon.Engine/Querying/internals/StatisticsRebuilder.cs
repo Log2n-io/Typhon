@@ -213,10 +213,17 @@ internal static class StatisticsRebuilder
     /// Extracted from <see cref="RebuildClusterAll"/> (#665) so the cluster scan below can reuse it. Only the SCAN differs between the two homes — a page walk over
     /// the ComponentSegment's occupancy bitmaps versus a walk of the archetype's active clusters — while the ~150 lines of accumulation, sample scaling and
     /// publication are identical, and a second copy of them is a second thing to keep in step.
+    /// <para>
+    /// One population per field (#1756, IX-09): the bounds come from the field's tree, so the observations and every denominator must describe the entities
+    /// the tree holds. A sparse field's 0 is "no data" and has no entry, so it is not observed, and each field counts its own observations — the MCV total
+    /// and the histogram total are that count, not the number of entities visited.
+    /// </para>
     /// </remarks>
-    private sealed class Accumulators
+    internal sealed class Accumulators
     {
         private readonly bool[] _supported;
+        private readonly bool[] _sparse;
+        private readonly int[] _observed;
         private readonly HyperLogLog[] _hlls;
         private readonly Dictionary<long, int>[] _freqs;
         private readonly int[][] _bucketCounts;
@@ -230,6 +237,8 @@ internal static class StatisticsRebuilder
         {
             int fieldCount = indexStats.Length;
             _supported = new bool[fieldCount];
+            _sparse = new bool[fieldCount];
+            _observed = new int[fieldCount];
             _hlls = new HyperLogLog[fieldCount];
             _freqs = new Dictionary<long, int>[fieldCount];
             _bucketCounts = new int[fieldCount][];
@@ -242,6 +251,7 @@ internal static class StatisticsRebuilder
             {
                 _supported[i] = indexStats[i].SupportsStatistics;
                 _keyTypes[i] = indexStats[i].KeyType;
+                _sparse[i] = indexStats[i].Index.Sparse;
                 if (!_supported[i])
                 {
                     continue;
@@ -268,27 +278,30 @@ internal static class StatisticsRebuilder
         /// <summary>Records that one entity was visited. Called once per entity, not once per field.</summary>
         internal void CountEntity() => _sampledEntities++;
 
-        /// <summary>Folds one entity's value for field <paramref name="f"/> into that field's accumulators.</summary>
+        /// <summary>Number of values field <paramref name="f"/> has folded in: the entities its tree describes, a sparse field's 0s excluded.</summary>
+        internal int Observed(int f) => _observed[f];
+
+        /// <summary>
+        /// Folds one entity's value for field <paramref name="f"/> into that field's accumulators. A sparse field's 0 is skipped: its tree holds no entry for
+        /// it (IX-09), so the bounds the buckets are cut from never cover it.
+        /// </summary>
         internal void Observe(long key, int f)
         {
+            if (key == 0 && _sparse[f])
+            {
+                return;
+            }
+
+            _observed[f]++;
             _hlls[f].Add(key);
 
             ref var count = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(_freqs[f], key, out _);
             count++;
 
+            // The reader's own rule, clamped at both ends: the bounds were read from the tree before the scan, and this worker runs off-tick, so a value
+            // written below the minimum or above the maximum in between is legal and must not wrap.
             long opKey = ToOrderPreserving(key, _keyTypes[f]);
-            int bucket;
-            if (_bucketWidths[f] == 0)
-            {
-                bucket = 0;
-            }
-            else
-            {
-                // Unsigned subtraction for OP-encoded cross-zero ranges
-                var b = (long)(((ulong)opKey - (ulong)_mins[f]) / (ulong)_bucketWidths[f]);
-                bucket = (int)Math.Min(b, Histogram.BucketCount - 1);
-            }
-            _bucketCounts[f][bucket]++;
+            _bucketCounts[f][Histogram.ComputeBucket(opKey, _mins[f], _maxes[f], _bucketWidths[f])]++;
         }
 
         /// <summary>
@@ -303,7 +316,6 @@ internal static class StatisticsRebuilder
             }
 
             double scaleFactor = (samplingInterval > 1) ? (double)estimatedTotalEntities / _sampledEntities : 1.0;
-            long scaledTotal = (long)(_sampledEntities * scaleFactor);
 
             for (int f = 0; f < indexStats.Length; f++)
             {
@@ -312,7 +324,8 @@ internal static class StatisticsRebuilder
                     continue;
                 }
 
-                var mcv = MostCommonValues.Build(_freqs[f], scaledTotal, scaleFactor);
+                // The field's own population, not every entity visited: a sparse field's 0s are not in its tree and must not be in its denominator.
+                var mcv = MostCommonValues.Build(_freqs[f], (long)(_observed[f] * scaleFactor), scaleFactor);
 
                 int[] scaledBuckets;
                 int histogramTotal = 0;

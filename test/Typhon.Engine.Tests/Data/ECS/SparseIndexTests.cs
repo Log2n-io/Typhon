@@ -459,4 +459,182 @@ class SparseIndexTests : TestBase<SparseIndexTests>
 
         Assert.That(Where(dbe, false, ClusterScanPath.Selective, equals: 0), Is.EquivalentTo(Expected(ids, groups, 0)), "and with it seen, finds them");
     }
+
+    // ═══════════════════════════════════════════════════════════════
+    // Statistics rebuild (#1756): one population per field — a sparse field's 0 is neither observed nor counted
+    // ═══════════════════════════════════════════════════════════════
+
+    private static ArchetypeClusterState Cluster(DatabaseEngine dbe, bool versioned) => dbe._archetypeStates[Meta(versioned).ArchetypeId].ClusterState;
+
+    /// <summary>The histogram a correct rebuild fills from <paramref name="values"/> over [min, max] of the non-zero ones, computed independently.</summary>
+    private static int[] ExpectedBuckets(int[] values)
+    {
+        var real = values.Where(v => v != 0).ToArray();
+        long min = real.Min();
+        long max = real.Max();
+        long width = min == max ? 0 : Math.Max(1L, (max - min) / Histogram.BucketCount);
+        var buckets = new int[Histogram.BucketCount];
+        foreach (var v in real)
+        {
+            buckets[width == 0 ? 0 : (int)Math.Min((v - min) / width, Histogram.BucketCount - 1)]++;
+        }
+
+        return buckets;
+    }
+
+    /// <summary>
+    /// The rebuild's bounds come from the tree, which holds no 0; its scan visits every entity, 0s included. Group spans 1..3 (bucket width 1), so a 0
+    /// computed bucket -1 and the rebuild threw <see cref="IndexOutOfRangeException"/>; Tag spans 1000..1255 (width 2), where a 0 wrapped through the
+    /// unsigned subtraction into the last bucket — silently. Both must describe only the entities their tree holds, histogram, MCV and HLL alike.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    [VerifiesRule("IX-09")]
+    public void StatisticsRebuild_NeverObservesASparseZero(bool versioned)
+    {
+        using var dbe = SetupEngine();
+        Spawn(dbe, versioned);
+        var groups = Enumerable.Range(0, Rows).Select(GroupOf).ToArray();
+        var tags = Enumerable.Range(0, Rows).Select(TagOf).ToArray();
+        var cluster = Cluster(dbe, versioned);
+        var stats = cluster.IndexSlots[0].Stats;
+
+        Assert.DoesNotThrow(() => StatisticsRebuilder.RebuildClusterAll(cluster, dbe.EpochManager), "a legal sparse 0 must not fail the rebuild");
+
+        var groupCount = groups.Count(g => g != 0);
+        var tagCount = tags.Count(t => t != 0);
+        Assert.Multiple(() =>
+        {
+            Assert.That(stats[0].Histogram, Is.Not.Null, "the Group histogram is published");
+            Assert.That(stats[0].Histogram.TotalCount, Is.EqualTo(groupCount), "Group: the entities in a group, not every entity");
+            Assert.That(stats[0].Histogram.BucketCounts, Is.EqualTo(ExpectedBuckets(groups)));
+            Assert.That(stats[0].MostCommonValues.TotalEntities, Is.EqualTo(groupCount), "the MCV denominator is the same population");
+            Assert.That(stats[0].MostCommonValues.TryGetCount(0, out _), Is.False, "0 is not a value of the Group index");
+            Assert.That(stats[0].DistinctValues, Is.EqualTo(3), "three groups, no fourth for 0");
+
+            Assert.That(stats[1].Histogram.TotalCount, Is.EqualTo(tagCount), "Tag: the tagged entities only");
+            Assert.That(stats[1].Histogram.BucketCounts, Is.EqualTo(ExpectedBuckets(tags)), "no 0 folded into the last bucket");
+            Assert.That(stats[1].MostCommonValues.TotalEntities, Is.EqualTo(tagCount));
+        });
+    }
+
+    /// <summary>
+    /// An all-negative sparse field puts 0 ABOVE the tree's maximum: before the fix every 0 was clamped into the last bucket, skewing the top of the range
+    /// by the number of untagged entities.
+    /// </summary>
+    [Test]
+    [VerifiesRule("IX-09")]
+    public void StatisticsRebuild_AllNegativeSparseField_LeavesTheZerosOutOfTheLastBucket()
+    {
+        using var dbe = SetupEngine();
+        var groups = Enumerable.Range(0, Rows).Select(i => i % 2 == 0 ? 0 : -(1 + i)).ToArray();
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            for (var i = 0; i < Rows; i++)
+            {
+                var m = new SpMember(groups[i], 0);
+                tx.Spawn<SpUnit>(SpUnit.Member.Set(in m));
+            }
+
+            tx.Commit();
+        }
+
+        dbe.WriteTickFence(0);
+        var cluster = Cluster(dbe, false);
+        var stats = cluster.IndexSlots[0].Stats;
+
+        StatisticsRebuilder.RebuildClusterAll(cluster, dbe.EpochManager);
+
+        var expected = ExpectedBuckets(groups);
+        Assert.Multiple(() =>
+        {
+            Assert.That(stats[0].Histogram.TotalCount, Is.EqualTo(Rows / 2));
+            Assert.That(stats[0].Histogram.BucketCounts[Histogram.BucketCount - 1], Is.EqualTo(expected[Histogram.BucketCount - 1]),
+                "the last bucket holds the values near -2, not the 128 entities holding 0");
+            Assert.That(stats[0].Histogram.BucketCounts, Is.EqualTo(expected));
+        });
+    }
+
+    /// <summary>
+    /// The bounds are read from the tree before the scan, and the worker runs off-tick: a value written below the minimum or above the maximum in between
+    /// is legal. It lands in the first or last bucket — it must neither throw (width 1: bucket -1) nor wrap into the last bucket (wider ranges).
+    /// </summary>
+    [Test]
+    public void StatisticsAccumulators_AValueOutsideTheTreeBounds_IsClampedToTheNearestEnd()
+    {
+        using var dbe = SetupEngine();
+        Spawn(dbe, versioned: false);
+        var stats = Cluster(dbe, false).IndexSlots[0].Stats;
+        Assert.That((stats[0].MinValue, stats[0].MaxValue), Is.EqualTo((1L, 3L)), "premise: Group's tree spans 1..3, bucket width 1");
+        Assert.That((stats[1].MinValue, stats[1].MaxValue), Is.EqualTo((1000L, 1255L)), "premise: Tag's tree spans 1000..1255, bucket width 2");
+
+        var acc = new StatisticsRebuilder.Accumulators(stats);
+        acc.CountEntity();
+        Assert.DoesNotThrow(() => acc.Observe(-5, 0), "below Group's minimum at width 1: bucket -1 before the fix");
+        acc.Observe(1_000_000, 0);
+        acc.Observe(1, 1);
+        acc.Observe(int.MaxValue, 1);
+        acc.Finish(stats, 1, 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stats[0].Histogram.BucketCounts[0], Is.EqualTo(1), "below the minimum: the first bucket");
+            Assert.That(stats[0].Histogram.BucketCounts[Histogram.BucketCount - 1], Is.EqualTo(1), "above the maximum: the last bucket");
+            Assert.That(stats[1].Histogram.BucketCounts[0], Is.EqualTo(1), "below Tag's minimum: the first bucket, not wrapped into the last");
+            Assert.That(stats[1].Histogram.BucketCounts[Histogram.BucketCount - 1], Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// The issue's repro through the worker: 2 048 entities, every fourth in no group. The rebuild used to throw on every wake — <c>LastError</c> set, the
+    /// archetype's statistics never published and <c>MutationsSinceRebuild</c> never reset, so the next wake rescanned and failed again, forever.
+    /// </summary>
+    [Test]
+    [VerifiesRule("IX-09")]
+    public void StatisticsWorker_SparseZeros_PublishAndResetTheMutationCount()
+    {
+        const int rows = 2_048;
+        using var dbe = SetupEngine();
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            for (var i = 0; i < rows; i++)
+            {
+                var m = new SpMember(i % 4 == 0 ? 0 : 1 + i % 3, 1 + i);
+                tx.Spawn<SpUnit>(SpUnit.Member.Set(in m));
+            }
+
+            tx.Commit();
+        }
+
+        dbe.WriteTickFence(0);
+        var cluster = Cluster(dbe, false);
+        var stats = cluster.IndexSlots[0].Stats;
+        Assert.That(cluster.MutationsSinceRebuild, Is.GreaterThanOrEqualTo(1_000), "premise: the spawns crossed the threshold");
+
+        var options = new StatisticsOptions { Enabled = true, PollIntervalMs = 60_000, MutationThreshold = 1_000, MinEntitiesForRebuild = 50 };
+        using var worker = new StatisticsWorker(dbe, options, dbe.EpochManager, dbe);
+        worker.Start();
+
+        for (var wake = 0; wake < 2; wake++)
+        {
+            if (wake > 0)
+            {
+                cluster.MutationsSinceRebuild = 4_096;
+            }
+
+            worker.ForceRebuild();
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (cluster.MutationsSinceRebuild != 0 && worker.LastError == null && DateTime.UtcNow < deadline)
+            {
+                System.Threading.Thread.Yield();
+            }
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(worker.LastError, Is.Null, $"wake {wake}: a legal sparse 0 must not fail the rebuild");
+                Assert.That(cluster.MutationsSinceRebuild, Is.Zero, $"wake {wake}: a successful rebuild resets the count");
+                Assert.That(stats[0].Histogram?.TotalCount, Is.EqualTo(rows - rows / 4), $"wake {wake}: Group's histogram counts the grouped entities");
+            });
+        }
+    }
 }
