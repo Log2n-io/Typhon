@@ -80,7 +80,13 @@ class RestoreCleanBaseTests : ArchiveTestBase<RestoreCleanBaseTests>
         var ex = Assert.Throws<RestoreTargetUnreachableException>(() => RestoreStager.Run(StorePath, PointSelector.AtLsn(target), dir, options));
         Assert.That(pruned, Is.EqualTo(1), "precondition: the segments were pruned mid-restore");
         Assert.That(ex.Reason, Is.EqualTo(RestoreUnreachableReason.Gap));
-        Assert.That(Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any(), Is.False, "a failed restore published a bundle");
+        // Neither the bundle nor its staging. The restore's lock file is not a leftover to flag: Unix keeps it, unheld, by design (StoreFileSystem's
+        // TryLockTransient — unlinking it would let two claimants lock different inodes under one name); Windows removes it on release.
+        var leftovers = Directory.Exists(dir)
+            ? Directory.EnumerateFileSystemEntries(dir).Select(Path.GetFileName).Where(n => !n.EndsWith(RestoreStager.LockSuffix, StringComparison.Ordinal))
+                .ToList()
+            : [];
+        Assert.That(leftovers, Is.Empty, "a failed restore published a bundle or left its staging");
     }
 
     private (ArchivedWorkloadResult Run, string Dir, long Cut) RestorePastTheCleanBase(bool dropForce)
