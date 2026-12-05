@@ -52,7 +52,17 @@ public partial class DatabaseEngine
             throw new BulkSessionAlreadyActiveException(prev);
         }
 
-        return new BulkLoadSession(this, options, newSessionId);
+        // The gate is the session's: a constructor that throws (no WAL, no UoW slot, the transaction limit, the BulkBegin append) returns no session to
+        // release it, so it is released here, after the constructor has unwound what it built (#1744).
+        try
+        {
+            return new BulkLoadSession(this, options, newSessionId);
+        }
+        catch
+        {
+            ReleaseBulkSessionGate();
+            throw;
+        }
     }
 
     /// <summary>

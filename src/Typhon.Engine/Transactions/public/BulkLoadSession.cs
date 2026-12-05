@@ -86,14 +86,52 @@ public sealed class BulkLoadSession : IDisposable
         // cache budget → PageCacheBackpressureTimeoutException with "epoch-protected: <large>". Recycling = Commit + Dispose the current tx, open a new one.
         // The committed transaction's revisions stay invisible to other UoWs because the bulk's UoW remains Pending in UowRegistry until CompleteBulkLoad runs
         // Flush. See claude/design/Durability/BulkLoad/.
-        _uow = engine.CreateUnitOfWorkForBulkLoad();
-        _currentTransaction = _uow.CreateTransaction();
-        _spawnsInCurrentTx = 0;
+        //
+        // A step that throws undoes the ones before it (#1744): the caller gets no session to dispose, so an open transaction (an epoch pin) or a UoW (a
+        // registry slot) left here was held for good. BulkBegin is the last step and an append is whole or absent, so no failure leaves one behind.
+        try
+        {
+            _uow = engine.CreateUnitOfWorkForBulkLoad();
+            _currentTransaction = _uow.CreateTransaction();
+            _spawnsInCurrentTx = 0;
 
-        // Emit BulkBegin placeholder. Body is just the BulkManifestHeader with PageRangeCount=0 (allocation
-        // tracking deferred to P3 where the recovery consumer is). The LSN claimed here anchors the bulk in
-        // the WAL stream.
-        BulkBeginLsn = EmitBulkManifestChunk(true, false);
+            // Emit BulkBegin placeholder. Body is just the BulkManifestHeader with PageRangeCount=0 (allocation
+            // tracking deferred to P3 where the recovery consumer is). The LSN claimed here anchors the bulk in
+            // the WAL stream.
+            BulkBeginLsn = EmitBulkManifestChunk(true, false);
+        }
+        catch
+        {
+            UnwindPartialConstruction();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Disposes what a failed constructor built, newest first, best effort: the exception that failed the constructor is the one the caller sees.
+    /// </summary>
+    private void UnwindPartialConstruction()
+    {
+        try
+        {
+            _currentTransaction?.Dispose();
+        }
+        catch
+        {
+            // Best effort: the constructor's own exception surfaces.
+        }
+
+        _currentTransaction = null;
+        try
+        {
+            _uow?.Dispose();
+        }
+        catch
+        {
+            // Best effort: the constructor's own exception surfaces.
+        }
+
+        IsClosed = true;
     }
 
     /// <summary>
