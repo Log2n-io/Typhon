@@ -1077,6 +1077,7 @@ class EnableDisableTests : TestBase<EnableDisableTests>
     /// remove: at an unchanged floor it returns without walking (#1747).
     /// </summary>
     [Test]
+    [VerifiesRule("VIS-10")]
     public void EnabledBitsOverrides_Prune_WalksOnlyWhenTheFloorReachesAPrunableStamp()
     {
         var overrides = new EnabledBitsOverrides();
@@ -1128,6 +1129,7 @@ class EnableDisableTests : TestBase<EnableDisableTests>
     /// dictionary never emptied and every enabled-bits resolution stayed off the zero-override fast path (#1747).
     /// </summary>
     [Test]
+    [VerifiesRule("VIS-10")]
     public void EnabledBitsOverrides_AgeOut_WithNoDestroy([Values] bool readOnlyHolder)
     {
         using var dbe = SetupEngine();
@@ -1163,6 +1165,123 @@ class EnableDisableTests : TestBase<EnableDisableTests>
         {
             Assert.That(t.Open(ids[0]).IsEnabled(EcsUnit.Velocity), Is.False, "the inline bits carry the change once its history is gone");
         }
+    }
+
+    /// <summary>
+    /// A point-in-time accessor is no transaction: the chain does not hold its snapshot, so a tail retirement computed a floor above it and pruned a change
+    /// stamped after it — which it then read as the newer inline bits. Its pin bounds the prune; once disposed, the change ages out (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void APointInTimeSnapshot_KeepsTheChangesStampedAfterIt_UntilDisposed()
+    {
+        using var dbe = SetupEngine();
+        EntityId id;
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            var pos = new EcsPosition(1, 2, 3);
+            var vel = new EcsVelocity(4, 5, 6);
+            id = t.Spawn<EcsUnit>(EcsUnit.Position.Set(in pos), EcsUnit.Velocity.Set(in vel));
+            t.Commit();
+        }
+
+        var pta = PointInTimeAccessor.Create(dbe);
+        try
+        {
+            using (var writer = dbe.CreateQuickTransaction())
+            {
+                writer.OpenMut(id).Disable(EcsUnit.Velocity);
+                writer.Commit();
+            }
+
+            // The writer retired as the tail, alone in the chain: its floor is past the disable's stamp, and the snapshot older.
+            using (var t = dbe.CreateQuickTransaction())
+            {
+                Assert.That(t.Open(id).IsEnabled(EcsUnit.Velocity), Is.False, "premise: the disable is committed");
+            }
+
+            Assert.That(dbe.EnabledBitsOverrides._overrideCount, Is.EqualTo(1), "the snapshot's pin keeps the history");
+            using (var lease = pta.Enter(0))
+            {
+                Assert.That(lease.Accessor.Open(id).IsEnabled(EcsUnit.Velocity), Is.True, "the snapshot predates the disable");
+            }
+        }
+        finally
+        {
+            pta.Dispose();
+        }
+
+        using (var t = dbe.CreateQuickTransaction())
+        {
+            t.Commit();
+        }
+
+        Assert.That(dbe.EnabledBitsOverrides._overrideCount, Is.Zero, "the pin gone, the next tail retirement prunes");
+    }
+
+    /// <summary>
+    /// Two threads creating one entity's history at once: only the insertion that won counts. The factory of GetOrAdd ran on both and counted twice, so the
+    /// count never came back to zero (#1747). Staged on one thread through the seam between creation and insertion.
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void EnabledBitsOverrides_ARacedHistoryCreation_IsCountedOnce()
+    {
+        var overrides = new EnabledBitsOverrides();
+        var id = EntityId.FromParts(1, 1);
+        var raced = false;
+        overrides.HistoryRaceProbeForTest = key =>
+        {
+            if (!raced)
+            {
+                raced = true;
+                overrides.AddPending(key, 6, 0b11, 0b01);   // the other thread's insertion, between this one's creation and its insertion
+            }
+        };
+
+        overrides.AddPending(id, 5, 0b11, 0b10);
+        Assert.Multiple(() =>
+        {
+            Assert.That(raced, Is.True, "premise: the race was staged");
+            Assert.That(overrides._overrideCount, Is.EqualTo(1));
+        });
+
+        overrides.Publish(id, 5, 10);
+        overrides.Publish(id, 6, 11);
+        overrides.Prune(11);
+        Assert.That(overrides._overrideCount, Is.Zero, "both changes in one history, gone at the floor past them");
+    }
+
+    /// <summary>
+    /// The dispose-time gate: a prune is worth computing a floor for only once something published can go under the bound — never for a pending change,
+    /// nor under a point-in-time snapshot's pin (#1747).
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-10")]
+    public void EnabledBitsOverrides_PruneMayRemove_OnlyForAPublishedStampUnderEveryFloor()
+    {
+        var overrides = new EnabledBitsOverrides();
+        var id = EntityId.FromParts(1, 1);
+        overrides.AddPending(id, 5, 0b11, 0b01);
+        Assert.That(overrides.PruneMayRemove(100), Is.False, "a pending change gives nothing to prune");
+
+        overrides.Publish(id, 5, 10);
+        Assert.Multiple(() =>
+        {
+            Assert.That(overrides.PruneMayRemove(9), Is.False);
+            Assert.That(overrides.PruneMayRemove(10), Is.True);
+        });
+
+        var pin = overrides.RegisterPin();
+        overrides.MovePin(pin, 7);
+        Assert.That(overrides.PruneMayRemove(100), Is.False, "a snapshot pinned below the stamp holds it");
+        overrides.Prune(100);
+        Assert.That(overrides._overrideCount, Is.EqualTo(1), "nor does the prune remove it");
+
+        overrides.UnregisterPin(pin);
+        Assert.That(overrides.PruneMayRemove(100), Is.True);
+        overrides.Prune(100);
+        Assert.That(overrides._overrideCount, Is.Zero);
     }
 
     // ═══════════════════════════════════════════════════════════════════════

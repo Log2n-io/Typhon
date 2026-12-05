@@ -635,6 +635,11 @@ public unsafe partial class Transaction : EntityAccessor
             return;
         }
 
+        if (_dbe.DeferredCleanupManager.QueueSize == 0 && _dbe.EcsCleanupQueueSize == 0 && !IsLikelyTail)
+        {
+            return;
+        }
+
         var wc = WaitContext.FromTimeout(TimeoutOptions.Current.TransactionChainLockTimeout);
         if (!_dbe.TransactionChain.Control.EnterSharedAccess(ref wc))
         {
@@ -647,6 +652,13 @@ public unsafe partial class Transaction : EntityAccessor
 
         if (!isTail)
         {
+            return;
+        }
+
+        if (_dbe.DeferredCleanupManager.QueueSize == 0 && _dbe.EcsCleanupQueueSize == 0)
+        {
+            // Only the enabled-bits prune is due: it touches no page, so the epoch refresh the drains need is skipped (#1747).
+            _dbe.EnabledBitsOverrides.Prune(nextMinTSN);
             return;
         }
 
@@ -702,6 +714,12 @@ public unsafe partial class Transaction : EntityAccessor
     }
 
     /// <summary>
+    /// Whether this transaction is the chain's tail, read without the chain's lock: when only the enabled-bits prune is due, a transaction that is not the tail
+    /// skips the lock it would take only to learn so. Racy by design — a miss leaves the prune to the next tail's retirement; the lock decides for real.
+    /// </summary>
+    private bool IsLikelyTail => ReferenceEquals(_dbe.TransactionChain.Tail, this);
+
+    /// <summary>
     /// The read-only disposal counterpart: establish tail-ness, then drain the ECS queue.
     /// </summary>
     /// <remarks>
@@ -710,7 +728,7 @@ public unsafe partial class Transaction : EntityAccessor
     /// </remarks>
     private void ProcessReadOnlyDeferredCleanups()
     {
-        if (!_dbe.HasEcsCleanupWork)
+        if (!_dbe.HasEcsCleanupWork || (_dbe.EcsCleanupQueueSize == 0 && !IsLikelyTail))
         {
             return;
         }
@@ -725,11 +743,19 @@ public unsafe partial class Transaction : EntityAccessor
         var nextMinTSN = isTail ? _dbe.TransactionChain.ComputeNextMinTSN() : 0;
         _dbe.TransactionChain.Control.ExitSharedAccess();
 
-        if (isTail)
+        if (!isTail)
         {
-            RefreshEpochBeforeDrain();
-            DrainEcsCleanups(nextMinTSN);
+            return;
         }
+
+        if (_dbe.EcsCleanupQueueSize == 0)
+        {
+            _dbe.EnabledBitsOverrides.Prune(nextMinTSN);   // only the prune is due: no page, no epoch refresh (#1747)
+            return;
+        }
+
+        RefreshEpochBeforeDrain();
+        DrainEcsCleanups(nextMinTSN);
     }
 
     /// <summary>
