@@ -97,6 +97,45 @@ class ExhaustionPolicyTests : TestBase<ExhaustionPolicyTests>
         }
     }
 
+    /// <summary>
+    /// #1744: a <see cref="DatabaseEngine.BeginBulkLoad"/> refused by the transaction limit leaves nothing behind — not the bulk gate (the retry used to
+    /// report <see cref="BulkSessionAlreadyActiveException"/> for a session that was never returned), not the UoW registry slot its constructor took.
+    /// </summary>
+    [Test]
+    public void BeginBulkLoad_RefusedAtTransactionLimit_ReleasesGateAndUow_RetrySucceeds()
+    {
+        using var scope = ServiceProvider.CreateScope();
+        var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
+        RegisterComponents(dbe);
+
+        var uowBaseline = dbe.UowRegistry.ActiveCount;
+        var readers = new List<Transaction>();
+        try
+        {
+            for (int i = 0; i < TestMaxActiveTransactions; i++)
+            {
+                readers.Add(dbe.CreateReadOnlyTransaction());
+            }
+
+#pragma warning disable TYPHON004 // Expected to throw before returning
+            Assert.Throws<ResourceExhaustedException>(() => dbe.BeginBulkLoad());
+            Assert.Throws<ResourceExhaustedException>(() => dbe.BeginBulkLoad(), "the second refusal is the limit again, not the gate");
+#pragma warning restore TYPHON004
+            Assert.That(dbe.UowRegistry.ActiveCount, Is.EqualTo(uowBaseline), "the refused session's UoW slot is released");
+            Assert.That(dbe.TransactionChain.ActiveCount, Is.EqualTo(TestMaxActiveTransactions));
+        }
+        finally
+        {
+            foreach (var t in readers)
+            {
+                t.Dispose();
+            }
+        }
+
+        using var session = dbe.BeginBulkLoad();
+        Assert.That(session.IsClosed, Is.False);
+    }
+
     #endregion
 
     #region ChunkBasedSegment Exception Type
