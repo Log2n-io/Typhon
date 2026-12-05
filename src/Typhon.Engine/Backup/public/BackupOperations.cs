@@ -43,8 +43,17 @@ public static partial class BackupOperations
             Progress = options.Progress,
             Logger = options.Logger,
         });
-        var view = StoreView.Open(store, log: options.Logger, trustCatalog: false);
-        return Summarize(view.Find(point.BackupId).Original);
+        // The published pack's own header — not a scan of every pack of the store (#1739).
+        try
+        {
+            using var reader = PackReader.Open(StoreFileSystem.Instance, point.PackPath);
+            return Summarize(CatalogPack.From(System.IO.Path.GetFileName(point.PackPath), point.PackBytes, reader.Header, reader.Footer));
+        }
+        catch (System.IO.FileNotFoundException)
+        {
+            // Compacted away since it was published: the store still names the point by its standing pack.
+            return Summarize(Standing(StoreView.Open(store, log: options.Logger, trustCatalog: false), point.BackupId));
+        }
     }
 
     /// <summary>
@@ -79,8 +88,8 @@ public static partial class BackupOperations
             Logger = options.Logger,
             ApprovedPlan = options.ApprovedPlan,
         });
-        var view = StoreView.Open(store, trustCatalog: false);
-        return new BackupRestoreResult(Summarize(Standing(view, outcome.PointId)), outcome.Target, outcome.DisplacedBundle, outcome.ChainDepth,
+        // The point the restore opened, as it read it: a retention that pruned it from the store since must not null the result's point (#1739).
+        return new BackupRestoreResult(Summarize(outcome.Point), outcome.Target, outcome.DisplacedBundle, outcome.ChainDepth,
             outcome.PagesWritten, outcome.ZeroPages, outcome.TailSegments, outcome.BytesRead, outcome.BytesWritten, outcome.Duration, outcome.SuspectPages,
             outcome.DamagedPages.Select(d => new PackPageDamage(d.PageId, d.PackFile, d.Reason)).ToList(), outcome.NewTimelineId,
             outcome.SettleFailure?.Message, outcome.TargetLsn, outcome.EffectiveLsn, outcome.TimelineId, outcome.ArchivedSegments,

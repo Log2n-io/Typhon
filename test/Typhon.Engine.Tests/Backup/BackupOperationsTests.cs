@@ -106,6 +106,55 @@ internal sealed class BackupOperationsTests
         Assert.Throws<BackupChainBrokenException>(() => BackupOperations.Restore(Store, PointSelector.ById(first.BackupId), Path.Combine(_root, "r")));
     }
 
+    /// <summary>
+    /// #1739: a retention that prunes the point a restore is staging does not null the result's point — the result reports the pack the restore opened,
+    /// not a second look at the store. Staged: the restore is held inside its first progress report while retention runs.
+    /// </summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public void ARestoreWhosePointRetentionPrunes_StillReportsThePointItRestored()
+    {
+        var image = Database("BkOpsRet", unclean: false);
+        var first = BackupOperations.Create(image.BundlePath, Store);
+        var second = BackupOperations.Create(image.BundlePath, Store, new BackupCreateOptions { Full = true });
+
+        using var staging = new System.Threading.ManualResetEventSlim(false);
+        using var release = new System.Threading.ManualResetEventSlim(false);
+        var held = 0;
+        var options = new BackupRestoreOptions
+        {
+            Progress = (_, _) =>
+            {
+                if (System.Threading.Interlocked.Exchange(ref held, 1) == 0)
+                {
+                    staging.Set();
+                    release.Wait(TimeSpan.FromSeconds(30));
+                }
+            },
+        };
+        var restore = System.Threading.Tasks.Task.Run(() =>
+            BackupOperations.Restore(Store, PointSelector.ById(first.BackupId), Path.Combine(_root, "restored"), options));
+        try
+        {
+            Assert.That(staging.Wait(TimeSpan.FromSeconds(30)), Is.True, "precondition: the restore reached its staging");
+            BackupOperations.ApplyRetention(Store, new BackupRetentionPolicy
+            {
+                MaxAge = TimeSpan.Zero, MaxCount = 1, MaxTotalBytes = 0, MinKeep = 1, CompactThreshold = 0, KeepLastDrilled = false,
+            });
+            Assert.That(BackupOperations.List(Store).Points.Select(p => p.BackupId), Is.EqualTo(new[] { second.BackupId }),
+                "precondition: retention pruned the point being restored");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.That(restore.Wait(TimeSpan.FromSeconds(30)), Is.True, "the restore completed");
+        var result = restore.Result;
+        Assert.That(result.Point, Is.Not.Null, "the result lost the point the restore opened");
+        Assert.That(result.Point, Is.EqualTo(first));
+    }
+
     [Test]
     [CancelAfter(60_000)]
     public void Create_IsIncrementalWhenTheLineageAllows_AndFullWhenAsked()

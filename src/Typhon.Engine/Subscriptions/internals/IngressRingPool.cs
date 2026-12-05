@@ -408,8 +408,5 @@ internal sealed unsafe class IngressRingPool : ResourceNode, IMemoryResource
 
         // ResourceNode.Dispose frees the slabs, which are children of this node.
         base.Dispose(disposing);
-
-        // Last, so the tree stays walkable while the children dispose — and so a pool recreated under the same id is not silently absent from the tree.
-        Parent?.RemoveChild(this);
     }
 }

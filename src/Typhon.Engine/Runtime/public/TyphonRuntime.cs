@@ -204,6 +204,7 @@ public sealed partial class TyphonRuntime : IDisposable
 
     /// <summary>
     /// Fired once on the first tick. Use to rebuild transient state after crash recovery. The callback receives a valid Transaction for entity operations.
+    /// Subscribe before <see cref="Start"/>: a handler attached after the first tick ran is never invoked.
     /// </summary>
     public event Action<TickContext> OnFirstTick;
 
@@ -3498,8 +3499,12 @@ public sealed partial class TyphonRuntime : IDisposable
 
         // OnFirstTick, then the in-tick queue (#1651): BEFORE the view refresh and the tier-index rebuild below, so the entities they spawn, destroy or move
         // are in this tick's sets — refreshed after them, a set would be one the tier index does not know about, and this tick's systems would miss them.
-        // OnFirstTick: runs once, on the timer thread before workers wake
-        if (!_firstTickExecuted && OnFirstTick != null)
+        // OnFirstTick: runs once, on the timer thread before workers wake. The first tick is spent whether or not anyone subscribed, so a handler attached
+        // later never fires on tick N (#1745); set before the handler runs, so one that throws is not retried. The delegate is read once: a concurrent
+        // unsubscribe between a null check and a second read would have thrown a NullReferenceException on the tick thread.
+        var firstTickHandler = _firstTickExecuted ? null : OnFirstTick;
+        _firstTickExecuted = true;
+        if (firstTickHandler != null)
         {
             var tx = _currentUow.CreateTransaction();
             tx.MarkRuntimeOwned();
@@ -3528,13 +3533,12 @@ public sealed partial class TyphonRuntime : IDisposable
             try
             {
                 using var serial = DagThread.Serial();   // a runtime serial point: a transaction the handler opens is not off-tick (#1651)
-                OnFirstTick.Invoke(ctx);
+                firstTickHandler.Invoke(ctx);
                 tx.Commit();
             }
             finally
             {
                 tx.Dispose();
-                _firstTickExecuted = true; // Set in finally — prevents infinite retry if handler throws
             }
         }
 

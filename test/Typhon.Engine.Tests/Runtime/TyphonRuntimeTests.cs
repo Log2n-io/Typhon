@@ -58,6 +58,40 @@ partial class TyphonRuntimeTests : TestBase<TyphonRuntimeTests>
         Assert.That(runtime.CurrentTickNumber, Is.GreaterThanOrEqualTo(3));
     }
 
+    /// <summary>
+    /// #1746: a second runtime on the same session owns the scheduler's resource path. Before, the disposed first scheduler stayed attached and the second,
+    /// registering under the same id, was silently left out of the tree.
+    /// </summary>
+    [Test]
+    public void ARecreatedRuntime_OwnsTheSchedulerResourcePath()
+    {
+        const string path = "Root/DataEngine/DagScheduler";
+        using var dbe = SetupEngine();
+        var runs = new StrongBox<int>();
+        var options = new RuntimeOptions { WorkerCount = 1, BaseTickRate = 50, StartPaused = true };
+
+        IResourceRegistry registry;
+        DagScheduler firstScheduler;
+        using (var first = CountingRuntime(dbe, runs, options))
+        {
+            first.Start();
+            Assert.That(first.Step(1).Wait(StepTimeoutMs), Is.True, "precondition: the first runtime steps");
+            firstScheduler = first.Scheduler;
+            registry = firstScheduler.Parent.Owner;
+            Assert.That(registry.FindByPath(path), Is.SameAs(firstScheduler), "precondition: the path names the first scheduler");
+            first.Shutdown();
+        }
+
+        Assert.That(registry.FindByPath(path), Is.Null, "the disposed scheduler stayed in the tree");
+
+        using var second = CountingRuntime(dbe, runs, options);
+        second.Start();
+        Assert.That(second.Step(3).Wait(StepTimeoutMs), Is.True, "precondition: the second runtime steps");
+
+        Assert.That(registry.FindByPath(path), Is.SameAs(second.Scheduler), "the path does not name the live scheduler");
+        second.Shutdown();
+    }
+
     [Test]
     public void SystemReceives_ValidTransaction()
     {

@@ -407,4 +407,64 @@ public class ResourceTreeTests
     }
 
     #endregion
+
+    #region Lifecycle Tests (#1746)
+
+    [Test]
+    public void DisposingANode_DetachesItFromItsParent_SoItsIdCanBeReused()
+    {
+        var first = new ResourceNode("Scheduler", ResourceType.Service, _registry.DataEngine);
+        Assert.That(_registry.FindByPath("Root/DataEngine/Scheduler"), Is.SameAs(first), "precondition");
+
+        first.Dispose();
+        Assert.That(_registry.FindByPath("Root/DataEngine/Scheduler"), Is.Null, "a disposed node stays in the tree");
+
+        var second = new ResourceNode("Scheduler", ResourceType.Service, _registry.DataEngine);
+        Assert.That(_registry.FindByPath("Root/DataEngine/Scheduler"), Is.SameAs(second));
+    }
+
+    [Test]
+    public void ACascadeDispose_DetachesEveryDisposedChild()
+    {
+        var parent = new ResourceNode("Parent", ResourceType.Node, _registry.DataEngine);
+        var child = new ResourceNode("Child", ResourceType.Node, parent);
+        _ = new ResourceNode("Grandchild", ResourceType.Node, child);
+
+        parent.Dispose();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parent.Children, Is.Empty);
+            Assert.That(child.Children, Is.Empty);
+            Assert.That(_registry.DataEngine.Children.Any(c => c.Id == "Parent"), Is.False);
+        });
+    }
+
+    /// <summary>Two live nodes under one id (two runtimes alive on one engine): the first keeps the path, and the second's disposal leaves it there.</summary>
+    [Test]
+    public void DisposingALiveDuplicate_DoesNotEvictTheNodeHoldingThePath()
+    {
+        var holder = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
+        var duplicate = new ResourceNode("DagScheduler", ResourceType.Service, _registry.DataEngine);
+        Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "precondition: the first keeps the path");
+
+        duplicate.Dispose();
+
+        Assert.That(_registry.FindByPath("Root/DataEngine/DagScheduler"), Is.SameAs(holder), "the duplicate's disposal evicted the live holder");
+    }
+
+    [Test]
+    public void DisposingAStaleNode_DoesNotEvictTheNewerSiblingThatTookItsId()
+    {
+        var stale = new ResourceNode("Pool", ResourceType.Node, _registry.DataEngine);
+        Assert.That(_registry.DataEngine.RemoveChild(stale), Is.True, "precondition: detached without being disposed");
+        var newer = new ResourceNode("Pool", ResourceType.Node, _registry.DataEngine);
+
+        Assert.That(_registry.DataEngine.RemoveChild(stale), Is.False, "RemoveChild of a stale instance must not remove the newer one");
+        stale.Dispose();
+
+        Assert.That(_registry.FindByPath("Root/DataEngine/Pool"), Is.SameAs(newer));
+    }
+
+    #endregion
 }

@@ -54,6 +54,12 @@ internal sealed class RestoreOutcome
 {
     public uint PointId { get; init; }
 
+    /// <summary>
+    /// The pack the restore resolved the point to, read from its header when the restore opened it. What the result reports — never a second look at the
+    /// store, which a concurrent retention may have pruned the point from by the time the restore returns (#1739).
+    /// </summary>
+    public CatalogPack Point { get; init; }
+
     public BackupKind Kind { get; init; }
 
     public long CheckpointLsn { get; init; }
@@ -241,6 +247,7 @@ internal static class RestoreStager
             return new RestoreOutcome
             {
                 PointId = chain.Point.BackupId,
+                Point = chain.Point,
                 Kind = chain.Point.Kind,
                 CheckpointLsn = chain.Point.CheckpointLsn,
                 PointLsn = chain.Point.PointLsn,
@@ -681,7 +688,21 @@ internal static class RestoreStager
                 uint declared;
                 if (segment.Archived != null)
                 {
-                    using var reader = ArchivedSegmentReader.Open(fs, ArchiveRestorePlanner.SegmentPath(view, segment.Archived));
+                    ArchivedSegmentReader reader;
+                    try
+                    {
+                        reader = ArchivedSegmentReader.Open(fs, ArchiveRestorePlanner.SegmentPath(view, segment.Archived));
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        // Planned, then pruned before it was read (a concurrent retention): the WAL the target needs is gone. The caller discards the
+                        // staging, so nothing is published (#1739).
+                        throw new RestoreTargetUnreachableException(RestoreUnreachableReason.Gap, plan.TimelineId, segment.FirstLsn, plan.TargetLsn, [],
+                            $"archived WAL segment {segment.SegmentId} was removed from the store while the restore was reading it; the restore was "
+                            + "discarded, retry it");
+                    }
+
+                    using var _ = reader;
                     reader.Decode(bytes);
                     declared = segment.Archived.Header.DeclaredSize;
                 }
