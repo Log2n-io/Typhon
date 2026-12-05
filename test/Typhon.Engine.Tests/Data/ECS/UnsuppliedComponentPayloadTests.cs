@@ -704,6 +704,7 @@ class UnsuppliedComponentPayloadTests : TestBase<UnsuppliedComponentPayloadTests
             first.Enable(EcsUnit.Velocity, in v1);
             second.Enable(EcsUnit.Velocity, in v2);
             Assert.That(Used() - beforeTwo, Is.EqualTo(oneSupply), "two supplies through two handles allocate one chain");
+            Assert.That(first.Read(EcsUnit.Velocity).Dx, Is.EqualTo(10f), "the first handle reads the revision both wrote");
             Assert.That(tx.Open(b).Read(EcsUnit.Velocity).Dx, Is.EqualTo(10f), "the later value, before the commit");
             Assert.That(tx.Commit(), Is.True);
         }
@@ -711,6 +712,44 @@ class UnsuppliedComponentPayloadTests : TestBase<UnsuppliedComponentPayloadTests
         using var read = dbe.CreateQuickTransaction();
         var stored = read.Open(b).Read(EcsUnit.Velocity);
         Assert.That((stored.Dx, stored.Dy, stored.Dz), Is.EqualTo((10f, 11f, 12f)));
+    }
+
+    /// <summary>
+    /// A stale handle that adopts a staged mask holding another handle's first supply loads that supply's revision: it reads the value, and re-enables the
+    /// component without a value — where it read content chunk 0 behind a set bit, and refused the enable as never supplied (#1743).
+    /// </summary>
+    [Test]
+    [VerifiesRule("ENABLE-02")]
+    public void Versioned_AStaleHandle_SeesAnotherHandlesSupply([Values] bool adoptThroughAnotherChange)
+    {
+        using var dbe = SetupEngine();
+        var b = SpawnRecycledVersioned(dbe);
+
+        using (var tx = dbe.CreateQuickTransaction())
+        {
+            var supplier = tx.OpenMut(b);
+            var stale = tx.OpenMut(b);
+            var v = new EcsVelocity(7, 8, 9);
+            supplier.Enable(EcsUnit.Velocity, in v);
+
+            if (adoptThroughAnotherChange)
+            {
+                stale.Disable(EcsUnit.Position);
+                Assert.That(stale.IsEnabled(EcsUnit.Velocity), Is.True, "premise: the stale handle adopted the supply's bit");
+                Assert.That(stale.Read(EcsUnit.Velocity).Dx, Is.EqualTo(7f), "the supplied value, not content chunk 0");
+                stale.Disable(EcsUnit.Velocity);
+            }
+
+            stale.Enable(EcsUnit.Velocity);   // a re-enable of a supplied component needs no value
+            Assert.That(stale.Read(EcsUnit.Velocity).Dy, Is.EqualTo(8f));
+            Assert.That(tx.Commit(), Is.True);
+        }
+
+        using var read = dbe.CreateQuickTransaction();
+        var e = read.Open(b);
+        Assert.That(e.IsEnabled(EcsUnit.Velocity), Is.True);
+        Assert.That(e.Read(EcsUnit.Velocity).Dz, Is.EqualTo(9f));
+        Assert.That(e.IsEnabled(EcsUnit.Position), Is.EqualTo(!adoptThroughAnotherChange));
     }
 
     /// <summary>Spawns B against a chunk deliberately recycled from a destroyed A, omitting Velocity.</summary>

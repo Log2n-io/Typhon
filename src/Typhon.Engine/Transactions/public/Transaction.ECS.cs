@@ -88,15 +88,6 @@ public unsafe partial class Transaction
             return entry.VerLoc[slot];
         }
 
-        // Already supplied by this transaction through another handle, opened before it: that handle's copy still reads the slot absent. The value goes
-        // into the revision this transaction created — a second creation would be a second chain for one component (ENABLE-02, #1743).
-        if (info.SingleCache.TryGetValue((long)id.RawValue, out var supplied))
-        {
-            var current = info.CompContentAccessor.GetChunkAsSpan(supplied.CurCompContentChunkId, true);
-            Unsafe.WriteUnaligned(ref current[table.ComponentOverhead], value);
-            return supplied.CurCompContentChunkId;
-        }
-
         // Same construction the spawn path uses, at the CURRENT TSN rather than the spawn's, so the revision is a normal mid-life creation: a reader on an
         // older snapshot resolves no chain for this slot and correctly sees the component as absent.
         var chunkId = AllocateVersionedSlotContent(meta, table, slot, id, out _);
