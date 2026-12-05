@@ -204,9 +204,41 @@ public sealed partial class TyphonRuntime : IDisposable
 
     /// <summary>
     /// Fired once on the first tick. Use to rebuild transient state after crash recovery. The callback receives a valid Transaction for entity operations.
-    /// Subscribe before <see cref="Start"/>: a handler attached after the first tick ran is never invoked.
     /// </summary>
-    public event Action<TickContext> OnFirstTick;
+    /// <remarks>
+    /// Subscribe before <see cref="Start"/>. Once the first tick has begun, subscribing throws <see cref="InvalidOperationException"/>: the handler
+    /// would never run (#1745). The first tick is spent before anything can fail — a handler that throws, or a failure creating its transaction, is
+    /// never retried, and the hook does not fire again.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Subscribing after the first tick has begun.</exception>
+    public event Action<TickContext> OnFirstTick
+    {
+        add
+        {
+            lock (_firstTickLock)
+            {
+                if (_firstTickExecuted)
+                {
+                    throw new InvalidOperationException(
+                        "OnFirstTick was subscribed after the runtime's first tick began: the handler would never run. Subscribe before Start.");
+                }
+
+                _onFirstTick += value;
+            }
+        }
+        remove
+        {
+            lock (_firstTickLock)
+            {
+                _onFirstTick -= value;
+            }
+        }
+    }
+
+    // OnFirstTick's handlers and the guard pairing a subscription with tick 0's spend of _firstTickExecuted: either the handler is in the snapshot tick 0
+    // takes, or its subscription throws (#1745). The tick path takes it once, on tick 0 only.
+    private Action<TickContext> _onFirstTick;
+    private readonly Lock _firstTickLock = new();
 
     /// <summary>
     /// Fired during <see cref="Shutdown"/>. Use for cleanup (save player state, etc.). The callback receives a dedicated Transaction (Immediate durability).
@@ -3499,11 +3531,19 @@ public sealed partial class TyphonRuntime : IDisposable
 
         // OnFirstTick, then the in-tick queue (#1651): BEFORE the view refresh and the tier-index rebuild below, so the entities they spawn, destroy or move
         // are in this tick's sets — refreshed after them, a set would be one the tier index does not know about, and this tick's systems would miss them.
-        // OnFirstTick: runs once, on the timer thread before workers wake. The first tick is spent whether or not anyone subscribed, so a handler attached
-        // later never fires on tick N (#1745); set before the handler runs, so one that throws is not retried. The delegate is read once: a concurrent
-        // unsubscribe between a null check and a second read would have thrown a NullReferenceException on the tick thread.
-        var firstTickHandler = _firstTickExecuted ? null : OnFirstTick;
-        _firstTickExecuted = true;
+        // OnFirstTick: runs once, on the timer thread before workers wake. The first tick is spent whether or not anyone subscribed, and under the lock
+        // the subscription takes, so a later subscription throws instead of firing on tick N (#1745); spent before the transaction and the handler, so a
+        // failure in either is not retried. The handlers are read once, into a local.
+        Action<TickContext> firstTickHandler = null;
+        if (!_firstTickExecuted)
+        {
+            lock (_firstTickLock)
+            {
+                _firstTickExecuted = true;
+                firstTickHandler = _onFirstTick;
+            }
+        }
+
         if (firstTickHandler != null)
         {
             var tx = _currentUow.CreateTransaction();

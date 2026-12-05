@@ -35,25 +35,17 @@ public static partial class BackupOperations
         ArgumentException.ThrowIfNullOrEmpty(bundle);
         ArgumentException.ThrowIfNullOrEmpty(store);
         options ??= new BackupCreateOptions();
-        var point = OfflineCapture.Create(bundle, store, new CreateOptions
+        OfflineCapture.Create(bundle, store, new CreateOptions
         {
             Full = options.Full,
             WalDirectory = options.WalDirectory,
             Cancellation = options.Cancellation,
             Progress = options.Progress,
             Logger = options.Logger,
-        });
-        // The published pack's own header — not a scan of every pack of the store (#1739).
-        try
-        {
-            using var reader = PackReader.Open(StoreFileSystem.Instance, point.PackPath);
-            return Summarize(CatalogPack.From(System.IO.Path.GetFileName(point.PackPath), point.PackBytes, reader.Header, reader.Footer));
-        }
-        catch (System.IO.FileNotFoundException)
-        {
-            // Compacted away since it was published: the store still names the point by its standing pack.
-            return Summarize(Standing(StoreView.Open(store, log: options.Logger, trustCatalog: false), point.BackupId));
-        }
+        }, out var published);
+
+        // The point as the store recorded it when it published it: no second read of the store, which a concurrent retention could change (#1739).
+        return Summarize(published);
     }
 
     /// <summary>

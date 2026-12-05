@@ -48,7 +48,13 @@ internal static class OfflineCapture
     /// <see cref="DatabaseLockedException"/> when a process holds the database, <see cref="StorageException"/> when the bundle cannot be backed up as
     /// configured, and the store's exceptions.
     /// </summary>
-    public static BackupPointInfo Create(string bundle, string storePath, CreateOptions options = null)
+    public static BackupPointInfo Create(string bundle, string storePath, CreateOptions options = null) => Create(bundle, storePath, options, out _);
+
+    /// <summary>
+    /// <see cref="Create(string, string, CreateOptions)"/>, also handing back the published point as the store recorded it (#1739): what a caller
+    /// reports without reading the store again — a second read could find the point already compacted or pruned.
+    /// </summary>
+    public static BackupPointInfo Create(string bundle, string storePath, CreateOptions options, out CatalogPack published)
     {
         options ??= CreateOptions.Default;
         var log = options.Logger ?? NullLogger.Instance;
@@ -84,7 +90,7 @@ internal static class OfflineCapture
 
             using (data)
             {
-                return Capture(bundle, storePath, data, options, log);
+                return Capture(bundle, storePath, data, options, log, out published);
             }
         }
         finally
@@ -93,7 +99,8 @@ internal static class OfflineCapture
         }
     }
 
-    private static BackupPointInfo Capture(string bundle, string storePath, SafeFileHandle data, CreateOptions options, ILogger log)
+    private static BackupPointInfo Capture(string bundle, string storePath, SafeFileHandle data, CreateOptions options, ILogger log,
+        out CatalogPack published)
     {
         // 2 IMAGE — what the data file says about itself.
         var length = RandomAccess.GetLength(data);
@@ -153,6 +160,8 @@ internal static class OfflineCapture
         }
 
         using var session = BackupStore.OpenForWrite(storePath, databaseId, createIfMissing: true, options.StoreFileSystem, log);
+        CatalogPack recorded = null;
+        session.Published = pack => recorded = pack;
         var kind = BackupAdmission.Decide(options.Full ? BackupKind.Full : BackupKind.Incremental, lineage, session, timelineId, timelineParent,
             out var parent);
         var plan = new BackupPointPlan(databaseId, timelineId, kind, kind == BackupKind.Incremental ? lineage.ChainId : Guid.Empty,
@@ -184,6 +193,7 @@ internal static class OfflineCapture
             BackupStateFile.Rewrite(statePath, previous, session.StoreId, point.ChainId, point.BackupId, point.PointLsn, flushToDisk: true);
         }
 
+        published = recorded;
         return point;
     }
 

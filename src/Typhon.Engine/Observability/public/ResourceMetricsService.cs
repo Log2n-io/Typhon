@@ -54,7 +54,7 @@ public sealed class ResourceMetricsService : IDisposable
 
     private volatile HealthStatus _previousStatus = HealthStatus.Healthy;
     private volatile bool _isRunning;
-    private bool _disposed;
+    private volatile bool _disposed;
     private bool _timerArmed;
 
     /// <summary>
@@ -205,11 +205,19 @@ public sealed class ResourceMetricsService : IDisposable
     {
         lock (_sampleLock)
         {
-            // A tick the timer queued before Stop (or Dispose) must not sample after it.
+            // A tick the timer queued before Stop (or Dispose) must not sample after it, nor a ForceUpdate that raced Dispose: Dispose waits for this
+            // lock, so once it returns no sample touches the exporter or the registry.
             if (fromTimer && !_isRunning)
             {
                 return;
             }
+
+            ObjectDisposedException.ThrowIf(_disposed && !fromTimer, this);
+            if (_disposed)
+            {
+                return;
+            }
+
             SampleCore();
         }
     }
@@ -256,7 +264,8 @@ public sealed class ResourceMetricsService : IDisposable
     }
 
     /// <summary>
-    /// Disposes the timer and stops the service.
+    /// Disposes the timer and stops the service. Waits for a sample in flight on another thread, so an owner may dispose the exporter or the registry as
+    /// soon as this returns; called from a handler of the sample itself, it cannot wait for it, and that sample completes after it returns.
     /// </summary>
     public void Dispose()
     {
@@ -271,6 +280,14 @@ public sealed class ResourceMetricsService : IDisposable
             Disarm();
             _disposed = true;
             _snapshotTimer.Dispose();
+        }
+
+        // Outside the state lock: a sample holds the sample lock and its handlers may take the state lock (the order is sample, then state).
+        if (!_sampleLock.IsHeldByCurrentThread)
+        {
+            lock (_sampleLock)
+            {
+            }
         }
     }
 }
