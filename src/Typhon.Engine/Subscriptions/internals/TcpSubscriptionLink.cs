@@ -289,8 +289,15 @@ internal sealed class TcpSubscriptionLink : ISubscriptionLink, IAdmissionObserve
         finally
         {
             await _tornDown.Task.ConfigureAwait(false);
-            ReportClosed();
-            _closed.TrySetResult();
+            try
+            {
+                ReportClosed();
+            }
+            finally
+            {
+                // Even past a throwing OnClosed: the serve awaits this, and a serve that never ends holds a transport stop open for ever.
+                _closed.TrySetResult();
+            }
         }
     }
 
@@ -476,14 +483,32 @@ internal sealed class TcpSubscriptionLink : ISubscriptionLink, IAdmissionObserve
         {
             // Neither the gate nor the token source is disposed: a send or a receive can still be unwinding through them on another thread, and an
             // ObjectDisposedException there would be a real failure reported for a link that had already closed cleanly. Both are managed-only.
-            _tornDown.TrySetResult();
-
-            // A receive loop that has started reports the close itself once it has exited (#1762); reporting here could overlap an OnMessage still running
-            // on the loop's thread. BeginClose's exchange fenced before this read, so a loop this misses has seen IsClosing and calls nothing but OnClosed.
-            if (Volatile.Read(ref _receiveLoopStarted) == 0)
+            try
             {
-                ReportClosed();
-                _closed.TrySetResult();
+                // A receive loop that has started reports the close itself once it has exited (#1762); reporting here could overlap an OnMessage still
+                // running on the loop's thread. BeginClose's exchange fenced before this read, so a loop this misses has seen IsClosing and calls nothing but
+                // OnClosed.
+                if (Volatile.Read(ref _receiveLoopStarted) == 0)
+                {
+                    try
+                    {
+                        ReportClosed();
+                    }
+                    catch (Exception)
+                    {
+                        // A connection whose OnClosed throws has nobody above this thread to tell, the same as the serve's own catch on the loop's path.
+                    }
+                    finally
+                    {
+                        _closed.TrySetResult();
+                    }
+                }
+            }
+            finally
+            {
+                // Only after the report above has returned: a loop that starts while this thread is inside OnClosed waits here, so neither Closed nor the
+                // serve — nor a transport stop counting serves — completes in the middle of that call.
+                _tornDown.TrySetResult();
             }
         }
     }

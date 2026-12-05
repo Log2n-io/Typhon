@@ -1022,9 +1022,13 @@
   invariant WebSocket: that task completes only after every upgraded connection the endpoint tracked was closed with 1001, its receive loop exited
     and reported OnClosed from its own finally, and the endpoint unregistered it (ConnectionCount zero); an upgrade that registers once the stop has
     begun is closed 1001 without reaching the acceptor
-  invariant a stopped TcpSubscriptionTransport refuses Start: a listener bound after its stop completed is one nothing would ever close
+  invariant a stopped TcpSubscriptionTransport refuses Start: a listener bound after its stop completed is one nothing would ever close; a Start
+    that races a stop either has its accept loop seen and drained by that stop or sees the stop itself, disposes its listener and throws
   invariant a link whose receive loop has started delivers OnClosed from that loop, after it exited and after the teardown finished, never from the
-    teardown thread: a connection is never called from two threads at once (ISubscriptionTransport)
+    teardown thread: a connection is never called from two threads at once (ISubscriptionTransport); when the teardown does report (the close
+    landed before the loop started), the loop that starts next waits for that OnClosed to return, so Closed, the serve and the stop never complete
+    inside it
+  invariant an OnClosed that throws still completes the link's Closed and ends its serve, on either transport: the stop never hangs on it
   scope: TcpSubscriptionTransport.StopAsync, TcpSubscriptionTransport.ServeAsync, TcpSubscriptionTransport.AcceptLoopAsync,
     TcpSubscriptionTransport.Start, TcpSubscriptionLink.RunReceiveLoopAsync, TcpSubscriptionLink.CloseCoreAsync, ISubscriptionTransport.StopAsync,
     WebSocketSubscriptionTransport.StopAsync, WebSocketSubscriptionTransport.TryRegister, WebSocketSubscriptionTransport.Unregister,
@@ -1040,9 +1044,13 @@
   verified: TcpTransportTests.AStopCompletesOnlyAfterTheReceiveLoopExitedAndTheLinkIsRemoved (a connection parked in OnMessage: the stop stays pending
     after the client saw the FIN, no OnClosed while parked, the link still counted; once released, one OnClosed with 1001 and ConnectionCount zero),
     its mutant AStopThatDoesNotWaitForItsServesIsDetected, and TcpTransportTests.OverlappingStopsShareOneCompletion (the second call returns the
-    first's task, pending while the first drains), TcpTransportTests.AStoppedTransportRefusesToStart; for WebSocket,
+    first's task, pending while the first drains), TcpTransportTests.AStoppedTransportRefusesToStart,
+    TcpTransportTests.ACloseBeforeTheLoopStartsHoldsTheStopUntilOnClosedReturns (a seam between Attach and the loop's start),
+    TcpTransportTests.AThrowingOnClosedStillLetsTheStopComplete (both paths) and TcpTransportTests.ALinkRegisteredAfterTheSweepClosesItselfAndIsNeverAccepted
+    (a seam before registration); for WebSocket,
     WebSocketStopTests.AStopClosesEveryConnectionAndWaitsForItsReceiveLoop (the same parked-OnMessage scenario through TestHost, overlapping calls
-    sharing the task), its mutant AStopThatDoesNotWaitForItsReceiveLoopsIsDetected, and WebSocketStopTests.AnUpgradeArrivingDuringAStopIsRefused. The
+    sharing the task), its mutant AStopThatDoesNotWaitForItsReceiveLoopsIsDetected, WebSocketStopTests.AnUpgradeArrivingDuringAStopIsClosedWith1001AndNeverAccepted
+    (end to end through a seam before registration: the client reads 1001) and WebSocketStopTests.AThrowingOnClosedStillLetsTheStopComplete. The
     old WebSocket stop only flipped a flag and left the connections to Kestrel.
 
 ## Module: Per-Session Frames
