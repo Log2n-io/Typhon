@@ -469,6 +469,14 @@ internal sealed class EventHub
     // The last tick EncodeTick ran for: a tick that starts after one that did not encode discards what that one emitted.
     private uint _lastEncoded;
 
+    // Whether EncodeTick has run: before it, no reliable slot holds anything, so the first encode has no skipped tick to reclaim (#1757).
+    private bool _encodedAny;
+
+    /// <summary>
+    /// Test seam (#1757): reliable-ring slots visited to reclaim ticks no encode reached — cumulative; the current tick's own slot is not one.
+    /// </summary>
+    internal long ReliableSkippedVisits;
+
     /// <summary>Events encoded — cumulative.</summary>
     public long Encoded;
 
@@ -926,7 +934,13 @@ internal sealed class EventHub
         var ring = 0;
         if (HasReliable)
         {
-            for (var t = Math.Max(_lastEncoded + 1, tick - (uint)_reliable.Length + 1); t != tick && t != 0; t++)
+            // The ticks strictly between the last encode and this one, of which only the newest Length - 1 can still hold a slot that is not this tick's.
+            // Counted, not bounded by tick numbers: `tick - Length + 1` wrapped below depth and walked every future empty slot (#1757); unsigned
+            // distances also stay right across a uint wrap of the tick number. Ticks are encoded in increasing order.
+            var skipped = _encodedAny ? tick - _lastEncoded - 1 : 0u;
+            skipped = Math.Min(skipped, (uint)_reliable.Length - 1);
+            ReliableSkippedVisits += skipped;
+            for (var t = tick - skipped; t != tick; t++)
             {
                 ReleaseReliable((int)(t & (uint)_reliableMask));
             }
@@ -998,6 +1012,7 @@ internal sealed class EventHub
         }
 
         _lastEncoded = tick;
+        _encodedAny = true;
 
         if (reliable != null)
         {
