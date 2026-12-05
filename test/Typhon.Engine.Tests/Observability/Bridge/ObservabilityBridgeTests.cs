@@ -696,6 +696,81 @@ public class ObservabilityBridgeTests
         Assert.That(alerts.Count, Is.EqualTo(initialAlertCount));
     }
 
+    /// <summary>
+    /// #1742: a handler of Start's synchronous first sample that stops the service leaves it stopped — the periodic timer is never armed. Asserted on the
+    /// armed state rather than by waiting for samples that must not come, so the result does not depend on timing.
+    /// </summary>
+    [Test]
+    public void ResourceMetricsService_StopInsideTheFirstSample_LeavesTheTimerDisarmed()
+    {
+        var resource = new TestMetricResource("PageCache", _registry.Storage) { CapacityCurrent = 85, CapacityMax = 100 };
+        _registry.Storage.RegisterChild(resource);
+
+        var options = new ObservabilityBridgeOptions { SnapshotInterval = TimeSpan.FromMilliseconds(40) };
+        using var exporter = new ResourceMetricsExporter(_graph, options);
+        var checker = new ResourceHealthChecker(exporter, options);
+        var generator = new ResourceAlertGenerator(options);
+        using var service = new ResourceMetricsService(exporter, checker, generator, options);
+        var changes = 0;
+        service.HealthStatusChanged += (_, _) =>
+        {
+            changes++;
+            service.Stop();
+        };
+
+        service.Start();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(changes, Is.EqualTo(1), "precondition: the first sample raised the transition");
+            Assert.That(service.IsRunning, Is.False);
+            Assert.That(service.IsTimerArmed, Is.False, "Start armed the timer after its first sample stopped the service");
+        });
+    }
+
+    /// <summary>#1742: a handler of the first sample that disposes the service makes Start return quietly, not throw ObjectDisposedException.</summary>
+    [Test]
+    public void ResourceMetricsService_DisposeInsideTheFirstSample_StartDoesNotThrow()
+    {
+        var resource = new TestMetricResource("PageCache", _registry.Storage) { CapacityCurrent = 85, CapacityMax = 100 };
+        _registry.Storage.RegisterChild(resource);
+
+        var options = new ObservabilityBridgeOptions { SnapshotInterval = TimeSpan.FromMilliseconds(40) };
+        using var exporter = new ResourceMetricsExporter(_graph, options);
+        var checker = new ResourceHealthChecker(exporter, options);
+        var generator = new ResourceAlertGenerator(options);
+        var service = new ResourceMetricsService(exporter, checker, generator, options);
+        service.HealthStatusChanged += (_, _) => service.Dispose();
+
+        Assert.DoesNotThrow(() => service.Start());
+        Assert.That(service.IsRunning, Is.False);
+        Assert.That(service.IsTimerArmed, Is.False);
+    }
+
+    /// <summary>#1742: a timer tick that starts after Stop — one the timer had already queued — takes no sample.</summary>
+    [Test]
+    public void ResourceMetricsService_ATimerTickAfterStop_TakesNoSample()
+    {
+        var resource = new TestMetricResource("PageCache", _registry.Storage) { CapacityCurrent = 50, CapacityMax = 100 };
+        _registry.Storage.RegisterChild(resource);
+
+        var options = new ObservabilityBridgeOptions { SnapshotInterval = TimeSpan.FromMinutes(10) };
+        using var exporter = new ResourceMetricsExporter(_graph, options);
+        var checker = new ResourceHealthChecker(exporter, options);
+        var generator = new ResourceAlertGenerator(options);
+        using var service = new ResourceMetricsService(exporter, checker, generator, options);
+        var changes = 0;
+        service.HealthStatusChanged += (_, _) => changes++;
+
+        service.Start();
+        service.Stop();
+        resource.CapacityCurrent = 85;   // a sample now would raise Healthy → Degraded
+        service.OnTimerTick(null);
+
+        Assert.That(changes, Is.Zero, "a tick after Stop sampled");
+        Assert.That(service.CurrentStatus, Is.EqualTo(HealthStatus.Healthy));
+    }
+
     #endregion
 
     #region HealthThresholds Tests
