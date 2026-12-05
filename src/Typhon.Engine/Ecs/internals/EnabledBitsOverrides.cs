@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Extensions.Logging;
 
@@ -45,6 +47,116 @@ internal partial class EnabledBitsOverrides
 
     /// <summary>Number of walks <see cref="Prune"/> made. Test seam: a prune at an unchanged floor must not walk.</summary>
     internal int _pruneWalks;
+
+    /// <summary>
+    /// The snapshots of the readers the transaction chain does not hold — <see cref="PointInTimeAccessor"/>s — whose floor bounds every prune as the chain's
+    /// floor does: a change stamped after such a snapshot is never pruned while it lives (VIS-10). Copy-on-write: replaced under <see cref="_pinsLock"/> when
+    /// a reader comes or goes (rare), read lock-free by the prune. A reader moving its snapshot writes only its own pin.
+    /// </summary>
+    private SnapshotPin[] _pins = [];
+    private readonly Lock _pinsLock = new();
+
+    /// <summary>
+    /// One unregistered reader's snapshot (<see cref="PointInTimeAccessor"/>): its TSN, which only its owner writes (<see cref="MovePin"/>), and every prune
+    /// reads. Padded to keep the TSN alone on its cache line: two readers attaching at once write two pins.
+    /// </summary>
+    [StructLayout(LayoutKind.Explicit, Size = 136)]
+    internal sealed class SnapshotPin
+    {
+        [FieldOffset(64)]
+        internal long Tsn = long.MaxValue;
+
+        // The line after the TSN's stays the pin's own, whatever is allocated next.
+        [FieldOffset(128)]
+        internal long PadEnd;
+    }
+
+    /// <summary>A pin for an unregistered reader, holding nothing until <see cref="MovePin"/> sets its snapshot. Once per reader: takes the lock.</summary>
+    internal SnapshotPin RegisterPin()
+    {
+        var pin = new SnapshotPin();
+        lock (_pinsLock)
+        {
+            var grown = new SnapshotPin[_pins.Length + 1];
+            _pins.CopyTo(grown, 0);
+            grown[^1] = pin;
+            Volatile.Write(ref _pins, grown);
+        }
+
+        return pin;
+    }
+
+    /// <summary>The reader's snapshot moves to <paramref name="tsn"/>, lock-free: its own pin only. Before drawing a TSN, the owner moves it to a bound at or
+    /// below that TSN.</summary>
+    /// <remarks>
+    /// <para>
+    /// The ordering, on x64 and arm64. The owner: (1) <c>Interlocked.Exchange</c> of its pin to the counter's current value, (2) the TSN draw, an
+    /// <c>Interlocked.Increment</c> of the counter, (3) <c>Interlocked.Exchange</c> of its pin to the TSN. The prune: (a) its floor computed from a read of
+    /// the counter (<c>ComputeNextMinTSN</c>), (b) <c>Interlocked.MemoryBarrier</c>, (c) a <c>Volatile.Read</c> of every pin (<see cref="PinFloor"/>).
+    /// Interlocked operations are full fences on both architectures (a locked instruction on x64; a barrier-bracketed exclusive pair or LSE atomic on
+    /// arm64), so (1) is ordered before (2) and (a) before (c). Store-buffering is the only reordering to fear here and the two fences forbid its outcome:
+    /// either (c) sees (1) — the pin is at or below the TSN — or (1) follows (c), so (2) follows (a), the TSN is above the counter value (a) read, and the
+    /// prune's floor (at most that value plus one) is at or below the TSN: nothing stamped after the snapshot is under it. A pin (c) reads stale holds the
+    /// previous, lower TSN, or long.MaxValue before its first move — the first only delays a prune; the second is the case just argued.
+    /// </para>
+    /// <para>
+    /// (3) may lag: a prune that still sees the provisional value keeps more than it must, never less.
+    /// </para>
+    /// </remarks>
+    internal static void MovePin(SnapshotPin pin, long tsn) => Interlocked.Exchange(ref pin.Tsn, tsn);
+
+    /// <summary>The reader is gone: its pin no longer bounds the prune.</summary>
+    internal void UnregisterPin(SnapshotPin pin)
+    {
+        Interlocked.Exchange(ref pin.Tsn, long.MaxValue);
+        lock (_pinsLock)
+        {
+            var pins = _pins;
+            var index = Array.IndexOf(pins, pin);
+            if (index < 0)
+            {
+                return;
+            }
+
+            var shrunk = new SnapshotPin[pins.Length - 1];
+            Array.Copy(pins, 0, shrunk, 0, index);
+            Array.Copy(pins, index + 1, shrunk, index, pins.Length - index - 1);
+            Volatile.Write(ref _pins, shrunk);
+        }
+    }
+
+    /// <summary>The lowest TSN any live pin holds, <see cref="long.MaxValue"/> with none: a lock-free scan of the pins.</summary>
+    private long PinFloor()
+    {
+        var floor = long.MaxValue;
+        foreach (var pin in Volatile.Read(ref _pins))
+        {
+            var tsn = Volatile.Read(ref pin.Tsn);
+            floor = tsn < floor ? tsn : floor;
+        }
+
+        return floor;
+    }
+
+    /// <summary>
+    /// Whether a prune at a floor no higher than <paramref name="floorBound"/> could remove something: a cheap, fence-free upper bound for a dispose to ask
+    /// before it computes the real floor. A stale answer only delays a prune or costs one empty floor computation.
+    /// </summary>
+    internal bool PruneMayRemove(long floorBound)
+    {
+        if (_overrideCount == 0)
+        {
+            return false;
+        }
+
+        var prunableAt = Volatile.Read(ref _prunableAt);
+        if (prunableAt > floorBound)
+        {
+            return false;
+        }
+
+        return _pins.Length == 0 || prunableAt <= PinFloor();
+    }
 
     internal EnabledBitsOverrides(ILogger log = null) => _log = log;
 
@@ -118,30 +230,51 @@ internal partial class EnabledBitsOverrides
 
     private EnabledBitsHistory HistoryOf(EntityId entityId)
     {
-        return _overrides.GetOrAdd(entityId, static (_, self) =>
+        while (true)
         {
-            int count = Interlocked.Increment(ref self._overrideCount);
-
-            // Track peak for diagnostics
-            int peak;
-            do
+            if (_overrides.TryGetValue(entityId, out var existing))
             {
-                peak = self._peakOverrideCount;
-                if (count <= peak)
-                {
-                    break;
-                }
-            } while (Interlocked.CompareExchange(ref self._peakOverrideCount, count, peak) != peak);
-
-            // Warn once if override count grows suspiciously large (stale transactions blocking cleanup)
-            if (count >= HighWaterMarkWarningThreshold && !self._highWaterMarkWarned)
-            {
-                self._highWaterMarkWarned = true;
-                self.LogHighOverrideCount(count);
+                return existing;
             }
 
-            return new EnabledBitsHistory();
-        }, this);
+            // Counted only by the thread whose history went in. GetOrAdd's factory runs on every racing thread and counted each, so the count never got
+            // back to zero: no fast path, and a prune due on every dispose for the life of the engine.
+            var created = new EnabledBitsHistory();
+            HistoryRaceProbeForTest?.Invoke(entityId);
+            if (!_overrides.TryAdd(entityId, created))
+            {
+                continue;
+            }
+
+            CountAdded();
+            return created;
+        }
+    }
+
+    /// <summary>Test seam: runs between a history's creation and its insertion — a racing thread's insertion of the same key, staged on one thread.</summary>
+    internal Action<EntityId> HistoryRaceProbeForTest;
+
+    private void CountAdded()
+    {
+        int count = Interlocked.Increment(ref _overrideCount);
+
+        // Track peak for diagnostics
+        int peak;
+        do
+        {
+            peak = _peakOverrideCount;
+            if (count <= peak)
+            {
+                break;
+            }
+        } while (Interlocked.CompareExchange(ref _peakOverrideCount, count, peak) != peak);
+
+        // Warn once if override count grows suspiciously large (stale transactions blocking cleanup)
+        if (count >= HighWaterMarkWarningThreshold && !_highWaterMarkWarned)
+        {
+            _highWaterMarkWarned = true;
+            LogHighOverrideCount(count);
+        }
     }
 
     /// <summary>
@@ -151,7 +284,21 @@ internal partial class EnabledBitsOverrides
     public void Prune(long minTSN)
     {
         // O(1) and allocation-free until the floor passes the lowest stamp a walk can remove: the prune runs at each tail retirement while any override lives.
-        if (_overrideCount == 0 || Interlocked.Read(ref _prunableAt) > minTSN)
+        if (!PruneMayRemove(minTSN))
+        {
+            return;
+        }
+
+        // The unregistered readers bound the floor too, read after a full fence that follows the caller's computation of minTSN (see MovePin): a
+        // point-in-time snapshot older than the chain's floor keeps every change stamped after it.
+        Interlocked.MemoryBarrier();
+        var pinFloor = PinFloor();
+        if (pinFloor < minTSN)
+        {
+            minTSN = pinFloor;
+        }
+
+        if (Interlocked.Read(ref _prunableAt) > minTSN)
         {
             return;
         }
