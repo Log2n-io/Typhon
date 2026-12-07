@@ -35,7 +35,7 @@ Application code needs a single, type-safe entry point for finding entities — 
 - `WhereField` predicates must reference `[Index]`-carrying fields; unsupported syntax (method calls, arithmetic, field-to-field comparisons) throws `NotSupportedException` immediately inside `WhereField`, while a resolvable-but-unindexed field throws `InvalidOperationException` at the first terminal call.
 - Supported operators: `==`, `!=`, `>`, `<`, `>=`, `<=`, combined with `&&`, `||`, `!` (De Morgan's law applied at parse time). String-typed fields (`String64`) aren't supported in `WhereField`/`OrderByField` — use `.Where(lambda)` instead.
 - `ToView()` rejects `OrderBy`/`Skip`/`Take` (a view is unordered) and rejects mixing `WhereField` with a spatial predicate or a chained `.Where(...)`.
-- `NavigateField<TSource, TTarget>(fkSelector)` starts a separate FK-join query path (`EcsNavigationQueryBuilder`) — its predicates compose with the source archetype mask but not with the OR/spatial forms above.
+- `NavigateField<TSource, TTarget>(fkSelector)` starts a separate FK-join query path (`EcsNavigationQueryBuilder`) — it takes only the source archetype mask (`Query`/`QueryExact`, `With`, `Without`); any other source clause (`Enabled`/`Disabled`, `WhereField`, `Where`, spatial predicates, `InRealm`, `OrderBy`/`Skip`/`Take`) throws `NotSupportedException` at the `NavigateField` call.
 - Parsing is a one-time cold-path cost (~100µs) per query/view construction; the compiled `FieldEvaluator[]` is what runs on the hot path.
 
 ## 🧪 Tests
