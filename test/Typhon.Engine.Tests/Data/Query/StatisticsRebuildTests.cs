@@ -656,6 +656,68 @@ class StatisticsRebuildTests : TestBase<StatisticsRebuildTests>
         Assert.That(worker.LastError, Is.Null);
     }
 
+    /// <summary>
+    /// #1772: <c>LastError</c> was set by a failed rebuild and never cleared, so once the cause was gone it still reported the failure. It reflects the
+    /// latest sweep: a rebuild that fails sets it, and the next sweep — which retries the archetype, its mutation count kept — clears it on success.
+    /// </summary>
+    [Test]
+    public void Worker_LastError_ClearedByTheNextSuccessfulSweep()
+    {
+        using var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
+        RegisterComponents(dbe);
+        dbe.InitializeArchetypes();
+        var ct = dbe.GetComponentTable<CompD>();
+
+        for (int i = 0; i < 100; i++)
+        {
+            CreateAndCommitCompD(dbe, 1.0f, i, 1.0);
+        }
+
+        var cluster = ClusterOf(dbe, ct);
+        cluster.MutationsSinceRebuild = 2000;
+
+        var options = new StatisticsOptions { Enabled = true, PollIntervalMs = 60000, MutationThreshold = 1000, MinEntitiesForRebuild = 50 };
+        using var worker = new StatisticsWorker(dbe, options, dbe.EpochManager, dbe);
+        var fault = new InvalidOperationException("a rebuild that failed");
+        worker.BeforeRebuildForTest = state =>
+        {
+            if (ReferenceEquals(state, cluster))
+            {
+                throw fault;
+            }
+        };
+        worker.Start();
+        worker.ForceRebuild();
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (worker.LastError == null && DateTime.UtcNow < deadline)
+        {
+            System.Threading.Thread.Sleep(1);
+        }
+
+        Assert.That(worker.LastError, Is.SameAs(fault), "premise: the failing rebuild is reported");
+        Assert.That(cluster.MutationsSinceRebuild, Is.EqualTo(2000), "premise: a failed rebuild keeps its count, so the next sweep retries it");
+
+        worker.BeforeRebuildForTest = null;
+        worker.ForceRebuild();
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (cluster.MutationsSinceRebuild != 0 && DateTime.UtcNow < deadline)
+        {
+            System.Threading.Thread.Sleep(1);
+        }
+
+        Assert.That(cluster.MutationsSinceRebuild, Is.Zero, "premise: the retry succeeded");
+
+        // The verdict is published after the sweep's last archetype; the count resets inside it. Wait for the publication, bounded.
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (worker.LastError != null && DateTime.UtcNow < deadline)
+        {
+            System.Threading.Thread.Sleep(1);
+        }
+
+        Assert.That(worker.LastError, Is.Null, "a successful sweep clears the failure the previous one reported");
+    }
+
     [Test]
     public void RebuildAll_WithSampling_ReasonableEstimate()
     {

@@ -78,19 +78,20 @@ internal sealed unsafe class ReplicationBlockPool : ResourceNode, IMemoryResourc
     /// <param name="layout">The archetype's block layout; fixes the stride for the pool's lifetime.</param>
     /// <param name="options">Operator configuration; <see cref="SubscriptionsOptions.StatePoolBudgetBytes"/> is the ceiling this pool honours.</param>
     public ReplicationBlockPool(string id, IResource parent, IMemoryAllocator allocator, ReplicationBlockLayout layout, SubscriptionsOptions options)
-        : base(id, ResourceType.Allocator, parent, ExhaustionPolicy.Degrade)
-    {
-        ArgumentNullException.ThrowIfNull(allocator);
-        ArgumentNullException.ThrowIfNull(options);
-
-        // A negative budget would silently disable the pool — every rent failing for a reason no counter explains. Zero is legal and means exactly that,
-        // deliberately; negative is a mistake.
-        if (options.StatePoolBudgetBytes < 0)
+        : base(id, ResourceType.Allocator, ValidatedParent(parent, () =>
         {
-            throw new ArgumentOutOfRangeException(nameof(options), options.StatePoolBudgetBytes,
-                $"{nameof(SubscriptionsOptions.StatePoolBudgetBytes)} cannot be negative; 0 disables the pool");
-        }
+            ArgumentNullException.ThrowIfNull(allocator);
+            ArgumentNullException.ThrowIfNull(options);
 
+            // A negative budget would silently disable the pool — every rent failing for a reason no counter explains. Zero is legal and means exactly
+            // that, deliberately; negative is a mistake.
+            if (options.StatePoolBudgetBytes < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), options.StatePoolBudgetBytes,
+                    $"{nameof(SubscriptionsOptions.StatePoolBudgetBytes)} cannot be negative; 0 disables the pool");
+            }
+        }), ExhaustionPolicy.Degrade)
+    {
         _allocator = allocator;
         Layout = layout;
         _blockStride = layout.BlockStride;

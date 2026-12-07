@@ -46,7 +46,7 @@ public class StagingBufferPoolTests : AllocatorTestBase
 
     [Test]
     public void Constructor_NullParent_Throws() =>
-        Assert.That(() => new StagingBufferPool(MemoryAllocator, null), Throws.TypeOf<NullReferenceException>());
+        Assert.That(() => new StagingBufferPool(MemoryAllocator, null), Throws.TypeOf<ArgumentNullException>()); // checked before registering (#1774)
 
     #endregion
 

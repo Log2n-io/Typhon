@@ -296,7 +296,8 @@ public sealed class SubscriptionsOptions
     /// The frame budget's limit (design/Subscriptions/15, SUB-36): a frame carries the records that fit it and owes the rest to the next frames, so a burst
     /// is spread rather than refused; a <see cref="SessionLimits.FrameBytes"/> below it lowers one session's. It is exported in the catalog so an SDK can
     /// size its receive buffer once and never reallocate, which is why it is a rail rather than a suggestion: a client that has sized its buffer from it
-    /// must never be handed more. Refused at <c>Start</c>: an archetype whose largest enter record exceeds half of it.
+    /// must never be handed more. Refused at <c>Start</c>: an archetype whose largest enter record exceeds half of it, or, with owner fields, whose largest
+    /// RESET with no events — SELF with every owner group beside its own enter — exceeds it.
     /// </remarks>
     public int FrameBytes { get; init; } = 256 * 1024;
 

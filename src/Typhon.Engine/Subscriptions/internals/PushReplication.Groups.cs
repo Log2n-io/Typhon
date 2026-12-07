@@ -36,10 +36,11 @@ internal abstract unsafe partial class PushReplication
     internal virtual GroupKeyState GroupKeyStateOf(SessionId session, int set, long key) => GroupKeyState.NotHeld;
 
     /// <summary>
-    /// The frame owes an enter (15 § 4.6): every <c>GROUP_COMPLETE</c> it decided is taken out of <paramref name="records"/>, and its key's pending cursor
-    /// left one short of complete — <i>filling, every member held</i> — so the first frame that owes no enter completes it.
+    /// The frame owes an enter (15 § 4.6), or has no room for every completion it decided (#1764): each <c>GROUP_COMPLETE</c> past the first
+    /// <paramref name="keep"/> is taken out of <paramref name="records"/>, and its key's pending cursor left one short of complete — <i>filling, every
+    /// member held</i> — so a later frame completes it: the first that owes no enter, and has room for it.
     /// </summary>
-    internal virtual void WithholdCompletions(SessionId session, System.Collections.Generic.List<GroupRecord> records)
+    internal virtual void WithholdCompletions(SessionId session, System.Collections.Generic.List<GroupRecord> records, int keep = 0)
     {
     }
 

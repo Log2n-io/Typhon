@@ -587,11 +587,12 @@
     under the enter budget — and every member once cursor(k) is Complete; the cursor is fixed before the frame's member events are decided, so an
     event and the fill agree on every member. A completion spends at least one unit of the enter budget, and a frame releases at most the enter
     budget's keys — a key past it stays held, its cursor as committed, until a later frame releases it — so neither thousands of empty keys met nor
-    thousands given back at once outgrow a frame (#1407). A completion withheld behind an owed enter (SUB-36, GroupSessionState.HeldAll) is the
-    exception: such a key goes first in the next fill, spends its unit when one is left and is never deferred for want of one — it enters nothing,
-    and there are never more of them than one frame's completions, so a frame carries at most twice the enter budget's completions
-  invariant GROUP_COMPLETE{S, k} is published in the frame whose enters complete k — or, when that frame left an enter owed (SUB-36), the first frame
-    after it that owes none — after them (SOURCES follows ENTITIES), exactly once per hold: a
+    thousands given back at once outgrow a frame (#1407). A completion withheld behind an owed enter, or past the SOURCES share (SUB-36,
+    GroupSessionState.HeldAll), is the exception: such a key goes first in the next fill, spends its unit when one is left and is never deferred for want
+    of one — it enters nothing, and there are never more of them than one frame's completions, so a frame decides at most twice the enter budget's
+    completions
+  invariant GROUP_COMPLETE{S, k} is published in the frame whose enters complete k — or, when that frame left an enter owed or had no SOURCES room for
+    it (SUB-36), the first frame after it that owes none and has the room — after them (SOURCES follows ENTITIES), exactly once per hold: a
     key released and met again is filled and completed again, and a RESET (a realm crossing, a teleport, a log gap) re-fills and re-completes every
     key; GROUP_RELEASED{S, k} is published with the leaves of k's members no other key and no geometry still holds
   invariant a member whose key changes is projected the tick it is written (the tap: a write to a component holding a declared key field marks the
@@ -1462,7 +1463,8 @@
   scope: IngressRing.TryWrite, IngressRing.Drain, IngressRing.IsEmpty, IngressRing.BytesPending, IngressRing.Reset,
     CacheLinePaddedLong, SubscriptionsIngress.Publish, SubscriptionsIngress.DrainChunk, SubscriptionsIngress.OnCommands,
     SessionSendState.TryBeginFrame, SessionSendState.AbandonFrame, SessionSendState.PublishFrame, SessionSendState.TryClaimFrame,
-    SessionSendState.CompleteSend, SessionSendState.ReportAppliedTick, SessionSendState.NextSequence, SessionSendState.ReadySequence,
+    SessionSendState.CompleteSend, SessionSendState.TakeSentBlock, SessionSendState.ReportAppliedTick, SessionSendState.NextSequence,
+    SessionSendState.ReadySequence,
     SessionSendState.SentSequence, SessionSendState.AckedTick, SessionSendState.FramesInFlight, SessionSendState.IsDrained, SessionSendState.K,
     FrameSlot, FrameView, FrameBlock, FramePublicationGate.Publish, FramePublicationGate.CommittedTick,
     FramePool.TryRent, FramePool.TryRentOrKeep, FramePool.Return, NativeFrameMemoryManager.Reset
@@ -1508,7 +1510,9 @@
     FrameHandoffTests.AMillionHandoffsUnderRandomizedDelayNeverTearAFrameOrReuseALiveSlot, is what runs in the arm64 nightly.
     Falsifiability is proved by FrameHandoffTests.EachClauseOfTheHandoffIsProvenFalsifiable, which breaks each of the three clauses in turn — the release
     moved in front of the bytes, the completion moved in front of the link's reads, and the committed-tick gate ignored — and requires the verifier's own
-    assertion to reject each one.
+    assertion to reject each one. The block a refused rent takes back from the other slot (#1767):
+    FrameHandoffTests.TheOtherSlotsBlockIsTakenOnlyOnceItsFrameIsSent — never while that slot's frame is ready or claimed by the send side, only once
+    CompleteSend released it (red when the take ignores SentSeq).
 
 ### SUB-08: A command is drained once, is visible for exactly its tick, and keeps its session's order `[fatal][silent]`
   invariant ∀ command c framed into session s's ring before tick T's Engine-Pre drain: c is visible to systems in T, and in no other tick
@@ -1675,13 +1679,19 @@
 ### SUB-36: A frame carries what fits its limit; what does not fit is owed, never refused and never lost `[fatal][silent]`
   invariant ∀ published frame F of session s: F's entity records, metered (an upper bound of each record's encoding: the inline sections at their widest,
     a wide one at its stored length, a gap at 5 bytes), take at most the frame's limit — s's SessionLimits.FrameBytes, at least twice the largest enter
-    record and at most min(FrameBytes, the pool's largest class) — less every other block's bound, the events' half of that limit included; or F carries
+    record and the largest RESET with no events (EntitiesEncoder.MaxResetBytes, #1764), and at most min(FrameBytes, the pool's largest class) — less every other block's bound, the events' half of that limit included; or F carries
     s's oldest owed enter — or, with none owed, its oldest owed update — and only the records that must go with it. The oversize backstop judges F by the
     same limit, and so does a session bound to no profile: its events are shed to half of its own limit, never the engine's ceiling
   invariant the AGG (SUB-24) is metered exactly — each row's tile gap and counts at their varint sizes — never bounded by its row count: before the fit
     it takes what the events and the other blocks leave of the frame's other half, at most a quarter of the frame, at least one row; after the fit, the
     room the entity records left. The answers due are reserved at their exact sizes (APPLIED 3 B, an error 5 B), and a subscription still waiting on its
     key reserves nothing: a reservation per answer owed, or five bytes per AGG count, left a small frame's fit a negative target and froze the session
+  invariant SOURCES is metered exactly, never bounded by its record count (#1764): before the fit, its gather records take what the events and the other
+    blocks leave of the frame's other half, at most a quarter of the frame — the truncations and releases always, then the completions in order, the
+    first always; a completion past it is withheld, its key held whole (GroupSessionState.HeldAll) — and the answers what the gather records left, the
+    first always, the rest owed in order. SELF is metered by the owner groups it carries, a wide one at its stored length, never every owner group at its
+    widest: a key with no member costs the fill nothing, so the enter budget's completions outgrew a small frame, and a SELF due every tick reserved
+    more than the frame — each left the fit a negative target, or the frame refused and rebuilt the same for ever
   invariant ∀ record R the gather produced for s and F does not carry: R's entity is in owed(s) — an Enter when s's client lacks it, an Update (the
     groups, and the segment, R named, OR-merged with the entity's earlier owed change) when it holds it. An owed record carries no value: it is sent from
     the slot's state of the frame that sends it, so a newer change replaces an older one and is never queued behind it
@@ -1715,13 +1725,17 @@
     a SOURCE_APPLIED for a key already complete included (GroupRequests.Emit holds it). The gate is global (C3): an already complete view drops
     VIEW_COMPLETE for the frames a burst's enters are owed, and sets it again once they are not
   never accept at Start an archetype whose worst-case enter record — onEnter and every group at their widest — exceeds half the frame
+  never accept at Start an archetype with owner fields whose RESET with no events — the header, the REALM, SELF with every owner group at its widest
+    (SUB-11) and its own enter record — exceeds the frame (#1764): every RESET of a session controlling it would be oversize, rebuilt identical, and
+    never published
   note the oversize check after the encode stays, as a backstop counted in OversizeSkips: a frame whose events, SELF and STATS are all at their
     bounds together with the oldest owed record and the AGG's one row. It is not fed to the budget loop (SUB-22: a refused frame is not quiet)
   scope: FrameAssembler.FitEntities, FrameAssembler.CommitOwed, FrameAssembler.FillAllowanceOf, FrameAssembler.FrameLimitOf, FrameAssembler.AssemblePush,
     SessionFrameState.Owed, SessionFrameState.OwesEnter, FrameWorkerScratch.FillAllowance, FrameWorkerScratch.PendingOwed, ArchetypeEncodePlan.EnterBytes,
     ArchetypeEncodePlan.StateBytes, PushReplication.Room, PushReplication.MeterEnter, PushReplication.WithholdCompletions, FrameAssembler.TryHeldNetId,
     FrameAssembler.Located, FrameAssembler.CarryOwed, GroupSessionState.HeldAll, GroupRequests.Emit, ProjectionCompiler, SessionTable.FrameBytesOf,
-    FrameAssembler.MeterAggregate, FrameAssembler.OtherBlocksBound, GroupRequests.DueAnswerBytes, FrameAssembler.AssembleEventsOnly
+    FrameAssembler.MeterAggregate, FrameAssembler.OtherBlocksBound, GroupRequests.DueAnswerBytes, FrameAssembler.AssembleEventsOnly,
+    FrameAssembler.MeterSources, FrameAssembler.SourcesBound, ArchetypeEncodePlan.SelfBytes, FrameAssembler.SelfBound
   on_violation: silent. A frame refused for its size is retried larger, then a RESET refills it under the same budget and is refused again — the session
     stalls until it is closed with 1013, reconnects and stalls again (#1408). A record owed and then dropped is an entity the client never sees, or a value
     it keeps for ever.
@@ -1734,14 +1748,18 @@
     fill, a session's own limit, SUB-26, an owed entity coming under control, the Start refusal at half the record, the meter over wide sections),
     PushGroupRequestTests.AnAnswerWaitsWhileAnEnterIsOwed, PushOracleTests.AClientsWorldIsTheServersUnderAFrameAFewRecordsWide,
     PushOracleTests.ABandedViewUnderAFrameAFewRecordsWideIsCarriedWithoutAReset (red with the slot alone: a migrated entity's deferred update),
-    PushOracleTests.ClientRegionsUnderAFrameAFewRecordsWideConverge, PushGroupTests.SessionsHoldExactlyTheTownsTheyMeetUnderAFrameAFewRecordsWide,
+    PushOracleTests.ClientRegionsUnderAFrameAFewRecordsWideConverge,
+    PushRegionTests.ABudgetedRegionAtTheFrameFloorConvergesUnderSkips (a budgeted region at the floor, 60 % skips; #1766), PushGroupTests.SessionsHoldExactlyTheTownsTheyMeetUnderAFrameAFewRecordsWide,
     PushWorldChurnTests.AWholeWorldOfMoversOutrunningTheFrameFillsWithoutAReset (red on main: the god camera's RESET loop; red with the cap counting
     updates, or with the owed records carried in plain age order) and PushWorldChurnTests.AWorldFillPacesTheMoversOfTheCellsItDelivers (World and
     ClientRegion; red with the event-owned entities of a delivered cell unmetered), PushWorldChurnTests.AWorldWithAFillOfItsOwnFillsInAFractionOfTheFrames
     (red with the observer's Fill ignored), PushWorldChurnTests.UpdatesOwedUnderAFillAndAStreamOfEventsAreNeverStarved (red with the enters' half
     lifted, or with owed updates carried only once no enter is owed), PushAggregateCarryTests.AnAggregateReservesItsEncodingNotFiveTimesIt (red with the
     five-fold AGG bound), PushGroupRequestTests.AnswersStillWaitingOnTheirKeysReserveNothingInTheFrame (red with 16 B per answer owed),
-    EventDeliveryTests.ASessionWithNoProfileIsHeldToItsOwnFrameLimit (red with the engine's ceiling);
+    EventDeliveryTests.ASessionWithNoProfileIsHeldToItsOwnFrameLimit (red with the engine's ceiling),
+    PushGroupRequestTests.CompletionsTakeTheirBytesNotTheEnterBudget (a thousand keys at once: red on main, 3 members in 5 frames at 8 KiB, every frame
+    refused at 1 KiB for empty keys; red with the completions unmetered), PushGroupRequestTests.AThousandRefusalsAtOnceAreAnsweredOverFrames (red with
+    the answers unbounded), WideBodyDeferralTests.AnOwnerGroupChangingEveryTickLeavesTheWorldItsFrame (red with SELF at every owner group's widest);
     mutant committed: PushFrameBudgetTests.Mutant_WithoutTheFrameBudgetABurstStalls. Mutants run red: a leave of an owed enter kept, the owed set not
     committed, completion not withheld, the allowance ignored, or counting owed updates, the owed set flushed newest first, an owed entity held for a
     command, the refusal removed, the meter under-counting an enter, an overflow on a frame that does not grow the set, no identity fallback, no HeldAll
@@ -1818,7 +1836,8 @@
     recount at the next index's finish, after that tick's projection: only then do the blocks describe the fence's carried and parked entries; a realm
     woken from dormancy is such a tick's successor — it is recounted after its first projection, never over the blocks it last saw
   invariant the aggregate grids (09 § 8) take the same deltas per archetype and tile: after every index, ∀ grid, tile, counted archetype a: count = the
-    live, identified entries of a whose last pushed position lies in the tile; a recount of the occupancy recounts them. A tile is a whole number of
+    live, identified entries of a whose last pushed position lies in the tile; a recount of the occupancy recounts them, and stamps only the rows whose
+    counts it changed (#1765: stamping every row made the next AGG measured from before it the whole visited grid). A tile is a whole number of
     replication cells over the same origin — a move within a cell never crosses a tile edge — and a grid counts only archetypes push replication serves
   invariant a session's AGG is selected, on its aggregate tick (at most the declared rate, staggered by slot), as the tiles of its region (every tile,
     or those meeting the declared radius around its anchor) that changed since its last AGG or that the region newly covers; the first, or one after a
@@ -1853,7 +1872,9 @@
     world — red when its z extent is taken as the grid's). The idle clause (#1760): PushAggregateIdleTests.AnIdleAggregateLooksAtNoRow (World and
     Sphere: 4 096 rows all zero, red with the idle check removed; a spawn after the idle stretch still reaches the client) and
     PushAggregateIdleTests.AnIdleRegionAggregateLooksAtNoRow_AndAPannedRegionIsMeasuredAgain (red with the fingerprint comparison removed: a region
-    panned with no entity change keeps the old tiles' counts). The carry (#1738): PushAggregateCarryTests — a map aggregate past an 8 KiB frame reaches a
+    panned with no entity change keeps the old tiles' counts). The recount's stamps (#1765):
+    PushAggregateIdleTests.ARecountStampsOnlyTheTilesItChanged (after an unindexed tick, no row stamped and MaxStamp unmoved with nothing changed,
+    one row with one entity destroyed; red with every row stamped). The carry (#1738): PushAggregateCarryTests — a map aggregate past an 8 KiB frame reaches a
     joining session over two frames and within a 16 KiB one in one (red on main: oversize until the lagging close; red without the room the fit left),
     a delta past the frame, a tile changed during a carry (red when a carried frame commits the AGG), a RESET during a carry, a radius whose anchor
     walks during a carry (red when it does), a slot reused mid-carry; TheClientsCountsAreTheServers and ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest
@@ -1883,13 +1904,25 @@
   invariant when the session table recycles a slot — its gate closed with no send in flight, its identity cleared — the frame assembler returns both
             frame blocks the slot's send state holds to the frame pool and empties the slots, before the slot is handed to another session
   invariant a slot with a send in flight keeps its blocks: the recycle waits for the send to end, and the blocks go back with it
+  invariant a live session refused a block gives back, before the rent is tried once more, every block it holds that no send reads: the claimed slot's
+            and the other slot's once its frame is sent (SentSeq acquired past it, SUB-04) — never one still ready or on its way to the link (#1767)
+  invariant a size class with no block lent gives its slabs to a class the budget refuses, whatever its blocks per slab; a small class with a block lent
+            anywhere keeps them (finding its wholly free slabs would walk every block). So a session whose frames change class is not refused for good
+            once nothing of the class it left is lent
   never zero a slot's send state (SessionSendState.Initialize) while it still names a block: the block is lost to the pool for good (asserted in Debug)
   scope: SessionTable.TryRecycle, ISessionSlotRecycler, FrameAssembler.ReturnIfValid, SessionSendState.BlockInSlot, SessionSendState.ClearSlot,
-    SessionSendState.Initialize
+    SessionSendState.Initialize, SessionSendState.TakeSentBlock, FrameAssembler.RentAfterRefusal, FramePool.ReleaseIdleSlabs
   on_violation: silent. Every close keeps up to two blocks; the budget drains with the churn, and once it is spent every session is refused frames —
     an empty world, then a close as lagging (the live SWG server after 4 000 sessions dropped at once, 2026-11-05)
+  on_violation: a refused session claims the same slot every tick (the refusal rolls the sequence back), so the block of its last frame, in the other
+    slot, is never given back; when it is the last one lent of its class, the class cannot give way and the session is refused for good (#1767: a
+    70 000 B budget, an 8 KiB frame then 512 B ones — every later frame refused, through a RESET)
   verified: SessionChurnLeakTests.ClosedSessionsGiveTheirFrameBlocksBack_ThroughMoreChurnThanTheBudgetHolds,
-            SessionChurnLeakTests.ASendInFlight_KeepsItsBlocksUntilItEnds [VerifiesRule]
+            SessionChurnLeakTests.ASendInFlight_KeepsItsBlocksUntilItEnds,
+            PushAggregateCarryTests.FramesThatChangeSizeClassAreNotRefusedForGood (red without the give-back, and without the idle class's release),
+            FramePoolTests.AWhollyIdleSmallClass_GivesWayToAnother_ALentBlockKeepsIt (red without the release),
+            FrameHandoffTests.TheOtherSlotsBlockIsTakenOnlyOnceItsFrameIsSent (red when the take ignores SentSeq; so is
+            PushAggregateCarryTests.ASkippedFrameReplaysTheAggregateChunk, whose refusal is staged with the other slot's frame in flight) [VerifiesRule]
 
 ### SUB-39: One session-request segment, one appender, and requests apply in call order `[fatal][silent]`
   invariant a system reaches a session-request segment only through `ctx.Subscriptions`, its worker slot's view: slot 0 is the off-worker `Commands`, slot

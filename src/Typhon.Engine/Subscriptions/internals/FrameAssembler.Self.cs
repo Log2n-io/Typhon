@@ -144,9 +144,12 @@ internal sealed unsafe partial class FrameAssembler
         due.Mask = (byte)((force ? plan.OwnerAllMask : pending) & plan.OwnerAllMask);
     }
 
-    /// <summary>The bytes <paramref name="due"/> can need.</summary>
+    /// <summary>
+    /// The bytes <paramref name="due"/> can need: the owner groups it carries, metered (#1764) — an acknowledgement alone carries none, and reads no slot.
+    /// </summary>
     private int SelfBound(in SelfDue due) =>
-        (due.Write ? (due.None ? 16 : _encodePlans[due.Archetype].MaxSelfBytes) : 0) + (due.Acks > 0 ? EntitiesEncoder.MaxAcksBytes(due.Acks) : 0);
+        (due.Write ? (due.None ? 16 : _encodePlans[due.Archetype].SelfBytes(due.Block, due.Slot, due.Mask)) : 0)
+        + (due.Acks > 0 ? EntitiesEncoder.MaxAcksBytes(due.Acks) : 0);
 
     /// <summary>Writes the <c>SELF</c> and <c>ACKS</c> blocks <paramref name="due"/> owes.</summary>
     private void WriteSelf(ref WireWriter w, in SelfDue due, FrameWorkerScratch scratch)

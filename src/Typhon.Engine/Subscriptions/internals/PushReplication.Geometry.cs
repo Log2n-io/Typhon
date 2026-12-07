@@ -1579,7 +1579,7 @@ internal sealed unsafe partial class PushReplication<TEvent> : PushReplication w
 
         foreach (var grid in Aggregates)
         {
-            grid.Zero(_tick);
+            grid.BeginRecount();
         }
 
         foreach (var counts in NearCounts)
@@ -1588,6 +1588,12 @@ internal sealed unsafe partial class PushReplication<TEvent> : PushReplication w
         }
 
         RecountAggregatesInto(Aggregates, NearCounts);
+
+        // Only the tiles the recount changed are stamped, so the next AGG sends those, not the whole visited grid (#1765). The near counts carry no stamp.
+        foreach (var grid in Aggregates)
+        {
+            grid.EndRecount(_tick);
+        }
     }
 
     /// <summary>Tests: the (tile, archetype) counts that differ from a recount of the blocks (SUB-24's aggregate clause).</summary>
@@ -1662,7 +1668,7 @@ internal sealed unsafe partial class PushReplication<TEvent> : PushReplication w
                     DecodeAt(a, bytes + layout.ColdOffset + (slot * layout.ColdStride) + _positionOffset[a], out var px, out var py, out var pz);
                     foreach (var grid in into)
                     {
-                        grid.Add(a, px, py, pz, 1, _tick);
+                        grid.Count(a, px, py, pz);
                     }
 
                     for (var s = 0; s < near.Length; s++)
@@ -4119,6 +4125,14 @@ internal sealed unsafe partial class PushReplication<TEvent> : PushReplication w
         ref var st = ref _sessions[slotIndex];
         var set = _shadow[slotIndex];
         if (set == null || _shadowGen[slotIndex] != session.Generation || !st.Anchored || st.NeedsReset)
+        {
+            return;
+        }
+
+        // A session whose last frame is older than this tick (skipped, refused, or off its rate class) holds the world as of that frame: its shadow and its
+        // committed geometry are of that tick, the entities' positions of this one. What spawned, moved or was destroyed since — an identity reissued into a
+        // delivered cell in between — would count missing or extra though the next frame's catch-up, or RESET, carries it (#1766). Checked when current.
+        if (st.LastTick != _tick)
         {
             return;
         }

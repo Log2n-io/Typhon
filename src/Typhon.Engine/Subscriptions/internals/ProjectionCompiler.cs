@@ -323,6 +323,21 @@ internal static class ProjectionCompiler
                 $"above the {frameLimit / 2} a record may reach (half the {frameLimit}-byte frame). Lower a Codec.Str or collection cap, or raise FrameBytes.");
         }
 
+        // A RESET carries SELF with every owner group (SUB-11) beside the controlled entity's own enter: with no events, the two and the frame's fixed
+        // blocks must fit the frame, or every RESET is oversize, refused and rebuilt identical, and the session never recovers (#1764). Refused here as P7
+        // is; the per-session floor (FrameLimitOf) keeps the same room under a session's own smaller limit.
+        if (ownerGroups.Length > 0)
+        {
+            var resetBytes = EntitiesEncoder.MaxResetBytes(enterBytes, ownerBodyBytes);
+            if (resetBytes > frameLimit)
+            {
+                throw new InvalidOperationException(
+                    $"Archetype '{projection.Name}' can produce a RESET of {resetBytes} bytes — SELF with every owner group at its widest ({ownerBodyBytes}) " +
+                    $"beside its own enter record ({enterBytes}) and the frame's fixed blocks — above the {frameLimit}-byte frame. Lower a Codec.Str or " +
+                    "collection cap on an owner field, or raise FrameBytes.");
+            }
+        }
+
         // v̂ (09 § 2) gets bytes of its own only for a mover with a slack; at zero it is the previous position.
         var slack = moving ? visibilitySlackM : 0d;
         if (slack > 0)

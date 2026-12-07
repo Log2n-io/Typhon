@@ -306,9 +306,6 @@ sealed unsafe class FrameHarness : IDisposable
             AfterFence?.Invoke(tick);
         }
 
-        // The shadow oracle's checks queued by the previous tick, where the ingress drain runs them: before this tick's projection moves a block.
-        Subscriptions.Hub?.RunQueuedShadowChecks();
-
         // The tick boundary the runtime drains the identity quarantine at: last tick's releases become reissuable.
         if (DrainNetIds)
         {
@@ -318,6 +315,11 @@ sealed unsafe class FrameHarness : IDisposable
         Sessions.BeginTick();
         RunProject(tick);
         RunFrames(tick, workers);
+
+        // The shadow oracle's checks this tick's frame stage queued (#1766): its frames are published, its shadows and committed geometries are this tick's,
+        // and so is every block — what the runtime's ingress drain sees at the start of the next tick, before its fence. Run any later and a test's next
+        // writes and fence (the oracle runs the fence itself, before RunTick) have parked or carried an entry a client holds: it reads extra, or missing.
+        Subscriptions.Hub?.RunQueuedShadowChecks();
         if (PublishThroughPump)
         {
             return;

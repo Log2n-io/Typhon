@@ -90,11 +90,8 @@ internal sealed unsafe class StagingBufferPool : ResourceNode, IMetricSource, ID
     /// Number of buffers in the pool. Clamped to [<see cref="MinCapacity"/>, <see cref="MaxCapacity"/>].
     /// </param>
     public StagingBufferPool(IMemoryAllocator allocator, IResource parent, int poolCapacity = DefaultCapacity)
-        : base("StagingBufferPool", ResourceType.WAL, parent, ExhaustionPolicy.Wait)
+        : base("StagingBufferPool", ResourceType.WAL, ValidatedParent(parent, () => ArgumentNullException.ThrowIfNull(allocator)), ExhaustionPolicy.Wait)
     {
-        ArgumentNullException.ThrowIfNull(allocator);
-        ArgumentNullException.ThrowIfNull(parent);
-
         // Clamp capacity to valid range
         _poolCapacity = Math.Clamp(poolCapacity, MinCapacity, MaxCapacity);
 

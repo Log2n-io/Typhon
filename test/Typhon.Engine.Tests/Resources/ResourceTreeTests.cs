@@ -410,6 +410,27 @@ public class ResourceTreeTests
 
     #region Lifecycle Tests (#1746)
 
+    /// <summary>
+    /// #1774: a node registers in its base constructor, so a subclass constructor that threw on a bad argument after <c>base(...)</c> left a half-built node
+    /// in the tree for good — nothing held it to dispose it — and the corrected retry took <c>_2</c>. Argument checks now run before registration.
+    /// </summary>
+    [Test]
+    public void ASubclassConstructorThatRefusesItsArguments_LeavesNoNodeBehind()
+    {
+        Assert.Throws<ArgumentNullException>(() => _ = new Internals.DeadlineWatchdog(_registry, null));
+        Assert.Throws<ArgumentOutOfRangeException>(() => _ = new Internals.NetIdAllocator("Ids", _registry.DataEngine, initialCapacity: 0));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_registry.FindByPath("Root/DataEngine/DeadlineWatchdog"), Is.Null, "a refused watchdog stayed in the tree");
+            Assert.That(_registry.FindByPath("Root/DataEngine/Ids"), Is.Null, "a refused allocator stayed in the tree");
+        });
+
+        using var timer = new Internals.HighResolutionSharedTimerService(_registry.Timer);
+        using var watchdog = new Internals.DeadlineWatchdog(_registry, timer);
+        Assert.That(watchdog.Id, Is.EqualTo("DeadlineWatchdog"), "the corrected retry takes the plain id");
+    }
+
     [Test]
     public void DisposingANode_DetachesItFromItsParent_SoItsIdCanBeReused()
     {

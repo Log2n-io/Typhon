@@ -88,12 +88,28 @@ internal sealed unsafe partial class FrameAssembler
 
     /// <summary>
     /// The largest frame <paramref name="session"/> may be sent (C10): its own limit under the engine's ceiling, and never below twice the largest enter
-    /// record — the room <c>Start</c> guaranteed every record against the global one (15 § 4.7), so its oldest owed record always fits.
+    /// record nor the largest RESET with no events (#1764) — the room <c>Start</c> guaranteed against the global one (15 § 4.7), so its oldest owed record
+    /// always fits, and so does the RESET that carries every owner group.
     /// </summary>
     private int FrameLimitOf(SessionId session)
     {
         var own = _sessions.FrameBytesOf(session);
         return own > 0 ? Math.Min(_maxFrameBytes, Math.Max(own, _minFrameLimit)) : _maxFrameBytes;
+    }
+
+    /// <summary>The largest RESET with no events any owner-bearing archetype can make (<see cref="EntitiesEncoder.MaxResetBytes"/>); 0 without one.</summary>
+    private static int LargestReset(ArchetypeEncodePlan[] plans)
+    {
+        var largest = 0;
+        foreach (var plan in plans)
+        {
+            if (plan.OwnerGroups.Length > 0)
+            {
+                largest = Math.Max(largest, EntitiesEncoder.MaxResetBytes(plan.MaxEnterBytes, plan.MaxOwnerBodyBytes));
+            }
+        }
+
+        return largest;
     }
 
     private static int LargestEnter(ArchetypeEncodePlan[] plans)

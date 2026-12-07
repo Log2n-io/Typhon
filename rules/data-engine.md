@@ -445,9 +445,9 @@ below names the invariant that proves it.
             fan-out and FkSnapshot) and every source delta it applies — a delta's routing id translated to the catalog id first (SCHEMA-03). A
             source query clause neither applies (Enabled/Disabled, WhereField, Where, spatial, InRealm, OrderBy/Skip/Take) is refused at
             NavigateField (#1741: QueryExact's view held the other archetype's sources and took an excluded spawn as an Added delta). The set is
-            taken when the view is built: an archetype registered later is not admitted, as the query's mask does not admit it; a builder made
-            from the engine holds no set: its population and source deltas admit every archetype carrying the source component, later ones
-            included, while its FK candidates (its fan-out), like every navigation view's, are resolved when it is built
+            taken when the view is built: an archetype registered later is not admitted, as the query's mask does not admit it, and its FK
+            candidates (its fan-out) are resolved then over the same set. Every navigation view is made from a query: there is no builder made
+            from the engine, whose population and source deltas admitted later archetypes its fan-out never reached (#1775)
   invariant a spatial query, in each archetype that promises isolation, takes out of its HEAD answer every slot whose VALUE stamp is above S
             (a move of a Versioned spatial field is an update: it moves no index key) — every slot with a destroy pending or a died watermark
             recorded without a stamp — and decides it again: visible at S, in the queried realm, its bounds at S (a Versioned field through its

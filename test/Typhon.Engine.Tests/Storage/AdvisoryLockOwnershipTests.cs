@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 using System;
 using System.IO;
+using System.Linq;
 
 namespace Typhon.Engine.Tests;
 
@@ -91,6 +92,8 @@ internal sealed class AdvisoryLockOwnershipTests
 
         Assert.That(File.Exists(LockPath), Is.True, "the holder must have written an advisory lock");
         var lockContentBefore = File.ReadAllText(LockPath);
+        var storage = _serviceProvider.GetRequiredService<IResourceRegistry>().Storage;
+        var storageNodesBefore = storage.Children.Count();
 
         // Second open of the same database — rejected, because the recorded pid is alive.
         Assert.Throws<DatabaseLockedException>(() =>
@@ -103,6 +106,9 @@ internal sealed class AdvisoryLockOwnershipTests
             "the REJECTED open deleted the live holder's lock file — the database is still held but now advertises no owner, "
             + "so the next opener cannot report who has it");
         Assert.That(File.ReadAllText(LockPath), Is.EqualTo(lockContentBefore), "the holder's lock content must be untouched");
+
+        // #1774: the rejected opener registered its file node before it found the lock held; nothing holds that half-built node to dispose it.
+        Assert.That(storage.Children.Count(), Is.EqualTo(storageNodesBefore), "the rejected open left its node, and its page cache, in the tree");
     }
 
     /// <summary>Control: a normal open/close pair still cleans up after itself — the ownership gate must not leak lock files.</summary>

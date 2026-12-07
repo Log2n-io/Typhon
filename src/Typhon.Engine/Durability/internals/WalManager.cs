@@ -39,12 +39,13 @@ internal sealed class WalManager : ResourceNode
     /// <param name="parent">Parent resource node (typically <c>registry.Durability</c>).</param>
     /// <param name="commitBufferCapacity">Capacity of each commit buffer half in bytes. Default: 2 MB.</param>
     public WalManager(WalWriterOptions options, IMemoryAllocator allocator, IWalFileIO fileIO, IResource parent, int commitBufferCapacity = 2 * 1024 * 1024)
-        : base("WalManager", ResourceType.WAL, parent)
+        : base("WalManager", ResourceType.WAL, ValidatedParent(parent, () =>
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(allocator);
+            ArgumentNullException.ThrowIfNull(fileIO);
+        }))
     {
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(allocator);
-        ArgumentNullException.ThrowIfNull(fileIO);
-
         _options = options;
         _allocator = allocator;
         _fileIO = fileIO;

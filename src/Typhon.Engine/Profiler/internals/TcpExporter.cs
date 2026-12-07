@@ -69,13 +69,15 @@ internal sealed partial class TcpExporter : ResourceNode, IProfilerExporter, IMe
     /// control channel (ADR-078); <c>null</c> leaves it read-only.
     /// </summary>
     public TcpExporter(int port, IResource parent, int liveConnectTimeoutMs = 0, IPAddress bindAddress = null, LiveControlSettings controlSettings = null)
-        : base("TcpExporter", ResourceType.Service, parent ?? throw new ArgumentNullException(nameof(parent)))
+        : base("TcpExporter", ResourceType.Service, ValidatedParent(parent, () =>
+        {
+            if (liveConnectTimeoutMs < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(liveConnectTimeoutMs), "must be ≥ 0 (0 = don't wait)");
+            }
+        }))
     {
         _controlSettings = controlSettings ?? LiveControlSettings.Off;
-        if (liveConnectTimeoutMs < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(liveConnectTimeoutMs), "must be ≥ 0 (0 = don't wait)");
-        }
         _port = port;
         _bindAddress = bindAddress ?? IPAddress.Loopback;
         _liveConnectTimeoutMs = liveConnectTimeoutMs;

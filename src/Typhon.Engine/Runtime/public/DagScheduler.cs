@@ -912,13 +912,14 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     /// <param name="eventQueues">Event queues to reset at each tick start. Can be empty.</param>
     /// <param name="logger">Optional logger for diagnostics.</param>
     public DagScheduler(SystemDefinition[] systems, int[] topologicalOrder, IReadOnlyList<Track> tracks, int deferredTrackStartIndex, RuntimeOptions options,
-        IResource parent, EventQueueBase[] eventQueues = null, ILogger logger = null) : base("DagScheduler", parent)
+        IResource parent, EventQueueBase[] eventQueues = null, ILogger logger = null) : base("DagScheduler", ValidatedParent(parent, () =>
+        {
+            ArgumentNullException.ThrowIfNull(systems);
+            ArgumentNullException.ThrowIfNull(topologicalOrder);
+            ArgumentNullException.ThrowIfNull(tracks);
+            ArgumentNullException.ThrowIfNull(options);
+        }))
     {
-        ArgumentNullException.ThrowIfNull(systems);
-        ArgumentNullException.ThrowIfNull(topologicalOrder);
-        ArgumentNullException.ThrowIfNull(tracks);
-        ArgumentNullException.ThrowIfNull(options);
-
         Systems = systems;
         // #302: register PDB-resolved system source locations into the runtime manifest so the
         // exporters (FileExporter / TcpExporter) ship them alongside the compile-time call-site

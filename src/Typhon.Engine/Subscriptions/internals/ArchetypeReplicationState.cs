@@ -101,13 +101,14 @@ internal sealed unsafe class ArchetypeReplicationState : ResourceNode, IMemoryRe
     /// </param>
     public ArchetypeReplicationState(string id, IResource parent, IMemoryAllocator allocator, ReplicationBlockLayout layout, SubscriptionsOptions options,
         NetIdAllocator netIds)
-        : base(Require(id, nameof(id)), ResourceType.Node, Require(parent, nameof(parent)))
+        : base(Require(id, nameof(id)), ResourceType.Node, ValidatedParent(parent, () =>
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(netIds);
+        }))
     {
-        // id and parent are validated in the base-call arguments above: the base constructor registers this node with the graph, so validating them in the
-        // body would run too late — a null parent would already have faulted inside ResourceNode, and a null id would leave a registered node behind.
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(netIds);
-
+        // Every argument is validated in the base-call arguments above: the base constructor registers this node with the graph, so a check in the body
+        // would run too late — a throw there would leave a registered node behind (#1774).
         Layout = layout;
         NetIds = netIds;
 

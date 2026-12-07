@@ -281,6 +281,49 @@ unsafe class FramePoolTests
         Assert.That(pool.FreeInClass(5), Is.EqualTo(2));
     }
 
+    /// <summary>
+    /// A small class with not one block lent gives its slabs to a class the budget refuses (#1767); with a single block of it lent, it keeps them. The
+    /// issue's budget: one slab of 8 KiB blocks (66 048 B) or one of 512 B ones (65 664 B), never both.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-40")]
+    public void AWhollyIdleSmallClass_GivesWayToAnother_ALentBlockKeepsIt()
+    {
+        using var pool = NewPool(70_000);
+        Assert.That(pool.TryRent(8192, out var a), Is.True);
+        Assert.That(pool.TryRent(8192, out var b), Is.True);
+        pool.Return(a);
+        Assert.That(pool.TryRent(512, out _), Is.False, "one 8 KiB block lent: its slab stays, and the 512 B class cannot grow");
+        Assert.That(pool.SlabsReleasedCount, Is.Zero);
+
+        pool.Return(b);
+        var rentedSmall = pool.TryRent(512, out var small);
+        Assert.Multiple(() =>
+        {
+            Assert.That(rentedSmall, Is.True, "the idle 8 KiB class gave way");
+            Assert.That(small.IsValid, Is.True);
+            Assert.That(pool.SlabsReleasedCount, Is.EqualTo(1));
+            Assert.That(pool.BlocksInClass(2), Is.Zero, "every 8 KiB slab went, its free list with it");
+            Assert.That(pool.FreeInClass(2), Is.Zero);
+            Assert.That(pool.CommittedBytes, Is.LessThanOrEqualTo(pool.BudgetBytes));
+            Assert.That(_allocator.PinnedLiveBlocks, Is.EqualTo(1), "the 512 B slab alone");
+        });
+
+        Assert.That(pool.TryRent(8192, out _), Is.False, "the 512 B class holds the budget now, with a block lent");
+
+        // The released class grows again from nothing once the budget allows: no stale head survived the release.
+        pool.Return(small);
+        Assert.That(pool.TryRent(8192, out var again), Is.True, "the 512 B class gave way in turn, and the 8 KiB class grew again");
+        Assert.Multiple(() =>
+        {
+            Assert.That(again.IsValid, Is.True);
+            Assert.That(again.Capacity, Is.GreaterThanOrEqualTo(8192));
+            Assert.That(pool.BlocksInClass(2), Is.GreaterThan(0), "a fresh 8 KiB slab");
+            Assert.That(pool.FreeInClass(2), Is.EqualTo(pool.BlocksInClass(2) - 1), "its free list is the fresh slab's, less the block lent");
+        });
+        pool.Return(again);
+    }
+
     /// <summary>Zero is a legal budget and means exactly "produce no frames" — the subsystem is disabled rather than broken.</summary>
     [Test]
     public void AZeroBudgetPoolNeverRentsAndNeverThrows()

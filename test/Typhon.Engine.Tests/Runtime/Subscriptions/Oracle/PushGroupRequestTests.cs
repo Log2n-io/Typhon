@@ -829,6 +829,108 @@ class PushGroupRequestTests : TestBase<PushGroupRequestTests>
     }
 
     /// <summary>
+    /// The completions take their bytes, not a count (#1764): a thousand one-member keys subscribed at once, an 8 KiB frame and the default enter budget of
+    /// 500. The completions' SOURCES records were bounded by the budget's count alone and reserved before the fit at 16 B each — 500 of them over half the
+    /// frame — so the fit's target went negative and carried one record a frame: 3 members in 5 frames. Metered exactly within the frame's other half, a
+    /// completion past it is deferred, its key held whole, and the fill runs at its byte allowance; every key still completes, and every frame fits.
+    /// </summary>
+    /// <param name="members">The members per key: 0 for empty keys, whose completions cost the fill nothing and so were bounded by nothing but the count —
+    /// at a 1 KiB frame, 500 of them a frame outgrew it: refused, rebuilt identical, for ever.</param>
+    /// <param name="frameBytes">The session's frame limit.</param>
+    [TestCase(1, 8192)]
+    [TestCase(0, 8192)]
+    [TestCase(0, 1024)]
+    [VerifiesRule("SUB-36")]
+    public void CompletionsTakeTheirBytesNotTheEnterBudget(int members, int frameBytes)
+    {
+        const int keys = 1000;
+        var dbe = GroupTestSchema.SetupEngine(ServiceProvider);
+        using var harness = Harness(dbe, nameof(CompletionsTakeTheirBytesNotTheEnterBudget), maxGroups: 1024, frameBytes: frameBytes);
+        for (var key = 1; key <= keys && members > 0; key++)
+        {
+            Shards(dbe, key, members);
+        }
+
+        var session = harness.OpenSessions(1, Profile)[0];
+        harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d));
+        Run(harness, session, 1, new Seen());
+
+        var requests = harness.Subscriptions.GroupRequests;
+        var set = (uint)harness.CatalogPlan.GroupSetIndex(Lists);
+        for (var key = 1; key <= keys; key++)
+        {
+            Assert.That(requests.Request(session, Profile, (ushort)key, set, key, BuiltInCommands.SubscribeOp), Is.True);
+        }
+
+        var seen = new Seen();
+        Run(harness, session, 5, seen);
+        if (members > 0)
+        {
+            Assert.That(ShardsHeld(harness, session), Is.GreaterThanOrEqualTo(200), "the fill ran at its byte allowance, not a record a frame");
+        }
+
+        Run(harness, session, 60, seen);
+        var completed = new HashSet<long>();
+        foreach (var (_, kind, key) in seen.Groups)
+        {
+            if (kind == SourceStatus.GroupComplete)
+            {
+                Assert.That(completed.Add(key), Is.True, $"key {key} completed twice in one hold");
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ShardsHeld(harness, session), Is.EqualTo((keys - 1) * members), "every member of every allowed key (9 is refused)");
+            Assert.That(completed, Has.Count.EqualTo(keys - 1), "every allowed key completed, once");
+            Assert.That(seen.Answers, Has.Count.EqualTo(keys), "every request answered");
+            Assert.That(harness.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero, "no frame refused for its size");
+            Assert.That(harness.Subscriptions.Push.ShadowIllegal, Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// Answers take their bytes too (#1764): a thousand requests refused at once — key 0, which no member's field holds — are 5 KB of SOURCE_ERROR, five
+    /// 1 KiB frames' worth. Emitted whole, every frame was refused for its size and rebuilt the same, and no answer was ever published; within the SOURCES
+    /// share, they go over frames in order, each exactly once.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-36")]
+    public void AThousandRefusalsAtOnceAreAnsweredOverFrames([Values] bool eventsOnly)
+    {
+        const int requests = 1000;
+        var dbe = GroupTestSchema.SetupEngine(ServiceProvider);
+        using var harness = Harness(dbe, nameof(AThousandRefusalsAtOnceAreAnsweredOverFrames), maxGroups: 1024, frameBytes: 1024);
+        var session = harness.OpenSessions(1, Profile)[0];
+        harness.Sessions.SetViewpoint(session, new Vector3D(0d, 0d, 0d));
+        Run(harness, session, 1, new Seen());
+
+        // Unbound, the session's frames are events-only: its answers take the same metered share there (#1764 review).
+        if (eventsOnly)
+        {
+            Assert.That(harness.Sessions.SetProfile(session, null), Is.True);
+        }
+
+        var groupRequests = harness.Subscriptions.GroupRequests;
+        var set = (uint)harness.CatalogPlan.GroupSetIndex(Lists);
+        for (var id = 1; id <= requests; id++)
+        {
+            Assert.That(groupRequests.Request(session, Profile, (ushort)id, set, 0, BuiltInCommands.SubscribeOp), Is.True);
+        }
+
+        var seen = new Seen();
+        Run(harness, session, 40, seen);
+        var ids = seen.Answers.Select(a => (int)a.RequestId).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(ids, Is.EqualTo(Enumerable.Range(1, requests).ToList()), "every refusal answered once, in order");
+            Assert.That(seen.Answers.All(a => a.Status == SourceStatus.Error), Is.True);
+            Assert.That(seen.Answers.Select(a => a.Tick).Distinct().Count(), Is.GreaterThan(1), "spread over frames: the frame could not hold them all");
+            Assert.That(harness.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero, "no frame refused for its size");
+        });
+    }
+
+    /// <summary>
     /// A bound past the catalog's burst range (#1407): the SubscribeRequest burst stays 1 024 and the owed answers follow it, not the bound — a large bound
     /// grows no per-session answer list.
     /// </summary>

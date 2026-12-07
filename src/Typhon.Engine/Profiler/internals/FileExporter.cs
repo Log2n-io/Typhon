@@ -50,9 +50,10 @@ internal sealed class FileExporter : ResourceNode, IProfilerExporter
     /// </summary>
     internal void SetCpuSamples(ParsedCpuSamples samples) => _cpuSamples = samples;
 
-    public FileExporter(string filePath, IResource parent) : base("FileExporter", ResourceType.Service, parent ?? throw new ArgumentNullException(nameof(parent)))
+    public FileExporter(string filePath, IResource parent)
+        : base("FileExporter", ResourceType.Service, ValidatedParent(parent, () => ArgumentNullException.ThrowIfNull(filePath)))
     {
-        _filePath = filePath ?? throw new ArgumentNullException(nameof(filePath));
+        _filePath = filePath;
         Queue = new ExporterQueue(64);
     }
 
