@@ -34,13 +34,14 @@ internal sealed class StatisticsWorker : ResourceNode
     private readonly ManualResetEventSlim _wakeEvent = new(false);
     private volatile Exception _lastError;
 
-    internal StatisticsWorker(DatabaseEngine dbe, StatisticsOptions options, EpochManager epochManager, IResource parent) : 
-        base("StatisticsWorker", ResourceType.Node, parent)
+    internal StatisticsWorker(DatabaseEngine dbe, StatisticsOptions options, EpochManager epochManager, IResource parent) :
+        base("StatisticsWorker", ResourceType.Node, ValidatedParent(parent, () =>
+        {
+            ArgumentNullException.ThrowIfNull(dbe);
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(epochManager);
+        }))
     {
-        ArgumentNullException.ThrowIfNull(dbe);
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(epochManager);
-
         // Floor-clamp to prevent CPU spin or degenerate rebuild behavior
         if (options.PollIntervalMs < 100)
         {
@@ -59,8 +60,18 @@ internal sealed class StatisticsWorker : ResourceNode
     /// <summary>Whether the worker thread is currently running.</summary>
     public bool IsRunning => _thread != null && _thread.IsAlive;
 
-    /// <summary>Last exception encountered during statistics rebuild (diagnostic). Null if no error has occurred.</summary>
+    /// <summary>
+    /// A rebuild failure of the latest sweep that rebuilt anything (diagnostic), or <see langword="null"/> when every rebuild of that sweep succeeded.
+    /// </summary>
+    /// <remarks>
+    /// <b>The latest sweep, not the latest failure (#1772).</b> Set once and never cleared, it kept reporting an error whose cause was long fixed — and one
+    /// field serves every archetype, so clearing it on any success would hide another archetype's live error. A failed rebuild keeps its mutation count, so
+    /// the next sweep retries it and reports it again while it still fails: the latest sweep's verdict is the current state.
+    /// </remarks>
     public Exception LastError => _lastError;
+
+    /// <summary>Tests: runs before each archetype's rebuild, inside its failure handling — a throw stands for a rebuild that failed.</summary>
+    internal Action<ArchetypeClusterState> BeforeRebuildForTest;
 
     /// <summary>
     /// Starts the background worker thread. Idempotent — does nothing if already running.
@@ -143,6 +154,9 @@ internal sealed class StatisticsWorker : ResourceNode
             return;
         }
 
+        // Published at the end, once: a reader never sees a sweep's verdict half-formed — cleared before a failure later in the same sweep.
+        Exception sweepError = null;
+        var rebuilt = false;
         for (var i = 0; i < states.Length; i++)
         {
             if (_shutdown)
@@ -162,8 +176,10 @@ internal sealed class StatisticsWorker : ResourceNode
                 continue;
             }
 
+            rebuilt = true;
             try
             {
+                BeforeRebuildForTest?.Invoke(clusterState);
                 var clusterInterval = ComputeClusterSamplingInterval(clusterState, _options.SamplingMinEntities);
                 using var rebuildScope = TyphonEvent.BeginStatisticsRebuild(liveEntities, clusterState.MutationsSinceRebuild, clusterInterval);
                 StatisticsRebuilder.RebuildClusterAll(clusterState, _epochManager, clusterInterval);
@@ -173,9 +189,15 @@ internal sealed class StatisticsWorker : ResourceNode
             }
             catch (Exception ex)
             {
-                _lastError = ex;
+                sweepError = ex;
                 // Continue with the other archetypes — one archetype's failure should not block the rest.
             }
+        }
+
+        // A sweep that rebuilt nothing has no verdict: the archetypes it skipped are below their threshold, so none of them is failing.
+        if (rebuilt)
+        {
+            _lastError = sweepError;
         }
     }
 

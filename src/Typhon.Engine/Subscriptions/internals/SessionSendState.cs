@@ -490,6 +490,42 @@ internal unsafe struct SessionSendState
     }
 
     /// <summary>
+    /// Takes the block out of the slot of the frame before <paramref name="sequence"/> once that frame is sent, so a refused rent can give it back to the
+    /// pool (#1767). Invalid while that frame is still on its way to the link, and when the slot holds nothing.
+    /// </summary>
+    /// <param name="sequence">The sequence just claimed by <see cref="TryBeginFrame"/>, not yet published.</param>
+    /// <remarks>
+    /// <para>
+    /// <b>Why it is needed.</b> A sent frame's block stays in its slot until the slot is claimed again, and a refused frame rolls the sequence back, so a
+    /// session refused every tick claims the same slot every tick and never reaches the other one: the block there — of the class its frames left — is the
+    /// last one lent of its class, which then cannot give way to the class the session now needs.
+    /// </para>
+    /// <para>
+    /// <b>The same acquire as <see cref="TryBeginFrame"/>.</b> <c>Volatile.Read(ref _sentSeq)</c> pairs with <see cref="CompleteSend"/>'s release, so the
+    /// link's reads of frame <c>sequence − 1</c> happen before its block goes back to the pool and is lent to another session (SUB-04).
+    /// </para>
+    /// </remarks>
+    public FrameBlock TakeSentBlock(long sequence)
+    {
+        Debug.Assert(_nextSeq == sequence + 1, "only around the sequence just claimed");
+        Debug.Assert(Volatile.Read(ref _readySeq) <= sequence, "the claimed sequence is not published yet");
+
+        // ACQUIRE — pairs with CompleteSend's release. The slot is ours only once frame sequence − 1 is complete.
+        if (sequence == 0 || Volatile.Read(ref _sentSeq) < sequence)
+        {
+            return default;
+        }
+
+        ref var slot = ref SlotFor(sequence - 1);
+        var block = new FrameBlock((byte*)slot.Bytes, slot.Capacity);
+        slot.Bytes = 0;
+        slot.Capacity = 0;
+        slot.Length = 0;
+        slot.Tick = 0;
+        return block;
+    }
+
+    /// <summary>
     /// The blocks still held in the slots, so a closing session can return them. Valid only once <see cref="IsDrained"/> is true.
     /// </summary>
     /// <param name="slotIndex">0 or 1.</param>

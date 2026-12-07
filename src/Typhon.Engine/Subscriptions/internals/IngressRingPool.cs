@@ -109,25 +109,27 @@ internal sealed unsafe class IngressRingPool : ResourceNode, IMemoryResource
         // FailFast is the closest of the five: its own doc names "the caller can handle failure gracefully", "queueing would make the problem worse" and
         // "edge capacity (client-facing)" — exactly admission. The one word that does not fit is "throw": this pool returns false and counts instead, because
         // the caller is a connection handshake, not an engine thread.
-        : base(id, ResourceType.Allocator, parent, ExhaustionPolicy.FailFast)
+        : base(id, ResourceType.Allocator, ValidatedParent(parent, () =>
+        {
+            ArgumentNullException.ThrowIfNull(allocator);
+            ArgumentNullException.ThrowIfNull(options);
+
+            // The ring's own constructor enforces this too, but a misconfigured option must fail at Start with the option's name on it, not later on the
+            // first connection with the ring's.
+            if (options.IngressRingBytes < 64 || (options.IngressRingBytes & (options.IngressRingBytes - 1)) != 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), options.IngressRingBytes,
+                    $"{nameof(SubscriptionsOptions.IngressRingBytes)} must be a power of two and at least 64");
+            }
+
+            // Negative would disable the pool while every refusal looked like ordinary exhaustion. Zero is legal and means exactly "accept no sessions".
+            if (options.IngressPoolBudgetBytes < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), options.IngressPoolBudgetBytes,
+                    $"{nameof(SubscriptionsOptions.IngressPoolBudgetBytes)} cannot be negative; 0 admits no sessions");
+            }
+        }), ExhaustionPolicy.FailFast)
     {
-        ArgumentNullException.ThrowIfNull(allocator);
-        ArgumentNullException.ThrowIfNull(options);
-
-        // The ring's own constructor enforces this too, but a misconfigured option must fail at Start with the option's name on it, not later on the first
-        // connection with the ring's.
-        if (options.IngressRingBytes < 64 || (options.IngressRingBytes & (options.IngressRingBytes - 1)) != 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), options.IngressRingBytes,
-                $"{nameof(SubscriptionsOptions.IngressRingBytes)} must be a power of two and at least 64");
-        }
-
-        // Negative would disable the pool while every refusal looked like ordinary exhaustion. Zero is legal and means exactly "accept no sessions".
-        if (options.IngressPoolBudgetBytes < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), options.IngressPoolBudgetBytes,
-                $"{nameof(SubscriptionsOptions.IngressPoolBudgetBytes)} cannot be negative; 0 admits no sessions");
-        }
 
         _allocator = allocator;
         _ringBytes = options.IngressRingBytes;

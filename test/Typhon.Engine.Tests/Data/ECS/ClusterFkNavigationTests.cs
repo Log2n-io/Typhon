@@ -379,6 +379,30 @@ class ClusterFkNavigationTests : TestBase<ClusterFkNavigationTests>
     }
 
     /// <summary>
+    /// #1775: a navigation view made without a query's archetype set admitted archetypes registered after it, in its population and source deltas, while
+    /// its fan-out stayed on the candidates resolved at build — a later archetype's source entered the view and never saw its target change. Every view is
+    /// made from a query now; the builder refuses one without the set, or without the creating transaction whose snapshot it populates at.
+    /// </summary>
+    [Test]
+    [VerifiesRule("VIS-13")]
+    public void ANavigationView_IsOnlyMadeFromAQuery_WithItsArchetypeSetAndSnapshot()
+    {
+        using var dbe = SetupEngine();
+        using var tx = dbe.CreateQuickTransaction();
+        var builder = new NavigationQueryBuilder<MixNavPlayer, MixNavGuild>(dbe, nameof(MixNavPlayer.GuildId)).Where((p, g) => g.Level >= 30);
+        var admitted = tx.Query<MixNavPlayerArch>().AdmittedArchetypesCarrying(ArchetypeRegistry.GetComponentTypeId<MixNavPlayer>());
+
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<ArgumentNullException>(() => builder.ToViewAt(tx, null, ViewDeltaRingBuffer.DefaultCapacity, null, 0, null),
+                "no archetype set: the view's population and fan-out would cover different archetypes");
+            Assert.Throws<ArgumentNullException>(() => builder.ToViewAt(null, admitted, ViewDeltaRingBuffer.DefaultCapacity, null, 0, null),
+                "no creating transaction: no snapshot to populate at");
+            Assert.That(typeof(NavigationQueryBuilder<,>).IsPublic, Is.False, "nothing public may build a navigation outside a query");
+        });
+    }
+
+    /// <summary>
     /// A navigation view built from <c>QueryExact</c> holds what that query's <c>Execute</c> returns — at population, after a spawn of the excluded archetype,
     /// after a target's boundary crossing fans out, and after an excluded source is retargeted onto a qualifying target. It held all five sources of both
     /// archetypes, and an excluded spawn arrived as an Added delta (#1741).

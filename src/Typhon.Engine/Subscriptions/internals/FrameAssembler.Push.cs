@@ -25,12 +25,10 @@ internal sealed unsafe partial class FrameAssembler
     /// <summary>The served realm's frame, which every <c>RESET</c> frame carries as its first block (<c>typhon.3</c>); set by the runtime.</summary>
     internal RealmFrame Realm;
 
-    // A REALM block at its largest: type, the length prefix BeginLengthPrefixed reserves (5), u16 id, u16 generation, flags, varu kind, u32 tag,
-    // u8 bits, f64 cell, six f64 bounds.
-    private const int RealmBlockBound = 1 + 5 + 2 + 2 + 1 + 5 + 4 + 1 + 8 + (6 * 8);
+    private const int RealmBlockBound = EntitiesEncoder.RealmBlockBound;
 
-    /// <summary>One <c>GROUP_COMPLETE</c> / <c>GROUP_RELEASED</c> record at its widest: kind, varu set, vari64 key.</summary>
-    private const int GroupRecordBound = 1 + 5 + 10;
+    /// <summary>A <c>SOURCES</c> block's own bytes: type, the length prefix, the record count.</summary>
+    private const int SourcesHeaderBound = 1 + 5 + 5;
 
     /// <summary>The declared profiles, which name each session's observer.</summary>
     internal SubscriptionProfiles Profiles;
@@ -992,9 +990,14 @@ internal sealed unsafe partial class FrameAssembler
         var first = Realm != null && state.PendingRealm != state.CommittedRealm;
         PrepareSelf(session, state, reset || first, scratch, ref locator, out var self);
 
-        // The SubscribeRequest answers it is owed (14 § 4): no profile names a set, so each is an error, a pending subscription's NotInProfile.
+        // The SubscribeRequest answers it is owed (14 § 4): no profile names a set, so each is an error, a pending subscription's NotInProfile. Metered as
+        // the push path's are (#1764): what the events, the REALM and SELF leave of the frame's other half, at most a quarter of the frame, the first
+        // answer always; the rest stay owed, in order. Unmetered, a burst of refusals at a small limit made a frame over it, rebuilt identical each tick.
         scratch.GroupRecords.Clear();
-        Requests?.Emit(session, null, scratch, _sessions.ProfileName(session));
+        var answerShare = _options.FrameBudgetOffForTest
+            ? int.MaxValue
+            : Math.Min(limit - (limit / 2) - EntitiesEncoder.MaxHeaderBytes - 16 - RealmBlockBound - SelfBound(in self), limit / 4);
+        Requests?.Emit(session, null, scratch, _sessions.ProfileName(session), maxBytes: answerShare);
 
         // A period change is owed even with nothing else to say (D4): a header-only TICK(N, PERIOD). Never a session's first frame, though — that waits for
         // something to say, as below, and carries the period then.
@@ -1035,7 +1038,7 @@ internal sealed unsafe partial class FrameAssembler
         var length = writer.Position;
         var block = recycled;
         var oversize = length > limit;
-        if (oversize || !Pool.TryRentOrKeep(length, ref block, out var previous))
+        if (oversize || (!Pool.TryRentOrKeep(length, ref block, out var previous) && !RentAfterRefusal(ref send, sequence, length, ref block, out previous)))
         {
             ReturnIfValid(block);
             send.AbandonFrame(sequence, _skipsCount);
@@ -1074,7 +1077,8 @@ internal sealed unsafe partial class FrameAssembler
         counters.BytesEncoded += length;
     }
 
-    // Upper bound of the SOURCES block for the worker's group records; 0 when it has none.
+    // The SOURCES block of the worker's group records, exactly as WriteSources writes it but for the length prefix and count at their widest; 0 when it
+    // has none.
     private static int SourcesBound(FrameWorkerScratch scratch)
     {
         if (scratch.GroupRecords.Count == 0)
@@ -1082,15 +1086,71 @@ internal sealed unsafe partial class FrameAssembler
             return 0;
         }
 
-        // An answer at its exact size (WriteSources), a gather record at its widest.
-        var bytes = 1 + 5 + 5;
+        var bytes = SourcesHeaderBound;
         foreach (var g in scratch.GroupRecords)
         {
-            bytes += g.Kind == SourceStatus.Applied ? GroupRequests.AppliedAnswerBytes
-                : g.Kind == SourceStatus.Error ? GroupRequests.ErrorAnswerBytes : GroupRecordBound;
+            bytes += SourceRecordBytes(in g);
         }
 
         return bytes;
+    }
+
+    // One SOURCES record's encoding (WriteSources, TickWriter.WriteGroupRecord): an answer's kind and u16s, a gather record's kind, varu set and key.
+    private static int SourceRecordBytes(in GroupRecord g) => g.Kind switch
+    {
+        SourceStatus.Applied => GroupRequests.AppliedAnswerBytes,
+        SourceStatus.Error => GroupRequests.ErrorAnswerBytes,
+        SourceStatus.GroupTruncated => 1 + WireWriter.VaruSize((uint)g.Set) + WireWriter.VaruSize((uint)g.Key),
+        _ => 1 + WireWriter.VaruSize((uint)g.Set) + WireWriter.Varu64Size((ulong)((g.Key << 1) ^ (g.Key >> 63))),
+    };
+
+    /// <summary>
+    /// The gather's SOURCES records in the room <paramref name="share"/> gives them (#1764), metered exactly: the truncations and releases always — a
+    /// release's leaves are in the frame already —, then the completions in order while they fit, the first always; a completion past them is withheld,
+    /// its key held whole (<see cref="GroupSessionState.HeldAll"/>) for a later frame to complete first. A count alone bounded them: a key with no member
+    /// costs the fill nothing, so the enter budget's 500 completions a frame outgrew a small frame, and their reservation left the fit a negative target.
+    /// </summary>
+    /// <returns>The room the gather's records left of <paramref name="share"/>, for the answers.</returns>
+    private static int MeterSources(PushReplication push, SessionId session, FrameWorkerScratch scratch, int share)
+    {
+        var records = scratch.GroupRecords;
+        if (records.Count == 0)
+        {
+            return share;
+        }
+
+        var bytes = SourcesHeaderBound;
+        foreach (var g in records)
+        {
+            bytes += g.Kind == GroupRecordKind.Complete ? 0 : SourceRecordBytes(in g);
+        }
+
+        var kept = 0;
+        var withheld = false;
+        foreach (var g in records)
+        {
+            if (g.Kind != GroupRecordKind.Complete)
+            {
+                continue;
+            }
+
+            var size = SourceRecordBytes(in g);
+            if (kept > 0 && bytes + size > share)
+            {
+                withheld = true;
+                break;
+            }
+
+            bytes += size;
+            kept++;
+        }
+
+        if (withheld)
+        {
+            push.WithholdCompletions(session, records, kept);
+        }
+
+        return share - bytes;
     }
 
     // The SOURCES block of the worker's group records (14 § 3.5): the gather's, then the SubscribeRequest answers. Nothing when there are none.
@@ -1649,11 +1709,18 @@ internal sealed unsafe partial class FrameAssembler
         var first = !reset && Realm != null && state.PendingRealm != state.CommittedRealm;
         PrepareSelf(session, state, reset || first, scratch, ref follow, out var self);
 
+        // SOURCES (#1764), before the answers, which read the cursors a withheld completion moves: the gather's records, then the answers, metered exactly
+        // in what the events and the other blocks leave of the frame's other half — at most a quarter of the frame, at least one completion and one
+        // answer. A completion past it waits, its key held whole; an answer past it stays owed, in order.
+        var othersNoSources = OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, 0, debugWrite, debugGeometry, in self) - SourcesBound(scratch);
+        var sourcesShare = Math.Min(limit - (limit / 2) - EntitiesEncoder.MaxHeaderBytes - 16 - othersNoSources, limit / 4);
+        var answerRoom = _options.FrameBudgetOffForTest ? int.MaxValue : MeterSources(push, session, scratch, sourcesShare);
+
         // The fit (15 § 4.4): the entity records take what every other block's bound leaves of the frame, and what does not fit is owed to the next
-        // frames. Before the answers, which read the cursors a withheld completion moves; their bytes are reserved from the answers that can be due.
+        // frames. Before the answers; their bytes are reserved from the answers that can be due, as far as the SOURCES share allows.
         // The AGG takes its share first (#1738), metered exactly: what the events and the other blocks leave of the frame's other half, at most a quarter
         // of the frame, at least a row — never the entities' half (P7) — and, once the fit is done, the room the entities left.
-        var answerBytes = Requests?.DueAnswerBytes(session, push, _sessions.ProfileName(session)) ?? 0;
+        var answerBytes = Requests?.DueAnswerBytes(session, push, _sessions.ProfileName(session), answerRoom) ?? 0;
         var othersNoAgg = EntitiesEncoder.MaxHeaderBytes + OtherBlocksBound(scratch, emitStats, eventCount, eventBytes, 0, debugWrite, debugGeometry,
             in self) + 16 + answerBytes;
         var aggSent = aggRowsOf.Length;
@@ -1698,7 +1765,7 @@ internal sealed unsafe partial class FrameAssembler
         }
 
         // The SubscribeRequest answers due in this frame (14 § 4), after the gather's own records: an APPLIED follows the GROUP_COMPLETE it reports.
-        Requests?.Emit(session, push, scratch, _sessions.ProfileName(session), holdCompletions: owesEnter);
+        Requests?.Emit(session, push, scratch, _sessions.ProfileName(session), holdCompletions: owesEnter, maxBytes: answerRoom);
         var groupRecords = scratch.GroupRecords.Count;
 
         // An AGG cut short of its rows takes the room the fit left (#1738): a quiet frame carries more than the share.
@@ -1826,7 +1893,7 @@ internal sealed unsafe partial class FrameAssembler
         }
 
         var block = recycled;
-        if (!Pool.TryRentOrKeep(length, ref block, out var previous))
+        if (!Pool.TryRentOrKeep(length, ref block, out var previous) && !RentAfterRefusal(ref send, sequence, length, ref block, out previous))
         {
             ReturnIfValid(block);
             send.AbandonFrame(sequence, _skipsCount);

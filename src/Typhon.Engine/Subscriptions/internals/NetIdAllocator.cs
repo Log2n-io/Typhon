@@ -95,15 +95,16 @@ internal sealed class NetIdAllocator : ResourceNode, IMemoryResource
     /// makes that impossible by construction: an identity cannot be reissued while any session could still owe a frame naming its previous holder.
     /// </remarks>
     public NetIdAllocator(string id, IResource parent, int initialCapacity = 256, int quarantineTicks = 1)
-        : base(Require(id, nameof(id)), ResourceType.Node, Require(parent, nameof(parent)))
-    {
-        if (initialCapacity <= 0)
+        : base(Require(id, nameof(id)), ResourceType.Node, ValidatedParent(parent, () =>
         {
-            throw new ArgumentOutOfRangeException(nameof(initialCapacity), initialCapacity, "Initial capacity must be positive");
-        }
+            if (initialCapacity <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(initialCapacity), initialCapacity, "Initial capacity must be positive");
+            }
 
-        ArgumentOutOfRangeException.ThrowIfLessThan(quarantineTicks, 1);
-
+            ArgumentOutOfRangeException.ThrowIfLessThan(quarantineTicks, 1);
+        }))
+    {
         // +1 so index 0 exists and stays reserved, keeping netId usable directly as an array index.
         _generations = new ushort[initialCapacity + 1];
         _nextFree = new uint[initialCapacity + 1];

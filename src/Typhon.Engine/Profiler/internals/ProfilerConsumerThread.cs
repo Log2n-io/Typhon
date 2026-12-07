@@ -67,15 +67,14 @@ internal sealed class ProfilerConsumerThread : HighResolutionTimerServiceBase
     /// <summary>The exporter list this consumer fans out to. Mutated only at <c>TyphonProfiler.Start/Stop</c>, so iteration is lock-free.</summary>
     public List<IProfilerExporter> Exporters => _exporters;
 
-    public ProfilerConsumerThread(IResource parent, ProfilerOptions options, List<IProfilerExporter> exporters) : base("ConsumerThread", parent)
-    {
-        if (options == null)
+    public ProfilerConsumerThread(IResource parent, ProfilerOptions options, List<IProfilerExporter> exporters)
+        : base("ConsumerThread", ValidatedParent(parent, () =>
         {
-            throw new ArgumentNullException(nameof(options));
-        }
-
-        options.Validate();
-
+            ArgumentNullException.ThrowIfNull(options);
+            options.Validate();
+            ArgumentNullException.ThrowIfNull(exporters);
+        }))
+    {
         _intervalTicks = (long)(Stopwatch.Frequency * options.ConsumerCadence.TotalSeconds);
         if (_intervalTicks < 1)
         {
@@ -88,7 +87,7 @@ internal sealed class ProfilerConsumerThread : HighResolutionTimerServiceBase
         var maxRecords = (options.MergeBufferBytes / TraceRecordHeader.CommonHeaderSize) + 1;
         _offsets = new int[maxRecords];
         _keys = new long[maxRecords];
-        _exporters = exporters ?? throw new ArgumentNullException(nameof(exporters));
+        _exporters = exporters;
         _nextTick = Stopwatch.GetTimestamp();
 
         // Before the first drain can read a slot: from here on, retiring slots are this consumer's to free.

@@ -688,6 +688,53 @@ unsafe class FrameHandoffTests
         }
     }
 
+    /// <summary>
+    /// A refused rent may take the block of the session's other slot back (#1767) only once that slot's frame is sent: never while it is ready or on its
+    /// way to the link, and the slot is emptied, so the block can be returned once only.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-04")]
+    [VerifiesRule("SUB-40")]
+    public void TheOtherSlotsBlockIsTakenOnlyOnceItsFrameIsSent()
+    {
+        var state = NewState();
+        var a = stackalloc byte[64];
+        try
+        {
+            SessionSendState.Initialize(ref *state);
+            Assert.That(state->TryBeginFrame(out var first, out _, countsTowardRun: true), Is.True);
+            Assert.That(state->TakeSentBlock(first).IsValid, Is.False, "the first frame has no slot before it");
+            state->PublishFrame(first, new FrameBlock(a, 64), 8, 1);
+
+            Assert.That(state->TryBeginFrame(out var second, out var recycled, countsTowardRun: true), Is.True);
+            Assert.That(recycled.IsValid, Is.False, "the second slot was empty");
+            Assert.That(state->TakeSentBlock(second).IsValid, Is.False, "the first frame is published, not sent: its bytes may be read any moment");
+
+            Assert.That(state->TryClaimFrame(long.MaxValue, out var frame), Is.True);
+            Assert.That(state->TakeSentBlock(second).IsValid, Is.False, "the first frame is on its way to the link");
+            state->CompleteSend(frame.Sequence);
+
+            var taken = state->TakeSentBlock(second);
+            Assert.Multiple(() =>
+            {
+                Assert.That(taken.IsValid, Is.True, "the first frame is sent: its block is the session's to give back");
+                Assert.That(taken.Bytes == a, Is.True);
+                Assert.That(taken.Capacity, Is.EqualTo(64));
+                Assert.That(state->BlockInSlot(0).IsValid, Is.False, "the slot is emptied, so nothing can return the block twice");
+                Assert.That(state->TakeSentBlock(second).IsValid, Is.False, "taken once only");
+            });
+
+            // The refused frame rolls back and the slot it claimed is claimed again; the one emptied is reached on the frame after.
+            state->AbandonFrame(second, countsTowardRun: true);
+            Assert.That(state->TryBeginFrame(out var again, out _, countsTowardRun: true), Is.True);
+            Assert.That(again, Is.EqualTo(second));
+        }
+        finally
+        {
+            NativeMemory.AlignedFree(state);
+        }
+    }
+
     [Test]
     public void NothingIsSentForATickTheDriverHasNotCommitted()
     {

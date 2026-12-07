@@ -7,13 +7,17 @@ using System.Runtime.CompilerServices;
 namespace Typhon.Engine;
 
 /// <summary>
-/// Fluent builder for a navigation (foreign-key join) view: tracks <typeparamref name="TSource"/> entities whose
-/// FK-referenced <typeparamref name="TTarget"/> satisfies the accumulated predicates. Call <see cref="Where"/> one or
-/// more times, then <see cref="ToView"/> to materialize a live <see cref="NavigationView{TSource,TTarget}"/>.
+/// The planner half of a navigation (foreign-key join): resolves the FK field and the predicates, and builds the
+/// <see cref="NavigationView{TSource,TTarget}"/> for <see cref="EcsNavigationQueryBuilder{TSourceArch,TSource,TTarget}"/>, the only way to start one.
 /// </summary>
+/// <remarks>
+/// Internal (#1775): a navigation is always made from a query, so it always has the query's snapshot and source archetype set. A builder made from the
+/// engine had neither — its view admitted archetypes registered after it while its fan-out stayed on the set resolved at build — and nothing public
+/// could construct one.
+/// </remarks>
 /// <typeparam name="TSource">Source component holding the foreign-key field.</typeparam>
 /// <typeparam name="TTarget">Target component referenced by the foreign key.</typeparam>
-public class NavigationQueryBuilder<TSource, TTarget> where TSource : unmanaged where TTarget : unmanaged
+internal class NavigationQueryBuilder<TSource, TTarget> where TSource : unmanaged where TTarget : unmanaged
 {
     private readonly DatabaseEngine _dbe;
     private readonly string _fkFieldName;
@@ -41,35 +45,26 @@ public class NavigationQueryBuilder<TSource, TTarget> where TSource : unmanaged 
     }
 
     /// <summary>
-    /// Builds and registers a live <see cref="NavigationView{TSource,TTarget}"/> from the accumulated predicates, populates
-    /// its initial entity set, and returns it. At least one target predicate is required so target-side changes stay tracked.
+    /// Builds and registers a live <see cref="NavigationView{TSource,TTarget}"/> from the accumulated predicates, populated at <paramref name="creator"/>'s
+    /// snapshot (#1247) over the source archetypes its query admits (#1741): the view answers what that query's <c>Execute</c> does. At least one target
+    /// predicate is required so target-side changes stay tracked.
     /// </summary>
+    /// <param name="creator">The transaction whose query this navigation extends; the view's population reads at its snapshot.</param>
+    /// <param name="admittedSources">The source archetypes the query admits, by catalog id (<c>EcsQuery.AdmittedArchetypesCarrying</c>).</param>
     /// <param name="bufferCapacity">Delta ring-buffer capacity for the view (power of two).</param>
-    /// <param name="callerFile">Automatically captured source file of the call site; do not pass explicitly.</param>
-    /// <param name="callerLine">Automatically captured source line of the call site; do not pass explicitly.</param>
-    /// <param name="callerMethod">Automatically captured calling member name; do not pass explicitly.</param>
+    /// <param name="callerFile">Source file of the user's call site.</param>
+    /// <param name="callerLine">Source line of the user's call site.</param>
+    /// <param name="callerMethod">Calling member of the user's call site.</param>
     /// <returns>The registered navigation view, populated with the current matching source entities.</returns>
     /// <exception cref="InvalidOperationException">
     /// No predicate was specified, no target predicate was specified, a referenced component is unregistered, or the FK field
     /// is missing / not marked <c>[ForeignKey]</c> / lacks an <c>[Index(AllowMultiple = true)]</c>.
     /// </exception>
-    public ViewBase ToView(
-        int bufferCapacity = ViewDeltaRingBuffer.DefaultCapacity,
-        [CallerFilePath]   string callerFile = null,
-        [CallerLineNumber] int    callerLine = 0,
-        [CallerMemberName] string callerMethod = null)
-        => ToViewAt(null, null, bufferCapacity, callerFile, callerLine, callerMethod);
-
-    /// <summary>
-    /// <see cref="ToView"/>, populated at <paramref name="creator"/>'s snapshot when given (#1247): a view built from a transaction's query answers what that
-    /// query would, as <c>EcsQuery.ToView</c> does — a fresh transaction held a newer snapshot, so the view held sources spawned after the creator's and
-    /// dropped ones destroyed after it. Null: a fresh transaction, for a builder made from the engine.
-    /// <paramref name="admittedSources"/>: the source archetypes the creating query admits, by catalog id (#1741) — the view's population, its source deltas
-    /// and its fan-out keep to them, as that query's <c>Execute</c> does. Null: every archetype carrying the source component, for a builder made from the
-    /// engine.
-    /// </summary>
     internal ViewBase ToViewAt(Transaction creator, bool[] admittedSources, int bufferCapacity, string callerFile, int callerLine, string callerMethod)
     {
+        ArgumentNullException.ThrowIfNull(creator);
+        ArgumentNullException.ThrowIfNull(admittedSources);
+
         if (_sourcePredicates.Count == 0 && _targetPredicates.Count == 0)
         {
             throw new InvalidOperationException("A Where predicate must be specified before calling ToView().");
@@ -118,16 +113,8 @@ public class NavigationQueryBuilder<TSource, TTarget> where TSource : unmanaged 
             targetCT.ViewRegistry.RegisterView(view, view.DeltaBuffer, targetFieldDeps, 1);
         }
 
-        // Populate initial entity set by scanning all archetype EntityMaps containing TSource
-        if (creator != null)
-        {
-            Populate(view, creator);
-        }
-        else
-        {
-            using var tx = _dbe.CreateQuickTransaction();
-            Populate(view, tx);
-        }
+        // Populate initial entity set by scanning the admitted archetype EntityMaps containing TSource
+        Populate(view, creator);
 
         view.ClearDelta();
         view.OweRefreshFull();

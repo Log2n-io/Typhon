@@ -168,14 +168,15 @@ internal sealed unsafe partial class WalWriter : ResourceNode, IMetricSource
     /// <param name="allocator">Memory allocator for the staging buffer.</param>
     /// <param name="parent">Parent resource node (typically <c>registry.Durability</c>).</param>
     internal WalWriter(WalCommitBuffer commitBuffer, WalSegmentManager segmentManager, IWalFileIO fileIO, WalWriterOptions options, IMemoryAllocator allocator, 
-        IResource parent) : base("WalWriter", ResourceType.WAL, parent)
+        IResource parent) : base("WalWriter", ResourceType.WAL, ValidatedParent(parent, () =>
+        {
+            ArgumentNullException.ThrowIfNull(commitBuffer);
+            ArgumentNullException.ThrowIfNull(segmentManager);
+            ArgumentNullException.ThrowIfNull(fileIO);
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(allocator);
+        }))
     {
-        ArgumentNullException.ThrowIfNull(commitBuffer);
-        ArgumentNullException.ThrowIfNull(segmentManager);
-        ArgumentNullException.ThrowIfNull(fileIO);
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(allocator);
-
         _commitBuffer = commitBuffer;
         _segmentManager = segmentManager;
         _fileIO = fileIO;

@@ -50,9 +50,8 @@ internal class DeadlineWatchdog : ResourceNode
     /// <param name="resourceRegistry">Resource registry for tree placement.</param>
     /// <param name="sharedTimer">Shared timer for 200Hz callback registration.</param>
     public DeadlineWatchdog(IResourceRegistry resourceRegistry, HighResolutionSharedTimerService sharedTimer)
-        : base("DeadlineWatchdog", ResourceType.Service, resourceRegistry.DataEngine)
+        : base("DeadlineWatchdog", ResourceType.Service, ValidatedParent(resourceRegistry.DataEngine, () => ArgumentNullException.ThrowIfNull(sharedTimer)))
     {
-        ArgumentNullException.ThrowIfNull(sharedTimer);
         _sharedTimer = sharedTimer;
     }
 

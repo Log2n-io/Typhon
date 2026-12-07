@@ -659,6 +659,150 @@ sealed unsafe class WideBodyDeferralTests : TestBase<WideBodyDeferralTests>
         return NetIdAllocator.NoNetId;
     }
 
+    /// <summary>
+    /// SELF takes the bytes of the groups it carries (#1764): seven wide owner groups and a small one, the small one changed every tick, in a 745-byte
+    /// frame. SELF reserved every owner group at its widest whenever it was due — two thirds of the smallest frame Start accepts — so every frame's fit
+    /// carried about one entity record; metered by the groups it carries, at their stored lengths, the world fills at the frame's pace.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-36")]
+    public void AnOwnerGroupChangingEveryTickLeavesTheWorldItsFrame()
+    {
+        const int others = 40;
+        var dbe = WideGroupTests.Engine(ServiceProvider);
+        var mine = WideGroupTests.Spawn(dbe, 0f, "me", "me", "me", 1);
+        for (var i = 0; i < others; i++)
+        {
+            WideGroupTests.Spawn(dbe, 2f + i, $"n{i}", "t", "b", i);
+        }
+
+        var options = new SubscriptionsOptions
+        {
+            // The smallest frame Start accepts for this archetype (#1764): its RESET with no events — SELF with all seven wide groups at their widest
+            // (480 B) beside its own enter (154 B) and the fixed blocks — is 745 B. The old reservation charged that whole SELF on every frame.
+            FrameBytes = 745, MaxSessions = 16, PushShadow = true, ReplicationCellM = ProjectionTestSchema.ReplicationCellFor(0),
+            AllowAutomaticPushDetection = true,
+        };
+        using var harness = FrameHarness.Create(dbe, subs =>
+        {
+            subs.Archetype<ProjLabelled>(a => a
+                .Motion(ProjLabelled.Bounds, m => m.Teleport(ProjectionTestSchema.MaxSpeedMps))
+                .OnEnter(ProjLabelled.Tag, x => x.Tag, Codec.Exact, name: "tag")
+                .Field(ProjLabelled.Label, x => x.Name, Codec.Exact, name: "name", group: "label")
+                .Owner(o => o
+                    .Field(ProjLabelled.Bio, x => x.Bio, Codec.Exact, name: "o1", group: "o1")
+                    .Field(ProjLabelled.Label, x => x.Name, Codec.Exact, name: "o2", group: "o2")
+                    .Field(ProjLabelled.Tag, x => x.Tag, Codec.Exact, name: "o3", group: "o3")
+                    .Field(ProjLabelled.Bio, x => x.Bio, Codec.Exact, name: "o4", group: "o4")
+                    .Field(ProjLabelled.Label, x => x.Name, Codec.Exact, name: "o5", group: "o5")
+                    .Field(ProjLabelled.Tag, x => x.Tag, Codec.Exact, name: "o6", group: "o6")
+                    .Field(ProjLabelled.Bio, x => x.Bio, Codec.Exact, name: "o7", group: "o7")
+                    .Field(ProjLabelled.Bio, x => x.Level, Codec.Exact, name: "level", group: "level")));
+            subs.Profile("world", p => p.Detection(PushDetection.Automatic).World().Of<ProjLabelled>());
+        }, nameof(AnOwnerGroupChangingEveryTickLeavesTheWorldItsFrame), options);
+        harness.RunFence = true;
+        var session = harness.OpenSessions(1, "world")[0];
+        Assert.That(harness.Sessions.SetControlled(session, mine), Is.True);
+        var archetype = harness.CatalogPlan.ArchetypeByName(nameof(ProjLabelled)).Idx;
+        var replica = harness.Replica(session);
+        var level = 1;
+        var ticks = 0;
+        for (var tick = 1L; tick <= 30 && replica.NetIds(archetype).Length < others + 1; tick++, ticks++)
+        {
+            using (var tx = dbe.CreateQuickTransaction())
+            {
+                var target = tx.OpenMut(mine);
+                var bio = target.Read(ProjLabelled.Bio);
+                bio.Level = ++level;
+                target.Set(ProjLabelled.Bio, bio);
+                tx.Commit();
+            }
+
+            harness.RunTick(tick);
+            harness.Deliver(session);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(replica.NetIds(archetype), Has.Length.EqualTo(others + 1), "the world filled");
+            Assert.That(ticks, Is.LessThanOrEqualTo(5), "at the frame's pace (2 ticks metered, 14 under the whole-SELF reservation), not a record a frame");
+            Assert.That(harness.Assembler.SelfBlocks, Is.GreaterThanOrEqualTo(ticks - 1), "SELF was due every frame: the level changed every tick");
+            Assert.That(harness.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero);
+            var levelField = Array.Find(replica.Store.Self.Archetype.OwnerFields, f => f.Name == "level");
+            Assert.That(replica.Store.Self.Numbers[levelField.Ordinal][0], Is.EqualTo((double)level), "the client holds the last level");
+        });
+    }
+
+    /// <summary>The owner-heavy archetype above: seven wide owner groups and a small one; a RESET with no events is 745 bytes at its widest.</summary>
+    private static FrameHarness OwnerHeavyHarness(DatabaseEngine dbe, int frameBytes, string name) =>
+        FrameHarness.Create(dbe, subs =>
+        {
+            subs.Archetype<ProjLabelled>(a => a
+                .Motion(ProjLabelled.Bounds, m => m.Teleport(ProjectionTestSchema.MaxSpeedMps))
+                .OnEnter(ProjLabelled.Tag, x => x.Tag, Codec.Exact, name: "tag")
+                .Field(ProjLabelled.Label, x => x.Name, Codec.Exact, name: "name", group: "label")
+                .Owner(o => o
+                    .Field(ProjLabelled.Bio, x => x.Bio, Codec.Exact, name: "o1", group: "o1")
+                    .Field(ProjLabelled.Label, x => x.Name, Codec.Exact, name: "o2", group: "o2")
+                    .Field(ProjLabelled.Tag, x => x.Tag, Codec.Exact, name: "o3", group: "o3")
+                    .Field(ProjLabelled.Bio, x => x.Bio, Codec.Exact, name: "o4", group: "o4")
+                    .Field(ProjLabelled.Label, x => x.Name, Codec.Exact, name: "o5", group: "o5")
+                    .Field(ProjLabelled.Tag, x => x.Tag, Codec.Exact, name: "o6", group: "o6")
+                    .Field(ProjLabelled.Bio, x => x.Bio, Codec.Exact, name: "o7", group: "o7")
+                    .Field(ProjLabelled.Bio, x => x.Level, Codec.Exact, name: "level", group: "level")));
+            subs.Profile("world", p => p.Detection(PushDetection.Automatic).World().Of<ProjLabelled>());
+        }, name, new SubscriptionsOptions
+        {
+            FrameBytes = frameBytes, MaxSessions = 16, PushShadow = true, ReplicationCellM = ProjectionTestSchema.ReplicationCellFor(0),
+            AllowAutomaticPushDetection = true,
+        });
+
+    /// <summary>
+    /// #1764: a RESET carries SELF with every owner group beside the controlled entity's own enter. An archetype whose RESET with no events cannot fit the
+    /// frame is refused at Start, as P7 refuses an enter above half of it; one byte more and it is accepted.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-36")]
+    public void AnArchetypeWhoseResetCannotFitTheFrameIsRefusedAtStart()
+    {
+        var dbe = WideGroupTests.Engine(ServiceProvider);
+        var refused = Assert.Throws<InvalidOperationException>(() => OwnerHeavyHarness(dbe, 744, "refused").Dispose());
+        Assert.That(refused!.Message, Does.Contain("RESET of 745 bytes"));
+        Assert.DoesNotThrow(() => OwnerHeavyHarness(dbe, 745, "accepted").Dispose());
+    }
+
+    /// <summary>
+    /// #1764: a session's own frame limit is floored at the largest RESET with no events, as it is at twice the largest enter: below it, a controlled
+    /// entity whose owner data is at its widest made every RESET oversize — refused, rebuilt identical, never published.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-36")]
+    public void ASessionsOwnLimitIsFlooredAtTheLargestReset()
+    {
+        var dbe = WideGroupTests.Engine(ServiceProvider);
+        var full = new string('x', 63);
+        var mine = WideGroupTests.Spawn(dbe, 0f, full, full, full, 1);
+        using var harness = OwnerHeavyHarness(dbe, 4096, nameof(ASessionsOwnLimitIsFlooredAtTheLargestReset));
+        harness.RunFence = true;
+        var session = harness.OpenSessions(1, "world")[0];
+        harness.Sessions.SetFrameBytesForTest(session, 320);
+        Assert.That(harness.Sessions.SetControlled(session, mine), Is.True);
+        var replica = harness.Replica(session);
+        for (var tick = 1L; tick <= 5; tick++)
+        {
+            harness.RunTick(tick);
+            harness.Deliver(session);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero, "the RESET fit the floored limit");
+            Assert.That(harness.Assembler.SelfBlocks, Is.GreaterThan(0), "SELF with every owner group was published");
+            var o1 = Array.Find(replica.Store.Self.Archetype.OwnerFields, f => f.Name == "o1");
+            Assert.That(o1, Is.Not.Null);
+        });
+    }
+
     private static void Rename(DatabaseEngine engine, EntityId id, string name)
     {
         using var tx = engine.CreateQuickTransaction();

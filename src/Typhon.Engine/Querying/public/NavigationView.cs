@@ -38,9 +38,9 @@ public unsafe class NavigationView<TSource, TTarget> : ViewBase where TSource : 
     // target delta entry, so anything built inside it is rebuilt on every fan-out (#662 AC: no allocation per target PK).
     private readonly FkCandidates _candidates;
 
-    // The source archetypes the creating query admits, by catalog id; null admits every archetype carrying TSource (a builder made from the engine). The
-    // view applies it where its Execute does — population, a source's delta, the fan-out's candidates — or it held sources of archetypes its query
-    // excluded (#1741).
+    // The source archetypes the creating query admits, by catalog id; never null — a navigation is always made from a query (#1775). The view applies it
+    // where its Execute does — population, a source's delta, the fan-out's candidates — or it held sources of archetypes its query excluded (#1741). Taken
+    // once, as the candidates are: both cover the same archetypes for the view's whole life.
     private readonly bool[] _admittedSources;
 
     internal NavigationView(FieldEvaluator[] sourceEvaluators, FieldEvaluator[] targetEvaluators, ComponentTable sourceTable, ComponentTable targetTable,
@@ -58,6 +58,7 @@ public unsafe class NavigationView<TSource, TTarget> : ViewBase where TSource : 
         _fkFieldIndex = fkFieldIndex;
         _fkFieldOffset = fkFieldOffset;
         _fkFieldOrdinal = PipelineExecutor.FindFKIndexOrdinal(sourceTable, fkFieldOffset);
+        ArgumentNullException.ThrowIfNull(admittedSources);
         _admittedSources = admittedSources;
         _candidates = FkReverseLookup.ResolveCandidates(sourceTable.DBE, ArchetypeRegistry.GetComponentTypeId<TSource>(), admittedSources);
     }
@@ -69,11 +70,6 @@ public unsafe class NavigationView<TSource, TTarget> : ViewBase where TSource : 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool AdmitsSource(EntityId sourceId)
     {
-        if (_admittedSources == null)
-        {
-            return true;
-        }
-
         var meta = _sourceTable.DBE.GetMetaByRouting(sourceId.ArchetypeId);
         return meta != null && FkReverseLookup.Admits(_admittedSources, meta.ArchetypeId);
     }

@@ -703,30 +703,31 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
     }
 
     unsafe internal PagedMMF(IMemoryAllocator memoryAllocator, EpochManager epochManager, PagedMMFOptions options, IResource parent, string resourceName,
-        ILogger<PagedMMF> logger) : base(resourceName, ResourceType.File, parent)
-    {
-        if (!options.Validate(true, out var errors))
+        ILogger<PagedMMF> logger) : base(resourceName, ResourceType.File, ValidatedParent(parent, () =>
         {
-            throw new ArgumentException("Invalid PagedMMF options", nameof(options), new AggregateException(errors));
-        }
-        
+            if (!options.Validate(true, out var errors))
+            {
+                throw new ArgumentException("Invalid PagedMMF options", nameof(options), new AggregateException(errors));
+            }
+
+            // A Typhon database is a "{name}.typhon" DIRECTORY. If a FILE occupies that path it is a legacy or foreign artifact (the old 0-byte Workbench
+            // marker, or a stray/pre-bundle file) — reject with a clear, typed error instead of letting the Directory.CreateDirectory (further down) throw an
+            // opaque IOException. Checked before registering and before any resource (the pinned page cache, the lock file) is acquired, so the throw
+            // leaks nothing (#1774) and propagates unwrapped (the try's catch below rewraps every exception). Removal/migration is the caller's call — we
+            // never silently delete on the open path (the file may hold a real legacy database).
+            if (File.Exists(options.BundleDirectory))
+            {
+                throw new StorageException(
+                    TyphonErrorCode.InvalidDatabaseBundle,
+                    $"Cannot open Typhon database: a file exists at the bundle path '{options.BundleDirectory}', but a Typhon " +
+                    $"database must be a '{options.DatabaseName}.typhon' directory. This looks like a legacy or foreign artifact " +
+                    "(e.g. a pre-bundle data file or the old Workbench marker) — remove or migrate it, then retry.");
+            }
+        }))
+    {
         EpochManager = epochManager;
         Options = options;
         Logger = logger;
-
-        // A Typhon database is a "{name}.typhon" DIRECTORY. If a FILE occupies that path it is a legacy or foreign artifact (the old 0-byte Workbench marker,
-        // or a stray/pre-bundle file) — reject with a clear, typed error instead of letting the Directory.CreateDirectory (further down) throw an opaque
-        // IOException. Checked here, BEFORE any resource (the pinned page cache, the lock file) is acquired, so the throw leaks nothing and propagates
-        // untyped-unwrapped (the try's catch below rewraps every exception). Removal/migration is the caller's call — we never silently delete on the open path
-        // (the file may hold a real legacy database).
-        if (File.Exists(Options.BundleDirectory))
-        {
-            throw new StorageException(
-                TyphonErrorCode.InvalidDatabaseBundle,
-                $"Cannot open Typhon database: a file exists at the bundle path '{Options.BundleDirectory}', but a Typhon " +
-                $"database must be a '{Options.DatabaseName}.typhon' directory. This looks like a legacy or foreign artifact " +
-                "(e.g. a pre-bundle data file or the old Workbench marker) — remove or migrate it, then retry.");
-        }
 
         // Create the cache of the page, pin it and keeps its address
         var cacheSize = Options.DatabaseCacheSize;
@@ -754,6 +755,8 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
         }
         catch (OutOfMemoryException e)
         {
+            // Registered already: the half-built node and whichever blocks it did get go now, or they stay in the tree for good (#1774).
+            Dispose();
             throw CacheAllocationFailed(cacheSize, e);
         }
 
@@ -804,8 +807,9 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
         }
         catch (DatabaseLockedException)
         {
-            // Lock violation — propagate without wrapping for clear diagnostics
-            ReleaseLockFile();
+            // Lock violation — propagate without wrapping for clear diagnostics. Disposed as every other failure here is: releasing the lock alone left the
+            // node and its page cache in the tree, and a retry once the other holder closed registered beside it (#1774). Dispose releases the lock too.
+            Dispose();
             throw;
         }
         catch (Exception e)

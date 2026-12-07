@@ -180,11 +180,20 @@ internal sealed unsafe class ArchetypeEncodePlan
     /// <summary>Every owner group's bit: what SUB-11 sends after a <c>Control</c> change or a <c>RESET</c>.</summary>
     public byte OwnerAllMask { get; init; }
 
-    /// <summary>The largest <c>SELF</c> block this archetype can need, header included.</summary>
-    public int MaxSelfBytes { get; init; }
+    /// <summary>
+    /// The meter's constant part of a <c>SELF</c> block, by owner mask (#1764): the header at its widest and the inline owner groups the mask names at
+    /// theirs.
+    /// </summary>
+    public int[] SelfFixedBytes { get; init; } = [];
+
+    /// <summary>Whether an owner group is stored out of line, so <see cref="SelfBytes"/> reads its stored length.</summary>
+    public bool OwnerHasWide { get; init; }
 
     /// <summary>The largest number of bytes one enter record of this archetype can occupy, gap included.</summary>
     public int MaxEnterBytes { get; init; }
+
+    /// <summary>The owner groups' worst case, together (0 without owner fields): what SELF carries on a RESET, its header aside.</summary>
+    public int MaxOwnerBodyBytes { get; init; }
 
     /// <summary>The largest number of bytes one segment record can occupy, gap included.</summary>
     public int MaxSegmentBytes { get; init; }
@@ -242,6 +251,31 @@ internal sealed unsafe class ArchetypeEncodePlan
             if ((mask & (1 << g)) != 0)
             {
                 bytes += WideLength(Groups[g], state);
+            }
+        }
+
+        return bytes;
+    }
+
+    /// <summary>
+    /// An upper bound of the <c>SELF</c> block carrying <paramref name="mask"/>'s owner groups of the slot (#1764): the groups it names, a wide one at its
+    /// stored length — not every owner group at its widest, which with wide ones reserved more than a small frame whenever SELF was due.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int SelfBytes(nint block, int slot, byte mask)
+    {
+        var bytes = SelfFixedBytes[mask & (SelfFixedBytes.Length - 1)];
+        if (!OwnerHasWide || mask == 0)
+        {
+            return bytes;
+        }
+
+        var owner = Owner(block, slot);
+        for (var g = 0; g < OwnerGroups.Length; g++)
+        {
+            if ((mask & (1 << g)) != 0)
+            {
+                bytes += WideLength(OwnerGroups[g], owner);
             }
         }
 
@@ -395,6 +429,24 @@ internal static unsafe class EntitiesEncoder
 {
     /// <summary>Bytes the <c>TICK</c> header can occupy: the type byte, the tick, the flags and an optional period.</summary>
     public const int MaxHeaderBytes = 1 + 4 + 1 + 4;
+
+    /// <summary>
+    /// Bytes a <c>SELF</c> block costs before its owner groups, at its widest: type, length prefix, varu wire index, varu netId, u16 lastSeq, u8 mask.
+    /// </summary>
+    public const int SelfHeaderBytes = 24;
+
+    /// <summary>
+    /// A <c>REALM</c> block at its largest: type, the length prefix BeginLengthPrefixed reserves (5), u16 id, u16 generation, flags, varu kind, u32 tag,
+    /// u8 bits, f64 cell, six f64 bounds.
+    /// </summary>
+    public const int RealmBlockBound = 1 + 5 + 2 + 2 + 1 + 5 + 4 + 1 + 8 + (6 * 8);
+
+    /// <summary>
+    /// The largest RESET an owner-bearing archetype can make with no events (#1764): the header, the REALM, SELF with every owner group (SUB-11) and the
+    /// controlled entity's own enter, which the same frame owes. Start refuses an archetype above its frame; the per-session floor never goes below it.
+    /// </summary>
+    public static int MaxResetBytes(int maxEnterBytes, int maxOwnerBodyBytes) =>
+        MaxHeaderBytes + RealmBlockBound + maxEnterBytes + SelfHeaderBytes + maxOwnerBodyBytes;
 
     /// <summary>
     /// Bytes one <c>ENTITIES</c> block costs before its records: the type, a five-byte length reservation, the index, and each sub-list's run count and

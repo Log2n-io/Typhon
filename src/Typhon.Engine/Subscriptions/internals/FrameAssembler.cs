@@ -1463,7 +1463,7 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         // The ceiling a frame is measured against: the operator's, but never above what the pool can serve — a frame larger than the largest size class
         // would be refused by the pool anyway, and refusing it here is what turns "the pool said no" into a number that names the reason.
         _maxFrameBytes = Math.Min(options.FrameBytes, FramePool.LargestClassBytes);
-        _minFrameLimit = Math.Min(_maxFrameBytes, 2 * LargestEnter(_encodePlans));
+        _minFrameLimit = Math.Min(_maxFrameBytes, Math.Max(2 * LargestEnter(_encodePlans), LargestReset(_encodePlans)));
 
         Pool = new FramePool($"{id}.Pool", parent, allocator, options);
         // 63 bytes of slack for the alignment, pinned so the address that decides the offset cannot change afterwards. See the field's remarks.
@@ -2479,6 +2479,30 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
         }
     }
 
+    /// <summary>
+    /// A rent the pool refused, tried once more after the session gives back every block it holds that no send reads (#1767): the claimed slot's
+    /// <paramref name="block"/> and the other slot's, once its frame is sent. On return <paramref name="block"/> is the new block, or invalid when the pool
+    /// still refuses — either way nothing is left for the caller to return, and <paramref name="previous"/> is invalid.
+    /// </summary>
+    /// <remarks>
+    /// A refused frame rolls the sequence back, so without this the slot holding the session's last frame is never claimed again while it is refused, and
+    /// its block — of the class the session's frames left — keeps that class from ever giving way (<see cref="FramePool.TryRent"/>'s release of idle slabs).
+    /// The cold path: once the other slot is empty there is nothing to give back and no second attempt.
+    /// </remarks>
+    private bool RentAfterRefusal(ref SessionSendState send, long sequence, int length, ref FrameBlock block, out FrameBlock previous)
+    {
+        previous = default;
+        var sent = send.TakeSentBlock(sequence);
+        if (!sent.IsValid)
+        {
+            return false;
+        }
+
+        Pool.Return(sent);
+        ReturnIfValid(block);
+        return Pool.TryRent(length, out block);
+    }
+
     private void EnsureWorkers(int workers)
     {
         if (_workers.Length >= workers)
@@ -2518,10 +2542,24 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
 
             var ownerGroups = new ArchetypeEncodePlan.SectionWalk[plan.OwnerGroups.Length];
             var ownerAll = 0;
+            var ownerWide = false;
             for (var g = 0; g < plan.OwnerGroups.Length; g++)
             {
                 ownerGroups[g] = Walk(plan.OwnerFields, plan.OwnerGroups[g].Section);
                 ownerAll |= 1 << g;
+                ownerWide |= ownerGroups[g].Wide;
+            }
+
+            // SELF's meter (#1764): the header (type, length prefix, varu wire index, varu netId, u16 lastSeq, u8 mask: 24 at its widest) and the inline
+            // owner groups a mask names at their widest; a wide one is read at its stored length.
+            var selfFixed = new int[1 << ownerGroups.Length];
+            for (var mask = 0; mask < selfFixed.Length; mask++)
+            {
+                selfFixed[mask] = EntitiesEncoder.SelfHeaderBytes;
+                for (var g = 0; g < ownerGroups.Length; g++)
+                {
+                    selfFixed[mask] += (mask & (1 << g)) != 0 && !ownerGroups[g].Wide ? ownerGroups[g].MaxBytes : 0;
+                }
             }
 
             var enterPosBytes = moving ? layout.SegmentBytes : layout.EnterPositionBytes;
@@ -2563,8 +2601,10 @@ internal sealed unsafe partial class FrameAssembler : IDisposable, ISessionSlotR
                 HasWide = hasWide,
                 OwnerGroups = ownerGroups,
                 OwnerAllMask = (byte)ownerAll,
-                MaxSelfBytes = 24 + plan.MaxOwnerBodyBytes,
+                SelfFixedBytes = selfFixed,
+                OwnerHasWide = ownerWide,
                 MaxEnterBytes = EntitiesEncoder.MaxGapBytes + enterPosBytes + plan.OnEnter.MaxBodyBytes + plan.MaxStateBodyBytes,
+                MaxOwnerBodyBytes = plan.OwnerGroups.Length == 0 ? 0 : plan.MaxOwnerBodyBytes,
                 MaxSegmentBytes = EntitiesEncoder.MaxGapBytes + layout.SegmentBytes,
                 GroundUpAxis = moving && plan.Position.Ground ? plan.Position.UpAxis : -1,
                 SegmentVelocityAxisBytes = moving && plan.Position.Linear ? plan.Position.Vel.Bits / 8 : 0,

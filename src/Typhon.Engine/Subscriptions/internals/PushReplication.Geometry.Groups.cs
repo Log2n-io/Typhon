@@ -779,14 +779,14 @@ internal sealed unsafe partial class PushReplication<TEvent>
         return pending.Cursors[i] == GroupSessionState.Complete ? GroupKeyState.Complete : GroupKeyState.Filling;
     }
 
-    internal override void WithholdCompletions(SessionId session, List<GroupRecord> records)
+    internal override void WithholdCompletions(SessionId session, List<GroupRecord> records, int keep = 0)
     {
         var gs = GroupStateAtOrNull(L(session));
         var write = 0;
         for (var read = 0; read < records.Count; read++)
         {
             var record = records[read];
-            if (record.Kind != GroupRecordKind.Complete)
+            if (record.Kind != GroupRecordKind.Complete || keep-- > 0)
             {
                 records[write++] = record;
                 continue;

@@ -121,6 +121,68 @@ sealed class PushAggregateIdleTests : TestBase<PushAggregateIdleTests>
         Assert.That(aggregated, Is.GreaterThan(0), "the aggregate regions counted nothing: the case did not run");
     }
 
+    /// <summary>
+    /// A recount after a tick the index missed (#1765) stamps only the tiles whose counts it changed: with nothing changed across the gap, no row and
+    /// <see cref="AggregateCounts.MaxStamp"/> stays put; with one entity destroyed during it, that tile's row alone. Red when the recount stamps every row,
+    /// which made every later AGG measured from a tick before the recount the whole visited grid. The session here resets after the gap (the push log does
+    /// not cover the unindexed tick), so its own next AGG is a RESET either way: the stamps are what the test reads, the client's counts what it checks.
+    /// </summary>
+    /// <param name="destroyOne">Whether an entity is destroyed during the unindexed tick.</param>
+    [Test]
+    [VerifiesRule("SUB-24")]
+    [Property("CacheSize", 128 * 1024 * 1024)]
+    public void ARecountStampsOnlyTheTilesItChanged([Values] bool destroyOne)
+    {
+        using var h = Create("recount-" + destroyOne, 0);
+        var ids = SpawnGrid(h.Engine);
+        var s = h.OpenSessions(1, "map")[0];
+        h.Sessions.SetViewpoint(s, new Vector3D(0, 0, 0));
+        var t = 1;
+        for (; t <= 30; t++)
+        {
+            Step(h, s, t);
+        }
+
+        var push = h.Subscriptions.Push;
+        var grid = push.Aggregates[0];
+        Assert.That(ClientSum(h, s), Is.EqualTo(Tiles), "the client did not receive the grid before the gap");
+        var settled = grid.MaxStamp;
+        var recounts = push.OccupancyRecounts;
+        if (destroyOne)
+        {
+            using var tx = h.Engine.CreateQuickTransaction();
+            tx.Destroy(ids[1234]);
+            tx.Commit();
+        }
+
+        h.RunTickWithoutIndex(t++);
+        Step(h, s, t++);
+        Assert.That(push.OccupancyRecounts, Is.EqualTo(recounts + 1), "the tick after the unindexed one did not recount");
+
+        var stamped = 0;
+        for (var r = 0; r < grid.Rows; r++)
+        {
+            stamped += grid.Stamps[r] > settled ? 1 : 0;
+        }
+
+        Assert.That(stamped, Is.EqualTo(destroyOne ? 1 : 0), "the recount stamped rows it did not change");
+        for (var end = t + 30; t < end; t++)
+        {
+            Step(h, s, t);
+        }
+
+        Assert.Multiple(() =>
+        {
+            if (!destroyOne)
+            {
+                Assert.That(grid.MaxStamp, Is.EqualTo(settled), "a recount that changed nothing advanced MaxStamp");
+            }
+
+            Assert.That(ClientSum(h, s), Is.EqualTo(Tiles - (destroyOne ? 1 : 0)), "the client's counts after the recount");
+            AssertClientIsServer(h, s);
+        });
+    }
+
     private FrameHarness Create(string name, int radiusM)
     {
         var engine = ProjectionTestSchema.SetupEngine(ServiceProvider);

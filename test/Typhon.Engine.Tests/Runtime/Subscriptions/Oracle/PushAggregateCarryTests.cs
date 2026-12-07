@@ -278,7 +278,8 @@ sealed class PushAggregateCarryTests : TestBase<PushAggregateCarryTests>
     /// <summary>
     /// A carried frame refused after it was encoded — the frame pool short — is replayed, not lost: the owed rows move only with a published frame (SUB-03).
     /// The pool's budget holds one slab of 512 B blocks (65 664 B) and no slab of 8 KiB ones: the session's first frame goes at a 512 B limit, its second
-    /// at 8 KiB, which encodes a carry of about 8 KB the pool refuses, and the rest at 512 B again.
+    /// at 8 KiB, which encodes a carry of about 8 KB the pool refuses, and the rest at 512 B again. The first frame is still on its way to the link when the
+    /// second is refused: sent, its 512 B block would go back and its slab give way to the 8 KiB class (#1767).
     /// </summary>
     [Test]
     [VerifiesRule("SUB-03")]
@@ -288,7 +289,7 @@ sealed class PushAggregateCarryTests : TestBase<PushAggregateCarryTests>
         SpawnGrid(h);
         var s = Open(h);
         h.Sessions.SetFrameBytesForTest(s, 512);
-        Assert.That(Step(h, s, 1), Is.True);
+        h.RunTick(1);
         Assert.That(h.Assembler.AggregateOwedOf(s), Is.Positive, "mid-drain");
 
         h.Sessions.SetFrameBytesForTest(s, 8192);
@@ -303,6 +304,37 @@ sealed class PushAggregateCarryTests : TestBase<PushAggregateCarryTests>
 
         Assert.Multiple(() =>
         {
+            Assert.That(Mismatches(h, s), Is.Zero);
+            Assert.That(ClientSum(h, s), Is.EqualTo(Side * Side));
+        });
+    }
+
+    /// <summary>
+    /// A session whose frames move to another size class is not refused for good while its other send slot holds the last block lent of the class it left
+    /// (#1767). The budget holds one slab of 8 KiB blocks or one of 512 B ones, never both: the first frame goes at 8 KiB, the rest at 512 B. The refused
+    /// frame rolled the sequence back, so the slot claimed every tick was the empty one and the 8 KiB block was never given back: every later frame was
+    /// refused, the aggregate never finished.
+    /// </summary>
+    [Test]
+    [VerifiesRule("SUB-40")]
+    public void FramesThatChangeSizeClassAreNotRefusedForGood()
+    {
+        using var h = Create(nameof(FramesThatChangeSizeClassAreNotRefusedForGood), 8192, framePool: 70_000);
+        SpawnGrid(h);
+        var s = Open(h);
+        Assert.That(Step(h, s, 1), Is.True);
+        Assert.That(h.Assembler.Pool.BlocksInClass(2), Is.Positive, "the premise: the first frame took an 8 KiB block");
+
+        h.Sessions.SetFrameBytesForTest(s, 512);
+        for (var t = 2; t <= 60; t++)
+        {
+            Assert.That(Step(h, s, t), Is.True);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.Assembler.SkipsBy(FrameSkipCause.PoolRefused), Is.Zero, "a frame was refused a block");
+            Assert.That(h.Assembler.Pool.BlocksInClass(2), Is.Zero, "the idle 8 KiB slab gave way to the 512 B class");
             Assert.That(Mismatches(h, s), Is.Zero);
             Assert.That(ClientSum(h, s), Is.EqualTo(Side * Side));
         });

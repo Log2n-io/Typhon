@@ -109,13 +109,19 @@ internal sealed class WalArchiver : ResourceNode, IWalArchiver
 
     /// <summary>Creates an archiver under <paramref name="parent"/>; its worker starts with <see cref="Start"/> (tests drive <see cref="ArchivePending"/>).</summary>
     internal WalArchiver(DatabaseEngine engine, ArchiveOptions options, string storePath, IResource parent, ILogger log, IStoreFileSystem fs = null)
-        : base("WalArchiver", ResourceType.Backup, parent)
+        : base("WalArchiver", ResourceType.Backup, ValidatedParent(parent, () =>
+        {
+            ArgumentNullException.ThrowIfNull(engine);
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentException.ThrowIfNullOrEmpty(storePath);
+            if (engine.WalManager == null)
+            {
+                throw new InvalidOperationException("The WAL archiver needs the engine's WAL.");
+            }
+        }))
     {
-        ArgumentNullException.ThrowIfNull(engine);
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentException.ThrowIfNullOrEmpty(storePath);
         _engine = engine;
-        _wal = engine.WalManager ?? throw new InvalidOperationException("The WAL archiver needs the engine's WAL.");
+        _wal = engine.WalManager;
         _options = options;
         _storePath = storePath;
         _fs = fs ?? StoreFileSystem.Instance;

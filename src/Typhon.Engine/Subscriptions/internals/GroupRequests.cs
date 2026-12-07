@@ -618,9 +618,10 @@ internal sealed class GroupRequests
     /// fit (15 § 4.4): each answer that can be due, at its exact size, and the SOURCES block's header. Emit's own test with <c>holdCompletions</c> off,
     /// which only adds answers — a
     /// subscription still waiting on its key is not due, and is not reserved: at a login asking for hundreds of keys, reserving those starved the
-    /// session's entity records. A waiting subscription the profile stops naming is reserved as the error it becomes.
+    /// session's entity records. A waiting subscription the profile stops naming is reserved as the error it becomes. At most what <see cref="Emit"/> can
+    /// add under the same <paramref name="maxBytes"/>: that, and one answer past it.
     /// </summary>
-    public int DueAnswerBytes(SessionId session, PushReplication push, string profileName)
+    public int DueAnswerBytes(SessionId session, PushReplication push, string profileName, int maxBytes = int.MaxValue)
     {
         var state = Of(session);
         if (state == null || state.Answers.Count == 0)
@@ -640,7 +641,7 @@ internal sealed class GroupRequests
         }
 
         // The SOURCES block's own bytes when the gather left it empty: type, length prefix, record count.
-        return bytes > 0 ? bytes + 1 + 5 + 5 : 0;
+        return bytes > 0 ? (int)Math.Min(bytes, (long)Math.Max(0, maxBytes) + ErrorAnswerBytes) + 1 + 5 + 5 : 0;
     }
 
     private enum AnswerDue : byte
@@ -699,7 +700,12 @@ internal sealed class GroupRequests
     /// The frame leaves an enter owed (15 § 4.6): an answer waiting for its key's completion is held, for a key already complete included — its store
     /// lacks a member.
     /// </param>
-    public void Emit(SessionId session, PushReplication push, FrameWorkerScratch scratch, string profileName, bool holdCompletions = false)
+    /// <param name="maxBytes">
+    /// The room the frame's SOURCES share left for answers (#1764): past it — the first answer always goes — the rest stay owed, in order, for the next
+    /// frames. A thousand refusals at once otherwise outgrew a small frame, which was refused, rebuilt the same, and never published.
+    /// </param>
+    public void Emit(SessionId session, PushReplication push, FrameWorkerScratch scratch, string profileName, bool holdCompletions = false,
+        int maxBytes = int.MaxValue)
     {
         scratch.Answered.Clear();
         var state = Of(session);
@@ -710,6 +716,7 @@ internal sealed class GroupRequests
 
         var named = profileName != null && _named.TryGetValue(profileName, out var n) ? n : null;
         var answers = state.Answers;
+        var bytes = 0;
         for (var i = 0; i < answers.Count; i++)
         {
             var answer = answers[i];
@@ -719,6 +726,13 @@ internal sealed class GroupRequests
                 continue;
             }
 
+            var size = due == AnswerDue.NotInProfile || answer.Code != 0 ? ErrorAnswerBytes : AppliedAnswerBytes;
+            if (bytes > 0 && bytes + size > maxBytes)
+            {
+                break;
+            }
+
+            bytes += size;
             if (due == AnswerDue.NotInProfile)
             {
                 state.Remove(answer.Set, answer.Key, SessionGroupRequests.FromClient);

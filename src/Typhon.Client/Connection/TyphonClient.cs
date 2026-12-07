@@ -88,6 +88,18 @@ public sealed class TyphonClient : IAsyncDisposable
     /// </remarks>
     private ushort _kickCode;
 
+    /// <summary>The code <see cref="CloseAsync"/> was called with, or zero when the caller has not asked to close.</summary>
+    /// <remarks>
+    /// <b>A close the caller asked for is not a lost connection (#1752).</b> TCP carries no close code, so the receive loop sees the end of a locally closed
+    /// stream as a peer's FIN — 1001, which the policy retries — and a client told to close reconnected. The caller's own code is what the session ended
+    /// with, and the client does not reconnect after it: that is the application's call, as the TypeScript client's <c>stop()</c> makes it.
+    /// Written by any thread, read by the receive loop: volatile.
+    /// </remarks>
+    private volatile int _localCloseCode;
+
+    /// <summary>Cancelled by <see cref="CloseAsync"/>: wakes a reconnect's backoff, which otherwise sleeps out a delay of up to the backoff ceiling.</summary>
+    private readonly CancellationTokenSource _closeRequested = new();
+
     private Task _receiveLoop;
     private Task _pingLoop;
     private int _disposed;
@@ -241,8 +253,16 @@ public sealed class TyphonClient : IAsyncDisposable
     /// </summary>
     /// <param name="ct">Cancels the connect.</param>
     /// <returns>The <c>WELCOME</c> the server answered with.</returns>
+    /// <exception cref="InvalidOperationException">A session has already been opened on this client: build another to connect again.</exception>
     public async Task<WelcomeMessage> ConnectAsync(CancellationToken ct = default)
     {
+        // A client connects once, as the TypeScript and native connections do (#1752). A second session on the same client raced the first's receive loop:
+        // a close the caller asked for is spent by the new connect while the old loop has yet to read its end, so that loop retried, dropped the new
+        // transport and ran beside a second loop. A first connect that failed opened nothing and may be retried.
+        if (_receiveLoop != null)
+        {
+            throw new InvalidOperationException("this client has already opened a session; build another client to connect again");
+        }
         var welcome = await HandshakeAsync(ct, onReceiveLoop: false).ConfigureAwait(false);
         _receiveLoop = Task.Run(() => ReceiveLoopAsync(_stopping.Token), CancellationToken.None);
 
@@ -814,11 +834,25 @@ public sealed class TyphonClient : IAsyncDisposable
         public bool Latest { get; } = latest;
     }
 
-    /// <summary>Sends a <c>BYE</c> and closes.</summary>
-    /// <param name="code">1000, or a code in 4000-4999.</param>
+    /// <summary>Sends a <c>BYE</c> and closes. The client does not reconnect after it.</summary>
+    /// <param name="code">1000, or a code in 4000-4999. <see cref="Disconnected"/> reports it, with no retry.</param>
     /// <returns>The close.</returns>
+    /// <remarks>
+    /// Called during a reconnect's backoff or handshake, it ends the reconnect with <see cref="Disconnected"/> (the code, no retry). A close that lands
+    /// before the attempt's <c>WELCOME</c> is read opens no session; one that lands after it closes the session the attempt just opened.
+    /// </remarks>
     public async Task CloseAsync(ushort code = CloseCodes.Normal)
     {
+        // First, before the close reaches the transport: the receive loop must know the end it is about to read was asked for.
+        _localCloseCode = code;
+        try
+        {
+            _closeRequested.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Disposed: there is no backoff left to wake.
+        }
         // Unflushed commands go with the session the caller is ending; flush first to send them.
         DropQueuedCommands();
         var transport = _transport;
@@ -895,6 +929,7 @@ public sealed class TyphonClient : IAsyncDisposable
 
         ResetSubscriptions(null);
         _stopping.Dispose();
+        _closeRequested.Dispose();
     }
 
     private static IClientTransport ForEndpoint(ClientOptions options)
@@ -992,6 +1027,13 @@ public sealed class TyphonClient : IAsyncDisposable
 
             // The refusal's code is what the attempt reports: a 4003 must stop the client, not be retried.
             throw new HandshakeFailedException(kick.Code, $"the server refused the session with {kick.Code}: {kick.Reason}");
+        }
+
+        var closedBeforeWelcome = _localCloseCode;
+        if (onReceiveLoop && closedBeforeWelcome != 0)
+        {
+            // The caller closed while this attempt connected: no session opens after a close (#1752), so the WELCOME is not applied nor Connected raised.
+            throw new HandshakeFailedException((ushort)closedBeforeWelcome, "the client was closed during the reconnect");
         }
 
         var welcome = WelcomeMessage.Parse(message);
@@ -1313,7 +1355,15 @@ public sealed class TyphonClient : IAsyncDisposable
         {
             // Whatever the policy decides, this session is over: what it was asked is unanswered, and a new one holds none of it.
             ResetSubscriptions(null);
-            var decision = _policy.Decide(code);
+
+            // A close the caller asked for ends the session with the caller's code, whatever the transport read (#1752).
+            var localClose = _localCloseCode;
+            if (localClose != 0)
+            {
+                code = (ushort)localClose;
+            }
+
+            var decision = localClose != 0 ? ReconnectDecision.Stop : _policy.Decide(code);
             RaiseOnLoop(Disconnected, code, decision == ReconnectDecision.Retry);
 
             if (decision != ReconnectDecision.Retry)
@@ -1329,8 +1379,36 @@ public sealed class TyphonClient : IAsyncDisposable
 
             try
             {
-                await Task.Delay(_policy.NextDelay(), ct).ConfigureAwait(false);
+                using (var backoff = CancellationTokenSource.CreateLinkedTokenSource(ct, _closeRequested.Token))
+                {
+                    try
+                    {
+                        await Task.Delay(_policy.NextDelay(), backoff.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        // Woken by a close: handled just below.
+                    }
+                }
+
+                var closedInBackoff = _localCloseCode;
+                if (closedInBackoff != 0)
+                {
+                    // Closed during the backoff: no attempt is made, and the application hears so — the Disconnected that announced a retry is not the
+                    // session's last word.
+                    RaiseOnLoop(Disconnected, (ushort)closedInBackoff, false);
+                    return false;
+                }
+
                 await HandshakeAsync(ct, onReceiveLoop: true).ConfigureAwait(false);
+                var closedMeanwhile = _localCloseCode;
+                if (closedMeanwhile != 0)
+                {
+                    // Closed while the attempt connected, before the new transport was the client's to close: close it now. The receive loop then reads its
+                    // end and reports the caller's code above.
+                    await CloseAsync((ushort)closedMeanwhile).ConfigureAwait(false);
+                }
+
                 return true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1339,6 +1417,19 @@ public sealed class TyphonClient : IAsyncDisposable
             }
             catch (Exception exception)
             {
+                if (_localCloseCode != 0)
+                {
+                    // The caller closed during the attempt: its end is the close, not a fault. The transport the attempt opened goes; the top of the loop
+                    // reports the caller's code and stops.
+                    var attempt = _transport;
+                    if (attempt != null)
+                    {
+                        await attempt.CloseAsync((ushort)_localCloseCode, "client closing").ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
                 code = exception switch
                 {
                     HandshakeFailedException failed => failed.Code,

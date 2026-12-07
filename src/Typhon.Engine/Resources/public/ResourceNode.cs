@@ -141,6 +141,25 @@ public class ResourceNode : IResource
         }
     }
 
+    /// <summary>
+    /// For a subclass's base-call argument: runs <paramref name="validate"/>, then returns <paramref name="parent"/> — so a constructor's argument checks run
+    /// BEFORE this node registers with its parent.
+    /// </summary>
+    /// <remarks>
+    /// <b>The base constructor registers the node (#1774).</b> A check in the subclass body runs after that, and a throw there left a half-built node in the
+    /// tree for good: nothing holds it, so nothing disposes it, and its id stays taken — the corrected retry registered as <c>id_2</c>. A check in the
+    /// base-call arguments runs first, and a throw there registers nothing.
+    /// </remarks>
+    /// <param name="parent">The parent the node registers with; must be non-null.</param>
+    /// <param name="validate">The constructor's argument checks.</param>
+    /// <returns><paramref name="parent"/>.</returns>
+    protected static IResource ValidatedParent(IResource parent, Action validate)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        validate();
+        return parent;
+    }
+
     internal static ResourceNode CreateRoot(ResourceRegistry registry) => new(registry);
 
     private ResourceNode(ResourceRegistry registry)

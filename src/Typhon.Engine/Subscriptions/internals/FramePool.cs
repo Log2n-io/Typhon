@@ -158,18 +158,20 @@ internal sealed unsafe class FramePool : ResourceNode, IMemoryResource, IMetricS
     public FramePool(string id, IResource parent, IMemoryAllocator allocator, SubscriptionsOptions options)
         // Degrade, not Evict: the answer to a bound budget is to serve a session less this tick, not to take back a block whose bytes may be on a socket.
         // The fallback exists and is correct — a skipped frame costs nothing permanent, because the next frame carries everything that changed.
-        : base(id, ResourceType.Allocator, parent, ExhaustionPolicy.Degrade)
-    {
-        ArgumentNullException.ThrowIfNull(allocator);
-        ArgumentNullException.ThrowIfNull(options);
-
-        // Negative would disable the pool while every refusal looked like ordinary exhaustion. Zero is legal and means exactly "produce no frames", which is
-        // the right outcome for an operator who sized it to zero: sessions are skipped and counted, and nothing is broken.
-        if (options.FramePoolBudgetBytes < 0)
+        : base(id, ResourceType.Allocator, ValidatedParent(parent, () =>
         {
-            throw new ArgumentOutOfRangeException(nameof(options), options.FramePoolBudgetBytes,
-                $"{nameof(SubscriptionsOptions.FramePoolBudgetBytes)} cannot be negative; 0 produces no frames");
-        }
+            ArgumentNullException.ThrowIfNull(allocator);
+            ArgumentNullException.ThrowIfNull(options);
+
+            // Negative would disable the pool while every refusal looked like ordinary exhaustion. Zero is legal and means exactly "produce no frames",
+            // which is the right outcome for an operator who sized it to zero: sessions are skipped and counted, and nothing is broken.
+            if (options.FramePoolBudgetBytes < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), options.FramePoolBudgetBytes,
+                    $"{nameof(SubscriptionsOptions.FramePoolBudgetBytes)} cannot be negative; 0 produces no frames");
+            }
+        }), ExhaustionPolicy.Degrade)
+    {
 
         _allocator = allocator;
         _budgetBytes = options.FramePoolBudgetBytes;
@@ -496,13 +498,21 @@ internal sealed unsafe class FramePool : ResourceNode, IMemoryResource, IMetricS
     }
 
     /// <summary>
-    /// Gives back the idle slabs of the other classes until <paramref name="classIndex"/> can grow one slab, or reports that it cannot. Only the classes of
-    /// one block a slab (128 KiB and 256 KiB): a free block there is a whole slab, so it is freed outright; a small class's slab holds blocks that may be
-    /// rented, and finding one wholly free would mean a walk of every block for little memory.
+    /// Gives back the idle slabs of the other classes until <paramref name="classIndex"/> can grow one slab, or reports that it cannot. First the classes
+    /// of one block a slab (128 KiB and 256 KiB): a free block there is a whole slab, so it is freed outright. Then a small class with not one block lent:
+    /// every slab of it is idle, so all of them go at once. A small class with a block lent anywhere keeps its slabs: finding which of them are wholly free
+    /// would mean a walk of every block.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The cold path of a rent the budget refused — never the per-frame one, which <see cref="TryRentOrKeep"/> keeps off the lock. Caller holds
     /// <see cref="_lock"/>. Nothing rented is touched: only blocks on a free list, which no session holds and no send reads.
+    /// </para>
+    /// <para>
+    /// <b>The wholly idle small class (#1767).</b> A budget committed by one small class left every other class refused for good once its frames moved
+    /// class, though nothing of it was lent any more — the large-class pass alone cannot reach it. Its sessions give back their idle blocks when they are
+    /// refused (<c>FrameAssembler.RentAfterRefusal</c>), so the class empties and goes here.
+    /// </para>
     /// </remarks>
     private bool ReleaseIdleSlabs(int classIndex)
     {
@@ -546,6 +556,37 @@ internal sealed unsafe class FramePool : ResourceNode, IMemoryResource, IMetricS
                 _slabsReleased++;
                 released = true;
             }
+        }
+
+        for (var k = SizeClassBytes.Length - 1; k >= 0 && _committedBytes + need > _budgetBytes; k--)
+        {
+            if (k == classIndex || _blocksPerSlab[k] == 1 || _blockCounts[k] == 0 || _freeCounts[k] != _blockCounts[k])
+            {
+                continue;
+            }
+
+            // Downward, so the slab swapped into a released one's place has already been looked at. A slab's first header names its class: written when
+            // the slab was carved, never changed since. O(slabs), and no walk of the class's free list: the whole list goes with them.
+            for (var i = _slabs.Count - 1; i >= 0; i--)
+            {
+                if (((FrameBlockHeader*)_slabs[i].DataAsPointer)->ClassIndex != k)
+                {
+                    continue;
+                }
+
+                var slab = _slabs[i];
+                _slabs[i] = _slabs[^1];
+                _slabs.RemoveAt(_slabs.Count - 1);
+                slab.Dispose();
+                Volatile.Write(ref _committedBytes, _committedBytes - _slabBytes[k]);
+                _slabsReleased++;
+            }
+
+            Volatile.Write(ref _blockCount, _blockCount - _blockCounts[k]);
+            _blockCounts[k] = 0;
+            _freeCounts[k] = 0;
+            _freeHeads[k] = FreeListEnd;
+            released = true;
         }
 
         return released && _committedBytes + need <= _budgetBytes;

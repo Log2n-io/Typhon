@@ -25,15 +25,16 @@ internal unsafe abstract class BlockAllocatorBase : ResourceNode, IMemoryResourc
     /// <param name="memoryAllocator">Memory allocator for internal bitmap storage (required).</param>
     /// <exception cref="ArgumentNullException">Thrown if parent or memoryAllocator is null.</exception>
     protected BlockAllocatorBase(int stride, int entryCountPerPage, IResource parent, IMemoryAllocator memoryAllocator)
-        : base(null, ResourceType.Allocator, parent)
-    {
-        if (MathHelpers.IsPow2(entryCountPerPage) == false)
+        : base(null, ResourceType.Allocator, ValidatedParent(parent, () =>
         {
-            throw new ArgumentException($"Entry count per page must be a power of 2 but {entryCountPerPage} was given", nameof(entryCountPerPage));
-        }
+            if (MathHelpers.IsPow2(entryCountPerPage) == false)
+            {
+                throw new ArgumentException($"Entry count per page must be a power of 2 but {entryCountPerPage} was given", nameof(entryCountPerPage));
+            }
 
-        ArgumentNullException.ThrowIfNull(memoryAllocator);
-
+            ArgumentNullException.ThrowIfNull(memoryAllocator);
+        }))
+    {
         _memoryAllocator = memoryAllocator;
 
         var size = stride * entryCountPerPage;

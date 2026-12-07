@@ -52,11 +52,12 @@ internal sealed class HighResolutionTimerService : HighResolutionTimerServiceBas
     /// </param>
     /// <param name="logger">Optional logger for diagnostics.</param>
     public HighResolutionTimerService(string name, long intervalTicks, Action<long, long> callback, IResource parent, ILogger logger = null) : 
-        base(name, parent)
+        base(name, ValidatedParent(parent, () =>
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(intervalTicks, 0L);
+        }))
     {
-        ArgumentNullException.ThrowIfNull(callback);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(intervalTicks, 0L);
-
         _name = name;
         _intervalTicks = intervalTicks;
         _callback = callback;

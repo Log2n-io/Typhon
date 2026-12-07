@@ -10,7 +10,7 @@ namespace Typhon.Engine.Internals;
 /// <para>
 /// <b>From the push step's events, not from a scan.</b> A spawn adds one where it appears, a destroy removes one where it was, a mover that changed cell
 /// moves one — the same deltas the occupancy (SUB-24) takes, per archetype and tile, applied serially when the index finishes. A tick the occupancy recounts,
-/// the counts are recounted too, from the blocks.
+/// the counts are recounted too, from the blocks, and only the rows the recount changed are stamped (#1765).
 /// </para>
 /// <para>
 /// <b>Rows, not a dense grid.</b> A tile gets a row the first time an entity is counted in it and keeps it: a world's visited tiles, not its extent. Rows
@@ -20,6 +20,10 @@ namespace Typhon.Engine.Internals;
 internal sealed class AggregateCounts
 {
     private readonly Dictionary<uint, int> _rowOf = [];
+
+    // A recount's counts as they were before it (BeginRecount), and its row count then: what EndRecount compares against.
+    private int[] _recountBase = [];
+    private int _recountRows;
 
     public AggregateCounts(int gridIdx, double originX, double originY, double originZ, double tileM, int dimX, int dimY, int dimZ, int[] columns,
         int archetypeCount)
@@ -122,12 +126,58 @@ internal sealed class AggregateCounts
         MaxStamp = Math.Max(MaxStamp, tick);
     }
 
-    /// <summary>Zeroes every count before a recount, stamping every row: a recount may have moved any of them.</summary>
-    public void Zero(uint tick)
+    /// <summary>
+    /// Sets the counts aside and zeroes them before a recount, whose <see cref="Count"/> calls rebuild them unstamped; <see cref="EndRecount"/> stamps the
+    /// rows that came out different.
+    /// </summary>
+    /// <remarks>
+    /// Stamping every row instead made each session's next AGG the whole visited grid after every unindexed tick, unchanged tiles and zero rows included
+    /// (#1765). Counts are absolute, so a row whose counts the recount left as they were has nothing to tell a client, whatever moved through it.
+    /// </remarks>
+    public void BeginRecount()
     {
-        Array.Clear(Counts, 0, Rows * ArchetypeCount);
-        Array.Fill(Stamps, tick, 0, Rows);
-        MaxStamp = Math.Max(MaxStamp, tick);
+        var n = Rows * ArchetypeCount;
+        if (_recountBase.Length < n)
+        {
+            // Grown to the counts' high-water mark, not per recount: the rows only grow.
+            _recountBase = new int[Counts.Length];
+        }
+
+        Array.Copy(Counts, _recountBase, n);
+        Array.Clear(Counts, 0, n);
+        _recountRows = Rows;
+    }
+
+    /// <summary>A recount's +1 for plan archetype <paramref name="plan"/> at a point: no stamp, which <see cref="EndRecount"/> decides.</summary>
+    public void Count(int plan, float x, float y, float z)
+    {
+        var column = (uint)plan < (uint)Columns.Length ? Columns[plan] : -1;
+        if (column >= 0)
+        {
+            // The row first: RowOf may grow Counts, and an indexer reads its array before its index.
+            var row = RowOf(TileOf(x, y, z));
+            Counts[(row * ArchetypeCount) + column]++;
+        }
+    }
+
+    /// <summary>Ends a recount begun by <see cref="BeginRecount"/>: each row whose counts differ from those set aside (or new) is stamped.</summary>
+    public void EndRecount(uint tick)
+    {
+        var changed = false;
+        for (var r = 0; r < Rows; r++)
+        {
+            var at = r * ArchetypeCount;
+            if (r >= _recountRows || !Counts.AsSpan(at, ArchetypeCount).SequenceEqual(_recountBase.AsSpan(at, ArchetypeCount)))
+            {
+                Stamps[r] = tick;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            MaxStamp = Math.Max(MaxStamp, tick);
+        }
     }
 
     /// <summary>An empty grid of the same shape: a recount's target.</summary>

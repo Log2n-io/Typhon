@@ -211,15 +211,16 @@ internal sealed partial class CheckpointManager : ResourceNode, IMetricSource
     /// </param>
     internal CheckpointManager(ManagedPagedMMF mmf, UowRegistry uowRegistry, WalManager walManager, ResourceOptions resourceOptions, EpochManager epochManager,
         StagingBufferPool stagingPool, IResource parent, long initialCheckpointLsn = 0, Func<long> lastTickFenceLsnProvider = null) :
-        base("CheckpointManager", ResourceType.WAL, parent)
+        base("CheckpointManager", ResourceType.WAL, ValidatedParent(parent, () =>
+        {
+            ArgumentNullException.ThrowIfNull(mmf);
+            ArgumentNullException.ThrowIfNull(uowRegistry);
+            ArgumentNullException.ThrowIfNull(walManager);
+            ArgumentNullException.ThrowIfNull(resourceOptions);
+            ArgumentNullException.ThrowIfNull(epochManager);
+            ArgumentNullException.ThrowIfNull(stagingPool);
+        }))
     {
-        ArgumentNullException.ThrowIfNull(mmf);
-        ArgumentNullException.ThrowIfNull(uowRegistry);
-        ArgumentNullException.ThrowIfNull(walManager);
-        ArgumentNullException.ThrowIfNull(resourceOptions);
-        ArgumentNullException.ThrowIfNull(epochManager);
-        ArgumentNullException.ThrowIfNull(stagingPool);
-
         _mmf = mmf;
         _uowRegistry = uowRegistry;
         _walManager = walManager;

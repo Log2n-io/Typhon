@@ -68,7 +68,7 @@ sealed class PushRegionTests : TestBase<PushRegionTests>
     [Test]
     [VerifiesRule("SUB-23")]
     [VerifiesRule("SUB-24")]
-    public void ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest([Values(0, 60)] int skipPercent, [Values(0, 320)] int frameBytes)
+    public void ABudgetedRegionHoldsWholeCellsAndItsAggregateTheRest([Values(0, 60)] int skipPercent, [Values(0, 160)] int frameBytes)
     {
         const int budget = 12;
         using var oracle = OracleHarness.Create(ProjectionTestSchema.SetupEngine(ServiceProvider), seed: 7600 + skipPercent, [skipPercent, 0, 30, skipPercent],
@@ -116,6 +116,45 @@ sealed class PushRegionTests : TestBase<PushRegionTests>
                 Assert.That(oracle.Frames.Assembler.AggregatesCarried, Is.Positive, "no AGG was carried: the small frame did not bind");
                 Assert.That(oracle.Frames.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero, "no frame refused as oversize");
             }
+        });
+    }
+
+    /// <summary>
+    /// A budgeted region at the frame's floor — twice the largest enter, a frame two records wide — under heavy skips (#1766): every client holds its region's
+    /// delivered cells exactly, and the shadow oracle counts nothing missing or extra. It counted one in each of these seeds, and the engine was right each
+    /// time: 7667 and 7660 sampled a session whose last frame was a few ticks old — an identity reissued into a delivered cell since, an entity gone since,
+    /// compared with a world the session had not yet been sent; 7646 ran the check after the next tick's fence had parked a migrating entry a client held.
+    /// The oracle now checks a session only when its last frame is the tick's, and before anything moves a block.
+    /// </summary>
+    /// <param name="seed">The workload's seed.</param>
+    /// <param name="aggregateCells">The aggregate tier's tile, in cells; 0 for none.</param>
+    [Test]
+    [VerifiesRule("SUB-36")]
+    public void ABudgetedRegionAtTheFrameFloorConvergesUnderSkips([Values(7646, 7660, 7667)] int seed, [Values(0, 1)] int aggregateCells)
+    {
+        using var oracle = OracleHarness.Create(ProjectionTestSchema.SetupEngine(ServiceProvider), seed: seed, [60, 0, 30, 60], nameof(PushRegionTests),
+            replicationCellM: CellM, regionEdgeM: EdgeM, nearBudget: 12, aggregateCells: aggregateCells, frameBytes: 160);
+        oracle.Workload.WalkStrideM = 1.5f;
+        var push = oracle.Push;
+        for (var point = 0; point < 4; point++)
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                oracle.Step();
+            }
+
+            oracle.Quiesce();
+            oracle.AssertConverged($"quiet point {point}");
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(push.ShadowIllegal, Is.Zero);
+            Assert.That(push.ShadowMissing, Is.Zero, "an entity owed to its client and never sent");
+            Assert.That(push.ShadowExtra, Is.Zero, "an entity its client kept after it left");
+            Assert.That(push.ShadowChecks, Is.GreaterThan(0));
+            Assert.That(oracle.Frames.Assembler.FramesOwing, Is.Positive, "nothing was carried: the floor did not bind");
+            Assert.That(oracle.Frames.Assembler.SkipsBy(FrameSkipCause.Oversize), Is.Zero, "no frame refused as oversize");
         });
     }
 

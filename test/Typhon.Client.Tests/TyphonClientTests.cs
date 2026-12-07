@@ -1,5 +1,8 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -188,6 +191,157 @@ public class TyphonClientTests
         Assert.ThrowsAsync<ArgumentException>(() => pending, "no such group set");
     }
 
+    /// <summary>
+    /// #1752: over TCP, a close the caller asked for read back as a peer's FIN — 1001, retried — so <see cref="TyphonClient.CloseAsync"/> reconnected. It
+    /// must report the caller's code with no retry, and no second connection may reach the server.
+    /// </summary>
+    [Test]
+    public async Task ACloseTheCallerAskedForOverTcpDoesNotReconnect()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        var accept = listener.AcceptSocketAsync();
+        await using var client = new TyphonClient(
+            new ClientOptions { Endpoint = new Uri($"tcp://127.0.0.1:{port}/"), PingHz = 0, InitialBackoff = TimeSpan.FromMilliseconds(1) },
+            () => new TcpClientTransport("127.0.0.1", port));
+        var disconnected = new TaskCompletionSource<(ushort, bool)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Disconnected += (code, retry) => disconnected.TrySetResult((code, retry));
+
+        var connect = client.ConnectAsync();
+        using var server = await accept;
+        await using var stream = new NetworkStream(server);
+        var header = new byte[4];
+        await stream.ReadExactlyAsync(header);
+        await stream.WriteAsync(ProtocolConstants.TcpPreamble.ToArray());
+        await stream.ReadExactlyAsync(header);
+        await stream.ReadExactlyAsync(new byte[BinaryPrimitives.ReadUInt32LittleEndian(header)]);
+        var welcome = Welcome();
+        BinaryPrimitives.WriteUInt32LittleEndian(header, (uint)welcome.Length);
+        await stream.WriteAsync(header);
+        await stream.WriteAsync(welcome);
+        await connect;
+
+        // The server as a Typhon one behaves: it reads to the client's FIN, then closes its side — the end the client's receive loop then reads.
+        var serverSide = Task.Run(async () =>
+        {
+            var sink = new byte[256];
+            while (await stream.ReadAsync(sink) > 0)
+            {
+            }
+
+            server.Shutdown(SocketShutdown.Both);
+        });
+
+        var second = listener.AcceptSocketAsync();
+        await client.CloseAsync();
+        await serverSide.WaitAsync(TimeSpan.FromSeconds(5));
+        var finished = await Task.WhenAny(disconnected.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.That(finished, Is.SameAs(disconnected.Task), "the session did not end");
+
+        // A retry would connect after a 1 ms backoff; a quarter second is far beyond it.
+        var reconnected = await Task.WhenAny(second, Task.Delay(250)) == second;
+        Assert.Multiple(() =>
+        {
+            Assert.That(disconnected.Task.Result, Is.EqualTo(((ushort)CloseCodes.Normal, false)));
+            Assert.That(reconnected, Is.False, "a second TCP connection reached the server after the caller closed");
+        });
+
+        listener.Stop();
+    }
+
+    /// <summary>
+    /// #1752: a close asked for while a reconnect attempt is still connecting — no transport the client could close yet — must not leave the session that
+    /// attempt opens running: it is closed with the caller's code, and the reconnect ends.
+    /// </summary>
+    [Test]
+    public async Task ACloseDuringAReconnectAttemptEndsTheReconnect()
+    {
+        var first = new FakeTransport(Welcome());
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new FakeTransport(Welcome()) { ConnectGate = gate.Task };
+        var transports = 0;
+        await using var client = new TyphonClient(
+            new ClientOptions { Endpoint = new Uri("tcp://127.0.0.1:1/"), PingHz = 0, InitialBackoff = TimeSpan.FromMilliseconds(1) },
+            () => Interlocked.Increment(ref transports) == 1 ? first : second);
+
+        var events = Channel.CreateUnbounded<(ushort, bool)>();
+        client.Disconnected += (code, retry) => events.Writer.TryWrite((code, retry));
+
+        await client.ConnectAsync();
+        first.PeerClose(CloseCodes.GoingAway);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.That(await events.Reader.ReadAsync(timeout.Token), Is.EqualTo(((ushort)CloseCodes.GoingAway, true)));
+
+        await second.ConnectEntered.WaitAsync(timeout.Token);
+        await client.CloseAsync();
+        gate.SetResult();
+
+        var last = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Multiple(() =>
+        {
+            Assert.That(last, Is.EqualTo(((ushort)CloseCodes.Normal, false)));
+            Assert.That(second.ClosedWith, Is.EqualTo(CloseCodes.Normal), "the session the attempt opened was closed with the caller's code");
+            Assert.That(Volatile.Read(ref transports), Is.EqualTo(2));
+        });
+    }
+
+    /// <summary>
+    /// #1752: a close during a reconnect's backoff ends it, and the application hears the caller's code with no retry — the Disconnected that announced the
+    /// retry is not left as the session's last word. Whether the close lands in the backoff or in the attempt's handshake (the backoff is jittered), it is
+    /// reported as the close it is: no Fault, no second session.
+    /// </summary>
+    [Test]
+    public async Task ACloseDuringTheBackoffReportsTheCallersCodeAndNoFault()
+    {
+        var first = new FakeTransport(Welcome());
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new FakeTransport(Welcome()) { ConnectGate = gate.Task };
+        var transports = 0;
+        await using var client = new TyphonClient(
+            new ClientOptions
+            {
+                Endpoint = new Uri("tcp://127.0.0.1:1/"), PingHz = 0, InitialBackoff = TimeSpan.FromSeconds(30), MaxBackoff = TimeSpan.FromSeconds(30),
+            },
+            () => Interlocked.Increment(ref transports) == 1 ? first : second);
+
+        var events = Channel.CreateUnbounded<(ushort, bool)>();
+        var faults = 0;
+        var connects = 0;
+        client.Disconnected += (code, retry) => events.Writer.TryWrite((code, retry));
+        client.Fault += _ => Interlocked.Increment(ref faults);
+        client.Connected += _ => Interlocked.Increment(ref connects);
+
+        await client.ConnectAsync();
+        first.PeerClose(CloseCodes.GoingAway);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.That(await events.Reader.ReadAsync(timeout.Token), Is.EqualTo(((ushort)CloseCodes.GoingAway, true)));
+
+        await client.CloseAsync();
+        gate.SetResult();
+        var last = await events.Reader.ReadAsync(timeout.Token);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(last, Is.EqualTo(((ushort)CloseCodes.Normal, false)));
+            Assert.That(Volatile.Read(ref faults), Is.Zero, "a close the caller asked for is not a fault");
+            Assert.That(Volatile.Read(ref connects), Is.EqualTo(1), "no session opened after the close");
+        });
+    }
+
+    /// <summary>#1752: a client opens one session, as the TypeScript and native connections do; a second connect raced the first's receive loop.</summary>
+    [Test]
+    public async Task AClientThatOpenedASessionRefusesASecondConnect()
+    {
+        var transport = new FakeTransport(Welcome());
+        await using var client = new TyphonClient(new ClientOptions { Endpoint = new Uri("tcp://127.0.0.1:1/"), Reconnect = false, PingHz = 0 },
+            () => transport);
+        await client.ConnectAsync();
+        await client.CloseAsync();
+        Assert.ThrowsAsync<InvalidOperationException>(() => client.ConnectAsync());
+    }
+
     private static async Task<Outcome> RunUntilDisconnected(FakeTransport transport, IEventHandler handler)
     {
         var transports = 0;
@@ -284,10 +438,30 @@ public class TyphonClientTests
 
         public byte LastSentType => LastSent == null ? (byte)0 : LastSent[0];
 
-        public Task ConnectAsync(CancellationToken ct)
+        /// <summary>When set, the connect waits for it: a test can act while an attempt is connecting.</summary>
+        public Task ConnectGate { get; init; }
+
+        /// <summary>Completes when the connect has been entered.</summary>
+        public Task ConnectEntered => _connectEntered.Task;
+
+        private readonly TaskCompletionSource _connectEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task ConnectAsync(CancellationToken ct)
         {
+            _connectEntered.TrySetResult();
+            if (ConnectGate != null)
+            {
+                await ConnectGate.WaitAsync(ct);
+            }
+
             IsConnected = true;
-            return Task.CompletedTask;
+        }
+
+        /// <summary>The peer ends the stream with <paramref name="code"/>, as a FIN reads on TCP or a close frame on a WebSocket.</summary>
+        public void PeerClose(ushort code)
+        {
+            CloseCode = code;
+            _inbound.Writer.TryComplete();
         }
 
         public ValueTask SendAsync(ReadOnlyMemory<byte> message, CancellationToken ct)
