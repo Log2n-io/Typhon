@@ -84,7 +84,7 @@ The rule of thumb:
 - **SingleVersion** — hot fields, last-writer-wins, but you still want them to survive a restart: position, health pools, a cached AI cost. Persisted at the tick boundary (you can lose at most the last tick on a crash).
 - **Transient** — pure runtime scratch that should *not* survive a restart: an AI wander target, connection state.
 
-> 🎯 **The one heuristic to carry away: don't put per-tick state in `Versioned`.** It's the mistake that costs the most and shows up the least in a small test. A counter that climbs every tick through MVCC is paying ~6× the write cost for isolation nobody reads and history nobody queries. In the sample shard a harvester's `Hopper.Amount` — the resource level that climbs each tick as it extracts — is deliberately **SingleVersion** for exactly this reason, while the player's `Wallet` next to it stays **Versioned** because a credit transfer must be atomic and must not be lost. Same schema, opposite answers, decided by *access pattern*, not by importance.
+> 🎯 **The one heuristic to carry away: don't put per-tick state in `Versioned`.** It's the mistake that costs the most and shows up the least in a small test. A counter that climbs every tick through MVCC is paying many times the write cost (22.6× a Committed write per ADR-057) for isolation nobody reads and history nobody queries. In the sample shard a harvester's `Hopper.Amount` — the resource level that climbs each tick as it extracts — is deliberately **SingleVersion** for exactly this reason, while the player's `Wallet` next to it stays **Versioned** because a credit transfer must be atomic and must not be lost. Same schema, opposite answers, decided by *access pattern*, not by importance.
 
 Applied to `Character`:
 

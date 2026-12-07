@@ -58,8 +58,9 @@ tx2.Commit();                 // new revision becomes HEAD, durable
 - Full snapshot isolation: concurrent transactions never see another transaction's uncommitted writes;
   conflicting writes are detected at commit.
 - `tx.Rollback()` discards the staged revision entirely — the prior committed value is untouched.
-- The most expensive mode: ~250 ns/write versus ~40 ns for `SingleVersion`/`Transient` — ~6× (copy-on-write
-  allocation, revision-chain append, eventual chain GC).
+- The most expensive mode: ~250 ns/write versus ~40 ns for `SingleVersion`/`Transient` — many times the write
+  cost (measured 22.6× a Committed write per ADR-057; copy-on-write allocation, revision-chain append, eventual
+  chain GC). See [Commit Discipline](./storage-mode-committed.md) for the updated benchmark and context.
 - Carries per-entity chain memory overhead even when a component is rarely written.
 - Required for `ReadsSnapshot` reads — that guarantee is `Versioned`-only; `SingleVersion` and `Transient` reject it.
 

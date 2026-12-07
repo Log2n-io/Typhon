@@ -16,7 +16,7 @@ Set on the `[Component]` attribute and **fixed for a given `(component name, rev
 | `SingleVersion` | none — live, last-writer-wins | no by default; **yes** under the `Commit` discipline (O(1), staging discarded) | ≤ 1 [tick](xref:concept-tick) loss (tick-fence WAL) | ~40 ns |
 | `Transient` | none — live | no | none — heap only, gone on crash | ~40 ns |
 
-> Measured on Ryzen 9 7950X (Zen 4), .NET 10 Release, hot cache. A `Versioned` write is ~6× a fast-mode write (copy-on-write: allocate a chunk, copy the value, append a revision, stamp a TSN); reads follow suit — ~80 ns vs ~15 ns (~5×).
+> Measured on Ryzen 9 7950X (Zen 4), .NET 10 Release, hot cache. A `Versioned` write is many times the cost of a fast-mode write (copy-on-write: allocate a chunk, copy the value, append a revision, stamp a TSN) — measured 22.6× a Committed write per ADR-057; reads follow suit — ~80 ns vs ~15 ns (~5×). See [Commit Discipline](xref:feature-durability-durability-modes-committed-discipline) for the benchmark details.
 
 > 📌 **`Committed` is not a fourth mode.** It is the [`Commit` discipline](xref:concept-durability) layered on the byte-identical `SingleVersion` layout — commit-time, zero-loss, atomic durability *and* O(1) rollback, *without* a revision chain. It moves three ACID properties at once — isolation, rollback and durability — which is why the enum is named for the commit, not for durability alone.
 
