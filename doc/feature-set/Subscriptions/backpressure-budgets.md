@@ -42,7 +42,7 @@ stalls everybody; one that accepts whatever a client sends can be driven off its
 |---|---|---|
 | `CloseStalledAfter` | 3 s | Skip run after which a session is closed with 1013 (degraded first) |
 | `LagSkipRttAllowanceMs` | 250 | RTT allowance of the acknowledgement-based lag skip |
-| `FrameBytes` | 256 KiB | Largest frame a session may be sent; what does not fit is owed to the next frames. An archetype whose enter record could exceed half of it is refused at `Start` |
+| `FrameBytes` | 256 KiB | Largest frame a session may be sent; what does not fit is owed to the next frames. An archetype whose enter record could exceed half of it is refused at `Start`; an archetype with owner fields whose largest RESET with no events — SELF with every owner group at its widest beside its own enter record — could exceed the full limit is refused too (#1764) |
 | `FramePoolBudgetBytes` / `StatePoolBudgetBytes` | 256 MiB / 256 MiB per archetype | Native pool ceilings |
 | `IngressPoolBudgetBytes` | 64 MiB | Inbound rings, all sessions |
 | `MaxGroupsPerSession` | required with a group set (≤ 1 048 576) | Keys a session holds per set, explicit requests and server keys together; a bound, not a reservation — a session costs the keys it holds ([Groups](./groups.md)) |
