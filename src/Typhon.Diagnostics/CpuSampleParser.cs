@@ -1,7 +1,3 @@
-// TraceEvent 3.x marks TimeStampQPC as "discouraged" but still ships it. We use raw QPC ticks so sample timestamps cross-walk with
-// CpuSamplerSession.SamplingSessionStartQpc (= Stopwatch.GetTimestamp() = QueryPerformanceCounter on Windows) with no unit conversion.
-#pragma warning disable CS0618
-
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -176,7 +172,7 @@ internal static class CpuSampleParser
             var sampleType = data.Type == ClrThreadSampleType.External ? (byte)1 : (byte)0;
             var threadSlot = ThreadSlotRegistry.TryGetSlotByOsThreadId((uint)data.ThreadID, out var slot) ? slot : -1;
             var stackIndex = InternStack(callStack);
-            _records.Add(new CpuSampleRecord(data.TimeStampQPC, threadSlot, sampleType, (uint)stackIndex));
+            _records.Add(new CpuSampleRecord(TraceEventClock.GetTimestamp(data), threadSlot, sampleType, (uint)stackIndex));
         }
 
         /// <summary>True when <paramref name="leaf"/> resolves to the runtime GC-safepoint poll. Memoised per code address.</summary>

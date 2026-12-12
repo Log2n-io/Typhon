@@ -38,7 +38,6 @@
     <ItemGroup>
         <!-- Compile-only: [PublicAPI]/[UsedImplicitly] markers must not flow to consumers as a runtime dep (#434). -->
         <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
-        <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" />
         <PackageReference Include="Microsoft.Extensions.Configuration" />
         <PackageReference Include="Microsoft.Extensions.Configuration.Binder" />
         <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" />
@@ -46,10 +45,6 @@
         <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
         <PackageReference Include="Microsoft.Extensions.Logging" />
         <PackageReference Include="K4os.Compression.LZ4" />
-        <!-- Windows-only: ETW kernel-tracing pump for thread context-switch profiling (EtwSchedulingPump).
-             The package supports netstandard2.0 — referenced unconditionally so EtwSchedulingPump compiles
-             cross-platform; the pump itself short-circuits on non-Windows via OperatingSystem.IsWindows(). -->
-        <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" />
     </ItemGroup>
 
     <ItemGroup>

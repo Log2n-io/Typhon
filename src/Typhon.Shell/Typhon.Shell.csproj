@@ -63,6 +63,7 @@
     </ItemGroup>
 
     <ItemGroup>
+        <ProjectReference Include="..\Typhon.Diagnostics\Typhon.Diagnostics.csproj" />
         <ProjectReference Include="..\Typhon.Engine\Typhon.Engine.csproj" />
         <ProjectReference Include="..\Typhon.Schema.Definition\Typhon.Schema.Definition.csproj" />
         <ProjectReference Include="..\Typhon.Shell.Extensibility\Typhon.Shell.Extensibility.csproj" />

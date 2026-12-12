@@ -6,6 +6,7 @@
         {
           "files": [
             "Typhon.Engine.dll",
+            "Typhon.Diagnostics.dll",
             "Typhon.Profiler.dll",
             "Typhon.Protocol.dll",
             "Typhon.Schema.Definition.dll"

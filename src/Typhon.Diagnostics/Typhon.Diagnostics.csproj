@@ -1,0 +1,31 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net11.0</TargetFramework>
+        <LangVersion>15.0</LangVersion>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <Nullable>disable</Nullable>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <PackageReadmeFile>PACKAGE.md</PackageReadmeFile>
+        <Description>Optional EventPipe CPU sampling and Windows ETW scheduling providers for Typhon.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <None Include="PACKAGE.md" Pack="true" PackagePath="" />
+        <ProjectReference Include="..\Typhon.Engine\Typhon.Engine.csproj" />
+        <!-- The engine bundles the profiler in its package. Reference it directly for compilation only (#427). -->
+        <ProjectReference Include="..\Typhon.Profiler\Typhon.Profiler.csproj" PrivateAssets="all" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- Keep the reflection-based tracing providers outside the engine dependency graph. -->
+        <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" />
+        <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" />
+        <!-- TraceEvent 4.0.2 references both assemblies but omits them from its NuGet dependencies. -->
+        <PackageReference Include="Microsoft.Bcl.HashCode" />
+        <PackageReference Include="System.IO.Hashing" />
+        <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
+    </ItemGroup>
+
+</Project>

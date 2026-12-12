@@ -9,6 +9,7 @@
     <LangVersion>15.0</LangVersion>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\..\src\Typhon.Diagnostics\Typhon.Diagnostics.csproj" />
     <ProjectReference Include="..\AntHill.Core\AntHill.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

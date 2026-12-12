@@ -10,7 +10,7 @@
 # Prereq: `dotnet build src/Typhon.Shell -c <config>` has run.
 set -eu
 CONFIG="${1:-Debug}"
-# Stage from the APP (Shell) bin, not a library bin: it carries the four public
+# Stage from the APP (Shell) bin, not a library bin: it carries the public
 # DLLs + their XML docs AND every transitive dependency (MemoryPack, K4os,
 # diagnostics), so DocFX resolves all references. A library bin omits the NuGet
 # deps and leaves those signatures unresolved (the InvalidAssemblyReference warns).
@@ -23,10 +23,10 @@ if [ ! -d "$SRC" ]; then
 fi
 
 mkdir -p "$DEST"
-# All DLLs so DocFX can resolve transitive references; only the four public
+# All DLLs so DocFX can resolve transitive references; only the public
 # assemblies are actually documented (see the metadata.files list in docfx.json).
 cp "$SRC"/*.dll "$DEST/"
-for a in Typhon.Engine Typhon.Profiler Typhon.Protocol Typhon.Schema.Definition; do
+for a in Typhon.Engine Typhon.Diagnostics Typhon.Profiler Typhon.Protocol Typhon.Schema.Definition; do
   cp "$SRC/$a.xml" "$DEST/"
 done
-echo "staged $(ls "$DEST"/*.dll | wc -l) dll + 4 xml to $DEST (from $CONFIG)"
+echo "staged $(ls "$DEST"/*.dll | wc -l) dll + 5 xml to $DEST (from $CONFIG)"
