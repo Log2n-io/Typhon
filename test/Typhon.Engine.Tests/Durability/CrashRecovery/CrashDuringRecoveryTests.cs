@@ -81,7 +81,7 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
                     throw new InvalidOperationException($"crash inside {pass}");
                 }
             };
-            Assert.Catch(() => RegisterMarket(dbe), "premise: the first recovery stopped inside the pass");
+            Assert.Catch<System.Exception>(() => RegisterMarket(dbe), "premise: the first recovery stopped inside the pass");
         }
 
         Assert.That(stopped, Is.GreaterThanOrEqualTo(2), $"premise: {pass} made two batch points");
@@ -116,7 +116,7 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
         };
         using (var scope = ServiceProvider.CreateScope())
         {
-            Assert.Catch(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), "premise: the build stopped half way");
+            Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), "premise: the build stopped half way");
         }
 
         DatabaseEngine.RecoveryBatchPointProbe = null;
@@ -169,7 +169,7 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
         DatabaseEngine.EntityMapBuildEntriesForTest = 1;
         using (var scope = ServiceProvider.CreateScope())
         {
-            var failure = Assert.Catch(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), "the open refused");
+            var failure = Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), "the open refused");
             Assert.That(failure.ToString(), Does.Contain("entries a staging range holds"), "refused for the bucket, not for something else");
         }
 
@@ -489,7 +489,7 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
         };
         using (var scope = ServiceProvider.CreateScope())
         {
-            Assert.Catch(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), "premise: the rebuild stopped half way");
+            Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), "premise: the rebuild stopped half way");
         }
 
         DatabaseEngine.RecoveryBatchPointProbe = null;
@@ -537,7 +537,7 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
             };
             using (var scope = ServiceProvider.CreateScope())
             {
-                Assert.Catch(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), $"premise: the recovery stopped inside {pass}");
+                Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), $"premise: the recovery stopped inside {pass}");
             }
 
             DatabaseEngine.RecoveryBatchPointProbe = null;
@@ -576,7 +576,7 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
             };
             using (var scope = ServiceProvider.CreateScope())
             {
-                Assert.Catch(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), $"premise: the recovery stopped inside {pass}");
+                Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), $"premise: the recovery stopped inside {pass}");
             }
 
             DatabaseEngine.RecoveryBatchPointProbe = null;
@@ -688,7 +688,7 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
         {
             var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
             frontier = dbe.LastRecoveryResult.LastValidLSN;
-            Assert.Catch(() => RegisterMarket(dbe), "premise: the recovery stopped");
+            Assert.Catch<System.Exception>(() => RegisterMarket(dbe), "premise: the recovery stopped");
         }
 
         DatabaseEngine.RecoveryBatchPointProbe = null;
