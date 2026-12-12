@@ -19,6 +19,7 @@
     <PropertyGroup>
         <TargetFramework>net11.0</TargetFramework>
         <LangVersion>15.0</LangVersion>
+        <IsAotCompatible Condition="'$(TargetFramework)' == 'net11.0'">true</IsAotCompatible>
         <Nullable>disable</Nullable>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <!-- Never packed: the DLL is never shipped; the scaffold distributes Light as source, in-repo consumers reference the project. -->

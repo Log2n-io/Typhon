@@ -51,6 +51,7 @@
         <Project Path="demo/SwgTatooine/SwgTatooine.Tests/SwgTatooine.Tests.csproj" />
     </Folder>
     <Folder Name="/samples/">
+        <Project Path="samples/Typhon.Aot.Demo/Typhon.Aot.Demo.csproj" />
         <Project Path="samples/Typhon.Samples.Swg/Typhon.Samples.Swg.csproj" />
         <Project Path="doc/guide/example/SwgGuide.csproj" />
     </Folder>

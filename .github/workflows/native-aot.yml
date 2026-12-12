@@ -1,0 +1,47 @@
+name: Native AOT
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - '.github/workflows/native-aot.yml'
+      - 'global.json'
+      - 'Directory.*.props'
+      - 'src/**/*.cs'
+      - 'src/**/*.csproj'
+      - 'samples/**'
+      - 'doc/guide/example/Systems.cs'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Publish and run the engine workload
+        run: |
+          dotnet publish samples/Typhon.Aot.Demo -c Release -r $env:RID -p:IlcTreatWarningsAsErrors=true -p:ILLinkTreatWarningsAsErrors=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = if ($IsWindows) { 'Typhon.Aot.Demo.exe' } else { 'Typhon.Aot.Demo' }
+          & "./samples/Typhon.Aot.Demo/bin/Release/net11.0/$env:RID/publish/$exe" --ticks 300
