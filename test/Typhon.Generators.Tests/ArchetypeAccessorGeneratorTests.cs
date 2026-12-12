@@ -64,6 +64,70 @@ namespace Typhon.Engine
     }
 
     [Test]
+    public void Registrar_PreservesNestedFieldsAndRegistersEachTextOnce()
+    {
+        const string source = """
+            using Typhon.Engine;
+            using Typhon.Schema.Definition;
+
+            namespace Typhon.Protocol { public interface IInlineUtf8Text { } }
+            namespace Typhon.Engine
+            {
+                public class DatabaseEngine { }
+                public class SubscriptionsRegistry
+                {
+                    public void Event<T>() { }
+                    public void Command<T>() { }
+                }
+            }
+            namespace Typhon.Schema.Definition { public struct ComponentCollection<T> { } }
+
+            public struct Buffer { public int Value; }
+            public struct Label : Typhon.Protocol.IInlineUtf8Text { private Buffer _bytes; }
+            public struct Chat { public Label Text; }
+            public struct Hidden { private bool _flag; }
+            public struct Bad { public Hidden Detail; }
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+            public struct Auto { public int Id; }
+            public struct External { public System.Guid Id; }
+            public struct Mixed { public System.Guid Id; private Hidden _detail; }
+            public struct Input { private char _tag; public int Code; }
+            public struct Slot { public Buffer Position; }
+            public struct Wrapper<T> where T : unmanaged { public T Value; }
+            public struct Indirect<T> where T : unmanaged { public Wrapper<T> Field; }
+            [Component("Bag", 1)] public struct Bag { public ComponentCollection<Slot> Items; }
+            public class Host
+            {
+                public void IndirectCall<T>(SubscriptionsRegistry registry) where T : unmanaged => registry.Event<Indirect<T>>();
+                public void Declare(SubscriptionsRegistry registry)
+                {
+                    registry.Event<Chat>();
+                    registry.Event<Bad>();
+                    registry.Event<Auto>();
+                    registry.Event<External>();
+                    registry.Event<Mixed>();
+                    registry.Command<Input>();
+                    registry.Command<Chat>();
+                }
+            }
+            """;
+
+        var (sources, errors) = Run(source);
+        Assert.That(errors, Is.Empty);
+        var registry = sources.Single(s => s.Contains("__TyphonRegistry_"));
+        Assert.That(registry, Does.Contain("typeof(global::Buffer)"));
+        Assert.That(registry, Does.Not.Contain("Wrapper<T>"));
+        Assert.That(registry, Does.Contain("RegisterMessageLayout<global::Chat>(true)"));
+        Assert.That(registry, Does.Contain("RegisterMessageLayout<global::Bad>(false)"));
+        Assert.That(registry, Does.Contain("RegisterMessageLayout<global::Mixed>(false)"));
+        Assert.That(registry, Does.Contain("RegisterMessageLayout<global::Input>(false)"));
+        Assert.That(registry, Does.Contain("RegisterMessageLayout<global::Auto>(false)"));
+        Assert.That(registry, Does.Not.Contain("RegisterMessageLayout<global::External>"));
+        Assert.That(registry, Does.Contain("RegisterComponentCollectionFactory<global::Slot>()"));
+        Assert.That(registry.Split("RegisterInlineText<global::Label>()"), Has.Length.EqualTo(2));
+    }
+
+    [Test]
     public void GlobalNamespace_Archetype_GeneratesParseableCode()
     {
         // #505 repro: [Archetype] in the global namespace. Pre-fix this emitted `namespace <global namespace>` → unparseable.
