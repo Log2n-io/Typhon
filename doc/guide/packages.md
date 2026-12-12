@@ -41,3 +41,10 @@ at **one version** — the engine and its clients always match — and the alpha
 | A native client, or bindings for another language | the native SDK |
 
 The GitHub Release of each version also carries every `.nupkg` / `.snupkg` and the npm tarball, for offline or mirrored feeds.
+
+## Runtime Async in source builds
+
+When building from source, pass `-p:TyphonRuntimeAsync=true` to `dotnet build` to try
+[Runtime Async](https://learn.microsoft.com/dotnet/core/whats-new/dotnet-11/runtime#runtime-async)
+in the .NET 11 engine, client and ASP.NET Core subscription transport. The switch is off by default.
+It has no effect on prebuilt NuGet assemblies or the .NET Standard client target.
