@@ -1,45 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { DEMO_DIR } from './_session';
-import fs from 'node:fs';
-import path from 'node:path';
-
-async function openDemo(page: import('@playwright/test').Page, request: import('@playwright/test').APIRequestContext) {
-  fs.mkdirSync(DEMO_DIR, { recursive: true });
-  fs.writeFileSync(path.join(DEMO_DIR, 'demo.typhon'), '');
-
-  const list = await request.get('http://localhost:5200/api/sessions');
-  if (list.ok()) {
-    const { sessions = [] } = await list.json();
-    for (const s of sessions as Array<{ sessionId: string }>) {
-      await request.delete(`http://localhost:5200/api/sessions/${s.sessionId}`, {
-        headers: { 'X-Session-Token': s.sessionId },
-      });
-    }
-  }
-
-  const seed = await request.post('http://localhost:5200/api/sessions/file', {
-    data: { filePath: 'demo.typhon' },
-  });
-  const seedJson = await seed.json();
-  await request.delete(`http://localhost:5200/api/sessions/${seedJson.sessionId}`, {
-    headers: { 'X-Session-Token': seedJson.sessionId },
-  });
-
-  await page.addInitScript(() => {
-    try { localStorage.clear(); } catch { /* ignore */ }
-  });
-  await page.goto('/');
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.getByRole('button', { name: /^open typhon database$/i }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await page.getByPlaceholder(/path/i).first().fill(DEMO_DIR);
-  const demoRow = page.getByText(/^demo\.typhon$/).first();
-  await expect(demoRow).toBeVisible({ timeout: 10_000 });
-  await demoRow.click();
-  await page.getByRole('button', { name: /^open$/i }).click();
-  await expect(page.getByRole('dialog')).not.toBeVisible({ timeout: 10_000 });
-  await expect(page.locator('body')).toContainText(/Storage|DataEngine/i, { timeout: 10_000 });
-}
+import { openDemo } from './_session';
 
 test.describe('Phase 6 — Resource Tree polish', () => {
   test('right-click → context menu shows shell-local items only; no zone-D handoffs or stubs (Stage 0)', async ({ page, request }) => {

@@ -1,31 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { DEMO_DIR } from './_session';
-import fs from 'node:fs';
-import path from 'node:path';
-
-async function openDemo(page: import('@playwright/test').Page, request: import('@playwright/test').APIRequestContext) {
-  fs.mkdirSync(DEMO_DIR, { recursive: true });
-  fs.writeFileSync(path.join(DEMO_DIR, 'demo.typhon'), '');
-  const list = await request.get('http://localhost:5200/api/sessions');
-  if (list.ok()) {
-    const { sessions = [] } = await list.json();
-    for (const s of sessions as Array<{ sessionId: string }>) {
-      await request.delete(`http://localhost:5200/api/sessions/${s.sessionId}`, { headers: { 'X-Session-Token': s.sessionId } });
-    }
-  }
-  const seed = await request.post('http://localhost:5200/api/sessions/file', { data: { filePath: 'demo.typhon' } });
-  const j = await seed.json();
-  await request.delete(`http://localhost:5200/api/sessions/${j.sessionId}`, { headers: { 'X-Session-Token': j.sessionId } });
-  await page.addInitScript(() => { try { localStorage.clear(); } catch { /* ignore */ } });
-  await page.goto('/');
-  await page.getByRole('button', { name: /^open typhon database$/i }).click();
-  await page.getByPlaceholder(/path/i).first().fill(DEMO_DIR);
-  const row = page.getByText(/^demo\.typhon$/).first();
-  await expect(row).toBeVisible({ timeout: 10_000 });
-  await row.click();
-  await page.getByRole('button', { name: /^open$/i }).click();
-  await expect(page.locator('body')).toContainText(/Storage|DataEngine/i, { timeout: 10_000 });
-}
+import { openDemo } from './_session';
 
 // F6 must cycle the active panel across edge groups (dockview's own moveToNext can't — they aren't in the
 // grid). Regression guard for the keyboard model (AC1.4 / suite F).
