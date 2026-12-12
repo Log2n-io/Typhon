@@ -10,6 +10,7 @@
         <IsPackable>true</IsPackable>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <IsAotCompatible Condition="'$(TargetFramework)' == 'net11.0'">true</IsAotCompatible>
         <!-- No launch profile, no wwwroot, no implicit static files: this project only adds endpoints to somebody else's host. -->
         <EnableDefaultContentItems>false</EnableDefaultContentItems>
     </PropertyGroup>
