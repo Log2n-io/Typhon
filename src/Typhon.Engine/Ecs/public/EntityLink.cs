@@ -4,13 +4,18 @@ using JetBrains.Annotations;
 
 namespace Typhon.Engine;
 
+internal interface IEntityLink
+{
+    EntityId Id { get; }
+}
+
 /// <summary>
 /// Typed entity reference — an 8-byte wrapper around <see cref="EntityId"/> that provides compile-time archetype safety.
 /// An <see cref="EntityLink{T}"/> accepts Building, House, or any descendant archetype.
 /// </summary>
 /// <typeparam name="T">The target archetype type (or ancestor for polymorphic references).</typeparam>
 [PublicAPI]
-public readonly struct EntityLink<T> : IEquatable<EntityLink<T>> where T : class
+public readonly struct EntityLink<T> : IEntityLink, IEquatable<EntityLink<T>> where T : class
 {
     private readonly EntityId _id;
 

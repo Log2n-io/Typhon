@@ -1,10 +1,13 @@
 using JetBrains.Annotations;
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Linq;
 using System.Collections.Generic;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Typhon.Protocol;
+using Typhon.Schema.Definition;
 
 namespace Typhon.Engine;
 
@@ -49,6 +52,16 @@ public enum MetricKind
 [PublicAPI]
 public sealed class SubscriptionsRegistry
 {
+    /// <summary>
+    /// Registers the layout of an inline UTF-8 text field for Native AOT. The generator does this for concrete
+    /// <c>Event&lt;T&gt;</c> and <c>Command&lt;T&gt;</c> calls. Call it before starting a host that registers messages indirectly.
+    /// </summary>
+    /// <typeparam name="T">The inline text struct, with a leading ushort length and a fixed byte buffer.</typeparam>
+    public static void RegisterInlineText<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        ) where T : unmanaged, IInlineUtf8Text =>
+        MessageText.Register<T>();
+
     private readonly List<ArchetypeProjection> _archetypes = [];
     private readonly List<ProfileDeclaration> _profiles = [];
     private readonly List<string> _realmKinds = [];
@@ -269,7 +282,9 @@ public sealed class SubscriptionsRegistry
     /// <b>Emitted, not drained (09 § 11, Q3).</b> An event a client sees is emitted explicitly, as state is pushed (ADR-067): an application that also
     /// applies its events keeps its own <see cref="EventQueue{T}"/> for the simulation and emits what clients should see.
     /// </remarks>
-    public SubscriptionsRegistry Event<T>(Action<EventBuilder<T>> configure) where T : unmanaged
+    public SubscriptionsRegistry Event<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        Action<EventBuilder<T>> configure) where T : unmanaged
     {
         ThrowIfFrozen();
         ArgumentNullException.ThrowIfNull(configure);
@@ -283,7 +298,11 @@ public sealed class SubscriptionsRegistry
             }
         }
 
-        var declaration = new EventDeclaration(typeof(T), _events.Count, System.Runtime.CompilerServices.Unsafe.SizeOf<T>(), AttributedFieldsOf<T>());
+        var declaration = new EventDeclaration(typeof(T), static () => Marshal.SizeOf<T>(),
+            static field => (int)Marshal.OffsetOf<T>(field), _events.Count, System.Runtime.CompilerServices.Unsafe.SizeOf<T>(), AttributedFieldsOf<T>())
+        {
+            IsBlittable = GeneratedSchemaRegistry.MessageLayout<T>.IsBlittable
+        };
         configure(new EventBuilder<T>(declaration));
 
         // Here, and not at Start: a field defaults to its raw type, and the types that have no default — a 64-bit integer, a double — can only be answered by
@@ -299,7 +318,9 @@ public sealed class SubscriptionsRegistry
     /// <typeparam name="T">The command type: an unmanaged struct.</typeparam>
     /// <param name="configure">Declares delivery, rate, roles and pre-check.</param>
     /// <returns>This registry.</returns>
-    public SubscriptionsRegistry Command<T>(Action<CommandBuilder<T>> configure) where T : unmanaged
+    public SubscriptionsRegistry Command<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        Action<CommandBuilder<T>> configure) where T : unmanaged
     {
         ThrowIfFrozen();
         ArgumentNullException.ThrowIfNull(configure);
@@ -313,7 +334,11 @@ public sealed class SubscriptionsRegistry
             }
         }
 
-        var declaration = new CommandDeclaration(typeof(T), _commands.Count, AttributedFieldsOf<T>());
+        var declaration = new CommandDeclaration(typeof(T), static () => Marshal.SizeOf<T>(),
+            static field => (int)Marshal.OffsetOf<T>(field), _commands.Count, AttributedFieldsOf<T>())
+        {
+            IsBlittable = GeneratedSchemaRegistry.MessageLayout<T>.IsBlittable
+        };
         configure(new CommandBuilder<T>(declaration));
 
         // Here, and not at Start: a field defaults to its raw type, and the types that have no default — a 64-bit integer, a double — can only be answered by
@@ -939,12 +964,12 @@ internal static class SubscriptionsNames
         string shape = null;
         if (!ratio)
         {
-            var stored = StoredType(typeof(TComponent), sourceField, typeof(TField));
+            var stored = StoredType(selector);
             var where = $"Field '{wireName}' of '{typeof(TComponent).Name}'";
             codec = CodecPairing.Resolve(stored, codec, where, out shape);
             CodecPairing.Classify(stored, codec.Catalog, codec.Saturating, where);
         }
-        else if (FieldShape.Of(StoredType(typeof(TComponent), sourceField, typeof(TField))) is { } fractionShape)
+        else if (FieldShape.Of(StoredType(selector)) is { } fractionShape)
         {
             throw new ArgumentException($"Field '{wireName}' is a Fraction over a {fractionShape.Type.Name}, a {fractionShape.Name}: a ratio divides two " +
                                         "scalars, and a shape has no single value to divide.", nameof(selector));
@@ -968,10 +993,8 @@ internal static class SubscriptionsNames
     /// The type of the field a selector names, as stored — not the selector's own type. <c>ExpressionParser</c> sees through a cast, so
     /// <c>x =&gt; (byte)x.Count</c> names an <c>int</c> field, and judging the <c>byte</c> would let a narrowing past the pairing table.
     /// </summary>
-    private static Type StoredType(Type owner, string fieldName, Type selected)
-        => owner.GetField(fieldName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-               ?.FieldType
-           ?? selected;
+    private static Type StoredType<TSource, TField>(Expression<Func<TSource, TField>> selector) =>
+        ExpressionParser.ExtractMember(selector) is FieldInfo field ? field.FieldType : typeof(TField);
 
     internal static ProjectedField BuildMessageField<TMessage, TField>(Expression<Func<TMessage, TField>> selector, Codec codec, string name, string owner)
     {
@@ -984,7 +1007,7 @@ internal static class SubscriptionsNames
             throw new ArgumentException($"Field '{wireName}' of '{owner}' needs a codec.", nameof(codec));
         }
 
-        var stored = StoredType(typeof(TMessage), sourceField, typeof(TField));
+        var stored = StoredType(selector);
         codec = CodecPairing.Resolve(stored, codec, $"Field '{wireName}' of '{owner}'", out var shape);
         CodecPairing.Classify(stored, codec.Catalog, codec.Saturating, $"Field '{wireName}' of '{owner}'", message: true);
 

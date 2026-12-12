@@ -11,6 +11,7 @@
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
         <!-- Ships bundled inside the `Typhon` package (#427); never packed standalone. -->
         <IsPackable>false</IsPackable>
+        <IsAotCompatible Condition="'$(TargetFramework)' == 'net11.0'">true</IsAotCompatible>
     </PropertyGroup>
 
     <ItemGroup>

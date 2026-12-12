@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Typhon.Schema.Definition;
 
@@ -8,7 +9,8 @@ namespace Typhon.Engine.Internals;
 /// The parser names a predicate's field by its C# member; the schema keys a field by <c>[Field(Name = ...)]</c> when one is given. This maps one to the
 /// other for <typeparamref name="T"/>, built once per component type.
 /// </summary>
-internal static class SchemaFieldNames<T>
+internal static class SchemaFieldNames<
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>
 {
     /// <summary>Member name → schema name, for the members whose schema name differs. Empty for most components.</summary>
     private static readonly Dictionary<string, string> Renamed = Build();

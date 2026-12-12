@@ -1,11 +1,14 @@
 using JetBrains.Annotations;
 using System;
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Typhon.Schema.Definition;
 
 /// <summary>
-/// Process-global sink for source-generated component schemas (feature #514). Each schema assembly's generated <c>[ModuleInitializer]</c> calls
+/// Process-global sink for source-generated component schemas (feature #514) and subscription message layouts. Each schema assembly's generated
+/// <c>[ModuleInitializer]</c> calls
 /// <see cref="RegisterComponent"/> exactly once at assembly load; the engine reads specs via <see cref="TryGetComponentSpec"/> when building component
 /// definitions — so the schema build is reflection-free without the component implementing an interface (hence without the component needing to be <c>partial</c>).
 /// </summary>
@@ -18,6 +21,36 @@ namespace Typhon.Schema.Definition;
 [PublicAPI]
 public static class GeneratedSchemaRegistry
 {
+    /// <summary>Records the result of the message field walk. Called by the generated module initializer only.</summary>
+    /// <typeparam name="T">The declared command or event struct.</typeparam>
+    /// <param name="isBlittable">Whether the struct and all its fields pass the message layout check.</param>
+    public static void RegisterMessageLayout<T>(bool isBlittable) where T : unmanaged => MessageLayout<T>.IsBlittable = isBlittable;
+
+    internal static class MessageLayout<T>
+    {
+        internal static bool? IsBlittable;
+    }
+
+    // Only native hosts need the proof. Keeping some fields alive (e.g. through a selector) does not prove that all
+    // private fields survived. A partial field list must never stand in for a layout check.
+    private static class Native
+    {
+        internal static readonly ConcurrentDictionary<Type, byte> NestedTypes = new();
+    }
+
+    /// <summary>Preserves the instance fields of a nested struct for native layout checks. The generator registers accessible types.</summary>
+    /// <param name="type">A nested type, supplied by the declaring assembly when only it can name the type.</param>
+    public static void RegisterNestedFields(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type type)
+    {
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            Native.NestedTypes.TryAdd(type, 0);
+        }
+    }
+
+    internal static bool HasNestedFields(Type type) => Native.NestedTypes.ContainsKey(type);
+
     // Boxes the readonly-struct spec so it can live in the reference-typed table.
     private sealed class SpecHolder
     {
@@ -32,7 +65,9 @@ public static class GeneratedSchemaRegistry
     /// </summary>
     /// <param name="componentType">The <c>[Component]</c> struct type the spec describes.</param>
     /// <param name="spec">The component's schema shape (identity, storage/durability defaults, ordered fields).</param>
-    public static void RegisterComponent(Type componentType, ComponentSchemaSpec spec)
+    public static void RegisterComponent(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type componentType,
+        ComponentSchemaSpec spec)
     {
         ArgumentNullException.ThrowIfNull(componentType);
         Specs.AddOrUpdate(componentType, new SpecHolder { Spec = spec });

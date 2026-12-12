@@ -3744,6 +3744,12 @@ internal sealed unsafe partial class ArchetypeClusterState
 
     private delegate void TypedRealmKeyWriter(ref EntityRefMut entity, ushort realm, int componentTypeId, int keyOffset);
 
+    // A weak key lets Workbench unload a schema together with its closed generic delegate.
+    private static readonly ConditionalWeakTable<Type, TypedRealmKeyWriter> RealmKeyWriters = new();
+
+    internal static void RegisterRealmKeyWriter<T>() where T : unmanaged =>
+        RealmKeyWriters.GetValue(typeof(T), static _ => WriteRealmKeyOf<T>);
+
     private RealmKeyWriterFn _realmKeyWriter;
 
     /// <summary>
@@ -3762,10 +3768,10 @@ internal sealed unsafe partial class ArchetypeClusterState
 
             var meta = ArchetypeRegistry.GetMetadata((ushort)ArchetypeId);
             var keySlot = SpatialSlot.RealmKeySlot;
-            var typed = typeof(ArchetypeClusterState)
-                .GetMethod(nameof(WriteRealmKeyOf), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-                .MakeGenericMethod(meta._slotToComponentType[keySlot])
-                .CreateDelegate<TypedRealmKeyWriter>();
+            if (!RealmKeyWriters.TryGetValue(meta._slotToComponentType[keySlot], out var typed))
+            {
+                throw new InvalidOperationException("The realm key component was not registered with its archetype.");
+            }
             var typeId = meta._componentTypeIds[keySlot];
             var offset = SpatialSlot.RealmKeyOffset;
             return _realmKeyWriter = (ref EntityRefMut entity, ushort realm) => typed(ref entity, realm, typeId, offset);

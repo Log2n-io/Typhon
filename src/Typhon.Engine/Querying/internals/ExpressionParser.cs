@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Collections.Generic;
 using System.Linq.Expressions;
 
@@ -77,7 +78,9 @@ internal static class ExpressionParser
         }
     }
 
-    public static string ExtractFieldName<T, TKey>(Expression<Func<T, TKey>> keySelector)
+    public static string ExtractFieldName<T, TKey>(Expression<Func<T, TKey>> keySelector) => ExtractMember(keySelector).Name;
+
+    internal static System.Reflection.MemberInfo ExtractMember<T, TKey>(Expression<Func<T, TKey>> keySelector)
     {
         var body = keySelector.Body;
         while (body is UnaryExpression { NodeType: ExpressionType.Convert } unary)
@@ -91,7 +94,7 @@ internal static class ExpressionParser
         }
         if (body is MemberExpression member && member.Expression == keySelector.Parameters[0])
         {
-            return member.Member.Name;
+            return member.Member;
         }
         throw new NotSupportedException("A field selector must be a simple field access (e.g., p => p.Level).");
     }
@@ -283,8 +286,7 @@ internal static class ExpressionParser
         }
 
         var value = EvaluateValue(leaf);
-        // The link's T is unknown here, so its id is read through reflection: once per clause, never per entity.
-        return value is EntityId || value == null ? value : value.GetType().GetProperty(nameof(EntityLink<object>.Id)).GetValue(value);
+        return value is IEntityLink link ? link.Id : value;
     }
 
     private static object EvaluateValue(Expression expr)
@@ -326,7 +328,15 @@ internal static class ExpressionParser
             }
         }
 
-        // Fallback: compile and invoke (handles complex nested expressions)
+        // Only CoreCLR can compile the remaining expressions. The paths above handle literals and captured values.
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            throw new NotSupportedException(
+                $"The query predicate contains a constant sub-expression of a shape this build cannot evaluate without runtime code generation: '{expr}'. "
+                + "Native AOT builds support literal constants and captured local variables/fields directly — hoist the computed value into a local "
+                + "before the predicate (e.g. `var limit = a + b;` then `x => x.Field > limit`).");
+        }
+
         return Expression.Lambda(expr).Compile().DynamicInvoke();
     }
 

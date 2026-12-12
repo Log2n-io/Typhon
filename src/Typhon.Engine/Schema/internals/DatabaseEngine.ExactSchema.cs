@@ -386,6 +386,8 @@ public partial class DatabaseEngine
     /// The schema assemblies declaring the components and archetypes this engine registered, by name (the core engine's excluded): what a drill's open
     /// ran with.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("SingleFile", "IL3000",
+        Justification = "The optional drill path is null for embedded assemblies. Identity is recorded independently.")]
     internal List<BackupSchemaAssembly> SchemaAssemblies()
     {
         var seen = new HashSet<Assembly>();

@@ -516,7 +516,9 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// not have, or a previous <c>WhereField</c> on this query targeted a different component. A field that is not <c>[Index]</c>ed is refused by the
     /// terminal (or <c>ToView</c>) unless a spatial clause drives the query.
     /// </exception>
-    public EcsQuery<TArchetype> WhereField<T>(Expression<Func<T, bool>> predicate) where T : unmanaged
+    public EcsQuery<TArchetype> WhereField<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        Expression<Func<T, bool>> predicate) where T : unmanaged
     {
         var ct = _tx.DBE.GetComponentTable<T>();
         if (ct == null)
@@ -619,7 +621,9 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// The predicate the parsed <paramref name="branches"/> state, as a delegate: an OR of ANDs of <c>field op constant</c>, the field converted to the
     /// constant's type as C# converted it in the original comparison (the parser hands back the value in the comparison's operand type).
     /// </summary>
-    private static Func<T, bool> CompileParsedPredicate<T>(FieldPredicate[][] branches) where T : unmanaged
+    private static Func<T, bool> CompileParsedPredicate<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        FieldPredicate[][] branches) where T : unmanaged
     {
         var p = Expression.Parameter(typeof(T), "c");
         Expression body = null;
@@ -628,7 +632,10 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             Expression and = null;
             foreach (var pred in branch)
             {
-                Expression field = Expression.PropertyOrField(p, pred.FieldName);
+                var member = typeof(T).GetField(pred.FieldName,
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                    ?? throw new InvalidOperationException($"Unknown field '{pred.FieldName}' on component '{typeof(T).Name}'.");
+                Expression field = Expression.Field(p, member);
                 if (pred.Value == null)
                 {
                     // An empty nullable: the lifted comparison is false for every operator but != (as NormalizeThreshold states it for the index).
@@ -907,7 +914,9 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// </remarks>
     /// <exception cref="NotSupportedException">The source component is <see cref="StorageMode.Transient"/>, or this query carries a clause other than its
     /// archetype set (see <see cref="RequireNavigableSource"/>).</exception>
-    public readonly EcsNavigationQueryBuilder<TArchetype, TSource, TTarget> NavigateField<TSource, TTarget>(Expression<Func<TSource, long>> fkSelector)
+    public readonly EcsNavigationQueryBuilder<TArchetype, TSource, TTarget> NavigateField<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] TSource,
+        TTarget>(Expression<Func<TSource, long>> fkSelector)
         where TSource : unmanaged where TTarget : unmanaged
     {
         RequireNavigableSource();
@@ -961,7 +970,9 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     /// archetype set (see <see cref="RequireNavigableSource"/>).</exception>
     /// <exception cref="InvalidOperationException">The field is an <see cref="EntityLink{T}"/> and no archetype the link can point at carries
     /// <typeparamref name="TTarget"/>.</exception>
-    public readonly EcsNavigationQueryBuilder<TArchetype, TSource, TTarget> NavigateField<TSource, TTarget>(Expression<Func<TSource, EntityId>> fkSelector)
+    public readonly EcsNavigationQueryBuilder<TArchetype, TSource, TTarget> NavigateField<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] TSource,
+        TTarget>(Expression<Func<TSource, EntityId>> fkSelector)
         where TSource : unmanaged where TTarget : unmanaged
     {
         RequireNavigableSource();
