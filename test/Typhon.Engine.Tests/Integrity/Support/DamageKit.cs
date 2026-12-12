@@ -177,8 +177,8 @@ internal static class DamageKit
     /// </remarks>
     internal static void AssertDetectedExactly(IntegrityReport report, DamageRecord damage)
     {
-        var actual = report.Findings.Select(f => f.Code).Distinct().OrderBy(c => c, StringComparer.Ordinal).ToArray();
-        var expected = damage.ExpectedFindingCodes.Distinct().OrderBy(c => c, StringComparer.Ordinal).ToArray();
+        var actual = report.Findings.Select(f => f.Code).Distinct().Order(StringComparer.Ordinal).ToArray();
+        var expected = damage.ExpectedFindingCodes.Distinct().Order(StringComparer.Ordinal).ToArray();
 
         Assert.That(actual, Is.EqualTo(expected),
             $"{damage.Mode} ({damage.Description}) must produce exactly {{{string.Join(", ", expected)}}}.\n"
@@ -2085,7 +2085,7 @@ internal static class DamageKit
         var walDir = Path.Combine(bundlePath, "wal");
         Assert.That(Directory.Exists(walDir), Is.True, "the bundle has no wal/ directory");
 
-        foreach (var path in Directory.GetFiles(walDir).OrderBy(p => p, StringComparer.Ordinal))
+        foreach (var path in Directory.GetFiles(walDir).Order(StringComparer.Ordinal))
         {
             var bytes = File.ReadAllBytes(path);
             if (bytes.Length <= WalSegmentHeaderSize)
@@ -2149,7 +2149,7 @@ internal static class DamageKit
     {
         var walDir = Path.Combine(bundlePath, "wal");
 
-        foreach (var path in Directory.GetFiles(walDir).OrderBy(p => p, StringComparer.Ordinal))
+        foreach (var path in Directory.GetFiles(walDir).Order(StringComparer.Ordinal))
         {
             var bytes = File.ReadAllBytes(path);
             if (bytes.Length <= WalSegmentHeaderSize)
@@ -2194,7 +2194,7 @@ internal static class DamageKit
         const int Block = 4096;
 
         var walDir = Path.Combine(bundlePath, "wal");
-        foreach (var path in Directory.GetFiles(walDir).OrderBy(p => p, StringComparer.Ordinal))
+        foreach (var path in Directory.GetFiles(walDir).Order(StringComparer.Ordinal))
         {
             var bytes = File.ReadAllBytes(path);
             if (bytes.Length <= WalSegmentHeaderSize)
@@ -2271,7 +2271,7 @@ internal static class DamageKit
         }
 
         var source = Directory.GetFiles(walDir)
-            .OrderBy(p => p, StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
             .FirstOrDefault(p => new FileInfo(p).Length > WalSegmentHeaderSize && HasWrittenHeader(p));
 
         if (source == null)

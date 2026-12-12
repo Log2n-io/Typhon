@@ -300,7 +300,7 @@ internal sealed class BulkLoadWriteTests
     private Dictionary<WalChunkType, int> CountWalChunksByType()
     {
         var counts = new Dictionary<WalChunkType, int>();
-        var segments = Directory.GetFiles(_walDir, "*.wal").OrderBy(p => p).ToArray();
+        var segments = Directory.GetFiles(_walDir, "*.wal").Order().ToArray();
 
         foreach (var segmentPath in segments)
         {
@@ -331,7 +331,7 @@ internal sealed class BulkLoadWriteTests
         const int pageSize = 4096;
 
         int bulkManifest = 0, nonFenceCommit = 0;
-        var segments = Directory.GetFiles(_walDir, "*.wal").OrderBy(p => p).ToArray();
+        var segments = Directory.GetFiles(_walDir, "*.wal").Order().ToArray();
 
         foreach (var segmentPath in segments)
         {

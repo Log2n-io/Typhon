@@ -221,7 +221,7 @@ internal sealed class TSHCommand : Command<TSHCommand.Settings>
         public bool NoWal { get; set; }
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
     {
         using var session = new ShellSession();
 

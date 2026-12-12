@@ -498,7 +498,7 @@ class ClusterReachTests : TestBase<ClusterReachTests>
             float x = (float)(rnd.NextDouble() * World), y = (float)(rnd.NextDouble() * World), h = 1f + (float)(rnd.NextDouble() * 40);
             var box = Box(x, y, h);
             var expected = boxes.Where(kv => kv.Value.MaxX >= box.MinX && kv.Value.MinX <= box.MaxX && kv.Value.MaxY >= box.MinY && kv.Value.MinY <= box.MaxY)
-                .Select(kv => kv.Key).OrderBy(k => k).ToArray();
+                .Select(kv => kv.Key).Order().ToArray();
             var got = AabbHits(dbe, box);
             got.Sort();
             var filled = AabbFill(dbe, box, 7);
@@ -507,12 +507,12 @@ class ClusterReachTests : TestBase<ClusterReachTests>
             Assert.That(filled, Is.EqualTo(expected), $"Fill, query {q}");
             Assert.That(AabbCount(dbe, box), Is.EqualTo(expected.Length), $"Count, query {q}");
 
-            var inRadius = boxes.Where(kv => DistSq(kv.Value, x, y) <= (double)h * h).Select(kv => kv.Key).OrderBy(k => k).ToArray();
+            var inRadius = boxes.Where(kv => DistSq(kv.Value, x, y) <= (double)h * h).Select(kv => kv.Key).Order().ToArray();
             var gotRadius = RadiusHits(dbe, x, y, h);
             gotRadius.Sort();
             Assert.That(gotRadius, Is.EqualTo(inRadius), $"radius query {q} at ({x}, {y}) r {h}");
 
-            var nearest = boxes.Values.Select(b => DistSq(b, x, y)).OrderBy(d => d).Take(5).ToArray();
+            var nearest = boxes.Values.Select(b => DistSq(b, x, y)).Order().Take(5).ToArray();
             var knn = new (long entityId, double distSq)[5];
             int n = cs.QueryNearest(dbe.Realm0Grid, x, y, 0d, k: 5, knn, categoryMask: 0);
             Assert.That(knn.Take(n).Select(r => r.distSq).ToArray(), Is.EqualTo(nearest).Within(1e-6), $"kNN query {q} at ({x}, {y})");

@@ -1,53 +1,5 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
-
-const DEMO_DIR = path.resolve('../bin/Debug/net10.0/DemoData');
-
-/**
- * Opens a clean demo (open-kind) session — same ritual as schema-inspector.spec.ts — leaving the dockview
- * shell mounted and the resource tree populated. Stage 0 reduces the app to this shell frame, so the demo
- * session is exactly what we assert against.
- */
-async function openDemo(
-  page: import('@playwright/test').Page,
-  request: import('@playwright/test').APIRequestContext,
-) {
-  fs.mkdirSync(DEMO_DIR, { recursive: true });
-  fs.writeFileSync(path.join(DEMO_DIR, 'demo.typhon'), '');
-
-  const list = await request.get('http://localhost:5200/api/sessions');
-  if (list.ok()) {
-    const { sessions = [] } = await list.json();
-    for (const s of sessions as Array<{ sessionId: string }>) {
-      await request.delete(`http://localhost:5200/api/sessions/${s.sessionId}`, {
-        headers: { 'X-Session-Token': s.sessionId },
-      });
-    }
-  }
-
-  const seed = await request.post('http://localhost:5200/api/sessions/file', {
-    data: { filePath: 'demo.typhon' },
-  });
-  const seedJson = await seed.json();
-  await request.delete(`http://localhost:5200/api/sessions/${seedJson.sessionId}`, {
-    headers: { 'X-Session-Token': seedJson.sessionId },
-  });
-
-  await page.addInitScript(() => {
-    try { localStorage.clear(); } catch { /* ignore */ }
-  });
-  await page.goto('/');
-  await page.getByRole('button', { name: /^open typhon database$/i }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await page.getByPlaceholder(/path/i).first().fill(DEMO_DIR);
-  const demoRow = page.getByText(/^demo\.typhon$/).first();
-  await expect(demoRow).toBeVisible({ timeout: 10_000 });
-  await demoRow.click();
-  await page.getByRole('button', { name: /^open$/i }).click();
-  await expect(page.getByRole('dialog')).not.toBeVisible({ timeout: 10_000 });
-  await expect(page.locator('body')).toContainText(/Storage|DataEngine/i, { timeout: 10_000 });
-}
+import { openDemo } from './_session';
 
 // The deep/workspace (zone-D) views STILL deactivated, by their View-menu label. (Data Browser was
 // reintroduced in Stage 2 Phase 2, so it left this set and is asserted present below.)
@@ -98,10 +50,16 @@ test.describe('Stage 0 — shell frame only', () => {
     await page.keyboard.press('Escape');
   });
 
-  test('the stub-only Edit and Help menus are gone (AC0.3)', async ({ page, request }) => {
+  test('Edit stays hidden and Help opens keyboard navigation (AC0.3)', async ({ page, request }) => {
     await openDemo(page, request);
     await expect(page.getByRole('menuitem', { name: /^edit$/i })).toHaveCount(0);
-    await expect(page.getByRole('menuitem', { name: /^help$/i })).toHaveCount(0);
+    await page.getByRole('menuitem', { name: /^help$/i }).click();
+    await page.getByRole('menuitem', { name: 'Quick Doc' }).hover();
+    await page.getByRole('menuitem', { name: 'Keyboard navigation' }).click();
+    const help = page.getByRole('dialog', { name: 'Keyboard navigation' });
+    await expect(help).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(help).not.toBeVisible();
     // The shell menus remain.
     await expect(page.getByRole('menuitem', { name: /^file$/i })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: /^view$/i })).toBeVisible();

@@ -59,7 +59,7 @@ internal sealed class TopSessionRowsTests
             Offer(selection, shuffled);
 
             var kept = Bytes(selection.Heaviest());
-            var expected = bytes.OrderByDescending(b => b).Take(cap).ToArray();
+            var expected = bytes.OrderDescending().Take(cap).ToArray();
 
             Assert.That(kept, Is.EqualTo(expected), "attempt " + attempt + ": the cap kept rows that are not the heaviest");
         }

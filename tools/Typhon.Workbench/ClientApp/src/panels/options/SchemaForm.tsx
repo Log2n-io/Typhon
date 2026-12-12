@@ -116,7 +116,7 @@ export function SchemaForm(): React.JSX.Element {
               void addDirectory(pendingPath);
             }
           }}
-          placeholder="C:\Dev\github\Typhon\…\bin\Debug\net10.0"
+          placeholder="C:\Dev\github\Typhon\…\bin\Debug\net11.0"
           className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 font-mono text-fs-base"
         />
         <Button

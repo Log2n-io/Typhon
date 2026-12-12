@@ -136,7 +136,7 @@ public class TriggerOccupantDensityBenchmarks : IDisposable
 
         var table = _dbe.GetComponentTable<TrigShip>();
         _ts = table.SpatialIndex.GetOrCreateTriggerSystem(table);
-        _handle = _ts.CreateRegion(stackalloc double[] { -5, -5, 105, 105 });
+        _handle = _ts.CreateRegion([-5, -5, 105, 105]);
 
         // Prime: first evaluation populates previous state
         _ts.EvaluateRegion(_handle, 0);
@@ -202,7 +202,7 @@ public class TriggerSteadyStateBenchmarks : IDisposable
 
         var table = _dbe.GetComponentTable<TrigShip>();
         _ts = table.SpatialIndex.GetOrCreateTriggerSystem(table);
-        _handle = _ts.CreateRegion(stackalloc double[] { 4500, 4500, 5500, 5500 }); // ~100 occupants in center
+        _handle = _ts.CreateRegion([4500, 4500, 5500, 5500]); // ~100 occupants in center
         _ts.EvaluateRegion(_handle, 0); // prime
         _tick = 1;
     }
@@ -272,7 +272,7 @@ public class TriggerTreeScaleBenchmarks : IDisposable
 
         var table = _dbe.GetComponentTable<TrigShip>();
         _ts = table.SpatialIndex.GetOrCreateTriggerSystem(table);
-        _handle = _ts.CreateRegion(stackalloc double[] { -5, -5, 105, 105 });
+        _handle = _ts.CreateRegion([-5, -5, 105, 105]);
         _ts.EvaluateRegion(_handle, 0);
     }
 
@@ -342,7 +342,7 @@ public class TriggerMultiRegionBenchmarks : IDisposable
         {
             int row = i / cols, col = i % cols;
             double x = col * regionSize, y = row * regionSize;
-            _handles[i] = _ts.CreateRegion(stackalloc double[] { x, y, x + regionSize, y + regionSize });
+            _handles[i] = _ts.CreateRegion([x, y, x + regionSize, y + regionSize]);
         }
 
         // Prime all regions
@@ -414,7 +414,7 @@ public class TriggerStaticCacheBenchmarks : IDisposable
 
         var table = _dbe.GetComponentTable<TrigTerrain>();
         _ts = table.SpatialIndex.GetOrCreateTriggerSystem(table);
-        _handle = _ts.CreateRegion(stackalloc double[] { 4000, 4000, 6000, 6000 });
+        _handle = _ts.CreateRegion([4000, 4000, 6000, 6000]);
         _tick = 0;
     }
 
@@ -489,7 +489,7 @@ public class TriggerEnterLeaveStormBenchmarks : IDisposable
 
         var table = _dbe.GetComponentTable<TrigShip>();
         _ts = table.SpatialIndex.GetOrCreateTriggerSystem(table);
-        _handle = _ts.CreateRegion(stackalloc double[] { 3000, 3000, 7000, 7000 });
+        _handle = _ts.CreateRegion([3000, 3000, 7000, 7000]);
         _ts.EvaluateRegion(_handle, 0); // prime
     }
 
@@ -572,7 +572,7 @@ public class TriggerFrequencySkipBenchmarks : IDisposable
         _handles = new SpatialRegionHandle[RegionCount];
         for (int i = 0; i < RegionCount; i++)
         {
-            _handles[i] = _ts.CreateRegion(stackalloc double[] { 0, 0, 10000, 10000 }, evaluationFrequency: 10);
+            _handles[i] = _ts.CreateRegion([0, 0, 10000, 10000], evaluationFrequency: 10);
         }
 
         // Prime all at tick 0

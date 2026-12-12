@@ -53,7 +53,7 @@ def main():
 
     work = tempfile.mkdtemp(prefix="typhon-native-live-")
     # The built assembly, not `dotnet run`: a wrapper process would be the one a timeout kills, leaving the host serving.
-    dll = os.path.join(os.path.dirname(HOST), "bin", args.config, "net10.0", "Typhon.Subscriptions.E2EHost.dll")
+    dll = os.path.join(os.path.dirname(HOST), "bin", args.config, "net11.0", "Typhon.Subscriptions.E2EHost.dll")
     if not os.path.isfile(dll):
         return fail(f"{dll} does not exist: build the E2E host first")
 

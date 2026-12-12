@@ -5,7 +5,7 @@ import path from 'node:path';
 // Shared session helpers for the Stage-1 e2e suites (slice / nav-history / palette / density / session-switch).
 // All `/api/...` calls route through the Vite dev proxy at :5173 so the bootstrap token is auto-attached.
 
-export const DEMO_DIR = path.resolve('../bin/Debug/net10.0/DemoData');
+export const DEMO_DIR = path.resolve('../bin/Debug/net11.0/DemoData');
 
 export async function closeAllSessions(request: APIRequestContext): Promise<void> {
   const list = await request.get('http://localhost:5173/api/sessions');
@@ -63,6 +63,13 @@ export async function gotoWelcome(page: Page): Promise<void> {
   await page.goto('/');
 }
 
+/** Start on Welcome with an unlocked bundle before opening the demo through Connect. */
+export async function openDemo(page: Page, request: APIRequestContext): Promise<void> {
+  await closeAllSessions(request);
+  await gotoWelcome(page);
+  await openDemoFile(page, request);
+}
+
 /**
  * Open an (empty) demo `.typhon` through the real Open-File dialog. Works whether the Welcome screen is
  * showing (uses the Welcome button) or a session is already open (uses File ▸ Open Typhon Database…), so it
@@ -78,7 +85,8 @@ export async function openDemoFile(page: Page, request: APIRequestContext, name 
     await page.getByRole('menuitem', { name: /^open typhon database/i }).click();
   }
   await expect(page.getByRole('dialog')).toBeVisible();
-  await page.getByPlaceholder(/path/i).first().fill(DEMO_DIR);
+  await page.getByRole('tab', { name: 'Database', exact: true }).click();
+  await page.getByPlaceholder('Path…', { exact: true }).fill(DEMO_DIR);
   const row = page.getByText(new RegExp(`^${name.replace('.', '\\.')}$`)).first();
   await expect(row).toBeVisible({ timeout: 10_000 });
   await row.click();

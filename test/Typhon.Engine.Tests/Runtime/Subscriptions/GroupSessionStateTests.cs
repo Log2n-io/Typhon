@@ -263,7 +263,7 @@ class GroupSessionStateTests
 
     private static HeldKeys Held(Random random, int count)
     {
-        var keys = Enumerable.Range(0, count).Select(_ => (long)random.Next(-20, 20)).Distinct().OrderBy(k => k).ToArray();
+        var keys = Enumerable.Range(0, count).Select(_ => (long)random.Next(-20, 20)).Distinct().Order().ToArray();
         var held = new HeldKeys(Math.Max(1, keys.Length)) { Count = keys.Length };
         keys.CopyTo(held.Keys, 0);
         return held;
@@ -290,7 +290,7 @@ class GroupSessionStateTests
         }
 
         var over = 0;
-        foreach (var key in named.OrderBy(k => k))
+        foreach (var key in named.Order())
         {
             if (model.TryGetValue(key, out var bits))
             {
