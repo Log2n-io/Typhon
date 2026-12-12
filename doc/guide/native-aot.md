@@ -20,7 +20,7 @@ Those figures describe that workload. Measure your own tick budget, startup cost
 
 ## Build the host
 
-The engine, schema definitions, profiler and protocol run the AOT,
+The engine, schema definitions, profiler, protocol, client and both ASP.NET Core integrations run the AOT,
 trimming and single-file analyzers on .NET 11. These checks run when the libraries build. Your host decides
 how to publish the application.
 
@@ -90,6 +90,12 @@ From a repository checkout you can run the guide's systems under both runtimes. 
 
 ```powershell
 ./scripts/aot-compare.ps1 -Runs 3 -Ticks 300
+$rid = [System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
+dotnet publish test/Typhon.Subscriptions.E2EHost -c Release -r $rid -p:TyphonNative=true
+$hostDir = "test/Typhon.Subscriptions.E2EHost/bin/Release/net11.0/$rid/publish"
+$exe = if ($IsWindows) { 'Typhon.Subscriptions.E2EHost.exe' } else { 'Typhon.Subscriptions.E2EHost' }
+& "$hostDir/$exe" --check-layouts
+& "$hostDir/$exe" --check-websocket
 ```
 
 The script runs the same workload under JIT and Native AOT. It checks transactions, indexed and spatial queries,
@@ -97,6 +103,14 @@ pending writes, scheduled systems and persistence after reopening the database. 
 throughput. The script alternates run order and reports medians. Active throughput divides the total entity
 updates by total execution time over the same retained ticks, excluding pacing. The JSON records the size of
 that window and managed allocation bytes. Time outside the workload includes process startup and shutdown.
+
+- `--check-layouts` binds a twelve-byte text in a command and an event. It rejects both the reversed text
+  and messages whose nested `bool` shifts a field without changing the total size. It also rejects a collection
+  element containing a nested `String1024`.
+- `--check-websocket` starts Kestrel on loopback, compares its HTTP catalog with the running world's catalog
+  and checks three subscription frames and the values echoed from a command, including a 64-bit token.
+
+With no arguments the host prints `PORT` and its bound TCP port, then serves clients until you close standard input.
 
 ## Profiling
 

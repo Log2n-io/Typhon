@@ -14,9 +14,10 @@ optionally, the TypeScript SDK's `npm pack` tarball) it builds three fresh proje
    if the generator's output does, used by the net11.0 server at run time (a netstandard2.1 library in a .NET app); and a client library built
    against `Typhon.Client`'s netstandard2.1 asset.
 
+With --native RID, publish and run both .NET executables on the current platform with Native AOT.
 With --ts-tarball, a Node script installs the tarball and must hold the same three entities over WebSocket.
 
-Usage: python3 scripts/subscription-smoke-test.py <feed-dir> [--ts-tarball <typhondb-client-x.y.z.tgz>]
+Usage: python3 scripts/subscription-smoke-test.py <feed-dir> [--native RID] [--ts-tarball <typhondb-client-x.y.z.tgz>]
 Exit 0 = PASS.
 """
 
@@ -32,6 +33,7 @@ import tempfile
 import threading
 
 CONTRACTS_CS = r"""
+using System.Runtime.InteropServices;
 using Typhon.Protocol;
 
 namespace Smoke.Contracts;
@@ -40,6 +42,21 @@ namespace Smoke.Contracts;
 public partial struct Hello
 {
     [Codec(CodecKind.U16)] public ushort Value;
+}
+
+// The server only sees the contracts reference assembly. The private flag shifts Code from byte 2 to byte 4
+// when marshalled, even though the event is eight bytes in both layouts.
+[StructLayout(LayoutKind.Sequential, Size = 8)]
+public struct HiddenFlagEvent
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Flag
+    {
+        public bool Value;
+    }
+
+    private Flag _flag;
+    public ushort Code;
 }
 """
 
@@ -153,12 +170,26 @@ registry.Archetype<Mob>();                      // as its attributes declare it:
 registry.Command<Hello>(c => { });             // its fields as its attributes declare them
 registry.Command<Wave>(c => { });              // from the netstandard2.1 contracts library
 registry.Profile("world", p => p.World().Of<Mob>());
+if (args.Length == 2 && args[1] == "--check-layout")
+{
+    registry.Event<HiddenFlagEvent>(e => e.Broadcast().Field(m => m.Code, Codec.U16));
+    try
+    {
+        runtime.Start();
+    }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("not blittable") || ex.Message.Contains("cannot be verified"))
+    {
+        Console.WriteLine("LAYOUT OK");
+        return;
+    }
+    throw new InvalidOperationException("The server accepted a hidden bool in an external event.");
+}
 runtime.Start();
 
 var tcp = new TcpSubscriptionTransport(new TcpSubscriptionOptions { Port = 0 });
 runtime.StartSubscriptionTransport(tcp);
 
-var builder = WebApplication.CreateBuilder();
+var builder = WebApplication.CreateSlimBuilder();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.WebHost.UseUrls("http://127.0.0.1:0");
 builder.Services.AddSingleton(runtime);
@@ -298,6 +329,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("feed")
     parser.add_argument("--ts-tarball")
+    parser.add_argument("--native", metavar="RID")
     args = parser.parse_args()
 
     feed = os.path.abspath(args.feed)
@@ -337,21 +369,39 @@ def main():
         # No LangVersion: netstandard2.1's default (C# 8), which a Unity contracts library is held to.
         project(os.path.join(work, "contracts21", "contracts21.csproj"), "Microsoft.NET.Sdk", [pkg("Typhon.Protocol")], tfm="netstandard2.1")
         project(os.path.join(work, "client21", "client21.csproj"), "Microsoft.NET.Sdk", [pkg("Typhon.Client")], tfm="netstandard2.1", library=True)
+        # Set PublishAot locally on the executables. A global property would also reach the .NET Standard contracts.
+        native = "    <PublishAot>true</PublishAot>\n" if args.native else ""
         project(os.path.join(work, "server", "server.csproj"), "Microsoft.NET.Sdk.Web",
                 [pkg("Typhon"), pkg("Typhon.Subscriptions.AspNetCore"), '    <ProjectReference Include="../contracts/contracts.csproj" />',
-                 '    <ProjectReference Include="../contracts21/contracts21.csproj" />'])
-        project(os.path.join(work, "client", "client.csproj"), "Microsoft.NET.Sdk", [pkg("Typhon.Client")])
+                 '    <ProjectReference Include="../contracts21/contracts21.csproj" />'], extra=native)
+        project(os.path.join(work, "client", "client.csproj"), "Microsoft.NET.Sdk", [pkg("Typhon.Client")], extra=native)
         for d, source in (("contracts", CONTRACTS_CS), ("contracts21", CONTRACTS21_CS), ("client21", CLIENT21_CS), ("server", SERVER_CS),
                           ("client", CLIENT_CS)):
             with open(os.path.join(work, d, "Program.cs"), "w", encoding="utf-8") as f:
                 f.write(source)
 
-        for d in ("client21", "server", "client"):
-            run(["dotnet", "build", f"{d}/{d}.csproj", "-c", "Release", "-v", "quiet", "-nologo"], work)
+        run(["dotnet", "build", "client21/client21.csproj", "-c", "Release", "-v", "quiet", "-nologo"], work)
+        commands = {}
+        for d in ("server", "client"):
+            project_file = f"{d}/{d}.csproj"
+            if args.native:
+                output = os.path.join(work, "publish", d)
+                run(["dotnet", "publish", project_file, "-c", "Release", "-r", args.native, "-o", output,
+                     "-p:IlcTreatWarningsAsErrors=true", "-p:ILLinkTreatWarningsAsErrors=true"], work)
+                commands[d] = [os.path.join(output, d + (".exe" if os.name == "nt" else ""))]
+            else:
+                run(["dotnet", "build", project_file, "-c", "Release", "-v", "quiet", "-nologo"], work)
+                commands[d] = ["dotnet", "run", "--project", project_file, "-c", "Release", "--no-build", "--"]
+
+        invalid = os.path.join(work, "invalid")
+        os.makedirs(invalid)
+        if "LAYOUT OK" not in probe([*commands["server"], invalid, "--check-layout"], work):
+            print("smoke: FAIL — the external event layout check failed", file=sys.stderr)
+            return 1
 
         data = os.path.join(work, "data")
         os.makedirs(data)
-        server = subprocess.Popen(["dotnet", "run", "--project", "server/server.csproj", "-c", "Release", "--no-build", "--", data], cwd=work,
+        server = subprocess.Popen([*commands["server"], data], cwd=work,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(l) for l in server.stdout], daemon=True).start()
@@ -371,7 +421,7 @@ def main():
                 print("smoke: FAIL — the server exited", file=sys.stderr)
                 return 1
 
-        out = probe(["dotnet", "run", "--project", "client/client.csproj", "-c", "Release", "--no-build", "--", f"tcp://127.0.0.1:{tcp}"], work)
+        out = probe([*commands["client"], f"tcp://127.0.0.1:{tcp}"], work)
         print(f"  > {out.strip()}")
         if "CLIENT OK" not in out:
             print("smoke: FAIL — the .NET client did not hold the entities", file=sys.stderr)
