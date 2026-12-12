@@ -57,7 +57,7 @@ internal sealed class UiCommand : Command<UiCommand.Settings>
         // ReSharper restore UnusedAutoPropertyAccessor.Global
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
     {
         var url = ResolveUrl(settings);
 
