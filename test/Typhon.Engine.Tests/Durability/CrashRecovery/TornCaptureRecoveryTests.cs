@@ -2062,7 +2062,8 @@ internal sealed class TornCaptureRecoveryTests : TestBase<TornCaptureRecoveryTes
         }
 
         using var scope2 = ServiceProvider.CreateScope();
-        var thrown = Assert.Catch<System.Exception>(() => RegisterMarket(scope2.ServiceProvider.GetRequiredService<DatabaseEngine>()), "the open over a page the directory lost");
+        var thrown = Assert.Catch<System.Exception>(() => RegisterMarket(scope2.ServiceProvider.GetRequiredService<DatabaseEngine>()),
+            "the open over a page the directory lost");
         var e = thrown;
         while (e is not InvalidOperationException && e?.InnerException != null)
         {

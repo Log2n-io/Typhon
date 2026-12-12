@@ -116,7 +116,8 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
         };
         using (var scope = ServiceProvider.CreateScope())
         {
-            Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), "premise: the build stopped half way");
+            Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()),
+                "premise: the build stopped half way");
         }
 
         DatabaseEngine.RecoveryBatchPointProbe = null;
@@ -489,7 +490,8 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
         };
         using (var scope = ServiceProvider.CreateScope())
         {
-            Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), "premise: the rebuild stopped half way");
+            Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()),
+                "premise: the rebuild stopped half way");
         }
 
         DatabaseEngine.RecoveryBatchPointProbe = null;
@@ -537,7 +539,8 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
             };
             using (var scope = ServiceProvider.CreateScope())
             {
-                Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), $"premise: the recovery stopped inside {pass}");
+                Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()),
+                    $"premise: the recovery stopped inside {pass}");
             }
 
             DatabaseEngine.RecoveryBatchPointProbe = null;
@@ -576,7 +579,8 @@ internal sealed class CrashDuringRecoveryTests : TestBase<CrashDuringRecoveryTes
             };
             using (var scope = ServiceProvider.CreateScope())
             {
-                Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()), $"premise: the recovery stopped inside {pass}");
+                Assert.Catch<System.Exception>(() => RegisterMarket(scope.ServiceProvider.GetRequiredService<DatabaseEngine>()),
+                    $"premise: the recovery stopped inside {pass}");
             }
 
             DatabaseEngine.RecoveryBatchPointProbe = null;
