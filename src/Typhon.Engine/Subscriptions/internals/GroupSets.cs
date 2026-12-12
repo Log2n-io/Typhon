@@ -786,7 +786,7 @@ internal static class GroupSetCompiler
                 continue;
             }
 
-            ArchetypeRegistry.EnsureFinalized(projection.ArchetypeType);
+            ArchetypeRegistry.EnsureProjectionFinalized(projection.ArchetypeType);
             ArchetypeMetadata meta = null;
             foreach (var candidate in ArchetypeRegistry.GetAllArchetypes())
             {
@@ -830,7 +830,7 @@ internal static class GroupSetCompiler
 
     private static ArchetypeMetadata Resolve(Type archetype)
     {
-        ArchetypeRegistry.EnsureFinalized(archetype);
+        ArchetypeRegistry.EnsureProjectionFinalized(archetype);
         foreach (var candidate in ArchetypeRegistry.GetAllArchetypes())
         {
             if (candidate.ArchetypeType == archetype)

@@ -3972,23 +3972,7 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
     {
         // Skip the two frames of this helper and its caller so the signature starts at the code that actually
         // decided to register a writer.
-        var st = new StackTrace(2, false);
-        var sb = new StringBuilder();
-        var frames = Math.Min(6, st.FrameCount);
-        for (var i = 0; i < frames; i++)
-        {
-            var m = st.GetFrame(i)?.GetMethod();
-            if (m == null)
-            {
-                continue;
-            }
-            if (i > 0)
-            {
-                sb.Append(" <- ");
-            }
-            sb.Append(m.DeclaringType?.Name).Append('.').Append(m.Name);
-        }
-        var key = sb.ToString();
+        var key = FormatStack(new StackTrace(2, false), 6);
         lock (AcwTraceLock)
         {
             AcwTraceBuckets.TryGetValue(key, out var e);
@@ -4028,7 +4012,7 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
         {
             return;
         }
-        var key = delta > 0 ? CaptureStack() : null;
+        var key = delta > 0 ? FormatStack(new StackTrace(1, false), 7) : null;
         lock (AcwTraceLock)
         {
             for (var i = 0; i < Math.Abs(delta); i++)
@@ -4063,11 +4047,12 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
         }
     }
 
-    private static string CaptureStack()
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026",
+        Justification = "Diagnostic stack capture skips frames whose method metadata is unavailable.")]
+    private static string FormatStack(StackTrace st, int limit)
     {
-        var st = new StackTrace(2, false);
         var sb = new StringBuilder();
-        var frames = Math.Min(7, st.FrameCount);
+        var frames = Math.Min(limit, st.FrameCount);
         for (var i = 0; i < frames; i++)
         {
             var m = st.GetFrame(i)?.GetMethod();

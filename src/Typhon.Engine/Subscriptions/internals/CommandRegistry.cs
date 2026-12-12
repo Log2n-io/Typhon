@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
@@ -6,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Typhon.Protocol;
+using Typhon.Schema.Definition;
 
 namespace Typhon.Engine.Internals;
 
@@ -546,14 +548,14 @@ internal sealed class CommandRegistry
         }
 
         var structType = declaration.CommandType;
-        if (!IsBlittable(structType))
+        if (!(declaration.IsBlittable ?? IsBlittable(structType)))
         {
             throw new InvalidOperationException(
                 $"Command '{plan.Name}': '{structType.Name}' is not blittable (a bool, a char, or a type with automatic layout). " +
                 "The decoder writes fields by offset. Use sequential or explicit layout, a byte for a flag and a ushort for a character.");
         }
 
-        var payloadSize = Marshal.SizeOf(structType);
+        var payloadSize = declaration.MarshalledSize();
         if (payloadSize > MaxPayloadBytes)
         {
             throw new InvalidOperationException(
@@ -584,7 +586,9 @@ internal sealed class CommandRegistry
         };
     }
 
-    private static CommandFieldBinding BindField(CommandDeclaration declaration, Type structType, FieldPlan field, HashSet<string> bound)
+    private static CommandFieldBinding BindField(CommandDeclaration declaration,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type structType,
+        FieldPlan field, HashSet<string> bound)
     {
         if (field.ValueKind is not (FieldValueKind.Number or FieldValueKind.Integer64 or FieldValueKind.Text))
         {
@@ -640,7 +644,7 @@ internal sealed class CommandRegistry
             }
 
             return new CommandFieldBinding(
-                field.Name, (int)Marshal.OffsetOf(structType, sourceName), 1, CommandFieldElement.U8, sizeof(byte), capacity);
+                field.Name, declaration.OffsetOf(sourceName), 1, CommandFieldElement.U8, sizeof(byte), capacity);
         }
 
         var (element, elementSize) = ElementOf(member.FieldType, declaration.Name, field.Name, field.Components);
@@ -653,7 +657,7 @@ internal sealed class CommandRegistry
 
         // Unwrapped exactly as ElementOf unwraps it, because Marshal.SizeOf refuses an enum TYPE outright — "no meaningful size or offset can be computed" —
         // even though the same enum marshals perfectly well as a member of the struct around it. Measuring the underlying type is the size the field occupies.
-        var fieldSize = Marshal.SizeOf(member.FieldType.IsEnum ? Enum.GetUnderlyingType(member.FieldType) : member.FieldType);
+        var fieldSize = MessageText.FieldSize(member.FieldType);
         if (fieldSize != field.Components * elementSize)
         {
             throw new InvalidOperationException(
@@ -667,7 +671,7 @@ internal sealed class CommandRegistry
                 $"Command '{declaration.Name}' binds '{structType.Name}.{sourceName}' twice; two wire fields cannot share one struct field.");
         }
 
-        var offset = (int)Marshal.OffsetOf(structType, sourceName);
+        var offset = declaration.OffsetOf(sourceName);
         return new CommandFieldBinding(field.Name, offset, field.Components, element, elementSize)
         {
             ComponentOffsets = FieldShape.Of(member.FieldType)?.Offsets,
@@ -747,7 +751,7 @@ internal sealed class CommandRegistry
         // size alone got wrong for every four-float shape. A size neither divides is refused by the caller, with both numbers named.
         if (type.IsValueType && !type.IsPrimitive)
         {
-            var size = Marshal.SizeOf(type);
+            var size = MessageText.FieldSize(type);
             if (size == components * 8 || (components <= 1 && size % 8 == 0))
             {
                 return (CommandFieldElement.F64, 8);
@@ -767,12 +771,13 @@ internal sealed class CommandRegistry
 
     // Commands write and events read managed bytes at marshalled offsets. Even a private nested field can shift
     // the next public field without changing the size of the struct (#1785). Check once when binding the catalog.
-    internal static bool IsBlittable(Type type)
+    internal static bool IsBlittable(Type type, bool nested = false)
     {
-        foreach (var f in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        foreach (var f in LayoutDivergence.InstanceFields(type, nested))
         {
-            var t = f.FieldType.IsEnum ? Enum.GetUnderlyingType(f.FieldType) : f.FieldType;
-            if (t == typeof(bool) || t == typeof(char) || (t.IsValueType && !t.IsPrimitive && !IsBlittable(t)))
+            var element = f.GetCustomAttribute<FixedBufferAttribute>()?.ElementType ?? f.FieldType;
+            var t = element.IsEnum ? Enum.GetUnderlyingType(element) : element;
+            if (t == typeof(bool) || t == typeof(char) || (t.IsValueType && !t.IsPrimitive && !IsBlittable(t, nested: true)))
             {
                 return false;
             }
@@ -781,7 +786,9 @@ internal sealed class CommandRegistry
         return !type.IsAutoLayout;
     }
 
-    private static string[] UnboundFields(Type structType, HashSet<string> bound)
+    private static string[] UnboundFields(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type structType,
+        HashSet<string> bound)
     {
         List<string> unbound = null;
         foreach (var field in structType.GetFields(BindingFlags.Public | BindingFlags.Instance))

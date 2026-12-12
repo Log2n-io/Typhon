@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Buffers;
+using System.Text;
 using System.Text.Json;
 
 namespace Typhon.Engine;
@@ -113,23 +115,24 @@ public static class DatabaseLockFile
     /// when null rather than written as <c>null</c>, so a lock from a holder with no profiler is byte-identical to one
     /// written before this field existed.
     /// </param>
-    public static string SerializeLock(int pid, DateTimeOffset startedAt, string machineName, bool yieldable, string profilerEndpoint = null) =>
-        profilerEndpoint == null
-            ? JsonSerializer.Serialize(new
+    public static string SerializeLock(int pid, DateTimeOffset startedAt, string machineName, bool yieldable, string profilerEndpoint = null)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("pid", pid);
+            writer.WriteString("startedAt", startedAt.ToString("o"));
+            writer.WriteString("machineName", machineName);
+            writer.WriteBoolean("yieldable", yieldable);
+            if (profilerEndpoint != null)
             {
-                pid,
-                startedAt = startedAt.ToString("o"),
-                machineName,
-                yieldable,
-            })
-            : JsonSerializer.Serialize(new
-            {
-                pid,
-                startedAt = startedAt.ToString("o"),
-                machineName,
-                yieldable,
-                profilerEndpoint,
-            });
+                writer.WriteString("profilerEndpoint", profilerEndpoint);
+            }
+            writer.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
 
     /// <summary>
     /// Reads the lock file. Returns <c>false</c> for absent, empty, unparseable or truncated files.
@@ -483,12 +486,16 @@ public static class DatabaseLockFile
     {
         try
         {
-            File.WriteAllText(RequestPathFor(bundleDirectory), JsonSerializer.Serialize(new
+            var buffer = new ArrayBufferWriter<byte>();
+            using (var writer = new Utf8JsonWriter(buffer))
             {
-                pid = Environment.ProcessId,
-                machineName = Environment.MachineName,
-                requestedAt = DateTimeOffset.UtcNow.ToString("o"),
-            }));
+                writer.WriteStartObject();
+                writer.WriteNumber("pid", Environment.ProcessId);
+                writer.WriteString("machineName", Environment.MachineName);
+                writer.WriteString("requestedAt", DateTimeOffset.UtcNow.ToString("o"));
+                writer.WriteEndObject();
+            }
+            File.WriteAllBytes(RequestPathFor(bundleDirectory), buffer.WrittenSpan);
         }
         catch (Exception ex) when (IsExpectedIoOrFormatFailure(ex))
         {

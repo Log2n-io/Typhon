@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Runtime.CompilerServices;
 
 namespace Typhon.Engine.Internals;
 
@@ -60,16 +62,22 @@ internal static class SystemSourceResolver
     /// Resolves the given delegate to <c>(filePath, line, methodName)</c>, or null when the PDB is unavailable or the method has no sequence points (purely
     /// synthesized methods, native, etc.).
     /// </summary>
-    public static (string FilePath, int Line, string MethodName)? Resolve(Delegate del) => del?.Method == null ? null : ResolveMethod(del.Method);
+    public static (string FilePath, int Line, string MethodName)? Resolve(Delegate del) =>
+        RuntimeFeature.IsDynamicCodeSupported && del?.Method is { } method ? ResolveMethod(method) : null;
 
     /// <summary>
     /// Resolves a class-based system (any <see cref="ISystem"/>) to the source location of its concrete
     /// <c>Execute</c> override. Walking the type hierarchy starting at the runtime instance type lets the user click into the override body — e.g.
     /// <c>AntUpdateSystem.Execute</c> at line 53 — instead of the lambda created at the registration call site in <c>RuntimeSchedule</c>.
     /// </summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2075:'this' argument does not satisfy 'DynamicallyAccessedMembersAttribute' in call to target method",
+        Justification = "A null MethodInfo is an expected, handled result. Annotating ISystem with DynamicallyAccessedMembers would force every user "
+            + "system type's full method table to be preserved in trimmed JIT builds purely so the profiler can display a source line — a real size cost "
+            + "for a diagnostic nicety. When the trimmer removes the metadata, GetMethod returns null and the system simply has no Source row (#409).")]
     public static (string FilePath, int Line, string MethodName)? ResolveOverride(ISystem systemInstance, string methodName)
     {
-        if (systemInstance == null || string.IsNullOrEmpty(methodName))
+        // Native AOT has no IL method tokens to look up in a portable PDB.
+        if (!RuntimeFeature.IsDynamicCodeSupported || systemInstance == null || string.IsNullOrEmpty(methodName))
         {
             return null;
         }
@@ -105,7 +113,18 @@ internal static class SystemSourceResolver
 
     private static (string FilePath, int Line, string MethodName)? ResolveMethod(MethodInfo method)
     {
-        var core = ResolveCore(method.Module, method.MetadataToken, -1);
+        int token;
+        try
+        {
+            token = method.MetadataToken;
+        }
+        catch (InvalidOperationException)
+        {
+            // Synthesized methods can lack a metadata token. Leave their source location unset, just as for missing PDBs.
+            return null;
+        }
+
+        var core = ResolveCore(method.Module, token, -1);
         if (!core.HasValue)
         {
             return null;
@@ -204,9 +223,17 @@ internal static class SystemSourceResolver
         }
     }
 
+    [UnconditionalSuppressMessage("SingleFile", "IL3000:Avoid accessing Assembly file path when publishing as a single file",
+        Justification = "Empty is an expected, handled result. Assembly.Location returns \"\" in a single-file host. The code then tries "
+            + "Module.FullyQualifiedName, then the filesystem search, and finally returns NoSequencePoints — the same graceful degradation as an "
+            + "assembly shipped without a PDB. Source attribution is a best-effort profiler nicety, never a correctness dependency (#409).")]
+    [UnconditionalSuppressMessage("SingleFile", "IL3002:Avoid calling members annotated with 'RequiresAssemblyFilesAttribute' when publishing as a single file",
+        Justification = "Module.FullyQualifiedName returns \"<Unknown>\" in a single-file host, which fails the File.Exists guard below and falls "
+            + "through to the graceful no-source path. See the IL3000 justification.")]
     private static MetadataReaderProvider OpenPdb(Module module)
     {
         // Fast path: standard dotnet hosts publish a real path via Assembly.Location or Module.FullyQualifiedName. Try those first.
+        // A single-file host can lack both paths. The resolver degrades to "no source row".
         var asmPath = module.Assembly.Location;
         if (string.IsNullOrEmpty(asmPath) || !File.Exists(asmPath))
         {

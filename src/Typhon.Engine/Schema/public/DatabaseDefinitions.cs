@@ -2,8 +2,8 @@
 
 using JetBrains.Annotations;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -165,9 +165,13 @@ public class DatabaseDefinitions
     /// <typeparamref name="T"/> lacks <see cref="ComponentAttribute"/>, or an attribute constraint is violated (e.g. a non-<c>long</c> foreign key, an
     /// invalid spatial field, or more than one spatial index).
     /// </exception>
-    public DBComponentDefinition CreateFromAccessor<T>() where T : unmanaged => CreateFromAccessor<T>(null);
+    public DBComponentDefinition CreateFromAccessor<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        ) where T : unmanaged => CreateFromAccessor<T>(null);
 
-    internal DBComponentDefinition CreateFromAccessor<T>(FieldIdResolver resolver) where T : unmanaged
+    internal DBComponentDefinition CreateFromAccessor<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        FieldIdResolver resolver) where T : unmanaged
     {
         // Reflection-free fast path: a source-generated component registered its schema (pure data) via its assembly's [ModuleInitializer], into the
         // schema-contract-level GeneratedSchemaRegistry. We look it up by CLR type — the schema no longer lives on the struct as an interface impl, so components
@@ -178,6 +182,7 @@ public class DatabaseDefinitions
             return BuildFromSpec(spec, typeof(T), resolver);
         }
 
+        Internals.ComponentLayout.Register<T>();
         return CreateFromAccessor(typeof(T), resolver);
     }
 
@@ -191,7 +196,9 @@ public class DatabaseDefinitions
     /// from those is refused for a <c>bool</c>/<c>char</c> component (#819, rule SCHEMA-07). Skipping the registry would make the dry-run and
     /// <c>typhon schema</c> paths reject components that register perfectly well through the generic overload.
     /// </remarks>
-    internal DBComponentDefinition CreateFromAccessor(Type t, FieldIdResolver resolver = null)
+    internal DBComponentDefinition CreateFromAccessor(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type t,
+        FieldIdResolver resolver = null)
     {
         if (GeneratedSchemaRegistry.TryGetComponentSpec(t, out var generated))
         {
@@ -234,7 +241,8 @@ public class DatabaseDefinitions
     /// Reflects a <c>[Component]</c>-annotated struct into a pure-data <see cref="ComponentSchemaSpec"/>. This is the ONLY place the schema-build path touches
     /// <c>GetFields</c>/<c>GetCustomAttribute</c>; source-generated components bypass it entirely by supplying their spec directly.
     /// </summary>
-    private static ComponentSchemaSpec ReflectComponentSpec(Type t)
+    private static ComponentSchemaSpec ReflectComponentSpec(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type t)
     {
         var ca = t.GetCustomAttribute<ComponentAttribute>();
         if (ca == null)
@@ -274,7 +282,7 @@ public class DatabaseDefinitions
             fields.Add(new ComponentFieldSpec(
                 fa?.Name ?? fieldInfo.Name,
                 dotNetType: fieldInfo.FieldType,
-                offset: Marshal.OffsetOf(t, fieldInfo.Name).ToInt32(),
+                offset: Internals.ComponentLayout.OffsetOf(t, fieldInfo.Name),
                 previousName: fa?.PreviousName,
                 explicitFieldId: fa?.FieldId,
                 isForeignKey: fka != null,
@@ -318,8 +326,7 @@ public class DatabaseDefinitions
 
         if ((fieldType == FieldType.Collection || fieldType == FieldType.Component) && f.DotNetType != null)
         {
-            var nested = fieldType == FieldType.Collection ? f.DotNetType.GenericTypeArguments[0] : f.DotNetType;
-            if (HoldsText(nested, 0))
+            if (f.ContainsText ?? HoldsText(fieldType == FieldType.Collection ? f.DotNetType.GenericTypeArguments[0] : f.DotNetType))
             {
                 var what = fieldType == FieldType.Collection ? "collection whose element" : "nested component that";
                 throw new InvalidOperationException($"{where} is a {what} holds a String1024. A String1024 can only be a field of the component itself, "
@@ -328,21 +335,22 @@ public class DatabaseDefinitions
         }
     }
 
-    private static bool HoldsText(Type t, int depth)
+    private static bool HoldsText(Type t)
     {
         if (t == typeof(String1024))
         {
             return true;
         }
 
-        if (depth > 8 || !t.IsValueType || t.IsPrimitive || t.IsEnum)
+        if (!t.IsValueType || t.IsPrimitive || t.IsEnum)
         {
             return false;
         }
 
-        foreach (var fi in t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+        foreach (var fi in LayoutDivergence.InstanceFields(t, nested: true))
         {
-            if (HoldsText(fi.FieldType, depth + 1))
+            // A fixed buffer can only contain primitives. Its compiler-generated backing type is not nameable.
+            if (!fi.IsDefined(typeof(FixedBufferAttribute), inherit: false) && HoldsText(fi.FieldType))
             {
                 return true;
             }

@@ -10,6 +10,7 @@
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <!-- Zero-warning policy, matching Typhon.Engine and Typhon.Client: a published package is held to the engine's bar (07-delivery § 5). -->
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <IsAotCompatible Condition="'$(TargetFramework)' == 'net11.0'">true</IsAotCompatible>
     </PropertyGroup>
 
     <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
