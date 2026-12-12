@@ -407,9 +407,20 @@ internal sealed class HordeChecks : ServedChecks
         // The call full: the attendance is what holds the defence back, so a march that is not slowed raises it (an open call would not).
         Answer(a.Link, started.Event);
         Answer(b.Link, started.Event);
-        SessionHarness.Until(() => Core(sim, started.Event).TargetDefenders > 2, "the attendance to be raised");
+        // The component and the bridge report are published separately. Check the snapshot that observed the raise.
+        JsonElement report = default;
+        SessionHarness.Until(() =>
+        {
+            if (Core(sim, started.Event).TargetDefenders <= 2)
+            {
+                return false;
+            }
 
-        var report = JsonDocument.Parse(sim.Bridge.HordeReportJson).RootElement.GetProperty("defenders");
+            using var snapshot = JsonDocument.Parse(sim.Bridge.HordeReportJson);
+            report = snapshot.RootElement.GetProperty("defenders").Clone();
+            return report.GetProperty("target").GetInt32() > 2;
+        }, "the raised attendance to reach the defenders report");
+
         Assert.Multiple(() =>
         {
             Assert.That(report.GetProperty("raises").GetInt32(), Is.GreaterThanOrEqualTo(1));
