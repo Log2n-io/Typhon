@@ -1,6 +1,12 @@
 import { test, expect } from '@playwright/test';
 import { openDemo } from './_session';
 
+// The initial map is a centred square with margins. Aim inside its populated upper-left quadrant.
+function populatedCell(box: { width: number; height: number }) {
+  const offset = Math.min(box.width, box.height) / 8;
+  return { x: box.width / 2 - offset, y: box.height / 2 - offset };
+}
+
 test.describe('Module 15 — Database File Map (A2 drill-down canary)', () => {
   test('open → detail encoding fetches tiles → zoom drills into the page band', async ({ page, request }) => {
     await openDemo(page, request);
@@ -30,11 +36,8 @@ test.describe('Module 15 — Database File Map (A2 drill-down canary)', () => {
     const box = await canvas.boundingBox();
     expect(box).not.toBeNull();
     if (box) {
-      // Zoom toward the populated upper-left corner — page 0 of the Hilbert curve sits there; the grid centre
-      // is the inert tail. A moderate zoom lands in the L3 chunk band rather than blasting past every page.
-      const cx = box.x + box.width * 0.18;
-      const cy = box.y + box.height * 0.18;
-      await page.mouse.move(cx, cy);
+      const target = populatedCell(box);
+      await page.mouse.move(box.x + target.x, box.y + target.y);
       for (let i = 0; i < 30; i++) {
         await page.mouse.wheel(0, -240);
       }
@@ -134,7 +137,7 @@ test.describe('Module 15 — Database File Map (A2 drill-down canary)', () => {
     const box = await canvas.boundingBox();
     expect(box).not.toBeNull();
     if (box) {
-      await canvas.click({ button: 'right', position: { x: box.width * 0.18, y: box.height * 0.18 } });
+      await canvas.click({ button: 'right', position: populatedCell(box) });
     }
     await expect(page.getByTestId('dbmap-context-menu')).toBeVisible();
   });
