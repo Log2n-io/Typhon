@@ -4,6 +4,8 @@
   href: getting-started.md
 - name: Packages
   href: packages.md
+- name: Native AOT
+  href: native-aot.md
 - name: 1 — Your first app
   href: 01-first-app.md
 - name: 2 — Modeling your data

@@ -31,7 +31,7 @@ After that, the `Typhon.Resources` meter feeds your existing OTel/Prometheus pip
 
 ### The profiler
 
-The base profiler comes with the engine. For [CPU samples](../feature-set/Profiler/cpu-sampling-calltree.md) or [Windows thread scheduling](../feature-set/Profiler/offcpu-thread-scheduling.md), reference `Typhon.Diagnostics` and call `Typhon.Diagnostics.TyphonDiagnostics.Enable()` before starting the runtime in the JIT host that records the trace.
+The base profiler comes with the engine. For [CPU samples](../feature-set/Profiler/cpu-sampling-calltree.md) or [Windows thread scheduling](../feature-set/Profiler/offcpu-thread-scheduling.md), [register the optional diagnostics providers](native-aot.md#profiling) in the JIT host that records the trace.
 
 For per-tick performance work, the in-process **profiler** records spans for commits, queries, tick phases and lock contention. Explore the trace in the **Workbench**. To capture these spans without changing host code, drop a `typhon.telemetry.json` next to your binary and restart the engine.
 
