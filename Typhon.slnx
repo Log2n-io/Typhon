@@ -6,6 +6,7 @@
         <File Path="Typhon.sln.DotSettings" />
     </Folder>
     <Folder Name="/src/">
+        <Project Path="src/Typhon.Diagnostics/Typhon.Diagnostics.csproj" />
         <Project Path="src/Typhon.Analyzers/Typhon.Analyzers.csproj" />
         <Project Path="src/Typhon.Analyzers.Consumer/Typhon.Analyzers.Consumer.csproj" />
         <Project Path="src/Typhon.Analyzers.Consumer.CodeFixes/Typhon.Analyzers.Consumer.CodeFixes.csproj" />

@@ -134,6 +134,7 @@ public static class Program
 {
     public static int Main(string[] args)
     {
+        Typhon.Diagnostics.TyphonDiagnostics.Enable();
         // Name the main thread so the profiler's ThreadInfo records (emitted when this thread first claims its slot inside the engine)
         // carry something meaningful instead of an empty string. The viewer then renders "Slot 0 — IOProfileRunner.Main" on the main
         // lane; without this the main lane falls back to the slot-only label because Thread.CurrentThread.Name is null on the default

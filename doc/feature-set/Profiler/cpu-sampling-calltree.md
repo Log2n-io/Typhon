@@ -28,6 +28,8 @@ highlight, and a "Subsystems" breakdown by engine category — scoped to any tim
 with click-to-source on every frame.
 
 ## 💻 Usage
+
+Reference the optional `Typhon.Diagnostics` package and call `Typhon.Diagnostics.TyphonDiagnostics.Enable()` before creating the runtime. The configuration flag selects the provider after registration. Native AOT hosts can use the base profiler without this package.
 ```csharp
 // typhon.telemetry.json next to your executable — CPU sampling is opt-in, alongside its profiler siblings:
 // {
@@ -88,7 +90,7 @@ TyphonProfiler.Stop();   // session stops, stream is parsed off-thread, samples 
 
 ## 🔗 Related
 - Sibling features: [Configuration & Performance Tuning](./profiler-configuration-tuning.md), [Profiler Session Lifecycle & Zero-Code Bootstrap](./profiler-lifecycle-bootstrap.md), [GC Event Tracing](./gc-event-tracing.md)
-- Source: `src/Typhon.Engine/Profiler/internals/CpuSamplerSession.cs`, `src/Typhon.Engine/Profiler/internals/CpuSample.cs`, `src/Typhon.Engine/Profiler/internals/CpuSampleParser.cs`, `src/Typhon.Engine/Profiler/internals/CpuSampleSectionEncoder.cs`, `src/Typhon.Engine/Profiler/public/ProfilerLauncher.cs`
+- Source: `src/Typhon.Diagnostics/CpuSamplerSession.cs`, `src/Typhon.Engine/Profiler/internals/CpuSample.cs`, `src/Typhon.Diagnostics/CpuSampleParser.cs`, `src/Typhon.Engine/Profiler/internals/CpuSampleSectionEncoder.cs`, `src/Typhon.Engine/Profiler/public/ProfilerLauncher.cs`
 
 <!-- Deep dive: claude/design/Profiler/11-cpu-sampling-integration.md, claude/design/Profiler/06-profiler-feature-roadmap.md -->
 <!-- Overview: claude/overview/09-observability.md -->

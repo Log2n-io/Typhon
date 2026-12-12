@@ -8,6 +8,7 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Typhon.Diagnostics\Typhon.Diagnostics.csproj" />
     <ProjectReference Include="..\..\src\Typhon.Engine\Typhon.Engine.csproj" />
     <!-- Direct refs (#427): Schema.Definition/Profiler ship bundled inside the Typhon package, no longer transitive. -->
     <ProjectReference Include="..\..\src\Typhon.Schema.Definition\Typhon.Schema.Definition.csproj" />

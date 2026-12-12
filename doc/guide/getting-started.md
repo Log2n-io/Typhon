@@ -83,7 +83,7 @@ Edit the components and systems to model your own world. The chapters below expl
 
 ### Turn profiling on and off
 
-Profiling is **config-driven** — a `typhon.telemetry.json` beside your app, which the engine reads at startup with no
+Base profiling is **config-driven** — a `typhon.telemetry.json` beside your app, which the engine reads at startup with no
 code from you. The CLI authors that file so you never hand-edit nested JSON:
 
 ```bash
@@ -92,6 +92,9 @@ typhon telemetry enable CpuSampling                # add a capture channel
 typhon telemetry edit                              # full-screen interactive flag editor
 typhon telemetry trace --clear                     # back to the default: inside the database bundle
 ```
+
+The CLI changes the configuration. For `CpuSampling`, the JIT application that records the trace must also
+reference `Typhon.Diagnostics` and call `Typhon.Diagnostics.TyphonDiagnostics.Enable()` before starting the runtime.
 
 `trace <path>` is the **override**, not the norm. With no path set — the scaffold's default — captures go to the
 database's own `profilings/`, which is what keeps a capture findable from the database it describes. Set an explicit

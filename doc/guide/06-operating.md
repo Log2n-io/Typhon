@@ -31,7 +31,9 @@ After that, the `Typhon.Resources` meter feeds your existing OTel/Prometheus pip
 
 ### The profiler
 
-For deep, per-tick performance work there's an in-process **profiler** that captures a rich trace (spans for commits, queries, tick phases, lock contention, even off-CPU time) and a **Workbench** UI to explore it. The key fact for *using* it: it's **config-driven, zero host code**. Drop a `typhon.telemetry.json` next to your binary and the engine self-wires the profiler on the next run:
+The base profiler comes with the engine. For [CPU samples](../feature-set/Profiler/cpu-sampling-calltree.md) or [Windows thread scheduling](../feature-set/Profiler/offcpu-thread-scheduling.md), reference `Typhon.Diagnostics` and call `Typhon.Diagnostics.TyphonDiagnostics.Enable()` before starting the runtime in the JIT host that records the trace.
+
+For per-tick performance work, the in-process **profiler** records spans for commits, queries, tick phases and lock contention. Explore the trace in the **Workbench**. To capture these spans without changing host code, drop a `typhon.telemetry.json` next to your binary and restart the engine.
 
 ```json
 { "Typhon": { "Profiler": { "Enabled": true, "Storage": { "PageCache": { "Enabled": true } } } } }
@@ -54,7 +56,7 @@ It opens three kinds of thing, and the views light up according to which one you
 **What you get today**, organised by what you're trying to understand:
 
 *Understand a run's performance* (trace or live attach):
-- **Profiler timeline** — the tick-by-tick view: per-tick duration, system spans, phases, overload level, metronome wait, with CPU samples and off-CPU (thread-scheduling) gaps overlaid on the right thread's lane. Pan and zoom over the whole run.
+- **Profiler timeline** — the tick-by-tick view: per-tick duration, system spans, phases, overload level, metronome wait, with CPU samples and off-CPU (thread-scheduling) gaps overlaid on the right thread’s lane when captured. Pan and zoom over the whole run.
 - **Top Spans** / **Call Tree** — the heaviest spans in the window, and the captured CPU-sample call tree for whatever you've selected — with click-through to the originating source line (**Source Preview**).
 - **Critical Path** — the chain of systems that actually determined a tick's length, so you tune what matters instead of guessing.
 - **System DAG** — the scheduler's dependency graph as a canvas, phase swim-lanes and derived edges, nodes coloured by their measured cost (mean / p50 / p95 / p99 / max over a chosen window).

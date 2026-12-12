@@ -102,6 +102,7 @@ jobs:
             # the closure drifts again the moment someone adds a reference. scripts/check-gate-filters.py derives the
             # closure from the project graph and fails when this block stops covering it, so edit them together.
             engine:
+              - 'src/Typhon.Diagnostics/**'
               - 'src/Typhon.Engine/**'
               - 'src/Typhon.Protocol/**'
               - 'src/Typhon.Generators.Protocol/**'
@@ -134,6 +135,7 @@ jobs:
               - 'test/Typhon.Backup.DrillSchemaFixture/**'
             # Suites that ran in no job at all before #942 — small, and on the free runner.
             aux:
+              - 'src/Typhon.Diagnostics/**'
               - 'src/Typhon.Engine/**'
               - 'src/Typhon.Analyzers/**'
               - 'src/Typhon.Analyzers.Consumer/**'
@@ -216,6 +218,8 @@ jobs:
             # test runs — the E2E host (whose closure is the engine), the .NET client that replays the native run, and the script
             # that drives both. The engine is in because a change to what the engine sends is exactly what the live test is for.
             native:
+              - 'src/Typhon.Profiler.AspNetCore/**'
+              - 'src/Typhon.Subscriptions.AspNetCore/**'
               - 'src/Typhon.Client.Native/**'
               - 'test/Typhon.Protocol.Tests/Golden/**'
               - 'test/Typhon.Subscriptions.E2EHost/**'
