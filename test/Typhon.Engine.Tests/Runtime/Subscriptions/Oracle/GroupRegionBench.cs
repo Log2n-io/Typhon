@@ -271,9 +271,9 @@ class GroupRegionBench : TestBase<GroupRegionBench>
         foreach (var arm in Enum.GetValues<Arm>())
         {
             var r = results.Where(x => x.Arm == arm).ToList();
-            var us = r.Select(x => x.MedianUs).OrderBy(x => x).ToList();
-            var gather = r.Select(x => x.GatherUs).OrderBy(x => x).ToList();
-            var encode = r.Select(x => x.EncodeUs).OrderBy(x => x).ToList();
+            var us = r.Select(x => x.MedianUs).Order().ToList();
+            var gather = r.Select(x => x.GatherUs).Order().ToList();
+            var encode = r.Select(x => x.EncodeUs).Order().ToList();
             TestContext.Out.WriteLine(
                 $"{arm,-14} track µs/tick median {us[us.Count / 2],8:F1} (min {us[0]:F1}, max {us[^1]:F1})  gather {gather[gather.Count / 2],7:F1} "
                 + $"(min {gather[0]:F1})  encode {encode[encode.Count / 2],7:F1} µs/tick  bytes/session/tick {r.Average(x => x.BytesPerSessionTick),7:F1}"

@@ -12,7 +12,7 @@ namespace Typhon.Engine.Internals;
 /// </summary>
 /// <remarks>
 /// <para>Uses a <c>ref</c> field (C# 11+) to mutate the caller's <see cref="UnitOfWorkContext"/>
-/// on the stack. This requires .NET 7+ / C# 11+, which Typhon targets (.NET 10 / C# 13).</para>
+/// on the stack. This requires .NET 7+ / C# 11+, which Typhon targets (.NET 11 / C# 15).</para>
 /// <para>This is a <c>ref struct</c> to prevent heap allocation and boxing.
 /// Always use in a <c>using</c> statement or explicit try/finally.</para>
 /// </remarks>

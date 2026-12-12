@@ -26,7 +26,7 @@ proving ground: a game server's workload run against the real engine.
 
 ## Running it locally
 
-**Requirements:** .NET 10 SDK, Node.js 22, Python 3.11+. Every command below runs from the repository root, on Windows,
+**Requirements:** .NET 11 SDK, Node.js 22, Python 3.11+. Every command below runs from the repository root, on Windows,
 Linux or macOS.
 
 1. **Fetch the assets.** The server will not serve without them: collision, doors, seats and terminals come from their

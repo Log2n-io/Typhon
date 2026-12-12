@@ -35,7 +35,7 @@ Remove-Item -Force doc/api/.manifest -ErrorAction SilentlyContinue
 # From the APP (Shell) bin: it carries the 4 public DLLs + XML AND every transitive dep,
 # so DocFX resolves all references. API is read from BUILT assemblies (not recompiled)
 # because Typhon's public attributes are source-generated (invisible to DocFX's Roslyn).
-$src = "src/Typhon.Shell/bin/$Config/net10.0"
+$src = "src/Typhon.Shell/bin/$Config/net11.0"
 if (-not (Test-Path $src)) {
     Write-Error "Not found: $src`nBuild first:  dotnet build src/Typhon.Shell -c $Config"
 }

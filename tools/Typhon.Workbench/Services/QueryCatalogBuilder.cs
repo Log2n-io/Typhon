@@ -475,7 +475,7 @@ public static class QueryCatalogBuilder
                 SortDescending: def.SortDescending,
                 Evaluators: evals,
                 FieldDependencies: def.FieldDependencies,
-                OwnerSystemIds: def.OwnerSystemIds.OrderBy(x => x).ToArray(),
+                OwnerSystemIds: def.OwnerSystemIds.Order().ToArray(),
                 Aggregate: aggregate,
                 UserSource: source));
         }

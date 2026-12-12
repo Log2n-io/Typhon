@@ -69,7 +69,7 @@ public sealed class DatabaseReleaseTests
 
         // The identity must survive the open path intact — EngineLifecycle used to flatten this into engine_open_failed, which discarded the only record of
         // WHO was holding the database and left the banner with nothing to name.
-        var ex = Assert.ThrowsAsync<DatabaseLockedException>(async () => await EngineLifecycle.OpenAsync(path));
+        var ex = await Assert.ThrowsAsync<DatabaseLockedException>(async () => await EngineLifecycle.OpenAsync(path));
         Assert.Multiple(() =>
         {
             Assert.That(ex.OwnerPid, Is.EqualTo(Environment.ProcessId), "the in-process holder is the owner the lock file records");
@@ -83,7 +83,7 @@ public sealed class DatabaseReleaseTests
         var path = Path.Combine(_tempDir, "held.typhon");
         using var holder = await EngineLifecycle.OpenAsync(path);
 
-        var locked = Assert.ThrowsAsync<DatabaseLockedException>(async () => await EngineLifecycle.OpenAsync(path));
+        var locked = await Assert.ThrowsAsync<DatabaseLockedException>(async () => await EngineLifecycle.OpenAsync(path));
         var session = new OpenSession(Guid.NewGuid(), path, new DatabaseHolder(locked.OwnerPid, locked.OwnerMachine, locked.StartedAt), []);
 
         Assert.Multiple(() =>
@@ -280,7 +280,7 @@ public sealed class DatabaseReleaseTests
         // Give the coordinator several poll windows to do the wrong thing if it is going to.
         await Task.Delay(3000);
 
-        Assert.DoesNotThrowAsync(async () =>
+        await Assert.DoesNotThrowAsync(async () =>
         {
             using var reopened = await EngineLifecycle.OpenAsync(fixture.TyphonFilePath);
             Assert.That(reopened.Engine, Is.Not.Null);

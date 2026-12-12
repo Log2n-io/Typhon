@@ -177,7 +177,6 @@ public sealed class RealmCostChecks
     /// </para>
     /// </remarks>
     [Test]
-    [Order(1)]
     public void UnobservedInterior_ZeroReplicationWork()
     {
         var empty = 0;
@@ -231,7 +230,7 @@ public sealed class RealmCostChecks
     /// a claim about a thousand realms rather than about one: <c>RealmPolicyTests.DormantRealm_ZeroClustersDispatched</c> is the same claim on three.
     /// </remarks>
     [Test]
-    [Order(2)]
+    [DependsOnTest(nameof(UnobservedInterior_ZeroReplicationWork))]
     public void DormantRealm_ZeroReplicationAndNoServedState()
     {
         // One pass, not two: Interiors is a lazily re-evaluated LINQ property over every row in the snapshot.
@@ -279,7 +278,7 @@ public sealed class RealmCostChecks
     /// </para>
     /// </remarks>
     [Test]
-    [Order(3)]
+    [DependsOnTest(nameof(DormantRealm_ZeroReplicationAndNoServedState))]
     public void EachRealmReportsTheRateItIsSimulatedAt()
     {
         var byId = _stats.Realms.ToDictionary(r => r.Realm);
@@ -300,7 +299,7 @@ public sealed class RealmCostChecks
     /// and at 1 200 realms nobody would see it.
     /// </remarks>
     [Test]
-    [Order(4)]
+    [DependsOnTest(nameof(EachRealmReportsTheRateItIsSimulatedAt))]
     public void EachRealmRowNamesTheRealmItIsAbout()
     {
         var byId = _stats.Realms.ToDictionary(r => r.Realm);
@@ -331,14 +330,11 @@ public sealed class RealmCostChecks
     /// cumulative means. The claim is that they do not move again, which is checked over enough ticks that a per-tick cost of one would show.
     /// </para>
     /// <para>
-    /// <b>Ordered last, and every case in this fixture carries an <c>[Order]</c> because of how NUnit reads it.</b> A test with <c>[Order]</c> runs BEFORE
-    /// every test without one — so putting the attribute on this case alone made it run FIRST, which is the opposite of what its comment claimed. It survived
-    /// only because the other four read the snapshot frozen in setup. This case moves the god camera, so it must genuinely be last, and the only way to say
-    /// that is to number them all.
+    /// Run last because this case moves the shared camera. The test dependencies enforce that order.
     /// </para>
     /// </remarks>
     [Test]
-    [Order(5)]
+    [DependsOnTest(nameof(EachRealmRowNamesTheRealmItIsAbout))]
     [Category("Integration")]
     public void AnInteriorTheLastSessionLeavesStopsBeingServedAndStopsCosting()
     {

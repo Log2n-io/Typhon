@@ -414,7 +414,7 @@ internal static class RestoreStager
 
         sb.Append("to=").Append(target ?? "");
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
-        return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
+        return Convert.ToHexStringLower(hash, 0, 8);
     }
 
     /// <summary>The bundle a restore of an image named <paramref name="databaseName"/> goes to: <paramref name="target"/> itself when it is a

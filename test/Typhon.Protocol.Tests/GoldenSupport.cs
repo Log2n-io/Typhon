@@ -99,7 +99,7 @@ internal static class Golden
         return array;
     }
 
-    internal static string Hex(ReadOnlySpan<byte> bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
+    internal static string Hex(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(bytes);
 
     internal static JsonNode CodecJson(CatalogCodec codec) => JsonSerializer.SerializeToNode(codec, CatalogJson);
 

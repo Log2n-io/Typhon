@@ -101,7 +101,7 @@ path only when you want captures somewhere else, and remember that `--clear` is 
 
 ## Or build it by hand
 
-Prefer to see every piece wired yourself? Here's the same engine, hand-built. Add the package to a .NET 10 project:
+Prefer to see every piece wired yourself? Here's the same engine, hand-built. Add the package to a .NET 11 project:
 
 ```bash
 dotnet add package Typhon --prerelease

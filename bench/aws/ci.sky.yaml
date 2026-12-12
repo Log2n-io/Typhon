@@ -38,7 +38,7 @@ setup: |
   sudo mkfs.ext4 -F "/dev/$DEV"
   sudo mkdir -p /nvme && sudo mount "/dev/$DEV" /nvme
   sudo chown "$(whoami)" /nvme
-  # .NET 10 SDK
+  # .NET 11 SDK
   bash bench/aws/install-dotnet.sh   # the SDK band global.json pins
   # DOTNET_ROOT lets apphost-based child processes (the test host) locate the runtime; PATH alone isn't enough.
   export DOTNET_ROOT="$HOME/.dotnet"

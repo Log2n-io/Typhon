@@ -41,7 +41,7 @@ internal static class TestTempRoot
         if (string.IsNullOrEmpty(root))
         {
             var key = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToLowerInvariant();
-            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)), 0, 4).ToLowerInvariant();
+            var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)), 0, 4);
             root = Path.Combine(Path.GetTempPath(), $"typhon-tests-{hash}");
         }
 

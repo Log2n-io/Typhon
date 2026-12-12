@@ -2,8 +2,9 @@
 
     <PropertyGroup>
         <!-- netstandard2.1 for Unity (#1034), as Typhon.Protocol: the same sources, the BCL gaps filled for that target only. -->
-        <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
-        <LangVersion>latest</LangVersion>
+        <TargetFrameworks>net11.0;netstandard2.1</TargetFrameworks>
+        <LangVersion>15.0</LangVersion>
+        <Features Condition="'$(TargetFramework)' == 'net11.0' and '$(TyphonRuntimeAsync)' == 'true'">$(Features);runtime-async=on</Features>
         <RootNamespace>Typhon.Client</RootNamespace>
         <!-- XML doc file: the SDK is a product, raised to the engine's documentation bar (05-sdks § 3). -->
         <GenerateDocumentationFile>true</GenerateDocumentationFile>

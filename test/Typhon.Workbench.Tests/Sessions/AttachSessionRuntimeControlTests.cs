@@ -197,7 +197,7 @@ public sealed class AttachSessionRuntimeControlTests
             Assert.That(server.ControlHelloCount, Is.Zero);
             Assert.That(runtime.ControlUnavailableReason(), Does.Contain("read-only"));
         });
-        Assert.ThrowsAsync<InvalidOperationException>(() => runtime.SendControlAsync(LiveFrameType.Pause, 0, 0, TimeSpan.FromSeconds(1), cts.Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.SendControlAsync(LiveFrameType.Pause, 0, 0, TimeSpan.FromSeconds(1), cts.Token));
     }
 
     [Test]

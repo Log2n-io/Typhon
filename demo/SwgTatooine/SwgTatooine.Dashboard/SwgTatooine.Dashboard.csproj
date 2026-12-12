@@ -8,10 +8,10 @@
        SWG_ADMIN_KEY set on both processes, and it asks its operator for that key before it shows anything. It references no other project:
        everything it shows, the game server already publishes. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>SwgTatooine.Dashboard</AssemblyName>
     <RootNamespace>SwgTatooine.Dashboard</RootNamespace>
-    <LangVersion>default</LangVersion>
+    <LangVersion>15.0</LangVersion>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
