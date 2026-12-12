@@ -32,17 +32,17 @@ Get-ChildItem doc/api -Filter *.yml -File -ErrorAction SilentlyContinue |
 Remove-Item -Force doc/api/.manifest -ErrorAction SilentlyContinue
 
 # --- Stage the public assemblies + XML docs DocFX reads (mirrors stage-api-bin.sh) ---
-# From the APP (Shell) bin: it carries the 4 public DLLs + XML AND every transitive dep,
+# From the APP (Shell) bin: it carries the public DLLs + XML AND every transitive dep,
 # so DocFX resolves all references. API is read from BUILT assemblies (not recompiled)
 # because Typhon's public attributes are source-generated (invisible to DocFX's Roslyn).
-$src = "src/Typhon.Shell/bin/$Config/net10.0"
+$src = "src/Typhon.Shell/bin/$Config/net11.0"
 if (-not (Test-Path $src)) {
     Write-Error "Not found: $src`nBuild first:  dotnet build src/Typhon.Shell -c $Config"
 }
 $dest = "doc/.api-bin"
 New-Item -ItemType Directory -Force $dest | Out-Null
 Copy-Item "$src/*.dll" $dest -Force
-foreach ($a in 'Typhon.Engine','Typhon.Profiler','Typhon.Protocol','Typhon.Schema.Definition') {
+foreach ($a in 'Typhon.Engine','Typhon.Diagnostics','Typhon.Profiler','Typhon.Protocol','Typhon.Schema.Definition') {
     Copy-Item "$src/$a.xml" $dest -Force
 }
 

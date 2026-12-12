@@ -130,7 +130,7 @@ internal sealed class ServerGuardChecks : ServedChecks
 
     [Test]
     [CancelAfter(10_000)]
-    public void FailuresSpreadPastTheWindow_DoNotOpenIt_AndANonEngineFailureIsNotCaught()
+    public async Task FailuresSpreadPastTheWindow_DoNotOpenIt_AndANonEngineFailureIsNotCaught()
     {
         long now = 0;
         var guard = Guard(width: 4, tripCount: 3, now: () => now);
@@ -140,13 +140,13 @@ internal sealed class ServerGuardChecks : ServedChecks
             now += 6_000;
         }
 
-        Assert.Multiple(() =>
+        await Assert.MultipleAsync(async () =>
         {
             Assert.That(guard.Trips, Is.Zero, "failures six seconds apart opened a ten-second breaker of three");
             Assert.That(ServerGuard.IsEngineFailure(new LockTimeoutException("x", TimeSpan.FromSeconds(1))), Is.True);
             Assert.That(ServerGuard.IsEngineFailure(new InvalidOperationException("a", new TimeoutException())), Is.True, "an engine failure, wrapped");
             Assert.That(ServerGuard.IsEngineFailure(new ArgumentException()), Is.False);
-            Assert.ThrowsAsync<ArgumentException>(() => Send(guard, "/swg/inventory", _ => throw new ArgumentException("a bug, not the engine")));
+            await Assert.ThrowsAsync<ArgumentException>(() => Send(guard, "/swg/inventory", _ => throw new ArgumentException("a bug, not the engine")));
         });
     }
 

@@ -27,7 +27,7 @@ namespace Typhon.Benchmark;
 // a bare position-only archetype would attribute none of that and would be measuring a
 // different path.
 //
-// Run with: bin/Release/net10.0/Typhon.Benchmark.exe --profile-repair [--entities N] [--rounds N] [--no-index] [--no-transient]
+// Run with: bin/Release/net11.0/Typhon.Benchmark.exe --profile-repair [--entities N] [--rounds N] [--no-index] [--no-transient]
 // ═══════════════════════════════════════════════════════════════════════════════════
 
 [Component("Typhon.Benchmark.ClRep.Pos", 1, StorageMode = StorageMode.SingleVersion)]

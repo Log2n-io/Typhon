@@ -81,7 +81,9 @@ Full guide: <https://doc.typhondb.io/latest/guides/using-with-ai-coding-agents.h
 
 ## Requirements
 
-- **.NET 10** (`net10.0`).
+- **.NET 11** (`net11.0`).
+
+For a host with a fixed schema, see the [Native AOT guide](https://doc.typhondb.io/latest/guides/native-aot.html). The base profiler is included. JIT hosts can add [Typhon.Diagnostics](https://www.nuget.org/packages/Typhon.Diagnostics) for CPU sampling and Windows scheduling traces.
 
 ## Links
 

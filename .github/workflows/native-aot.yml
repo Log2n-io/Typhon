@@ -1,0 +1,76 @@
+name: Native AOT
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - '.github/workflows/native-aot.yml'
+      - 'global.json'
+      - 'Directory.*.props'
+      - 'src/**/*.cs'
+      - 'src/**/*.csproj'
+      - 'samples/**'
+      - 'scripts/subscription-smoke-test.py'
+      - 'doc/guide/example/Systems.cs'
+      - 'test/Typhon.Subscriptions.E2EHost/**'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Publish and run the engine workload
+        run: |
+          dotnet publish samples/Typhon.Aot.Demo -c Release -r $env:RID -p:IlcTreatWarningsAsErrors=true -p:ILLinkTreatWarningsAsErrors=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = if ($IsWindows) { 'Typhon.Aot.Demo.exe' } else { 'Typhon.Aot.Demo' }
+          & "./samples/Typhon.Aot.Demo/bin/Release/net11.0/$env:RID/publish/$exe" --ticks 300
+      - name: Test the subscription server on the JIT and Native AOT
+        env:
+          TYPHON__CORRELATION__ENABLED: 'true'
+          TYPHON__PROFILER__ENABLED: 'true'
+        run: |
+          dotnet run --project test/Typhon.Subscriptions.E2EHost -c Release -- --check-layouts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project test/Typhon.Subscriptions.E2EHost -c Release --no-build -- --check-websocket
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish test/Typhon.Subscriptions.E2EHost -c Release -r $env:RID -p:TyphonNative=true -p:IlcTreatWarningsAsErrors=true -p:ILLinkTreatWarningsAsErrors=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = if ($IsWindows) { 'Typhon.Subscriptions.E2EHost.exe' } else { 'Typhon.Subscriptions.E2EHost' }
+          & "./test/Typhon.Subscriptions.E2EHost/bin/Release/net11.0/$env:RID/publish/$exe" --check-layouts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "./test/Typhon.Subscriptions.E2EHost/bin/Release/net11.0/$env:RID/publish/$exe" --check-websocket
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $output = '' | & "./test/Typhon.Subscriptions.E2EHost/bin/Release/net11.0/$env:RID/publish/$exe"
+          if ($LASTEXITCODE -or !($output -match '^PORT [1-9][0-9]*$')) {
+            throw "Subscription host failed to start or shut down cleanly. $output"
+          }
+      - name: Publish the NuGet server and client and replicate over TCP
+        run: |
+          foreach ($project in 'Protocol', 'Engine', 'Client', 'Subscriptions.AspNetCore') {
+            dotnet pack "src/Typhon.$project" -c Release -o artifacts -p:MinVerVersionOverride=1.0.0-smoke
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          python scripts/subscription-smoke-test.py artifacts --native $env:RID

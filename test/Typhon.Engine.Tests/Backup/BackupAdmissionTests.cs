@@ -69,12 +69,12 @@ class BackupAdmissionTests : BackupTestBase<BackupAdmissionTests>
 
             var second = Capture(dbe, store);
             var point = store.Points.Last();
-            var expected = written.Keys.Append(0).Append(1).Where(p => p < point.ImagePages).Distinct().OrderBy(p => p).ToArray();
+            var expected = written.Keys.Append(0).Append(1).Where(p => p < point.ImagePages).Distinct().Order().ToArray();
             Assert.Multiple(() =>
             {
                 Assert.That(second.Kind, Is.EqualTo(BackupKind.Incremental), $"{Marker}: a clean close keeps the lineage");
                 Assert.That(point.Plan.ParentId, Is.EqualTo(first.BackupId));
-                Assert.That(point.Pages.Keys.OrderBy(p => p).ToArray(), Is.EqualTo(expected),
+                Assert.That(point.Pages.Keys.Order().ToArray(), Is.EqualTo(expected),
                     "the incremental holds exactly the pages written between the freezes, plus the meta pair");
             });
             _ = ids;

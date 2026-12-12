@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Typhon.Protocol;
 
@@ -13,9 +15,7 @@ namespace Typhon.Engine.Internals;
 /// <para>
 /// Both binders ask the same question of a field's CLR type — "is this an inline UTF-8 text, and how many bytes does it
 /// hold?" — and both ask it once per declared field at <c>Start</c>. The answer comes from
-/// <see cref="IInlineUtf8Text"/>'s <c>Capacity</c>, so a capacity added to the protocol is understood here with no
-/// change: the alternative, a list of known types, would be a second place to edit and a silent refusal when someone
-/// forgot.
+/// <see cref="IInlineUtf8Text"/>. Native hosts use typed resolvers for built-in texts and generated registrations for custom texts.
 /// </para>
 /// <para>Cached because creating a value by reflection is not free and a catalog may declare the same type on
 /// several messages; the map is tiny and never invalidated, since a type's capacity cannot change.</para>
@@ -23,6 +23,31 @@ namespace Typhon.Engine.Internals;
 internal static class MessageText
 {
     private static readonly ConcurrentDictionary<Type, int?> Capacities = new();
+
+    // Validate at binding time, just like built-in texts. A bad declaration must not break module initialization.
+    private static class Native
+    {
+        internal static readonly ConcurrentDictionary<Type, Func<int>> Resolvers = new();
+    }
+
+    internal static void Register<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        ) where T : unmanaged, IInlineUtf8Text
+    {
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            Native.Resolvers.TryAdd(typeof(T), ResolveTyped<T>);
+        }
+    }
+
+    private static int ResolveTyped<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        ) where T : unmanaged, IInlineUtf8Text
+    {
+        var capacity = default(T).Capacity;
+        RequireBinderLayout(typeof(T), capacity, static field => (int)Marshal.OffsetOf<T>(field));
+        return capacity;
+    }
 
     /// <summary>
     /// The longest prefix of <paramref name="utf8"/> that is at most <paramref name="maxBytes"/> long and valid UTF-8, ending on a code point.
@@ -62,6 +87,19 @@ internal static class MessageText
     /// <returns>Its capacity in UTF-8 bytes, or <see langword="null"/>.</returns>
     public static int? CapacityOf(Type type) => Capacities.GetOrAdd(type, Resolve);
 
+    // Bindings address managed bytes. Preserve the marshalled-size cross-check where dynamic marshalling is available.
+    internal static int FieldSize(Type type)
+    {
+        if (type.IsEnum)
+        {
+            type = Enum.GetUnderlyingType(type);
+        }
+
+        return RuntimeFeature.IsDynamicCodeSupported
+            ? Marshal.SizeOf(type)
+            : RuntimeHelpers.SizeOf(type.TypeHandle);
+    }
+
     private static int? Resolve(Type type)
     {
         // No null check: ConcurrentDictionary.GetOrAdd throws on a null key before the factory is ever reached.
@@ -77,8 +115,29 @@ internal static class MessageText
             return null;
         }
 
+        if (type == typeof(Utf8Text64))
+        {
+            return ResolveTyped<Utf8Text64>();
+        }
+        if (type == typeof(Utf8Text256))
+        {
+            return ResolveTyped<Utf8Text256>();
+        }
+        if (RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return ResolveDynamic(type);
+        }
+
+        return Native.Resolvers.TryGetValue(type, out var resolve) ? resolve()
+            : throw new NotSupportedException($"No native layout for '{type}'. Call SubscriptionsRegistry.RegisterInlineText<{type.Name}>() before Start.");
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2067",
+        Justification = "Dynamic JIT schemas require untrimmed types. Native hosts use typed resolvers only.")]
+    private static int ResolveDynamic(Type type)
+    {
         var capacity = ((IInlineUtf8Text)Activator.CreateInstance(type)).Capacity;
-        RequireBinderLayout(type, capacity);
+        RequireBinderLayout(type, capacity, field => (int)Marshal.OffsetOf(type, field));
         return capacity;
     }
 
@@ -99,9 +158,11 @@ internal static class MessageText
     /// and is this engine's usual answer to a load-bearing assumption.
     /// </para>
     /// </remarks>
-    private static void RequireBinderLayout(Type type, int capacity)
+    private static void RequireBinderLayout(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type type,
+        int capacity, Func<string, int> offsetOf)
     {
-        var size = Marshal.SizeOf(type);
+        var size = FieldSize(type);
         var expected = capacity + sizeof(ushort);
         if (size != expected)
         {
@@ -121,7 +182,7 @@ internal static class MessageText
             }
         }
 
-        if (length is null || (int)Marshal.OffsetOf(type, length.Name) != 0)
+        if (length is null || offsetOf(length.Name) != 0)
         {
             throw new InvalidOperationException(
                 $"Inline text type '{type.Name}' must hold its length as a ushort at offset 0: the command and event " +

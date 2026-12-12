@@ -6,8 +6,8 @@
       load-bearing (#819) — an assembly the test project references has already had its initializer run by the runtime, which masks the whole question.
     -->
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
-        <LangVersion>default</LangVersion>
+        <TargetFramework>net11.0</TargetFramework>
+        <LangVersion>15.0</LangVersion>
         <IsPackable>false</IsPackable>
         <IsTestProject>false</IsTestProject>
     </PropertyGroup>

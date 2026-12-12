@@ -56,6 +56,7 @@ class Program
 
     static void Main(string[] args)
     {
+        Typhon.Diagnostics.TyphonDiagnostics.Enable();
         // Keep benchmark databases out of the machine-local registry (#622, design D-7). The environment variable is
         // what actually does the work here: BenchmarkDotNet runs each benchmark in a SPAWNED child process, and a
         // static set in this one would not reach it — the variable is inherited, so both are covered.

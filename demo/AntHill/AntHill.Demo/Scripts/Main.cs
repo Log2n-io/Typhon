@@ -62,6 +62,7 @@ public partial class Main : Node3D
 
     public override void _Ready()
     {
+        Typhon.Diagnostics.TyphonDiagnostics.Enable();
         Thread.CurrentThread.Name = "Main Thread";
         
         // Restore last run's window position/size FIRST, before any scene-graph work. Godot's layout pass treats the window

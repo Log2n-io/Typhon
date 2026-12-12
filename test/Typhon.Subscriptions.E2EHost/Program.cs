@@ -20,7 +20,7 @@ namespace Typhon.Subscriptions.E2EHost;
 /// </para>
 /// <para>
 /// Usage: <c>Typhon.Subscriptions.E2EHost [--port N] [--hz N]</c>. Port 0 (the default) binds an ephemeral one, which is what a test wants: two runs on one
-/// machine never collide.
+/// machine never collide. Use <c>--check-layouts</c> for the binders alone or <c>--check-websocket</c> for a .NET client and an ASP.NET Core loopback host.
 /// </para>
 /// </remarks>
 public static class Program
@@ -56,7 +56,26 @@ public static class Program
         Directory.CreateDirectory(directory);
         try
         {
-            Serve(directory, port, hz);
+            if (args is ["--check-layouts"])
+            {
+                // Use separate worlds so the live SDK tests always see their original catalog.
+                RunWorld(Path.Combine(directory, nameof(LayoutChecks.Valid)), hz, LayoutChecks.Valid);
+                CheckRejected(directory, hz, LayoutChecks.InvalidText, "ushort at offset 0");
+                CheckRejected(directory, hz, LayoutChecks.InvalidEvent, "not blittable");
+                CheckRejected(directory, hz, LayoutChecks.InvalidCommand, "not blittable");
+                CheckRejected(directory, hz, LayoutChecks.InvalidMixedEvent, "not blittable");
+                LayoutChecks.CheckNestedText();
+                Console.WriteLine("Message and collection layouts verified.");
+                return 0;
+            }
+
+            if (args is ["--check-websocket"])
+            {
+                RunWorld(directory, hz, run: runtime => WebSocketCheck.RunAsync(runtime, Kind).GetAwaiter().GetResult());
+                return 0;
+            }
+
+            RunWorld(directory, hz, run: runtime => Serve(runtime, port));
             return 0;
         }
         finally
@@ -72,8 +91,22 @@ public static class Program
         }
     }
 
-    private static void Serve(string directory, int port, int hz)
+    private static void CheckRejected(string directory, int hz, Action<SubscriptionsRegistry> declare, string reason)
     {
+        try
+        {
+            RunWorld(Path.Combine(directory, declare.Method.Name), hz, declare);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains(reason, StringComparison.Ordinal))
+        {
+            return;
+        }
+        throw new InvalidOperationException($"The binder accepted an invalid layout. Expected '{reason}'.");
+    }
+
+    private static void RunWorld(string directory, int hz, Action<SubscriptionsRegistry> declare = null, Action<TyphonRuntime> run = null)
+    {
+        Directory.CreateDirectory(directory);
         var services = new ServiceCollection();
         services
             .AddLogging(cfg => cfg.SetMinimumLevel(LogLevel.Warning))
@@ -118,7 +151,20 @@ public static class Program
         });
 
         Declare(runtime.Subscriptions);
+        declare?.Invoke(runtime.Subscriptions);
         runtime.Start();
+        try
+        {
+            run?.Invoke(runtime);
+        }
+        finally
+        {
+            runtime.Shutdown();
+        }
+    }
+
+    private static void Serve(TyphonRuntime runtime, int port)
+    {
         var transport = new TcpSubscriptionTransport(new TcpSubscriptionOptions { Port = port });
         runtime.StartSubscriptionTransport(transport);
         try
@@ -133,7 +179,6 @@ public static class Program
         finally
         {
             transport.StopAsync().AsTask().Wait(TimeSpan.FromSeconds(5));
-            runtime.Shutdown();
         }
     }
 

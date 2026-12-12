@@ -216,7 +216,7 @@ Design notes carry a 4 MB figure for this constant; the shipped value is the 1 M
 
 [`Profiler/internals/TraceSpanHeader.cs`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Profiler/internals/TraceSpanHeader.cs), [`src/Typhon.Generators/SourceLocationGenerator.cs`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Generators/SourceLocationGenerator.cs)
 
-Every span carries a `SourceLocationId` — a compile-time-assigned `ushort` that maps to (file, line, method, kind). A C# 14 interceptor mechanism bakes the literal id into the IL at each call site:
+Every span carries a `SourceLocationId` — a compile-time-assigned `ushort` that maps to (file, line, method, kind). A C# interceptor bakes the literal id into the IL at each call site:
 
 1. `SourceLocationGenerator` (Roslyn source generator) discovers every `TyphonEvent.BeginXxx(...)` call site in `Typhon.Engine`, sorts them by `(filePath, line, column)` for determinism, assigns ids 1..N.
 2. For each site, it emits an `[InterceptsLocation]` wrapper that forwards to the matching `BeginXxxWithSiteId(...)` overload — the wrapper passes the literal id constant.

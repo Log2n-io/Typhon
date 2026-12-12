@@ -175,7 +175,7 @@ PROTOCOL_TESTS=test/Typhon.Protocol.Tests/Typhon.Protocol.Tests.csproj
 step "protocol suite on netstandard2.1 (Release)" dotnet test "$PROTOCOL_TESTS" -c Release -p:TyphonSubjectTfm=netstandard2.1 --filter "$FILTER"
 step "client suite on netstandard2.1, the pair Unity loads (Release)" \
   dotnet test "$CLIENT" -c Release -p:TyphonSubjectTfm=netstandard2.1 -p:TyphonProtocolTfm=netstandard2.1 --filter "$FILTER"
-step "client suite on netstandard2.1 over the net10.0 protocol (Release)" \
+step "client suite on netstandard2.1 over the net11.0 protocol (Release)" \
   dotnet test "$CLIENT" -c Release -p:TyphonSubjectTfm=netstandard2.1 --filter "$FILTER"
 
 # The browser's door (gate: aux-tests). It runs locally because a WebSocket endpoint that stopped accepting is invisible
@@ -254,7 +254,7 @@ else
     step "native SDK tests (gate: native-sdk)" ctest --test-dir "$NATIVE_BUILD" -C Release --output-on-failure
     if [ "$BUILD" -eq 1 ]; then
       step "native SDK live differential (gate: native-sdk)" python3 scripts/native-live-test.py --live "$NATIVE_LIVE" --config Release
-    elif [ -f test/Typhon.Subscriptions.E2EHost/bin/Release/net10.0/Typhon.Subscriptions.E2EHost.dll ]; then
+    elif [ -f test/Typhon.Subscriptions.E2EHost/bin/Release/net11.0/Typhon.Subscriptions.E2EHost.dll ]; then
       step "native SDK live differential (gate: native-sdk)" python3 scripts/native-live-test.py --live "$NATIVE_LIVE" --config Release --no-build
     else
       printf '\n\033[33m   SKIP\033[0m  native SDK live differential — the E2E host was never built in Release; run without --no-build\n'

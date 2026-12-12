@@ -386,6 +386,8 @@ public partial class DatabaseEngine
     /// The schema assemblies declaring the components and archetypes this engine registered, by name (the core engine's excluded): what a drill's open
     /// ran with.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("SingleFile", "IL3000",
+        Justification = "The optional drill path is null for embedded assemblies. Identity is recorded independently.")]
     internal List<BackupSchemaAssembly> SchemaAssemblies()
     {
         var seen = new HashSet<Assembly>();
@@ -402,7 +404,7 @@ public partial class DatabaseEngine
             var v = name.Version ?? new Version(0, 0, 0, 0);
             var token = TokenToULong(name.GetPublicKeyToken());
             result.Add(new BackupSchemaAssembly(name.Name, $"{v.Major}.{v.Minor}.{Math.Max(v.Build, 0)}.{Math.Max(v.Revision, 0)}",
-                token == 0 ? null : Convert.ToHexString(ULongToToken(token)).ToLowerInvariant(), asm.ManifestModule.ModuleVersionId,
+                token == 0 ? null : Convert.ToHexStringLower(ULongToToken(token)), asm.ManifestModule.ModuleVersionId,
                 string.IsNullOrEmpty(asm.Location) ? null : asm.Location));
         }
 
@@ -431,7 +433,7 @@ public partial class DatabaseEngine
         return $"{name.Name} {v.Major}.{v.Minor}.{Math.Max(v.Build, 0)}.{Math.Max(v.Revision, 0)} ({Token(TokenToULong(name.GetPublicKeyToken()))})";
     }
 
-    private static string Token(ulong token) => token == 0 ? "unsigned" : $"token {Convert.ToHexString(ULongToToken(token)).ToLowerInvariant()}";
+    private static string Token(ulong token) => token == 0 ? "unsigned" : $"token {Convert.ToHexStringLower(ULongToToken(token))}";
 
     [LoggerMessage(LogLevel.Information, "Schema assembly {Name}: the manifest now names {Now} (was {Was}), the build this open registered")]
     private partial void LogAssemblyIdentityRecorded(string name, string was, string now);

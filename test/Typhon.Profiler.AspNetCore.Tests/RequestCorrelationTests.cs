@@ -228,6 +228,6 @@ public class RequestCorrelationTests
         Span<byte> bytes = stackalloc byte[16];
         BitConverter.TryWriteBytes(bytes, hi);
         BitConverter.TryWriteBytes(bytes[8..], lo);
-        return Convert.ToHexString(bytes).ToLowerInvariant();
+        return Convert.ToHexStringLower(bytes);
     }
 }

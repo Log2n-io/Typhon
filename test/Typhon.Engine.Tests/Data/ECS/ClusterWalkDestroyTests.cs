@@ -234,13 +234,13 @@ class ClusterWalkDestroyTests : TestBase<ClusterWalkDestroyTests>
         threadB.Join();
         Assert.That(failure, Is.Null, $"a destroy thread threw: {failure}");
 
-        Assert.That(SortedList(state), Is.EqualTo(order.OrderBy(c => c).ToArray()), "a commit changed the active list: drained clusters wait for the fence");
+        Assert.That(SortedList(state), Is.EqualTo(order.Order().ToArray()), "a commit changed the active list: drained clusters wait for the fence");
         Assert.That(state.PendingClusterFinalizationCount, Is.EqualTo(2 * share), "every drain is recorded exactly once");
 
         var doubleFreesBefore = state.ClusterSegment.DoubleFreeCount;
         dbe.WriteTickFence(2);
 
-        var expected = order.Except(head).Except(tail).OrderBy(c => c).ToArray();
+        var expected = order.Except(head).Except(tail).Order().ToArray();
         var listed = SortedList(state);
         Assert.That(listed, Is.EqualTo(expected),
             $"{WalkMarker}: after {2 * share} concurrent draining destroys and a fence the active list holds {listed.Length} entries, expected "

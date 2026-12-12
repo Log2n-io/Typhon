@@ -54,6 +54,20 @@ public static class LayoutDivergence
     /// </remarks>
     public static bool Detect(Type type, out string path, out string kind) => Detect(type, marshalsCharAsTwoBytes: false, 0, out path, out kind);
 
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2070",
+        Justification = "Message and component registrations root their own fields. Native fallback requires a registration for every nested type.")]
+    internal static FieldInfo[] InstanceFields(Type type, bool nested)
+    {
+        if (nested && !RuntimeFeature.IsDynamicCodeSupported && !GeneratedSchemaRegistry.HasNestedFields(type))
+        {
+            throw new InvalidOperationException(
+                $"The fields of nested type '{type}' cannot be verified. Register it with GeneratedSchemaRegistry.RegisterNestedFields " +
+                "in its declaring assembly before binding the schema.");
+        }
+
+        return type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    }
+
     private static bool Detect(Type type, bool marshalsCharAsTwoBytes, int depth, out string path, out string kind)
     {
         path = null;
@@ -104,7 +118,7 @@ public static class LayoutDivergence
             return true;
         }
 
-        foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        foreach (var field in InstanceFields(type, nested: depth > 0))
         {
             // [MarshalAs] hands the marshalled width to the author; modelling every UnmanagedType is not something to guess at, and second-guessing a
             // deliberate annotation is worse than trusting it.

@@ -20,7 +20,7 @@ internal sealed class AssetRootChecks
     public void SetUp()
     {
         _root = Worlds.NewDirectory();
-        _bin = Path.Combine(_root, "demo", "SwgTatooine", "SwgTatooine.Server", "bin", "Release", "net10.0");
+        _bin = Path.Combine(_root, "demo", "SwgTatooine", "SwgTatooine.Server", "bin", "Release", "net11.0");
         Directory.CreateDirectory(_bin);
     }
 

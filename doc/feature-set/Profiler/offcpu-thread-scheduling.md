@@ -32,7 +32,8 @@ alongside the existing span timeline.
 
 ## 💻 Usage
 
-Nothing to call — flip the config flag and the engine wires up the ETW pump for you:
+Reference the optional `Typhon.Diagnostics` package and call `Typhon.Diagnostics.TyphonDiagnostics.Enable()` before creating the runtime. The configuration flag selects the provider after registration. Native AOT hosts can use the base profiler without this package.
+
 
 ```csharp
 // typhon.telemetry.json next to your executable:
@@ -95,7 +96,7 @@ TyphonProfiler.Stop();   // optional; ordinary shutdown stops the ETW session an
 ## 🔗 Related
 
 - Sibling features: [Configuration & Performance Tuning](./profiler-configuration-tuning.md), [Typed-Event Capture Pipeline](./typed-event-capture-pipeline.md), [Built-in Engine Instrumentation Catalog](./builtin-subsystem-instrumentation.md)
-- Source: `src/Typhon.Engine/Profiler/internals/EtwSchedulingPump.cs`, `src/Typhon.Engine/Profiler/internals/ThreadSchedulingEvents.cs`, `src/Typhon.Profiler/ThreadWaitReason.cs`
+- Source: `src/Typhon.Diagnostics/EtwSchedulingPump.cs`, `src/Typhon.Engine/Profiler/internals/ThreadSchedulingEvents.cs`, `src/Typhon.Profiler/ThreadWaitReason.cs`
 
 <!-- Deep dive: claude/design/Profiler/typhon-profiler.md §6.8, claude/design/Profiler/11-cpu-sampling-integration.md §2.1, §8.7 -->
 <!-- Architecture overview: claude/overview/09-observability.md -->

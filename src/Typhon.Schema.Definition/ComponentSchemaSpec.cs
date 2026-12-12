@@ -81,6 +81,9 @@ public readonly struct ComponentFieldSpec
     /// <summary>The backing CLR type of the field (e.g. <c>typeof(float)</c>). The engine maps this to its stored field type.</summary>
     public Type DotNetType { get; }
 
+    /// <summary>Whether a nested component or collection element holds a String1024. Null when the generator cannot see the complete layout.</summary>
+    public bool? ContainsText { get; init; }
+
     /// <summary>Byte offset of the field within the component's storage, computed once via <see cref="System.Runtime.InteropServices.Marshal.OffsetOf(System.Type,string)"/>.</summary>
     public int Offset { get; }
 

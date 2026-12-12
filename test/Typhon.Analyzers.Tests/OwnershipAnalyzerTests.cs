@@ -82,7 +82,7 @@ namespace Typhon.Engine.Internals
 
     private static Task<ImmutableArray<Diagnostic>> AnalyzeOne(string source) => Analyze(Compile("T", [Attributes, Root, source]));
 
-    private static string[] Ids(ImmutableArray<Diagnostic> diagnostics) => diagnostics.Select(d => d.Id).OrderBy(i => i).ToArray();
+    private static string[] Ids(ImmutableArray<Diagnostic> diagnostics) => diagnostics.Select(d => d.Id).Order().ToArray();
 
     // ═══════════════════════════════════════════════════════════════════════
     // The root

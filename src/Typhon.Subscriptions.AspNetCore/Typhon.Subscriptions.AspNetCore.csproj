@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
-        <LangVersion>default</LangVersion>
+        <TargetFramework>net11.0</TargetFramework>
+        <LangVersion>15.0</LangVersion>
         <RootNamespace>Typhon.Subscriptions.AspNetCore</RootNamespace>
         <!-- A library, not an application: the Web SDK is used for the ASP.NET Core framework reference only. -->
         <OutputType>Library</OutputType>
@@ -10,6 +10,7 @@
         <IsPackable>true</IsPackable>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <IsAotCompatible Condition="'$(TargetFramework)' == 'net11.0'">true</IsAotCompatible>
         <!-- No launch profile, no wwwroot, no implicit static files: this project only adds endpoints to somebody else's host. -->
         <EnableDefaultContentItems>false</EnableDefaultContentItems>
     </PropertyGroup>
@@ -18,7 +19,7 @@
         <ProjectReference Include="..\Typhon.Engine\Typhon.Engine.csproj" />
         <!-- Direct: the close codes and the subprotocol name are this package's own vocabulary (the engine depends on it too). -->
         <ProjectReference Include="..\Typhon.Protocol\Typhon.Protocol.csproj" />
-        <PackageReference Include="JetBrains.Annotations" Version="2026.2.0" PrivateAssets="all" />
+        <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
     </ItemGroup>
 
     <ItemGroup>

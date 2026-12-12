@@ -3,6 +3,7 @@ using Typhon.Workbench.Security;
 
 // Personal Access Token CLI — `--new-token`, `--revoke-token`, `--list-tokens`. Runs to completion
 // and exits before the web host starts, so the user can mint/revoke without a running Workbench.
+Typhon.Diagnostics.TyphonDiagnostics.Enable();
 var tokenCliExitCode = TokenCli.TryHandle(args, Console.Out, Console.Error);
 if (tokenCliExitCode is { } code)
 {

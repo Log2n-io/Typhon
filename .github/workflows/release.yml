@@ -1,7 +1,7 @@
 name: Release
 
 # Packs and publishes everything Typhon ships, at ONE version (07-delivery § 5):
-#   NuGet — `Typhon` (the engine), `Typhon.Cli` (the tool), `Typhon.Protocol`, `Typhon.Client`, `Typhon.Subscriptions.AspNetCore` (+ symbols);
+#   NuGet — `Typhon` (the engine), `Typhon.Diagnostics`, `Typhon.Cli` (the tool), `Typhon.Protocol`, `Typhon.Client`, `Typhon.Subscriptions.AspNetCore` (+ symbols);
 #   npm   — `@typhondb/client` (the TypeScript SDK);
 #   GitHub Release — the native C SDK, prebuilt per platform (static + shared library, headers, CMake package), and the other artifacts.
 # Triggered by pushing a prerelease-shaped tag (e.g. `1.0.0-alpha.1`) or a manual dispatch. Each publish runs behind a GitHub environment
@@ -85,6 +85,7 @@ jobs:
           for project in \
               src/Typhon.Protocol/Typhon.Protocol.csproj \
               src/Typhon.Engine/Typhon.Engine.csproj \
+              src/Typhon.Diagnostics/Typhon.Diagnostics.csproj \
               src/Typhon.Client/Typhon.Client.csproj \
               src/Typhon.Subscriptions.AspNetCore/Typhon.Subscriptions.AspNetCore.csproj \
               src/Typhon.Shell/Typhon.Shell.csproj; do
@@ -112,10 +113,10 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          for id in Typhon Typhon.Cli Typhon.Protocol Typhon.Client Typhon.Subscriptions.AspNetCore; do
+          for id in Typhon Typhon.Diagnostics Typhon.Cli Typhon.Protocol Typhon.Client Typhon.Subscriptions.AspNetCore; do
             [ -f "artifacts/$id.$VERSION.nupkg" ] || { echo "::error::$id.$VERSION.nupkg missing: every package ships at one version"; ls artifacts; exit 1; }
           done
-          [ "$(ls artifacts/*.nupkg | wc -l)" -eq 5 ] || { echo "::error::expected exactly 5 nupkgs"; ls artifacts; exit 1; }
+          [ "$(ls artifacts/*.nupkg | wc -l)" -eq 6 ] || { echo "::error::expected exactly 6 nupkgs"; ls artifacts; exit 1; }
 
       # The TypeScript SDK, stamped with the same version (the repository keeps 0.0.0) and packed into artifacts/.
       - name: Pack the TypeScript SDK (@typhondb/client)
@@ -233,10 +234,10 @@ jobs:
           name: packages
           path: artifacts
 
-      # No checkout here, so no global.json: this job only runs `dotnet nuget push`, which any 10.0 SDK does the same.
+      # No checkout here, so no global.json: this job only runs `dotnet nuget push`, which any 11.0 SDK does the same.
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       # Exchanges the GitHub OIDC token for a short-lived (~1h) nuget.org API key via Trusted Publishing.
       # Requires the Trusted Publishing policy + NUGET_USER secret from the provisioning checklist above.

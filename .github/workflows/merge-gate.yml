@@ -102,6 +102,7 @@ jobs:
             # the closure drifts again the moment someone adds a reference. scripts/check-gate-filters.py derives the
             # closure from the project graph and fails when this block stops covering it, so edit them together.
             engine:
+              - 'src/Typhon.Diagnostics/**'
               - 'src/Typhon.Engine/**'
               - 'src/Typhon.Protocol/**'
               - 'src/Typhon.Generators.Protocol/**'
@@ -121,6 +122,8 @@ jobs:
               - 'test/Typhon.Engine.Tests/**'
               # Build-wide inputs: one file that changes how everything compiles, and the scripts that RUN the suites.
               - 'Directory.Build.props'
+              - 'Directory.Packages.props'
+              - 'global.json'
               - 'Typhon.slnx'
               - '.github/workflows/merge-gate.yml'
               - 'bench/aws/**'
@@ -132,6 +135,7 @@ jobs:
               - 'test/Typhon.Backup.DrillSchemaFixture/**'
             # Suites that ran in no job at all before #942 — small, and on the free runner.
             aux:
+              - 'src/Typhon.Diagnostics/**'
               - 'src/Typhon.Engine/**'
               - 'src/Typhon.Analyzers/**'
               - 'src/Typhon.Analyzers.Consumer/**'
@@ -172,6 +176,8 @@ jobs:
               - 'tools/Typhon.Workbench/**'
               - 'tools/Typhon.Workbench.Fixtures/**'
               - 'Directory.Build.props'
+              - 'Directory.Packages.props'
+              - 'global.json'
               - 'Typhon.slnx'
             # The SWG Tatooine suite, gated on the DEMO ONLY (Loïc, 2026-11-08). Its build closure reaches the engine, the
             # protocol, the client and the subscriptions host, but those changes no longer run it: the suite is the slowest
@@ -204,12 +210,16 @@ jobs:
               - 'test/Typhon.Client.Tests/**'
               - 'test/Typhon.Protocol.Tests/Golden/**'
               - 'Directory.Build.props'
+              - 'Directory.Packages.props'
+              - 'global.json'
               - 'Typhon.slnx'
               - '.github/workflows/merge-gate.yml'
             # The native C/C++ SDK (13 § 7): its own sources, the golden vectors it decodes, and everything its live differential
             # test runs — the E2E host (whose closure is the engine), the .NET client that replays the native run, and the script
             # that drives both. The engine is in because a change to what the engine sends is exactly what the live test is for.
             native:
+              - 'src/Typhon.Profiler.AspNetCore/**'
+              - 'src/Typhon.Subscriptions.AspNetCore/**'
               - 'src/Typhon.Client.Native/**'
               - 'test/Typhon.Protocol.Tests/Golden/**'
               - 'test/Typhon.Subscriptions.E2EHost/**'
@@ -227,6 +237,8 @@ jobs:
               - 'src/Typhon.Profiler/**'
               - 'scripts/native-live-test.py'
               - 'Directory.Build.props'
+              - 'Directory.Packages.props'
+              - 'global.json'
               - '.github/workflows/merge-gate.yml'
             # TLC checks the specs, never the C#: only a spec or a config can change its verdict. The Durability path was the
             # trigger while the specs lived in the docs repo (#405), the only thing this filter could see; since #747 it only
@@ -960,7 +972,7 @@ jobs:
             --logger "trx;LogFileName=Typhon.Client.Tests.trx" --results-directory TestResults
 
       # The netstandard2.1 builds Unity loads (#1034), on CoreCLR: the protocol's tests — every golden vector among them — through its polyfills and
-      # Bcl ports; the client's, with the protocol's netstandard2.1 build (the pair Unity loads) and with its net10.0 one (a netstandard2.1 library in a
+      # Bcl ports; the client's, with the protocol's netstandard2.1 build (the pair Unity loads) and with its net11.0 one (a netstandard2.1 library in a
       # .NET app, which the IsExternalInit forward is for).
       - name: Test — netstandard2.1 builds
         run: |
