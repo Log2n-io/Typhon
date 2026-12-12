@@ -23,7 +23,7 @@ public class RpgWorldSimulationScenario : IScenario
         var delayMs = config.TargetOpsPerSecond < int.MaxValue ? 1000.0 / config.TargetOpsPerSecond : 0;
 
         // Bootstrap world entities
-        await BootstrapEntitiesAsync(engine, rand, ct);
+        BootstrapEntities(engine, rand, ct);
 
         var workers = Enumerable.Range(0, config.WorkerCount).Select(workerId => Task.Run(async () =>
         {
@@ -135,7 +135,7 @@ public class RpgWorldSimulationScenario : IScenario
         await Task.WhenAll(workers);
     }
 
-    private async Task BootstrapEntitiesAsync(DatabaseEngine engine, Random rand, CancellationToken ct)
+    private void BootstrapEntities(DatabaseEngine engine, Random rand, CancellationToken ct)
     {
         using var t = engine.CreateQuickTransaction();
 
@@ -161,7 +161,6 @@ public class RpgWorldSimulationScenario : IScenario
         }
 
         t.Commit();
-        await Task.CompletedTask;
     }
 }
 
@@ -183,7 +182,7 @@ public class RpgCombatScenario : IScenario
         var delayMs = config.TargetOpsPerSecond < int.MaxValue ? 1000.0 / config.TargetOpsPerSecond : 0;
 
         // Bootstrap combat entities
-        await BootstrapEntitiesAsync(engine, rand, ct);
+        BootstrapEntities(engine, rand, ct);
 
         var workers = Enumerable.Range(0, config.WorkerCount).Select(workerId => Task.Run(async () =>
         {
@@ -275,7 +274,7 @@ public class RpgCombatScenario : IScenario
         await Task.WhenAll(workers);
     }
 
-    private async Task BootstrapEntitiesAsync(DatabaseEngine engine, Random rand, CancellationToken ct)
+    private void BootstrapEntities(DatabaseEngine engine, Random rand, CancellationToken ct)
     {
         using var t = engine.CreateQuickTransaction();
 
@@ -300,7 +299,6 @@ public class RpgCombatScenario : IScenario
         }
 
         t.Commit();
-        await Task.CompletedTask;
     }
 }
 
@@ -323,7 +321,7 @@ public class RpgQuestingScenario : IScenario
         var delayMs = config.TargetOpsPerSecond < int.MaxValue ? 1000.0 / config.TargetOpsPerSecond : 0;
 
         // Bootstrap quest entities
-        await BootstrapEntitiesAsync(engine, rand, ct);
+        BootstrapEntities(engine, rand, ct);
 
         var workers = Enumerable.Range(0, config.WorkerCount).Select(workerId => Task.Run(async () =>
         {
@@ -430,7 +428,7 @@ public class RpgQuestingScenario : IScenario
         await Task.WhenAll(workers);
     }
 
-    private async Task BootstrapEntitiesAsync(DatabaseEngine engine, Random rand, CancellationToken ct)
+    private void BootstrapEntities(DatabaseEngine engine, Random rand, CancellationToken ct)
     {
         using var t = engine.CreateQuickTransaction();
 
@@ -468,6 +466,5 @@ public class RpgQuestingScenario : IScenario
         }
 
         t.Commit();
-        await Task.CompletedTask;
     }
 }

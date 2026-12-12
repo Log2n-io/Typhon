@@ -412,7 +412,7 @@ class RealmKeyTests : TestBase<RealmKeyTests>
                     n = cs.QueryNearest(grid, cx, cy, 0, knnHits.Length, knnHits);
                     var knn = knnHits.AsSpan(0, n).ToArray();
                     ToIndices(knn.Select(h => h.entityId), byId, r, $"kNN, {ctx}");
-                    var knnDist = knn.Select(h => h.distSq).OrderBy(d => d).ToArray();
+                    var knnDist = knn.Select(h => h.distSq).Order().ToArray();
                     knnRef ??= knnDist;
                     Assert.That(knnDist, Is.EqualTo(knnRef).Within(1e-6), $"kNN distances, {ctx}");
                 }

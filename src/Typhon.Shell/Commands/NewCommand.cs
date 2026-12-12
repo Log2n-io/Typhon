@@ -33,7 +33,7 @@ internal sealed class NewCommand : Command<NewCommand.Settings>
         // ReSharper restore UnusedAutoPropertyAccessor.Global
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
     {
         var name = settings.Name?.Trim();
         if (!ProjectScaffolder.IsValidName(name))

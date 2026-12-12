@@ -1,5 +1,5 @@
 // netstandard2.1 only (#1034): the compiler-support types the newer language features need, which .NET 5+ ships in its BCL. Internal, so they never
-// conflict with a consumer's own copies; compiled for netstandard2.1 alone (Typhon.Protocol.csproj), so net10.0 uses the runtime's.
+// conflict with a consumer's own copies; compiled for netstandard2.1 alone (Typhon.Protocol.csproj), so net11.0 uses the runtime's.
 
 namespace System.Runtime.CompilerServices
 {

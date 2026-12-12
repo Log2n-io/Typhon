@@ -6,11 +6,11 @@
        are shaped to teach the API; this one is shaped to load the spatial layer the way a game server does. Anything
        useful from it is copied and adapted here rather than shared, so neither can constrain the other. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <AssemblyName>SwgTatooine.Server</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <LangVersion>default</LangVersion>
+    <LangVersion>15.0</LangVersion>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
@@ -27,8 +27,8 @@
     <ProjectReference Include="..\..\..\src\Typhon.Profiler\Typhon.Profiler.csproj" />
     <!-- Ties each HTTP request to the engine work it causes, in the Workbench (#1517). Registers nothing unless the profiler's correlation switch is on. -->
     <ProjectReference Include="..\..\..\src\Typhon.Profiler.AspNetCore\Typhon.Profiler.AspNetCore.csproj" />
-    <PackageReference Include="JetBrains.Annotations" Version="2026.2.0" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.9" />
+    <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
     <ProjectReference Include="..\..\..\src\Typhon.Analyzers\Typhon.Analyzers.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
     <ProjectReference Include="..\..\..\src\Typhon.Generators\Typhon.Generators.csproj"

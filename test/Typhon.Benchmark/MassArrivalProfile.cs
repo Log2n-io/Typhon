@@ -660,7 +660,7 @@ static class MassArrivalProfile
 
     private static double Median(IEnumerable<double> values)
     {
-        var sorted = values.OrderBy(static v => v).ToArray();
+        var sorted = values.Order().ToArray();
         return sorted.Length == 0 ? 0 : sorted[sorted.Length / 2];
     }
 

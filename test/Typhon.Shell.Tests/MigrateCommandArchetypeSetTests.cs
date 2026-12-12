@@ -295,7 +295,7 @@ public sealed class MigrateCommandArchetypeSetTests
             Assert.That(dbe.HasComponentMigrations, Is.False, "nothing was committed, so revision 1 registers as stored");
             dbe.InitializeArchetypes();
             using var tx = dbe.CreateQuickTransaction();
-            var values = tx.Query<TsFmArch>().Execute().Select(id => tx.Open(id).Read(TsFmArch.Fm).A).OrderBy(a => a).ToArray();
+            var values = tx.Query<TsFmArch>().Execute().Select(id => tx.Open(id).Read(TsFmArch.Fm).A).Order().ToArray();
             Assert.That(values, Is.EqualTo(Enumerable.Range(1, Population).ToArray()));
         }
     }

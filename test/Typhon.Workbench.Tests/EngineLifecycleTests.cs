@@ -45,7 +45,7 @@ public sealed class EngineLifecycleTests
         var first = await EngineLifecycle.OpenAsync(path);
         first.Dispose();
 
-        Assert.DoesNotThrowAsync(async () =>
+        await Assert.DoesNotThrowAsync(async () =>
         {
             using var second = await EngineLifecycle.OpenAsync(path);
             Assert.That(second.Registry.Root, Is.Not.Null);

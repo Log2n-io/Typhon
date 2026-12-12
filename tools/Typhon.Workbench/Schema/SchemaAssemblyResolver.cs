@@ -294,6 +294,6 @@ public static class SchemaAssemblyResolver
     private static string Describe(AssemblyName name)
     {
         var token = Token(name);
-        return $"{Normalize(name.Version)} ({(token.Length == 0 ? "unsigned" : "token " + Convert.ToHexString(token).ToLowerInvariant())})";
+        return $"{Normalize(name.Version)} ({(token.Length == 0 ? "unsigned" : "token " + Convert.ToHexStringLower(token))})";
     }
 }

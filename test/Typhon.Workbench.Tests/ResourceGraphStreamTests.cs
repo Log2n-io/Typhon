@@ -60,7 +60,8 @@ public sealed class ResourceGraphStreamTests
         {
             await using var stream = await response.Content.ReadAsStreamAsync(cts.Token);
             var buf = new byte[256];
-            await stream.ReadAsync(buf.AsMemory(0, buf.Length), cts.Token);
+            var bytesRead = await stream.ReadAsync(buf, cts.Token);
+            Assert.That(bytesRead, Is.Positive, "The event stream closed before sending a frame.");
         }
         catch (OperationCanceledException)
         {

@@ -15,7 +15,7 @@ dotnet run --project test/Typhon.MonitoringDemo/Typhon.MonitoringDemo.csproj
 
 ## Prerequisites
 
-- **.NET 10.0 SDK**
+- **.NET 11.0 SDK**
 - **Podman** or **Docker** (for running the Aspire Dashboard container)
 - Container runtime must be running before starting the demo
 

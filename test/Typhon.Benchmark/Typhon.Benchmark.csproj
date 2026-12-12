@@ -2,10 +2,10 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <StartupObject>Typhon.Benchmark.Program</StartupObject>
     <Platforms>AnyCPU</Platforms>
-    <LangVersion>default</LangVersion>
+    <LangVersion>15.0</LangVersion>
     <Nullable>disable</Nullable>
     </PropertyGroup>
 
@@ -19,15 +19,15 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
-    <PackageReference Include="Spectre.Console" Version="0.57.2" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.9" />
-    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.9" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.9" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.9" />
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="Spectre.Console" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Typhon.Diagnostics\Typhon.Diagnostics.csproj" />
     <ProjectReference Include="..\..\src\Typhon.Engine\Typhon.Engine.csproj" />
     <!-- Direct ref (#427): Schema.Definition ships bundled inside the Typhon package, no longer transitive via the engine.
          (Was previously reaching the benchmark transitively through a deleted example-schema project — #531.) -->

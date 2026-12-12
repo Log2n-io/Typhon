@@ -301,7 +301,15 @@ else
             return;
         }
 
-        var saved = await JS.InvokeAsync<string>("swgAccounts.load");
+        string saved;
+        try
+        {
+            saved = await JS.InvokeAsync<string>("swgAccounts.load");
+        }
+        catch (JSDisconnectedException)
+        {
+            return;
+        }
         if (!string.IsNullOrEmpty(saved))
         {
             _open.UnionWith(saved.Split(',', StringSplitOptions.RemoveEmptyEntries));
@@ -323,7 +331,14 @@ else
             _open.Add(section);
         }
 
-        await JS.InvokeVoidAsync("swgAccounts.save", string.Join(',', _open));
+        try
+        {
+            await JS.InvokeVoidAsync("swgAccounts.save", string.Join(',', _open));
+        }
+        catch (JSDisconnectedException)
+        {
+            // The browser closed before the section state could be saved.
+        }
     }
 
     protected override async Task OnInitializedAsync()
