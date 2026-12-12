@@ -78,19 +78,15 @@
         <ProjectReference Include="..\..\tools\Typhon.Workbench\Typhon.Workbench.csproj" />
     </ItemGroup>
 
-    <!-- Bundle the pre-built Workbench SPA into the packed tool (#429). A referenced Web project's static web
-         assets flow to the referencing app only via a runtime manifest (great for `dotnet run` in dev, which
-         serves them from source) — they are NOT copied into a console tool's publish output, so the packaged
-         `typhon` would ship without the SPA. `PackAsTool` packs the *publish* output, so we inject the built
-         `wwwroot` into ResolvedFileToPublish. The glob runs inside the target (not at evaluation), after the
-         Workbench project reference — and thus its `BuildClientApp` npm step — has produced wwwroot. -->
+    <!-- PackAsTool uses the publish output. A clean build can create the SPA after the SDK collected static assets.
+         Include only files the SDK did not already collect on an incremental build. -->
     <PropertyGroup>
-        <WorkbenchWwwroot>$(MSBuildThisFileDirectory)..\..\tools\Typhon.Workbench\wwwroot</WorkbenchWwwroot>
+        <WorkbenchWwwroot>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', '..', 'tools', 'Typhon.Workbench', 'wwwroot'))</WorkbenchWwwroot>
     </PropertyGroup>
 
-    <Target Name="_IncludeWorkbenchSpaInPublish" BeforeTargets="ComputeResolvedFilesToPublishList" Condition="Exists('$(WorkbenchWwwroot)')">
+    <Target Name="_IncludeWorkbenchSpaInPublish" AfterTargets="ComputeResolvedFilesToPublishList" Condition="Exists('$(WorkbenchWwwroot)')">
         <ItemGroup>
-            <_WorkbenchSpaFile Include="$(WorkbenchWwwroot)\**\*" />
+            <_WorkbenchSpaFile Include="$(WorkbenchWwwroot)\**\*" Exclude="@(ResolvedFileToPublish)" />
             <ResolvedFileToPublish Include="@(_WorkbenchSpaFile)">
                 <RelativePath>wwwroot\%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
                 <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

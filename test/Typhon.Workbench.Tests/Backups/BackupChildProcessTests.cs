@@ -107,7 +107,10 @@ public sealed class BackupChildProcessTests
         finally
         {
             owner.StandardInput.Close();
-            if (!owner.WaitForExit(5000)) owner.Kill();
+            if (!owner.WaitForExit(5000))
+            {
+                owner.Kill();
+            }
         }
 
         void Make(string name)
