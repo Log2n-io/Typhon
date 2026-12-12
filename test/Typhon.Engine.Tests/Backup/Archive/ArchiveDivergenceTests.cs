@@ -82,7 +82,7 @@ class ArchiveDivergenceTests : ArchiveTestBase<ArchiveDivergenceTests>
     private static string[] Snapshot(Guid timeline)
     {
         var dir = new WalArchivePaths(StorePath).Timeline(timeline);
-        return Directory.GetFiles(dir, "*.twal").OrderBy(f => f, StringComparer.Ordinal)
+        return Directory.GetFiles(dir, "*.twal").Order(StringComparer.Ordinal)
             .Select(f => Path.GetFileName(f) + ":" + Crc32CUtil.Compute(File.ReadAllBytes(f))).ToArray();
     }
 

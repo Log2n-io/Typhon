@@ -37,17 +37,19 @@ internal sealed class TshPromptCallbacks : PromptCallbacks
     ];
 
     // Commands that take a component name as next argument
-    private static readonly HashSet<string> ComponentCommands = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> ComponentCommands =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "create", "read", "update", "delete", "describe", "mvcc-stats",
         "stats-show", "stats-rebuild"
-    };
+    ];
 
     // Commands that take a component name as second arg (after entity ID)
-    private static readonly HashSet<string> ComponentAfterIdCommands = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> ComponentAfterIdCommands =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "revisions"
-    };
+    ];
 
     // Setting keys
     private static readonly string[] SettingKeys =
@@ -66,8 +68,9 @@ internal sealed class TshPromptCallbacks : PromptCallbacks
     };
 
     // Keywords for syntax highlighting
-    private static readonly HashSet<string> Keywords = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> Keywords =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "open", "close", "info", "load-schema", "reload-schema", "schema-list", "describe",
         "begin", "commit", "rollback", "create", "read", "update", "delete",
         "set", "help", "history", "exit", "quit", "true", "false",
@@ -77,7 +80,7 @@ internal sealed class TshPromptCallbacks : PromptCallbacks
         "transactions", "memory", "resources", "stats-show", "stats-rebuild", "where",
         // Phase 5
         "schema-fields", "schema-diff", "schema-validate", "schema-history", "schema-export"
-    };
+    ];
 
     public TshPromptCallbacks(ShellSession session)
     {

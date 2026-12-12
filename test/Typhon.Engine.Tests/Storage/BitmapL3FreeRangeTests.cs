@@ -33,7 +33,7 @@ internal sealed class BitmapL3FreeRangeTests : TestBase<BitmapL3FreeRangeTests>
 
         // Find a contiguous sub-range of 50 inside the allocated set — most fresh allocations come out
         // in long contiguous runs (the L1 path of BitmapL3.Allocate). Sort, then look for the longest run.
-        var sorted = allocatedSet.OrderBy(x => x).ToArray();
+        var sorted = allocatedSet.Order().ToArray();
         int runStart = sorted[0], runEnd = sorted[0];
         int bestStart = sorted[0], bestLen = 1;
         for (int i = 1; i < sorted.Length; i++)
@@ -89,7 +89,7 @@ internal sealed class BitmapL3FreeRangeTests : TestBase<BitmapL3FreeRangeTests>
         Span<int> allocated = new int[64];
         _pmmf.AllocatePages(ref allocated);
 
-        var sorted = allocated.ToArray().OrderBy(x => x).ToArray();
+        var sorted = allocated.ToArray().Order().ToArray();
         // Find a contiguous run of 32 if possible — guaranteed on a fresh DB.
         int runStart = sorted[0];
         for (int i = 1; i < sorted.Length; i++)

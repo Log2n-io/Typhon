@@ -221,7 +221,7 @@ internal sealed class RecoveryDriver
         var translate = dbe.TranslatesWalSlots;
 
         // #688: through the backend, so an injected WAL IO is discoverable. Same reason as WalRecovery.DiscoverSegments.
-        var paths = walIO.EnumerateSegmentPaths(walDir).OrderBy(p => p, StringComparer.Ordinal).ToArray();
+        var paths = walIO.EnumerateSegmentPaths(walDir).Order(StringComparer.Ordinal).ToArray();
         using (var reader = new WalSegmentReader(walIO))
         {
             var walk = new WalSegmentWalk(checkpointLsn);

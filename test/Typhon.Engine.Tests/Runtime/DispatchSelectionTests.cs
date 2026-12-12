@@ -120,7 +120,7 @@ class DispatchSelectionTests : TestBase<DispatchSelectionTests>
         }
 
         // The last tick may have been cut by the shutdown: keep only the first `runs` complete ones.
-        var order = ticks.Keys.OrderBy(t => t).Take(runs).ToArray();
+        var order = ticks.Keys.Order().Take(runs).ToArray();
         var byTick = order.ToDictionary(t => t, _ => new HashSet<EntityId>());
         foreach (var (tick, entity) in seen)
         {
@@ -182,7 +182,7 @@ class DispatchSelectionTests : TestBase<DispatchSelectionTests>
             runtime.Shutdown();
         }
 
-        return results.Keys.OrderBy(t => t).Take(runs).Select(t => results[t]).ToList();
+        return results.Keys.Order().Take(runs).Select(t => results[t]).ToList();
     }
 
     /// <summary>
@@ -682,7 +682,7 @@ class DispatchSelectionTests : TestBase<DispatchSelectionTests>
             runtime.Shutdown();
         }
 
-        var ticks = probe.Samples.Select(s => s.Tick).Distinct().OrderBy(t => t).ToArray();
+        var ticks = probe.Samples.Select(s => s.Tick).Distinct().Order().ToArray();
         Assert.That(ticks.Length, Is.GreaterThanOrEqualTo(4));
         foreach (var tick in ticks)
         {
@@ -831,7 +831,7 @@ class DispatchSelectionTests : TestBase<DispatchSelectionTests>
             runtime.Shutdown();
         }
 
-        var byEntity = visits.GroupBy(v => v.Entity).ToDictionary(g => g.Key, g => g.Select(v => v.Tick).Distinct().OrderBy(t => t).ToArray());
+        var byEntity = visits.GroupBy(v => v.Entity).ToDictionary(g => g.Key, g => g.Select(v => v.Tick).Distinct().Order().ToArray());
         Assert.That(byEntity.Keys, Is.SubsetOf(ids));
 
         var gaps = byEntity.Values.SelectMany(t => t.Skip(1).Select((tick, i) => tick - t[i])).ToArray();
