@@ -50,10 +50,16 @@ test.describe('Stage 0 — shell frame only', () => {
     await page.keyboard.press('Escape');
   });
 
-  test('the stub-only Edit and Help menus are gone (AC0.3)', async ({ page, request }) => {
+  test('Edit stays hidden and Help opens keyboard navigation (AC0.3)', async ({ page, request }) => {
     await openDemo(page, request);
     await expect(page.getByRole('menuitem', { name: /^edit$/i })).toHaveCount(0);
-    await expect(page.getByRole('menuitem', { name: /^help$/i })).toHaveCount(0);
+    await page.getByRole('menuitem', { name: /^help$/i }).click();
+    await page.getByRole('menuitem', { name: 'Quick Doc' }).hover();
+    await page.getByRole('menuitem', { name: 'Keyboard navigation' }).click();
+    const help = page.getByRole('dialog', { name: 'Keyboard navigation' });
+    await expect(help).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(help).not.toBeVisible();
     // The shell menus remain.
     await expect(page.getByRole('menuitem', { name: /^file$/i })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: /^view$/i })).toBeVisible();
