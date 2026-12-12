@@ -85,13 +85,30 @@ public sealed class BackupChildProcessTests
             Make(s);
         }
 
-        var live = $"wb-drill-{(OperatingSystem.IsWindows() ? 4 : 1)}-live";   // System / init: alive, and not this Workbench
-        Make(live);
-        File.WriteAllText(Path.Combine(scratch, "unrelated.txt"), "");
+        // A protected system PID can report HasExited even when it is running. Keep a child alive on stdin instead.
+        using var owner = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "cat")
+        {
+            Arguments = OperatingSystem.IsWindows() ? "/D /Q" : "",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+        })!;
+        try
+        {
+            var live = $"wb-drill-{owner.Id}-live";
+            Make(live);
+            File.WriteAllText(Path.Combine(scratch, "unrelated.txt"), "");
 
-        BackupChildProcess.SweepStaleScratch(scratch);
+            BackupChildProcess.SweepStaleScratch(scratch);
 
-        Assert.That(Directory.GetFileSystemEntries(scratch).Select(Path.GetFileName), Is.EquivalentTo(new[] { live, "unrelated.txt" }));
+            Assert.That(Directory.GetFileSystemEntries(scratch).Select(Path.GetFileName), Is.EquivalentTo(new[] { live, "unrelated.txt" }));
+        }
+        finally
+        {
+            owner.StandardInput.Close();
+            if (!owner.WaitForExit(5000)) owner.Kill();
+        }
 
         void Make(string name)
         {
