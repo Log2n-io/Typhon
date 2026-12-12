@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -193,7 +194,8 @@ internal static class ArchetypeRegistry
     /// Declare a component for an archetype. Called from <see cref="Archetype{TSelf}.Register{T}"/>.
     /// Assigns or reuses a ComponentTypeId and records the pending slot.
     /// </summary>
-    internal static Comp<T> DeclareComponent<TArchetype, T>() where T : unmanaged
+    internal static Comp<T> DeclareComponent<TArchetype,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>() where T : unmanaged
     {
         // Serialise concurrent registrations (parallel test fixtures / Workbench ALCs declare components from separate threads). Reentrant.
         using var scopeLock = RegistrationLock.EnterScope();
@@ -238,6 +240,9 @@ internal static class ArchetypeRegistry
             PendingRegistrations.Add(archetypeType, pending);
         }
 
+        ComponentLayout.Register<T>();
+        ArchetypeClusterState.RegisterRealmKeyWriter<T>();
+
         // Record the component
         pending!.Components.Add((typeof(T), componentTypeId));
 
@@ -245,7 +250,44 @@ internal static class ArchetypeRegistry
     }
 
     /// <summary>
+    /// Statically-typed entry point — the AOT-safe one, and the mainline. <c>typeof(TArchetype)</c> is known at compile time for every instantiation, so
+    /// <see cref="RuntimeHelpers.RunClassConstructor"/> is statically analysable and the trimmer/ILC can prove the static constructor is preserved. The
+    /// <see cref="Type"/>-based overload cannot make that proof (IL2059 — and per the DAM documentation, <b>no</b> <c>DynamicallyAccessedMemberTypes</c>
+    /// value preserves a static constructor, so annotation is not an option; making the type statically known is the only fix). #409
+    ///
+    /// <para>Used by the generated <c>[ModuleInitializer]</c> barrier and by <c>Archetype&lt;TSelf&gt;</c>; between them they cover every path an
+    /// AOT-published application takes.</para>
+    /// </summary>
+    /// <typeparam name="TArchetype">The archetype CLR type to finalize.</typeparam>
+    /// <param name="fromBarrier">See the <see cref="Type"/>-based overload.</param>
+    [UnconditionalSuppressMessage("Trimming", "IL2059:Unrecognized value passed to the parameter 'type' of method 'RuntimeHelpers.RunClassConstructor'",
+        Justification = "typeof(TArchetype) IS statically known at every instantiation — that is the entire point of this overload — but the Roslyn trim "
+            + "analyser evaluates the open generic method body once and cannot see through the instantiation, so it reports the type as unrecognised. ILC "
+            + "compiles the concrete instantiation and roots TArchetype, and a kept type's static constructor is never stripped. #409")]
+    internal static void EnsureFinalized<TArchetype>(bool fromBarrier = false)
+    {
+        // Serialise with concurrent registration/freeze. Reentrant: RunClassConstructor may re-enter via a static field initializer (DeclareComponent).
+        using var scopeLock = RegistrationLock.EnterScope();
+        RuntimeHelpers.RunClassConstructor(typeof(TArchetype).TypeHandle);
+        EnsureFinalizedCore(typeof(TArchetype), fromBarrier);
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2059",
+        Justification = "The generated barrier roots projected archetypes and their base classes. Dynamic schemas are supported on JIT hosts only.")]
+    private static void RunArchetypeConstructor(Type type) => RuntimeHelpers.RunClassConstructor(type.TypeHandle);
+
+    // Static consumers have already run the generated barrier. Dynamic schema hosts can still encounter an uninitialized type.
+    internal static void EnsureProjectionFinalized(Type type)
+    {
+        using var scopeLock = RegistrationLock.EnterScope();
+        RunArchetypeConstructor(type);
+        EnsureFinalizedCore(type, fromBarrier: false);
+    }
+
+    /// <summary>
     /// Ensure an archetype type is finalized. Triggers static initialization (field initializers) then calls FinalizeArchetypeInternal if not already done.
+    /// Runtime-<see cref="Type"/> form, for hosts that load schema assemblies dynamically; compile-time-known archetypes use
+    /// <see cref="EnsureFinalized{TArchetype}"/>.
     /// </summary>
     /// <param name="archetypeType">The archetype CLR type to finalize.</param>
     /// <param name="fromBarrier">
@@ -253,6 +295,10 @@ internal static class ArchetypeRegistry
     /// the same archetype <see cref="Type.FullName"/> is a tolerated no-op rather than a throw: the barrier registers a whole assembly eagerly at load, and a
     /// throw there fails ALL registrations in that assembly. Genuine authoring errors (&gt;16 components) still throw. Non-barrier callers get the diagnostic.
     /// </param>
+    [RequiresUnreferencedCode(
+        "Runs the static constructor of an archetype type known only at runtime, which the trimmer cannot prove is preserved (IL2059). This overload exists "
+        + "for hosts that load schema assemblies dynamically (the Workbench's collectible-ALC *.schema.dll path) — a model that is inherently incompatible "
+        + "with trimming and Native AOT. Compile-time-known archetypes must use EnsureFinalized<TArchetype>() instead.")]
     internal static void EnsureFinalized(Type archetypeType, bool fromBarrier = false)
     {
         // Serialise with concurrent registration/freeze. Reentrant: FinalizeArchetypeInternal recurses here for the parent chain, and RunClassConstructor
@@ -262,6 +308,15 @@ internal static class ArchetypeRegistry
         // First ensure static field initializers have run (DeclareComponent calls)
         RuntimeHelpers.RunClassConstructor(archetypeType.TypeHandle);
 
+        EnsureFinalizedCore(archetypeType, fromBarrier);
+    }
+
+    /// <summary>
+    /// The shared body of both <c>EnsureFinalized</c> overloads, minus the static-constructor run (which each overload performs in the way its own type
+    /// knowledge allows). Must be called with <see cref="RegistrationLock"/> held.
+    /// </summary>
+    private static void EnsureFinalizedCore(Type archetypeType, bool fromBarrier)
+    {
         var attr = archetypeType.GetCustomAttribute<ArchetypeAttribute>();
         if (attr == null)
         {
@@ -320,8 +375,9 @@ internal static class ArchetypeRegistry
         var parentType = FindParentArchetypeType(archetypeType);
         if (parentType != null)
         {
-            // Ensure parent is finalized first (recursive — handles multi-level chains)
-            EnsureFinalized(parentType);
+            // Ensure parent is finalized first (recursive — handles multi-level chains). Reached with RegistrationLock already held (reentrant).
+            RunArchetypeConstructor(parentType);
+            EnsureFinalizedCore(parentType, fromBarrier: false);
 
             // Parent's catalog id comes from its finalized metadata (#514 D1 — no author-set id to read).
             if (!MetadataByType.TryGetValue(parentType, out parentMeta))
@@ -912,6 +968,14 @@ internal static class ArchetypeRegistry
     /// </summary>
     private static void ClearArchetypeMetadataField(Type archetypeType)
     {
+        // Collectible AssemblyLoadContexts do not exist under Native AOT — there is no runtime assembly loading to unload — so this whole teardown is
+        // unreachable there. The guard makes that explicit to ILC (a recognised FeatureGuard for RequiresDynamicCode, so IL3050 goes away and the branch
+        // is dropped from native builds) and folds to a constant on CoreCLR. #409
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return;
+        }
+
         if (!MetadataFieldCache.TryGetValue(archetypeType, out var fi))
         {
             // Walk the base-type chain to find the concrete `Archetype<TSelf>` declaration that carries the `_metadata` field. CRTP guarantees the field lives
@@ -1163,7 +1227,7 @@ internal static class ArchetypeRegistry
             return null;
         }
 
-        foreach (var field in compType.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        foreach (var field in ComponentLayout.WithFields(compType).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
         {
             var indexAttr = field.GetCustomAttribute<IndexAttribute>();
             if (indexAttr != null && !indexAttr.AllowMultiple)
@@ -1218,7 +1282,7 @@ internal static class ArchetypeRegistry
                 }
 
                 // Scan fields for EntityLink<T> with [Index(OnParentDelete = Delete)]
-                foreach (var field in compType.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                foreach (var field in ComponentLayout.WithFields(compType).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
                 {
                     var indexAttr = field.GetCustomAttribute<IndexAttribute>();
                     if (indexAttr == null || indexAttr.OnParentDelete == CascadeAction.None)
@@ -1245,7 +1309,7 @@ internal static class ArchetypeRegistry
                     }
                     var parentMeta = Archetypes[targetCatalogId];
 
-                    var fieldOffset = (int)Marshal.OffsetOf(compType, field.Name);
+                    var fieldOffset = ComponentLayout.OffsetOf(compType, field.Name);
                     if (!targets.TryGetValue(parentMeta, out var parentTargets))
                     {
                         targets[parentMeta] = parentTargets = [];

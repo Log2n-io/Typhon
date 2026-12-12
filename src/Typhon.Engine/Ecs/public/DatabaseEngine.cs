@@ -1,6 +1,7 @@
 ﻿using JetBrains.Annotations;
 using Microsoft.Extensions.Logging;
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -3439,8 +3440,12 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// is needed. Idempotent.
     /// </summary>
     /// <typeparam name="T">The collection's element type.</typeparam>
-    public static void RegisterComponentCollectionFactory<T>() where T : unmanaged =>
+    public static void RegisterComponentCollectionFactory<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>() where T : unmanaged
+    {
+        ComponentLayout.Register<T>();
         CollectionVsbsFactories.AddOrUpdate(typeof(T), static (engine, changeSet) => engine.GetComponentCollectionVSBS<T>(changeSet));
+    }
 
     /// <summary>
     /// Finalizes an <c>[Archetype]</c> into the process-global catalog (feature #514 Phase 5). Called by the per-assembly generated <c>[ModuleInitializer]</c> for
@@ -3449,7 +3454,19 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// because the generated registrar lives in the consumer's own assembly and cannot reach engine internals.
     /// </summary>
     /// <param name="archetypeType">The <c>[Archetype]</c> class type to finalize.</param>
-    public static void RegisterArchetype(Type archetypeType) => ArchetypeRegistry.EnsureFinalized(archetypeType, true);
+    [RequiresUnreferencedCode(
+        "Finalizes an archetype whose CLR type is known only at runtime; the trimmer cannot prove its static constructor survives (IL2059). Intended for "
+        + "hosts that load schema assemblies dynamically. Compile-time-known archetypes — which is what the generated [ModuleInitializer] barrier emits — "
+        + "use RegisterArchetype<TArchetype>() instead.")]
+    public static void RegisterArchetype(Type archetypeType) => ArchetypeRegistry.EnsureFinalized(archetypeType, fromBarrier: true);
+
+    /// <summary>
+    /// Statically-typed archetype registration — the AOT-safe form emitted by the generated <c>[ModuleInitializer]</c> barrier. Identical semantics to
+    /// <see cref="RegisterArchetype(Type)"/>, but because <typeparamref name="TArchetype"/> is known at compile time the trimmer and ILC can prove the
+    /// archetype's static constructor (its <c>Comp&lt;T&gt;</c> declarations) is preserved. #409
+    /// </summary>
+    /// <typeparam name="TArchetype">The <c>[Archetype]</c> class type to finalize.</typeparam>
+    public static void RegisterArchetype<TArchetype>() => ArchetypeRegistry.EnsureFinalized<TArchetype>(fromBarrier: true);
 
     /// <summary>
     /// Makes this engine consume the archetypes of <paramref name="context"/> rather than those of its own context: a host that loads a database's schema into a
@@ -3489,12 +3506,23 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         }
 
         // Fallback for component types without a source-generated schema provider — constructs the closed generic reflectively (not AOT-safe; see attribute).
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            throw new NotSupportedException(
+                $"Component type '{itemType.FullName}' declares a ComponentCollection field but has no source-generated schema provider, and this build "
+                + "cannot construct one reflectively (Native AOT / dynamic code disabled). Ensure the component's assembly references the Typhon consumer "
+                + "source generator so its [ModuleInitializer] registers an AOT-safe collection factory.");
+        }
+
         return CreateComponentCollectionVsbsReflective(itemType, changeSet);
     }
 
     [System.Diagnostics.CodeAnalysis.RequiresDynamicCode(
         "Constructs VariableSizedBufferSegment<T, PersistentStore> via MakeGenericType for a runtime element type. Only reached for component types without a "
         + "source-generated schema provider; generated components register an AOT-safe factory via RegisterComponentCollectionFactory<T>().")]
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2071:Target generic argument does not satisfy DynamicallyAccessedMembers",
+        Justification = "Native AOT only uses registered factories. A JIT host loading schemas dynamically must keep the element types and their "
+            + "constructors. The GetOrAdd lambda cannot carry that annotation (#409).")]
     private VariableSizedBufferSegmentBase<PersistentStore> CreateComponentCollectionVsbsReflective(Type itemType, ChangeSet changeSet) =>
         _componentCollectionVSBSByType.GetOrAdd(itemType,
             type =>
@@ -4668,12 +4696,18 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// <exception cref="ArgumentNullException"><paramref name="componentType"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="componentType"/> is not a closed value type.</exception>
     /// <seealso cref="RegisterComponentFromAccessor{T}"/>
+    [RequiresUnreferencedCode("Use RegisterComponentFromAccessor<T> for statically known components.")]
     public bool RegisterComponentByType(Type componentType, ChangeSet changeSet = null, SchemaValidationMode schemaValidation = SchemaValidationMode.Enforce)
     {
         ArgumentNullException.ThrowIfNull(componentType);
         if (!componentType.IsValueType || componentType.IsGenericTypeDefinition)
         {
             throw new ArgumentException($"Component type must be a closed unmanaged value type: {componentType.FullName}", nameof(componentType));
+        }
+
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            throw new NotSupportedException("RegisterComponentByType requires dynamic code. Use RegisterComponentFromAccessor<T>.");
         }
 
         var method = typeof(DatabaseEngine).GetMethod(nameof(RegisterComponentFromAccessor), BindingFlags.Instance | BindingFlags.Public)
@@ -4705,7 +4739,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// <param name="schemaValidation">How a persisted schema is reconciled with the runtime type; default <see cref="SchemaValidationMode.Enforce"/>.</param>
     /// <returns><see langword="true"/> on success; <see langword="false"/> when the component definition could not be built.</returns>
     /// <exception cref="InvalidOperationException">A Transient component declares a <c>ComponentCollection</c> field.</exception>
-    public bool RegisterComponentFromAccessor<T>(ChangeSet changeSet = null, SchemaValidationMode schemaValidation = SchemaValidationMode.Enforce)
+    public bool RegisterComponentFromAccessor<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        ChangeSet changeSet = null, SchemaValidationMode schemaValidation = SchemaValidationMode.Enforce)
         where T : unmanaged
     {
         try
@@ -4730,7 +4766,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     internal bool OpenIncompleteForTests => _archetypeInitIncomplete;
 
     /// <summary>The body of <see cref="RegisterComponentFromAccessor{T}"/>.</summary>
-    private bool RegisterComponentFromAccessorCore<T>(ChangeSet changeSet, SchemaValidationMode schemaValidation) where T : unmanaged
+    private bool RegisterComponentFromAccessorCore<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        ChangeSet changeSet, SchemaValidationMode schemaValidation) where T : unmanaged
     {
         // Track this component Type for the registry lifecycle pairing in Dispose. Adding even on early-return / failure branches below is safe:
         // UnregisterEngineUse is idempotent on Types it doesn't know about, and any Type the engine touched MAY have ended up in

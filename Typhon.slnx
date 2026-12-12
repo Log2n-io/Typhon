@@ -6,6 +6,7 @@
         <File Path="Typhon.sln.DotSettings" />
     </Folder>
     <Folder Name="/src/">
+        <Project Path="src/Typhon.Diagnostics/Typhon.Diagnostics.csproj" />
         <Project Path="src/Typhon.Analyzers/Typhon.Analyzers.csproj" />
         <Project Path="src/Typhon.Analyzers.Consumer/Typhon.Analyzers.Consumer.csproj" />
         <Project Path="src/Typhon.Analyzers.Consumer.CodeFixes/Typhon.Analyzers.Consumer.CodeFixes.csproj" />
@@ -37,6 +38,7 @@
         <Project Path="test/Typhon.Subscriptions.AspNetCore.Tests/Typhon.Subscriptions.AspNetCore.Tests.csproj" />
         <Project Path="test/Typhon.Subscriptions.E2EHost/Typhon.Subscriptions.E2EHost.csproj" />
         <Project Path="test/Typhon.Shell.Tests/Typhon.Shell.Tests.csproj" />
+        <Project Path="test/Typhon.Shell.Tests.SchemaFixture/Typhon.Shell.Tests.SchemaFixture.csproj" />
         <Project Path="test/Typhon.Workbench.Tests/Typhon.Workbench.Tests.csproj" />
     </Folder>
     <Folder Name="/demo/SwgTatooine/">
@@ -49,6 +51,7 @@
         <Project Path="demo/SwgTatooine/SwgTatooine.Tests/SwgTatooine.Tests.csproj" />
     </Folder>
     <Folder Name="/samples/">
+        <Project Path="samples/Typhon.Aot.Demo/Typhon.Aot.Demo.csproj" />
         <Project Path="samples/Typhon.Samples.Swg/Typhon.Samples.Swg.csproj" />
         <Project Path="doc/guide/example/SwgGuide.csproj" />
     </Folder>

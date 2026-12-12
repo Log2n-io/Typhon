@@ -53,10 +53,10 @@ internal sealed class RestoredBundleShapeTests
 
         Assert.That(Path.GetFileName(bundle), Is.EqualTo(image.DatabaseName + ".typhon"));
         Assert.That(File.ReadAllBytes(Path.Combine(bundle, "data")), Is.EqualTo(image.Pages.SelectMany(p => p).ToArray()));
-        Assert.That(Directory.GetFiles(bundle).Select(Path.GetFileName).OrderBy(n => n), Is.EqualTo(new[] { "data", "restore.json" }),
+        Assert.That(Directory.GetFiles(bundle).Select(Path.GetFileName).Order(), Is.EqualTo(new[] { "data", "restore.json" }),
             "no chunk-summary, backup-state, db.lock or staging marker: every nonce in the image then matches nothing (CS-05)");
 
-        var wal = Directory.GetFiles(Path.Combine(bundle, "wal")).Select(Path.GetFileName).OrderBy(n => n).ToArray();
+        var wal = Directory.GetFiles(Path.Combine(bundle, "wal")).Select(Path.GetFileName).Order().ToArray();
         Assert.That(wal, Is.EqualTo(image.WalSegments.Select(s => $"{s.SegmentId:D16}.wal")));
         foreach (var s in image.WalSegments)
         {

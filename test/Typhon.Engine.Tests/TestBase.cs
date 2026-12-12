@@ -217,7 +217,10 @@ class CompPlayerArch : Archetype<CompPlayerArch>
 }
 
 [PublicAPI]
-public abstract class TestBase{
+public abstract class TestBase
+{
+    static TestBase() => Typhon.Diagnostics.TyphonDiagnostics.Enable();
+
     protected readonly Random Rand;
     private static readonly char[] CharToRemove = ['(', ')', ','];
     private static readonly (string, string)[] WordsToReplace = [("true", "t"), ("false", "f")];
@@ -439,7 +442,7 @@ abstract class TestBase<T> : TestBase
     /// <para>
     /// These names used to be keyed on <c>Environment.ProcessId</c>, which is not unique: the OS recycles PIDs, and nothing deleted the databases afterwards.
     /// That was harmless while CI ran on ephemeral runners — a fresh workspace each run cannot collide with anything — and became a real failure once the gate
-    /// moved to the persistent self-hosted runner (#466), where <c>bin/Release/net10.0/</c> accumulates bundles across runs AND across engine format
+    /// moved to the persistent self-hosted runner (#466), where <c>bin/Release/net11.0/</c> accumulates bundles across runs AND across engine format
     /// versions. A recycled PID then finds not merely stale data but a file the current engine refuses to open:
     /// <c>"Incompatible database format: file version 4, engine version 5"</c>, which is how this surfaced.
     /// </para>

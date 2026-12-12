@@ -104,7 +104,10 @@ internal sealed class FieldShape
 {
     private static readonly Dictionary<Type, FieldShape> Shapes = Build();
 
-    private FieldShape(Type type, Type element, string name, string[] members)
+    private static FieldShape Create<T>(Type element, string name, string[] members) where T : unmanaged =>
+        new(typeof(T), element, name, members, static field => (int)Marshal.OffsetOf<T>(field));
+
+    private FieldShape(Type type, Type element, string name, string[] members, Func<string, int> offsetOf)
     {
         Type = type;
         Element = element;
@@ -112,7 +115,7 @@ internal sealed class FieldShape
         Offsets = new int[members.Length];
         for (var i = 0; i < members.Length; i++)
         {
-            Offsets[i] = (int)Marshal.OffsetOf(type, members[i]);
+            Offsets[i] = offsetOf(members[i]);
         }
     }
 
@@ -144,14 +147,14 @@ internal sealed class FieldShape
         string[] s2 = ["CenterX", "CenterY", "Radius"], s3 = ["CenterX", "CenterY", "CenterZ", "Radius"];
         var all = new[]
         {
-            new FieldShape(typeof(Point2F), typeof(float), "point2", p2), new FieldShape(typeof(Point3F), typeof(float), "point3", p3),
-            new FieldShape(typeof(Point4F), typeof(float), "point4", p4), new FieldShape(typeof(Point2D), typeof(double), "point2", p2),
-            new FieldShape(typeof(Point3D), typeof(double), "point3", p3), new FieldShape(typeof(Point4D), typeof(double), "point4", p4),
-            new FieldShape(typeof(QuaternionF), typeof(float), "quat", p4), new FieldShape(typeof(QuaternionD), typeof(double), "quat", p4),
-            new FieldShape(typeof(AABB2F), typeof(float), "aabb2", b2), new FieldShape(typeof(AABB3F), typeof(float), "aabb3", b3),
-            new FieldShape(typeof(AABB2D), typeof(double), "aabb2", b2), new FieldShape(typeof(AABB3D), typeof(double), "aabb3", b3),
-            new FieldShape(typeof(BSphere2F), typeof(float), "bsphere2", s2), new FieldShape(typeof(BSphere3F), typeof(float), "bsphere3", s3),
-            new FieldShape(typeof(BSphere2D), typeof(double), "bsphere2", s2), new FieldShape(typeof(BSphere3D), typeof(double), "bsphere3", s3),
+            Create<Point2F>(typeof(float), "point2", p2), Create<Point3F>(typeof(float), "point3", p3),
+            Create<Point4F>(typeof(float), "point4", p4), Create<Point2D>(typeof(double), "point2", p2),
+            Create<Point3D>(typeof(double), "point3", p3), Create<Point4D>(typeof(double), "point4", p4),
+            Create<QuaternionF>(typeof(float), "quat", p4), Create<QuaternionD>(typeof(double), "quat", p4),
+            Create<AABB2F>(typeof(float), "aabb2", b2), Create<AABB3F>(typeof(float), "aabb3", b3),
+            Create<AABB2D>(typeof(double), "aabb2", b2), Create<AABB3D>(typeof(double), "aabb3", b3),
+            Create<BSphere2F>(typeof(float), "bsphere2", s2), Create<BSphere3F>(typeof(float), "bsphere3", s3),
+            Create<BSphere2D>(typeof(double), "bsphere2", s2), Create<BSphere3D>(typeof(double), "bsphere3", s3),
         };
 
         var result = new Dictionary<Type, FieldShape>();
@@ -529,7 +532,7 @@ internal static class CodecPairing
     /// <returns>The element's catalog fields, in declaration order; canonicalization sorts them.</returns>
     public static CatalogField[] ElementFields(Type elementType, string where)
     {
-        var members = elementType.GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+        var members = ComponentLayout.WithFields(elementType).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
         if (members.Length == 0)
         {
             throw new InvalidOperationException($"{where} collects {elementType.Name}, which has no public field to send.");

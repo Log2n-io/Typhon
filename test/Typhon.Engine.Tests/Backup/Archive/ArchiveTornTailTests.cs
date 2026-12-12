@@ -383,7 +383,7 @@ class ArchiveTornTailTests : ArchiveTestBase<ArchiveTornTailTests>
     }
 
     private static string[] DataSegments(string walDir) =>
-        Directory.GetFiles(walDir, "*.wal").OrderBy(p => p, StringComparer.Ordinal).Where(p => WrittenExtent(File.ReadAllBytes(p)) > 0).ToArray();
+        Directory.GetFiles(walDir, "*.wal").Order(StringComparer.Ordinal).Where(p => WrittenExtent(File.ReadAllBytes(p)) > 0).ToArray();
 
     private static long SegmentId(string path) => long.Parse(Path.GetFileNameWithoutExtension(path));
 

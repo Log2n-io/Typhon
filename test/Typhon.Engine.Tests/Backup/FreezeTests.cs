@@ -75,7 +75,7 @@ class FreezeTests : BackupTestBase<FreezeTests>
             Assert.That(incremental.Kind, Is.EqualTo(BackupKind.Incremental));
             Assert.That(incPoint.Plan.ParentId, Is.EqualTo(full.BackupId));
             Assert.That(incPoint.Pages.Keys, Does.Contain(0).And.Contain(1), "the meta pair is in every point");
-            var missing = written.Keys.Where(p => !incPoint.Pages.ContainsKey(p)).OrderBy(p => p).ToList();
+            var missing = written.Keys.Where(p => !incPoint.Pages.ContainsKey(p)).Order().ToList();
             Assert.That(missing, Is.Empty, $"{Marker}: pages written since the last freeze are missing from the incremental");
             Assert.That(incPoint.Pages.Count, Is.LessThan(incPoint.ImagePages), "an incremental holds only what changed");
         });

@@ -1,7 +1,3 @@
-// TraceEvent 3.x marks TimeStampQPC as "discouraged" but still ships it. We use raw QPC ticks so values cross-walk with Stopwatch.GetTimestamp()
-// (= QueryPerformanceCounter on Windows). TimeStampRelativeMSec would force a unit conversion at every callback and lose that direct equality.
-#pragma warning disable CS0618
-
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -44,7 +40,7 @@ namespace Typhon.Engine.Internals;
 /// returns on Windows via <c>GetTimestamp()</c>. Slice-start QPC values cross-walk directly into the trace's time space — no scaling, no offset.
 /// </para>
 /// </remarks>
-internal sealed class EtwSchedulingPump : IDisposable
+internal sealed class EtwSchedulingPump : Typhon.Engine.Profiler.ISchedulingPump
 {
     /// <summary>Per-OS-thread slice tracking state held by the pump callbacks. Mutated only from the single Process() pump thread, so no sync needed.
     /// <c>internal</c> rather than <c>private</c> so <see cref="IsStaleEntry"/> can be exercised by unit tests.</summary>
@@ -337,7 +333,7 @@ internal sealed class EtwSchedulingPump : IDisposable
         if (newTid != 0 && newTid != _pumpOsThreadId && data.NewProcessID == _profiledProcessId)
         {
             ref var st = ref CollectionsMarshal.GetValueRefOrAddDefault(_threadStates, newTid, out _);
-            st.StartTick = data.TimeStampQPC;
+            st.StartTick = TraceEventClock.GetTimestamp(data);
             st.ProcessorNumber = (ushort)data.ProcessorNumber;
             // ReadyTick stays set from the matching DispatcherReadyThread that fired just before this. If no Ready was observed (rare — happens at the first
             // slice of a brand-new thread, or when the kernel re-schedules without going through Wait), it stays 0 and the closing emit reports ReadyTime = 0.
@@ -356,7 +352,7 @@ internal sealed class EtwSchedulingPump : IDisposable
             return;
         }
         ref var st = ref CollectionsMarshal.GetValueRefOrAddDefault(_threadStates, tid, out _);
-        st.ReadyTick = data.TimeStampQPC;
+        st.ReadyTick = TraceEventClock.GetTimestamp(data);
     }
 
     /// <summary>
@@ -395,7 +391,7 @@ internal sealed class EtwSchedulingPump : IDisposable
 
     private static void EmitSliceClosing(in ThreadSliceState st, in CSwitchTraceData data, byte targetSlotIdx)
     {
-        var endTick = data.TimeStampQPC;
+        var endTick = TraceEventClock.GetTimestamp(data);
         var durationTicks = endTick - st.StartTick;
         if (durationTicks < 0)
         {

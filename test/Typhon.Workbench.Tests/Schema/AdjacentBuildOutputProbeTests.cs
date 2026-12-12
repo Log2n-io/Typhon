@@ -41,7 +41,7 @@ public class AdjacentBuildOutputProbeTests
     [Test]
     public void FindsTheFrameworkDirectoryUnderBin()
     {
-        var tfm = Path.Combine(_tempDir, "bin", "Debug", "net10.0");
+        var tfm = Path.Combine(_tempDir, "bin", "Debug", "net11.0");
         Directory.CreateDirectory(tfm);
 
         Assert.That(SchemaAssemblyResolver.EnumerateAdjacentBuildOutputs(_tempDir), Is.EqualTo(new[] { tfm }));
@@ -51,8 +51,8 @@ public class AdjacentBuildOutputProbeTests
     public void NewestConfigurationComesFirst()
     {
         // A stale Release build must not outrank the Debug build the user just produced.
-        var release = Path.Combine(_tempDir, "bin", "Release", "net10.0");
-        var debug = Path.Combine(_tempDir, "bin", "Debug", "net10.0");
+        var release = Path.Combine(_tempDir, "bin", "Release", "net11.0");
+        var debug = Path.Combine(_tempDir, "bin", "Debug", "net11.0");
         Directory.CreateDirectory(release);
         Directory.CreateDirectory(debug);
         Directory.SetLastWriteTimeUtc(release, DateTime.UtcNow.AddDays(-30));
@@ -66,7 +66,7 @@ public class AdjacentBuildOutputProbeTests
     {
         // Bounded on purpose: exactly bin/*/*. A recursive sweep of an arbitrary directory is slow, and it is a way to
         // load an assembly the user never meant to expose — `runtimes/` and `ref/` under a publish output would qualify.
-        var tfm = Path.Combine(_tempDir, "bin", "Debug", "net10.0");
+        var tfm = Path.Combine(_tempDir, "bin", "Debug", "net11.0");
         Directory.CreateDirectory(Path.Combine(tfm, "runtimes", "win-x64", "lib"));
 
         var probed = SchemaAssemblyResolver.EnumerateAdjacentBuildOutputs(_tempDir).ToArray();

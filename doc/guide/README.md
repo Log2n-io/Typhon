@@ -58,6 +58,7 @@ Read **chapter 1** to get productive. Come back for the rest when the moment arr
 | **6** | [Operating & going deeper](06-operating.md) | observe, set resource budgets, handle errors, find the deep docs |
 | **7** | [Serving remote clients](07-subscriptions.md) | show your world to browsers, game clients and bots, and take their commands back into the tick |
 | **★** | [Embedding without the runtime](embedding-without-the-runtime.md) | drive the engine from your own loop — and the one call you must not forget |
+| **★** | [Publishing with Native AOT](native-aot.md) | publish a host with a fixed schema and check it against the JIT build |
 | **★** | [Isolation & durability cheat sheet](isolation-durability-cheatsheet.md) | reassure yourself about a guarantee — the one-page reference to keep open (not a chapter; visit any time) |
 
 > 📦 **Run it, don't just read it.** The guide is backed by one maintained sample schema in two tiers, both of which compile in the repo ([`samples/Typhon.Samples.Swg`](https://github.com/Log2n-io/Typhon/tree/main/samples/Typhon.Samples.Swg)):

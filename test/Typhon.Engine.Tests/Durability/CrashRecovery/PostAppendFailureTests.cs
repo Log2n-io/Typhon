@@ -952,7 +952,7 @@ internal sealed class PostAppendFailureTests
             using (var tx = dbe.CreateQuickTransaction(DurabilityMode.Immediate))
             {
                 tx.OpenMut(wallet).Set(PaWalletArch.Wallet, new PaWallet { Credits = 99 });
-                Assert.Catch(() => tx.Commit(), "premise: the commit failed past its append");
+                Assert.Catch<System.Exception>(() => tx.Commit(), "premise: the commit failed past its append");
             }
 
             dbe.CommitAfterAppendProbe = null;

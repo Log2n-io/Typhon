@@ -1084,10 +1084,10 @@ internal sealed class ClientIntentChecks : ServedChecks
             building = EntityId.Null;
             foreach (var cluster in tx.For<WorldObject>().GetClusterEnumerator())
             {
-                for (var bits = cluster.OccupancyBits; bits != 0; bits &= bits - 1)
+                var bits = cluster.OccupancyBits;
+                if (bits != 0)
                 {
                     building = cluster.GetEntityId(System.Numerics.BitOperations.TrailingZeroCount(bits));
-                    break;
                 }
 
                 if (building != EntityId.Null)

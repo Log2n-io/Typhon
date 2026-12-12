@@ -45,7 +45,7 @@ AntHill uses a **four-tier simulation architecture** (full sim near the camera, 
 | Layer | Technology |
 |-------|-----------|
 | Engine | Typhon (embedded C# ACID database + ECS runtime) |
-| Client | Godot 4 (C# / GodotSharp), .NET 10 |
+| Client | Godot 4 (C# / GodotSharp), .NET 11 |
 | Rendering | `MultiMeshInstance3D` + custom vertex/fragment shaders |
 | Integration | Typhon embedded in-process — renderers read straight from ECS memory, no client/server protocol |
 

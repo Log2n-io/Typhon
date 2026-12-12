@@ -2,7 +2,7 @@
   "Typhon": {
     "Profiler": {
       "Enabled": true,
-      "CpuSampling": { "Enabled": true },
+      "CpuSampling": { "Enabled": false },
       "GcTracing":   { "Enabled": true },
       "Scheduler":   { "Enabled": true },
       "Gauges":      { "Enabled": true },
@@ -13,7 +13,7 @@
         "Transaction":      { "Enabled": false },
         "Subscription":     { "Enabled": false },
         "WriteTickFence":   { "Enabled": false },
-        "ThreadScheduling": { "Enabled": true }
+        "ThreadScheduling": { "Enabled": false }
       }
     }
   }

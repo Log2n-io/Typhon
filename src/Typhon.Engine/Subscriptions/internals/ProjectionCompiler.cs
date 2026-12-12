@@ -820,7 +820,7 @@ internal static class ProjectionCompiler
             throw new InvalidOperationException($"Projection '{projection.Name}' names no archetype type.");
         }
 
-        ArchetypeRegistry.EnsureFinalized(type);
+        ArchetypeRegistry.EnsureProjectionFinalized(type);
         foreach (var candidate in ArchetypeRegistry.GetAllArchetypes())
         {
             if (candidate.ArchetypeType == type)
@@ -921,7 +921,7 @@ internal static class ProjectionCompiler
     /// </summary>
     private static CompiledCollection CompileCollection(string archetype, string field, Type collectionType, CatalogCodec codec)
     {
-        var elementType = CodecPairing.CollectionElementOf(collectionType);
+        var elementType = ComponentLayout.WithFields(CodecPairing.CollectionElementOf(collectionType));
         var where = $"Archetype '{archetype}' collection '{field}'";
         var declared = codec.Element?.Fields ?? [];
 
@@ -933,7 +933,7 @@ internal static class ProjectionCompiler
             return byPacking != 0 ? byPacking : string.CompareOrdinal(a.Name, b.Name);
         });
 
-        var size = System.Runtime.InteropServices.Marshal.SizeOf(elementType);
+        var size = MessageText.FieldSize(elementType);
         var fields = new List<CompiledField>();
         var packBits = 0;
         var references = false;
@@ -949,7 +949,7 @@ internal static class ProjectionCompiler
                     "so its offset cannot be trusted. Store it as a byte (or a ushort) and declare it so.");
             }
 
-            var offset = (int)System.Runtime.InteropServices.Marshal.OffsetOf(elementType, f.Name);
+            var offset = ComponentLayout.OffsetOf(elementType, f.Name);
             var path = CodecPairing.Classify(memberType, f.Codec, false, $"{where}, element field '{f.Name}'");
             var shape = FieldShape.Of(memberType);
             var text = CodecPairing.TextCapacityOf(memberType);
