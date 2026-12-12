@@ -11,6 +11,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>disable</Nullable>
     <LangVersion>15.0</LangVersion>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
     <RootNamespace>SwgGuide</RootNamespace>
     <AssemblyName>SwgGuide</AssemblyName>
   </PropertyGroup>
