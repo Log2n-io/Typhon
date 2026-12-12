@@ -233,7 +233,7 @@ class RealmPolicyTests : TestBase<RealmPolicyTests>
 
         var perTick = Dispatched(dbe, 8, parallel, tierSystem ? SimTier.Tier0 : SimTier.All);
 
-        var ticks = perTick.Keys.OrderBy(t => t).ToArray();
+        var ticks = perTick.Keys.Order().ToArray();
         var first = perTick[ticks[0]];
         Assert.That(first, Is.SupersetOf(in1), "a Sleep realm holds SleepAfterTicks before going dormant: its entities run at first");
         var last = perTick[ticks[^1]];
@@ -482,7 +482,7 @@ class RealmPolicyTests : TestBase<RealmPolicyTests>
         SpinWait.SpinUntil(() => Volatile.Read(ref ticksSeen) >= 8, TimeSpan.FromSeconds(5));
         runtime.Shutdown();
 
-        var ticks = delivered.Keys.OrderBy(t => t).ToArray();
+        var ticks = delivered.Keys.Order().ToArray();
         var early = ticks.Where(t => delivered[t].Contains(in1[0])).ToArray();
         Assert.That(early, Is.Not.Empty, "while the realm held, its changes were delivered");
         var last = delivered[ticks[^1]].ToHashSet();

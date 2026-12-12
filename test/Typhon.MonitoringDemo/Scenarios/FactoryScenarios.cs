@@ -149,7 +149,7 @@ public class FactoryProductionScenario : IScenario
         var delayMs = config.TargetOpsPerSecond < int.MaxValue ? 1000.0 / config.TargetOpsPerSecond : 0;
 
         // First, bootstrap some entities to update
-        await BootstrapEntitiesAsync(engine, rand, ct);
+        BootstrapEntities(engine, rand, ct);
 
         var workers = Enumerable.Range(0, config.WorkerCount).Select(workerId => Task.Run(async () =>
         {
@@ -222,7 +222,7 @@ public class FactoryProductionScenario : IScenario
         await Task.WhenAll(workers);
     }
 
-    private async Task BootstrapEntitiesAsync(DatabaseEngine engine, Random rand, CancellationToken ct)
+    private void BootstrapEntities(DatabaseEngine engine, Random rand, CancellationToken ct)
     {
         // Create initial harvesters + factories for updates
         using var t = engine.CreateQuickTransaction();
@@ -259,7 +259,6 @@ public class FactoryProductionScenario : IScenario
         }
 
         t.Commit();
-        await Task.CompletedTask;
     }
 }
 
@@ -282,7 +281,7 @@ public class FactorySupplyChainScenario : IScenario
         var delayMs = config.TargetOpsPerSecond < int.MaxValue ? 1000.0 / config.TargetOpsPerSecond : 0;
 
         // Bootstrap supply chain entities
-        await BootstrapEntitiesAsync(engine, rand, ct);
+        BootstrapEntities(engine, rand, ct);
 
         var workers = Enumerable.Range(0, config.WorkerCount).Select(workerId => Task.Run(async () =>
         {
@@ -374,7 +373,7 @@ public class FactorySupplyChainScenario : IScenario
         await Task.WhenAll(workers);
     }
 
-    private async Task BootstrapEntitiesAsync(DatabaseEngine engine, Random rand, CancellationToken ct)
+    private void BootstrapEntities(DatabaseEngine engine, Random rand, CancellationToken ct)
     {
         using var t = engine.CreateQuickTransaction();
 
@@ -415,6 +414,5 @@ public class FactorySupplyChainScenario : IScenario
         }
 
         t.Commit();
-        await Task.CompletedTask;
     }
 }

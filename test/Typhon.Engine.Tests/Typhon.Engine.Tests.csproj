@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
 
         <IsPackable>false</IsPackable>
 
@@ -9,7 +9,7 @@
 
         <Platforms>AnyCPU</Platforms>
 
-        <LangVersion>default</LangVersion>
+        <LangVersion>15.0</LangVersion>
         <RunSettingsFilePath>$(MSBuildProjectDirectory)\test.runsettings</RunSettingsFilePath>
         <!-- Zero-warning policy (matches Typhon.Engine / Typhon.Profiler / Typhon.Workbench.Fixtures): the fixture suite
              builds clean, so EVERY warning is promoted to an error. Test code is where dead locals, hidden base members
@@ -29,19 +29,19 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="CsCheck" Version="4.7.0" />
-        <PackageReference Include="MemoryPack" Version="1.21.4" />
-        <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.9" />
-        <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.9" />
+        <PackageReference Include="CsCheck" />
+        <PackageReference Include="MemoryPack" />
+        <PackageReference Include="Microsoft.Extensions.Logging" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Console" />
         <!-- Compile-only: [PublicAPI]/[MustUseReturnValue] markers no longer flow transitively from the engine (#434). -->
-        <PackageReference Include="JetBrains.Annotations" Version="2026.2.0" PrivateAssets="all" />
-        <PackageReference Include="NUnit" Version="4.6.1" />
-        <PackageReference Include="NUnit3TestAdapter" Version="6.2.0" />
-        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.7.0" />
-        <PackageReference Include="Serilog" Version="4.3.1" />
-        <PackageReference Include="Serilog.Enrichers.Thread" Version="4.0.0" />
-        <PackageReference Include="Serilog.Extensions.Logging" Version="10.0.0" />
-        <PackageReference Include="Serilog.Sinks.Seq" Version="9.1.0" />
+        <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
+        <PackageReference Include="NUnit" />
+        <PackageReference Include="NUnit3TestAdapter" />
+        <PackageReference Include="Microsoft.NET.Test.Sdk" />
+        <PackageReference Include="Serilog" />
+        <PackageReference Include="Serilog.Enrichers.Thread" />
+        <PackageReference Include="Serilog.Extensions.Logging" />
+        <PackageReference Include="Serilog.Sinks.Seq" />
     </ItemGroup>
 
     <ItemGroup>

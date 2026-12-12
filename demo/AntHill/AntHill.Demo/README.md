@@ -33,7 +33,7 @@ heightmap. Ants walk the slopes; the camera refuses to fly below it.
 ## Running it
 
 **Requirements:** [Godot 4.6+ **.NET/Mono** build](https://godotengine.org/download) and the
-**.NET 10 SDK**. (`Godot.NET.Sdk/4.6.2`, `net10.0` — see `AntHill.Demo.csproj`.) On Windows the
+**.NET 11 SDK**. (`Godot.NET.Sdk/4.6.2`, `net11.0` — see `AntHill.Demo.csproj`.) On Windows the
 renderer requests D3D12.
 
 **From the Godot editor** — open `demo/AntHill/AntHill.Demo/project.godot`, then <kbd>F5</kbd>.

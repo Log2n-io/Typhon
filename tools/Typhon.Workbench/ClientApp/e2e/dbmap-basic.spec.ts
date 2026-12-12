@@ -1,8 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { DEMO_DIR } from './_session';
 import fs from 'node:fs';
 import path from 'node:path';
-
-const DEMO_DIR = path.resolve('../bin/Debug/net10.0/DemoData');
 
 // Shared preamble — opens demo.typhon via the Connect Dialog. Mirrors navigate-resource-tree.spec.ts;
 // copied here to keep the spec self-contained.

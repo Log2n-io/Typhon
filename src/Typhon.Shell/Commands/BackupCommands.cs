@@ -50,7 +50,7 @@ internal sealed class BackupCreateCommand : Command<BackupCreateCommand.Settings
         // ReSharper restore UnusedAutoPropertyAccessor.Global
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
         => BackupCli.RejectLeftovers(context, settings) is var usage and >= 0 ? usage : Run(settings, AnsiConsole.Console, Console.Out, cancellationToken);
 
     internal static int Run(Settings settings, IAnsiConsole console, TextWriter json, CancellationToken ct)
@@ -316,7 +316,7 @@ internal sealed class BackupListCommand : Command<BackupListCommand.Settings>
         // ReSharper restore UnusedAutoPropertyAccessor.Global
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
         => BackupCli.RejectLeftovers(context, settings) is var usage and >= 0 ? usage : Run(settings, AnsiConsole.Console, Console.Out);
 
     internal static int Run(Settings settings, IAnsiConsole console, TextWriter json)
@@ -431,7 +431,7 @@ internal sealed class BackupVerifyCommand : Command<BackupVerifyCommand.Settings
         // ReSharper restore UnusedAutoPropertyAccessor.Global
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
         => BackupCli.RejectLeftovers(context, settings) is var usage and >= 0 ? usage : Run(settings, AnsiConsole.Console, Console.Out);
 
     internal static int Run(Settings settings, IAnsiConsole console, TextWriter json)
@@ -577,7 +577,7 @@ internal sealed class BackupRestoreCommand : Command<BackupRestoreCommand.Settin
         // ReSharper restore UnusedAutoPropertyAccessor.Global
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
         => BackupCli.RejectLeftovers(context, settings) is var usage and >= 0 ? usage : Run(settings, AnsiConsole.Console, Console.Out, cancellationToken);
 
     internal static int Run(Settings settings, IAnsiConsole console, TextWriter json, CancellationToken ct)
@@ -631,7 +631,7 @@ internal sealed class BackupRestoreCommand : Command<BackupRestoreCommand.Settin
         {
             manifest = BackupOperations.ReadSchemaManifest(result.Target)
                 .Select(a => $"{a.Name} {a.Version}"
-                             + (a.GetPublicKeyToken() is { Length: > 0 } t ? $" (token {Convert.ToHexString(t).ToLowerInvariant()})" : " (unsigned)"))
+                             + (a.GetPublicKeyToken() is { Length: > 0 } t ? $" (token {Convert.ToHexStringLower(t)})" : " (unsigned)"))
                 .ToList();
         }
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -765,7 +765,7 @@ internal sealed class BackupStatusCommand : Command<BackupStatusCommand.Settings
         // ReSharper restore UnusedAutoPropertyAccessor.Global
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
         => BackupCli.RejectLeftovers(context, settings) is var usage and >= 0 ? usage : Run(settings, AnsiConsole.Console, Console.Out, DateTime.UtcNow);
 
     /// <summary>A bundle's status: its engine's status file (judged again now) and its store.</summary>
@@ -965,7 +965,7 @@ internal sealed class BackupLogCommand : Command<BackupLogCommand.Settings>
         // ReSharper restore UnusedAutoPropertyAccessor.Global
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
         => BackupCli.RejectLeftovers(context, settings) is var usage and >= 0 ? usage : Run(settings, AnsiConsole.Console, Console.Out);
 
     internal static int Run(Settings settings, IAnsiConsole console, TextWriter json)

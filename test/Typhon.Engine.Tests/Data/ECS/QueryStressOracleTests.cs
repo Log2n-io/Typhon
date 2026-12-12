@@ -591,7 +591,7 @@ class QueryStressOracleTests : TestBase<QueryStressOracleTests>
                     else
                     {
                         var tiers = ordered.Select(id => orderedExpected.First(e => e.Id == id).Tier).ToList();
-                        var sorted = descending ? tiers.OrderByDescending(t => t).ToList() : tiers.OrderBy(t => t).ToList();
+                        var sorted = descending ? tiers.OrderDescending().ToList() : tiers.Order().ToList();
                         if (!tiers.SequenceEqual(sorted))
                         {
                             shared.Failures.Enqueue($"{at}: ExecuteOrdered out of order");
@@ -605,8 +605,8 @@ class QueryStressOracleTests : TestBase<QueryStressOracleTests>
                         ? Q().OrderByFieldDescending<StatsRanked, int>(x => x.Tier).Skip(skip).Take(take).ExecuteOrdered()
                         : Q().OrderByField<StatsRanked, int>(x => x.Tier).Skip(skip).Take(take).ExecuteOrdered();
                     var allTiers = descending
-                        ? orderedExpected.Select(e => e.Tier).OrderByDescending(t => t)
-                        : orderedExpected.Select(e => e.Tier).OrderBy(t => t);
+                        ? orderedExpected.Select(e => e.Tier).OrderDescending()
+                        : orderedExpected.Select(e => e.Tier).Order();
                     var window = allTiers.Skip(skip).Take(take).ToList();
                     if (page.Count != window.Count || page.Any(id => !orderedIds.Contains(id))
                         || !page.Select(id => orderedExpected.First(e => e.Id == id).Tier).SequenceEqual(window))
