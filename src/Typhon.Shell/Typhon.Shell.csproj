@@ -71,7 +71,7 @@
     <!-- `typhon ui` folds the Workbench in-process (#429, decision D-6). Referencing the ASP.NET (Web SDK) Workbench
          from this console tool pulls in ASP.NET Core (hence the FrameworkReference — the shared framework isn't
          implied for Microsoft.NET.Sdk) plus the pre-built SPA under wwwroot. Consequences (accepted): the tool is
-         larger and requires the ASP.NET Core 10 runtime, and building the CLI now transitively runs the Workbench's
+         larger and requires the ASP.NET Core 11 runtime, and building the CLI now transitively runs the Workbench's
          client build (Node needed only when wwwroot is stale — never at the tool's runtime). -->
     <ItemGroup>
         <FrameworkReference Include="Microsoft.AspNetCore.App" />

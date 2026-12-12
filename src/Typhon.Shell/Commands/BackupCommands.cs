@@ -631,7 +631,7 @@ internal sealed class BackupRestoreCommand : Command<BackupRestoreCommand.Settin
         {
             manifest = BackupOperations.ReadSchemaManifest(result.Target)
                 .Select(a => $"{a.Name} {a.Version}"
-                             + (a.GetPublicKeyToken() is { Length: > 0 } t ? $" (token {Convert.ToHexString(t).ToLowerInvariant()})" : " (unsigned)"))
+                             + (a.GetPublicKeyToken() is { Length: > 0 } t ? $" (token {Convert.ToHexStringLower(t)})" : " (unsigned)"))
                 .ToList();
         }
         catch (Exception e) when (e is not OutOfMemoryException)

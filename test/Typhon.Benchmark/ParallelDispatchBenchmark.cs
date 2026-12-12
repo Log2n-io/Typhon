@@ -338,7 +338,7 @@ static class ParallelDispatchBenchmark
                     accumulator += h;
                 }
 
-                Thread.VolatileWrite(ref Dummy, accumulator);
+                Volatile.Write(ref Dummy, accumulator);
             }, input: () => view, parallel: true);
         }, new RuntimeOptions { WorkerCount = workers, BaseTickRate = BenchTickRate });
 
