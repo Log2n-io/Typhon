@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Typhon.Engine.Internals;
 using Typhon.Engine.Tests.Runtime;
@@ -21,6 +22,27 @@ struct MoveIntent
     public float X;
     public float Z;
     public ushort Speed;
+}
+
+// Code lives at byte 2 in memory and byte 4 when marshalled. Both layouts are eight bytes, so a size check alone misses the shift (#1785).
+[StructLayout(LayoutKind.Sequential, Size = 8)]
+struct ShiftedCommand
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Flag
+    {
+        public bool Value;
+    }
+
+    private Flag _flag;
+    public ushort Code;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+struct PrivateCharCommand
+{
+    private char _letter;
+    public byte Code;
 }
 
 /// <summary>A queued command: what the client wants to hit. Every one of these matters, in the order it was sent.</summary>
@@ -2217,6 +2239,28 @@ class IngressDrainTests : TestBase<IngressDrainTests>
 
         Assert.That(Bind(ignored).UnboundStructFields, Is.EqualTo(new[] { nameof(FireAt.Shot) }),
             "a struct field the declaration kept off the wire has to be named, so an operator can see it is never filled");
+    }
+
+    [Test]
+    public void APrivateNestedFlagCannotShiftACommandWrite()
+    {
+        var registry = new SubscriptionsRegistry();
+        registry.Command<ShiftedCommand>(c => c.Field(m => m.Code, Codec.U16));
+        registry.Freeze();
+
+        var error = Assert.Throws<InvalidOperationException>(() => Bind(registry));
+        Assert.That(error.Message, Does.Contain(nameof(ShiftedCommand)).And.Contain("blittable"));
+    }
+
+    [Test]
+    public void APrivateCharCannotShiftACommandWrite()
+    {
+        var registry = new SubscriptionsRegistry();
+        registry.Command<PrivateCharCommand>(c => c.Field(m => m.Code, Codec.U8));
+        registry.Freeze();
+
+        var error = Assert.Throws<InvalidOperationException>(() => Bind(registry));
+        Assert.That(error.Message, Does.Contain(nameof(PrivateCharCommand)).And.Contain("blittable"));
     }
 
     private static CommandTypeInfo Bind(SubscriptionsRegistry registry)

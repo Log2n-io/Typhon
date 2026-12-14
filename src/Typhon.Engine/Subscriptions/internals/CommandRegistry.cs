@@ -546,7 +546,12 @@ internal sealed class CommandRegistry
         }
 
         var structType = declaration.CommandType;
-        RefuseUnsuitableStruct(structType, plan.Name);
+        if (!IsBlittable(structType))
+        {
+            throw new InvalidOperationException(
+                $"Command '{plan.Name}': '{structType.Name}' is not blittable (a bool, a char, or a type with automatic layout). " +
+                "The decoder writes fields by offset. Use sequential or explicit layout, a byte for a flag and a ushort for a character.");
+        }
 
         var payloadSize = Marshal.SizeOf(structType);
         if (payloadSize > MaxPayloadBytes)
@@ -760,24 +765,20 @@ internal sealed class CommandRegistry
             "their marshalled width differs from their managed width, so the offsets would be computed against a layout that is not the one in memory.");
     }
 
-    private static void RefuseUnsuitableStruct(Type structType, string name)
+    // Commands write and events read managed bytes at marshalled offsets. Even a private nested field can shift
+    // the next public field without changing the size of the struct (#1785). Check once when binding the catalog.
+    internal static bool IsBlittable(Type type)
     {
-        if (structType.StructLayoutAttribute is { Value: LayoutKind.Auto })
+        foreach (var f in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
         {
-            throw new InvalidOperationException(
-                $"Command '{name}' uses '{structType.Name}', which declares LayoutKind.Auto. The decoder writes values at measured offsets, and an " +
-                "auto-laid-out struct has none it may rely on — declare it sequential (the C# default) or explicit.");
-        }
-
-        foreach (var field in structType.GetFields(BindingFlags.Public | BindingFlags.Instance))
-        {
-            if (field.FieldType == typeof(bool) || field.FieldType == typeof(char))
+            var t = f.FieldType.IsEnum ? Enum.GetUnderlyingType(f.FieldType) : f.FieldType;
+            if (t == typeof(bool) || t == typeof(char) || (t.IsValueType && !t.IsPrimitive && !IsBlittable(t)))
             {
-                throw new InvalidOperationException(
-                    $"Command '{name}' field '{structType.Name}.{field.Name}' is a {field.FieldType.Name}, whose marshalled width differs from its managed " +
-                    "width; every offset in the struct after it would be computed against the wrong layout. Use a byte for a flag.");
+                return false;
             }
         }
+
+        return !type.IsAutoLayout;
     }
 
     private static string[] UnboundFields(Type structType, HashSet<string> bound)
