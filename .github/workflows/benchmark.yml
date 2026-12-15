@@ -100,7 +100,9 @@ jobs:
       - name: Commit refreshed reference report
         if: success()
         run: |
-          [ -f bench-out/results.jsonl ] || { echo "no results to commit"; exit 0; }
+          # No results means the run failed (the VM ships only its log then): fail loudly rather than go green on a
+          # run that measured nothing, as the first run after #466 would have done.
+          [ -f bench-out/results.jsonl ] || { echo "::error::the benchmark run produced no results — see bench-out/benchmark.log"; exit 1; }
           cp bench-out/results.jsonl benchmark/history/results.jsonl
           rm -rf benchmark/reports
           mkdir -p benchmark/reports

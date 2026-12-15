@@ -39,8 +39,12 @@ setup: |
   set -euo pipefail
   DEV=$(lsblk -dno NAME,MODEL | grep -i 'Instance Storage' | head -1 | awk '{print $1}')
   sudo mkfs.ext4 -F "/dev/$DEV"
-  sudo mkdir -p /nvme && sudo mount "/dev/$DEV" /nvme
-  sudo chown "$(whoami)" /nvme
+  # Mounted INSIDE the repo, not at /nvme: BenchmarkDotNet locates Typhon.Benchmark.csproj by walking up from the
+  # working directory to the solution root, then searching down. Run from a bare /nvme it found neither and built
+  # nothing, so the first run after #466 executed 0 of 184 benchmarks. From here the walk reaches Typhon.slnx.
+  NVME=~/sky_workdir/nvme   # setup runs in the workdir; spelled out so the run step agrees
+  sudo mkdir -p "$NVME" && sudo mount "/dev/$DEV" "$NVME"
+  sudo chown "$(whoami)" "$NVME"
   bash bench/aws/install-dotnet.sh   # the SDK band global.json pins
   export PATH="$HOME/.dotnet:$PATH"
   dotnet build -c Release test/Typhon.Benchmark/Typhon.Benchmark.csproj
@@ -49,6 +53,7 @@ run: |
   set -uo pipefail
   export PATH="$HOME/.dotnet:$PATH"
   REPO=~/sky_workdir
+  NVME="$REPO/nvme"   # the instance-store NVMe, mounted inside the repo by setup (see there for why)
   cd "$REPO"
 
   # Map the profile to BDN args (mirrors the /benchmark skill).
@@ -64,21 +69,34 @@ run: |
   rm -rf test/Typhon.Benchmark/BenchmarkDotNet.Artifacts/results
 
   RC=0
-  # Run the benchmark from /nvme so BOTH its DB (DatabaseDirectory defaults to Environment.CurrentDirectory)
+  # Run the benchmark from the NVMe mount so BOTH its DB (DatabaseDirectory defaults to Environment.CurrentDirectory)
   # and its WAL (TMPDIR / Path.GetTempPath) land on the local instance-store NVMe, not the gp3 EBS root. Those
   # durability paths are fsync-latency-bound and ~10-40x faster on NVMe (measured 2026-07-21: WAL cluster 3s vs
   # 32s on gp3; fsync 68us vs 2.77ms), so running on EBS was UNDERSTATING Typhon on write/commit benchmarks.
   # NVMe is bundled in the box price — free. BDN runs each benchmark in a child process that inherits this cwd,
-  # so its artifacts (incl. per-run DBs) land under /nvme; they're copied back to the tracked project path
-  # afterwards for report_generator. #466  NOTE: this restructure could not be run locally (AWS-only script) —
-  # verify the first NVMe benchmark run writes results under test/Typhon.Benchmark/BenchmarkDotNet.Artifacts/results.
+  # so its artifacts (incl. per-run DBs) land on the NVMe; they're copied back to the tracked project path
+  # afterwards for report_generator. #466
   BENCH_DLL=$(ls "$REPO"/test/Typhon.Benchmark/bin/Release/net*/Typhon.Benchmark.dll | head -1)
-  ( cd /nvme && TMPDIR=/nvme dotnet "$BENCH_DLL" $BDN_ARGS --exporters json ) 2>&1 | tee /nvme/benchmark.log
+  ( cd "$NVME" && TMPDIR="$NVME" dotnet "$BENCH_DLL" $BDN_ARGS --exporters json ) 2>&1 | tee "$NVME/benchmark.log"
   [ "${PIPESTATUS[0]}" -ne 0 ] && RC=1
-  # BDN artifacts followed the /nvme cwd — copy them back to where report_generator expects them.
-  if [ -d /nvme/BenchmarkDotNet.Artifacts ]; then
+  # BDN artifacts followed the NVMe cwd — copy them back to where report_generator expects them.
+  if [ -d "$NVME/BenchmarkDotNet.Artifacts" ]; then
     rm -rf test/Typhon.Benchmark/BenchmarkDotNet.Artifacts
-    cp -r /nvme/BenchmarkDotNet.Artifacts test/Typhon.Benchmark/BenchmarkDotNet.Artifacts
+    cp -r "$NVME/BenchmarkDotNet.Artifacts" test/Typhon.Benchmark/BenchmarkDotNet.Artifacts
+  fi
+
+  # A broken run must not reach the report. BDN exits 0 and still writes its result JSON when a build fails, so
+  # neither says anything: the log does. A build exception drops a whole partition, and the report generator then
+  # rewrites the tracked report set without it — which the runner would commit, deleting those charts (the first
+  # run after #466 executed 0 of 184 and would have emptied the report). Ship only the log, so the runner sees no
+  # results.jsonl and fails the job.
+  DEST="/outputs/benchmark/${RUN_ID}"
+  mkdir -p "$DEST"
+  EXECUTED=$(grep -oE 'Global total time: .*executed benchmarks: [0-9]+' "$NVME/benchmark.log" | grep -oE '[0-9]+$' | tail -1)
+  if [ "${EXECUTED:-0}" -eq 0 ] || grep -q '// Build Exception' "$NVME/benchmark.log"; then
+    echo "Benchmark run is incomplete (executed=${EXECUTED:-0}, build exceptions: $(grep -c '// Build Exception' "$NVME/benchmark.log")) — not touching the report."
+    cp "$NVME/benchmark.log" "$DEST/benchmark.log" || true
+    exit 1
   fi
 
   # Append to history + regenerate the tracked report set (latest.md + charts) in-place.
@@ -90,11 +108,10 @@ run: |
 
   # Ship the updated tracked artifact (history + reports) + the raw log to S3 for the runner to
   # commit. RUN_ID namespaces the run; the runner reads from this prefix.
-  DEST="/outputs/benchmark/${RUN_ID}"
   mkdir -p "$DEST/reports"
   cp benchmark/history/results.jsonl "$DEST/results.jsonl" || true
   cp -r benchmark/reports/. "$DEST/reports/" || true
-  cp /nvme/benchmark.log "$DEST/benchmark.log" || true
+  cp "$NVME/benchmark.log" "$DEST/benchmark.log" || true
 
   echo "Benchmark finished with RC=$RC"
   exit $RC
