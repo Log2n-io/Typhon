@@ -24,7 +24,7 @@ span, not the full caller chain. (Full call stacks are covered separately by CPU
 
 At build time, every `TyphonEvent.BeginXxx(...)` call site in the engine is discovered and assigned a
 deterministic `ushort` id (sorted by file/line/column, so the same site gets the same id on every build). A
-C# 14 compiler interceptor silently redirects each call to carry that id along — no change to the code you write.
+C# compiler interceptor silently redirects each call to carry that id along — no change to the code you write.
 At runtime the id rides in the span's header and, when the field is non-zero, costs two extra bytes on the wire.
 A companion manifest (built once, shipped with the trace) maps each id back to `file`, `line`, and `method`, so
 the Workbench never needs your source tree to decode it — only to display and open it.

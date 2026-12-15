@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using JetBrains.Annotations;
 
@@ -61,7 +62,9 @@ public abstract class Archetype<TSelf> where TSelf : Archetype<TSelf>
 
     private static ArchetypeMetadata EnsureFinalized()
     {
-        ArchetypeRegistry.EnsureFinalized(typeof(TSelf));
+        // Generic overload, not the Type one: TSelf is statically known here, which is what lets the trimmer/ILC prove the archetype's static
+        // constructor is preserved (#409 — IL2059 cannot be annotated away, only made statically knowable).
+        ArchetypeRegistry.EnsureFinalized<TSelf>();
         _metadata = ArchetypeRegistry.GetMetadata<TSelf>();
         return _metadata;
     }
@@ -69,7 +72,9 @@ public abstract class Archetype<TSelf> where TSelf : Archetype<TSelf>
     /// <summary>
     /// Declare a component for this archetype. Must be called as a static field initializer.
     /// </summary>
-    protected static Comp<T> Register<T>() where T : unmanaged => ArchetypeRegistry.DeclareComponent<TSelf, T>();
+    protected static Comp<T> Register<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        ) where T : unmanaged => ArchetypeRegistry.DeclareComponent<TSelf, T>();
 }
 
 /// <summary>

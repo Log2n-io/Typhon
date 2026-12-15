@@ -1,4 +1,5 @@
 using JetBrains.Annotations;
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
@@ -56,7 +57,8 @@ public enum EventRouting
 /// </remarks>
 /// <typeparam name="T">The event type.</typeparam>
 [PublicAPI]
-public sealed partial class EventBuilder<T> where T : unmanaged
+public sealed partial class EventBuilder<
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T> where T : unmanaged
 {
     private readonly EventDeclaration _event;
 
@@ -257,9 +259,13 @@ public sealed class EventDeclaration
     private ProjectedField[] _fields;
     private Dictionary<string, Type> _enumTypes;
 
-    internal EventDeclaration(Type eventType, int index, int payloadSize, MessageFieldDeclaration[] attributed = null)
+    internal EventDeclaration(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type eventType,
+        Func<int> marshalledSize, Func<string, int> offsetOf, int index, int payloadSize, MessageFieldDeclaration[] attributed = null)
     {
         EventType = eventType;
+        MarshalledSize = marshalledSize;
+        OffsetOf = offsetOf;
         Name = eventType.Name;
         Index = index;
         PayloadSize = payloadSize;
@@ -269,11 +275,17 @@ public sealed class EventDeclaration
     /// <summary>The fields the event's attributes declare (<see cref="IReplicatedMessage"/>), or <see langword="null"/>.</summary>
     internal MessageFieldDeclaration[] Attributed { get; }
 
+    internal bool? IsBlittable { get; init; }
+
     /// <summary>The event struct's size in memory, which an emission copies.</summary>
     internal int PayloadSize { get; }
 
     /// <summary>The event's CLR type.</summary>
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)]
     public Type EventType { get; }
+
+    internal Func<int> MarshalledSize { get; }
+    internal Func<string, int> OffsetOf { get; }
 
     /// <summary>The name it travels under.</summary>
     public string Name { get; }

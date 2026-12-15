@@ -22,6 +22,8 @@
   href: 07-subscriptions.md
 - name: Embedding without the runtime
   href: embedding-without-the-runtime.md
+- name: Publishing with Native AOT
+  href: native-aot.md
 - name: Cheat sheet — Isolation & durability
   href: isolation-durability-cheatsheet.md
 - name: Using Typhon with an AI coding agent

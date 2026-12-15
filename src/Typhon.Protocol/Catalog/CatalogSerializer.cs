@@ -38,8 +38,6 @@ public sealed record CatalogExport(Catalog Canonical, byte[] Utf8, ulong Hash);
 /// </remarks>
 public static class CatalogSerializer
 {
-    private static readonly JsonSerializerOptions CanonicalOptions = CatalogJsonContext.Default.Options;
-
     /// <summary>
     /// Validates <paramref name="catalog"/> and returns an equivalent catalog in canonical form: every named collection sorted, indices assigned, fields in
     /// wire order.
@@ -147,7 +145,7 @@ public static class CatalogSerializer
     public static CatalogExport Export(Catalog catalog)
     {
         var canonical = Canonicalize(catalog);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(canonical, CanonicalOptions);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(canonical, CatalogJsonContext.Default.Catalog);
         return new CatalogExport(canonical, bytes, HashBytes(bytes));
     }
 
@@ -202,7 +200,7 @@ public static class CatalogSerializer
         // Validates, then compares the parsed catalog's own serialization with its canonical one. Both go through the model, so a property a newer server
         // adds is ignored on both sides rather than refused.
         var canonical = ToCanonicalUtf8(catalog);
-        if (!JsonSerializer.SerializeToUtf8Bytes(catalog, CanonicalOptions).AsSpan().SequenceEqual(canonical))
+        if (!JsonSerializer.SerializeToUtf8Bytes(catalog, CatalogJsonContext.Default.Catalog).AsSpan().SequenceEqual(canonical))
         {
             throw new CatalogException(["the catalog is not canonical: an index, an order or a reserved range differs from what canonicalization assigns"]);
         }

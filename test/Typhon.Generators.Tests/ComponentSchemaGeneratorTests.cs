@@ -43,6 +43,7 @@ namespace Typhon.Schema.Definition
     }
     public readonly struct ComponentFieldSpec
     {
+        public bool? ContainsText { get; init; }
         public ComponentFieldSpec(string name, System.Type dotNetType, int offset, string previousName = null, int? explicitFieldId = null,
             bool isStatic = false, int arrayLength = 0, bool hasIndex = false, bool indexAllowMultiple = false, bool isForeignKey = false,
             System.Type foreignKeyTargetType = null, bool hasSpatialIndex = false, float spatialCellSize = 0f,
@@ -211,6 +212,34 @@ namespace Game
         Assert.That(parseErrors, Is.Empty, "Generated code must parse. Errors: " + string.Join("; ", parseErrors.Select(d => d.ToString())));
         Assert.That(reg, Does.Contain("global::Typhon.Schema.Definition.GeneratedSchemaRegistry.RegisterComponent(typeof(global::Game.Plain)"),
             "A non-partial [Component] struct must now be registered from the module-init (no interface, no partial requirement).");
+    }
+
+    [Test]
+    public void NestedText_IncludesPrivateFields_AndLeavesExternalLayoutsToTheRuntime()
+    {
+        const string source = """
+            using Typhon.Schema.Definition;
+            namespace Typhon.Schema.Definition { public struct String1024 { } }
+
+            public struct Item { public System.Guid Id; private String1024 _text; }
+            [Component("Position", 1)] public struct Position { public float X; }
+            [Component("Bag", 1)] public struct Bag
+            {
+                public ComponentCollection<Item> Items;
+                public Position Point;
+                public ComponentCollection<System.Guid> Ids;
+            }
+            """;
+
+        var (sources, errors) = Run(source);
+        Assert.That(errors, Is.Empty);
+        var reg = Registrar(sources);
+        Assert.That(reg, Does.Match(@"""Items""[^
+]+ContainsText = true"));
+        Assert.That(reg, Does.Match(@"""Point""[^
+]+ContainsText = false"));
+        Assert.That(reg, Does.Not.Match(@"""Ids""[^
+]+ContainsText"));
     }
 
     [Test]
