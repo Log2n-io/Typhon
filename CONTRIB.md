@@ -142,6 +142,15 @@ When linking to `claude/` docs in GitHub issues, use the `main` branch:
 [Design Doc](https://github.com/log2n-io/Typhon/blob/main/claude/design/FeatureName.md)
 ```
 
+### Build Switches
+
+Opt-in MSBuild properties for source builds. Each is off by default, changes nothing when off, and never reaches a published package unless the package
+is built with it.
+
+| Switch | Effect |
+|--------|--------|
+| `-p:TyphonRuntimeAsync=true` | Compiles the `net11.0` targets of `Typhon.Engine`, `Typhon.Client` and `Typhon.Subscriptions.AspNetCore` with [Runtime Async](https://learn.microsoft.com/dotnet/core/whats-new/dotnet-11/runtime#runtime-async) (`<Features>runtime-async=on</Features>`): the runtime, not the compiler, implements `async`/`await`. For measuring the TCP and WebSocket transports, where the async code lives. Runtime Async does not run on WebAssembly, so never use a client built this way in a Blazor WebAssembly app; the `netstandard2.1` client target is unaffected. |
+
 ---
 
 ## Lifecycle Stages
