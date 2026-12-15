@@ -483,6 +483,15 @@ public sealed partial class DagScheduler
         return true;
     }
 
+    /// <summary>Test seam under <c>_holdLock</c>: could a timer thread consuming the new budget immediately see a waiter to stamp?</summary>
+    internal Action<bool> StepBudgetPublishedProbe;
+
+    private void PublishStepBudgetLocked(int ticks)
+    {
+        Interlocked.Add(ref _stepBudget, ticks);
+        StepBudgetPublishedProbe?.Invoke(Volatile.Read(ref _unstampedWaiters) != 0);
+    }
+
     /// <summary>Runs <paramref name="ticks"/> ticks, then holds. See <see cref="TyphonRuntime.Step(int)"/>.</summary>
     internal Task<StepResult> StepTicks(int ticks, ControlSource source) => StepTicks(ticks, source, out _);
 
@@ -516,7 +525,8 @@ public sealed partial class DagScheduler
                 _holdSource = ControlSource.Application;
             }
 
-            if (Volatile.Read(ref _held) != 0)
+            var held = Volatile.Read(ref _held) != 0;
+            if (held)
             {
                 // Out of a hold: unpaced, back-to-back (DEC-5). Budgets add. Paused, or Running with a pause still pending (the hold set, the tick in
                 // flight not yet finished), becomes Stepping: the stepped ticks run held. An application step takes the hold (out of a remote pause
@@ -525,7 +535,6 @@ public sealed partial class DagScheduler
                 {
                     _holdSource = ControlSource.Application;
                 }
-                Interlocked.Add(ref _stepBudget, ticks);
                 if (cur is RunState.Paused or RunState.Running)
                 {
                     Volatile.Write(ref _runState, (int)RunState.Stepping);
@@ -549,6 +558,12 @@ public sealed partial class DagScheduler
 
             _stepWaiters.Add(waiter);
             Volatile.Write(ref _unstampedWaiters, 1);
+            if (held)
+            {
+                // The timer can consume the budget and check _unstampedWaiters without taking _holdLock. Publish the waiter first so even
+                // an immediate tick enters StampWaiters and counts towards this step (#1802).
+                PublishStepBudgetLocked(ticks);
+            }
             Interlocked.Increment(ref _controlGen);
             generation = BumpHoldGenerationLocked();
             SignalHoldLocked();

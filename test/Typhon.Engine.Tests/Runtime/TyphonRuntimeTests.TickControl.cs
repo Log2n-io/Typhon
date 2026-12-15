@@ -83,12 +83,16 @@ partial class TyphonRuntimeTests
         for (var round = 0; round < 2; round++)
         {
             var before = runtime.CurrentTickNumber;
+            // #1802: sample at publication, before the caller can finish registering a late waiter. The timer can consume the budget without the lock.
+            var stampPending = false;
+            runtime.Scheduler.StepBudgetPublishedProbe = pending => stampPending = pending;
             var task = runtime.Step(n);
             Assert.That(task.Wait(StepTimeoutMs), Is.True, "the step completed");
             var result = task.Result;
 
             Assert.Multiple(() =>
             {
+                Assert.That(stampPending, Is.True, "the timer could consume the first step and skip stamping its waiter");
                 Assert.That(runtime.CurrentTickNumber, Is.EqualTo(before + n), "exactly n ticks");
                 Assert.That(Volatile.Read(ref runs.Value), Is.EqualTo((round + 1) * n), "the system ran once per tick");
                 Assert.That(result, Is.EqualTo(new StepResult(before, before + n - 1, n, false)));
