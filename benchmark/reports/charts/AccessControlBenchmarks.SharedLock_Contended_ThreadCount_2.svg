@@ -3,35 +3,40 @@
   <rect x="0" y="0" width="720" height="360" fill="#FFFFFF" />
   <text x="360.0" y="24.0" text-anchor="middle" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="14" font-weight="bold" fill="#333333">AccessControlBenchmarks.SharedLock_Contended (ThreadCount=2)</text>
   <line x1="80" y1="280.0" x2="690" y2="280.0" stroke="#E0E0E0" stroke-width="1" />
-  <line x1="80" y1="245.7142857142857" x2="690" y2="245.7142857142857" stroke="#E0E0E0" stroke-width="1" />
-  <line x1="80" y1="211.42857142857142" x2="690" y2="211.42857142857142" stroke="#E0E0E0" stroke-width="1" />
-  <line x1="80" y1="177.14285714285714" x2="690" y2="177.14285714285714" stroke="#E0E0E0" stroke-width="1" />
-  <line x1="80" y1="142.85714285714286" x2="690" y2="142.85714285714286" stroke="#E0E0E0" stroke-width="1" />
-  <line x1="80" y1="108.57142857142856" x2="690" y2="108.57142857142856" stroke="#E0E0E0" stroke-width="1" />
-  <line x1="80" y1="74.28571428571433" x2="690" y2="74.28571428571433" stroke="#E0E0E0" stroke-width="1" />
+  <line x1="80" y1="250.0" x2="690" y2="250.0" stroke="#E0E0E0" stroke-width="1" />
+  <line x1="80" y1="220.0" x2="690" y2="220.0" stroke="#E0E0E0" stroke-width="1" />
+  <line x1="80" y1="189.99999999999997" x2="690" y2="189.99999999999997" stroke="#E0E0E0" stroke-width="1" />
+  <line x1="80" y1="159.99999999999997" x2="690" y2="159.99999999999997" stroke="#E0E0E0" stroke-width="1" />
+  <line x1="80" y1="130.0" x2="690" y2="130.0" stroke="#E0E0E0" stroke-width="1" />
+  <line x1="80" y1="100.0" x2="690" y2="100.0" stroke="#E0E0E0" stroke-width="1" />
+  <line x1="80" y1="70.0" x2="690" y2="70.0" stroke="#E0E0E0" stroke-width="1" />
   <line x1="80" y1="40.0" x2="690" y2="40.0" stroke="#E0E0E0" stroke-width="1" />
-  <text x="72" y="284.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">0.40</text>
-  <text x="72" y="249.7142857142857" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">0.60</text>
-  <text x="72" y="215.42857142857142" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">0.80</text>
-  <text x="72" y="181.14285714285714" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">1.00</text>
-  <text x="72" y="146.85714285714286" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">1.20</text>
-  <text x="72" y="112.57142857142856" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">1.40</text>
-  <text x="72" y="78.28571428571433" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">1.60</text>
+  <text x="72" y="284.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">0.20</text>
+  <text x="72" y="254.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">0.40</text>
+  <text x="72" y="224.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">0.60</text>
+  <text x="72" y="193.99999999999997" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">0.80</text>
+  <text x="72" y="163.99999999999997" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">1.00</text>
+  <text x="72" y="134.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">1.20</text>
+  <text x="72" y="104.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">1.40</text>
+  <text x="72" y="74.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">1.60</text>
   <text x="72" y="44.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#666666">1.80</text>
   <text x="72" y="32" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#999999">(us)</text>
-  <polyline points="80.0,147.2 283.3,170.6 486.7,187.4 690.0,204.4" fill="none" stroke="#4A90D9" stroke-width="2" />
-  <line x1="80.0" y1="42.0" x2="80.0" y2="252.5" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
-  <circle cx="80.0" cy="147.2" r="4" fill="#4A90D9" />
-  <line x1="283.3" y1="143.8" x2="283.3" y2="197.4" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
-  <circle cx="283.3" cy="170.6" r="4" fill="#4A90D9" />
-  <line x1="486.7" y1="164.2" x2="486.7" y2="210.7" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
-  <circle cx="486.7" cy="187.4" r="4" fill="#4A90D9" />
-  <line x1="690.0" y1="174.5" x2="690.0" y2="234.3" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
-  <circle cx="690.0" cy="204.4" r="4" fill="#4A90D9" />
+  <polyline points="80.0,133.8 232.5,154.3 385.0,169.0 537.5,183.8 690.0,260.1" fill="none" stroke="#4A90D9" stroke-width="2" />
+  <line x1="80.0" y1="41.8" x2="80.0" y2="225.9" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
+  <circle cx="80.0" cy="133.8" r="4" fill="#4A90D9" />
+  <line x1="232.5" y1="130.8" x2="232.5" y2="177.7" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
+  <circle cx="232.5" cy="154.3" r="4" fill="#4A90D9" />
+  <line x1="385.0" y1="148.6" x2="385.0" y2="189.4" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
+  <circle cx="385.0" cy="169.0" r="4" fill="#4A90D9" />
+  <line x1="537.5" y1="157.7" x2="537.5" y2="210.0" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
+  <circle cx="537.5" cy="183.8" r="4" fill="#4A90D9" />
+  <line x1="690.0" y1="247.3" x2="690.0" y2="272.9" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
+  <circle cx="690.0" cy="260.1" r="4" fill="#4A90D9" />
   <text x="80.0" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 80.0, 294.0)">d49948b</text>
-  <text x="283.3" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 283.3, 294.0)">c3de71a</text>
-  <text x="486.7" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 486.7, 294.0)">2a3e303</text>
-  <text x="690.0" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 690.0, 294.0)">e2374c4</text>
+  <text x="232.5" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 232.5, 294.0)">c3de71a</text>
+  <text x="385.0" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 385.0, 294.0)">2a3e303</text>
+  <text x="537.5" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 537.5, 294.0)">e2374c4</text>
+  <text x="690.0" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 690.0, 294.0)">a3e4d48</text>
   <line x1="80" y1="40" x2="80" y2="280" stroke="#333333" stroke-width="1" />
   <line x1="80" y1="280" x2="690" y2="280" stroke="#333333" stroke-width="1" />
 </svg>

@@ -19,19 +19,22 @@
   <text x="72" y="32" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="11" fill="#999999">(ns)</text>
   <line x1="80" y1="280.0" x2="690" y2="280.0" stroke="#FFA500" stroke-width="1.5" stroke-dasharray="6,4" />
   <text x="686" y="276.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#FFA500">target: 100.00 ns</text>
-  <polyline points="80.0,137.1 283.3,123.8 486.7,107.8 690.0,86.5" fill="none" stroke="#4A90D9" stroke-width="2" />
+  <polyline points="80.0,137.1 232.5,123.8 385.0,107.8 537.5,86.5 690.0,85.1" fill="none" stroke="#4A90D9" stroke-width="2" />
   <line x1="80.0" y1="134.1" x2="80.0" y2="140.1" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
   <circle cx="80.0" cy="137.1" r="4" fill="#4A90D9" />
-  <line x1="283.3" y1="118.5" x2="283.3" y2="129.1" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
-  <circle cx="283.3" cy="123.8" r="4" fill="#4A90D9" />
-  <line x1="486.7" y1="105.2" x2="486.7" y2="110.5" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
-  <circle cx="486.7" cy="107.8" r="4" fill="#4A90D9" />
-  <line x1="690.0" y1="76.3" x2="690.0" y2="96.8" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
-  <circle cx="690.0" cy="86.5" r="4" fill="#4A90D9" />
+  <line x1="232.5" y1="118.5" x2="232.5" y2="129.1" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
+  <circle cx="232.5" cy="123.8" r="4" fill="#4A90D9" />
+  <line x1="385.0" y1="105.2" x2="385.0" y2="110.5" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
+  <circle cx="385.0" cy="107.8" r="4" fill="#4A90D9" />
+  <line x1="537.5" y1="76.3" x2="537.5" y2="96.8" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
+  <circle cx="537.5" cy="86.5" r="4" fill="#4A90D9" />
+  <line x1="690.0" y1="83.4" x2="690.0" y2="86.7" stroke="#4A90D9" stroke-width="1" stroke-opacity="0.5" />
+  <circle cx="690.0" cy="85.1" r="4" fill="#4A90D9" />
   <text x="80.0" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 80.0, 294.0)">d49948b</text>
-  <text x="283.3" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 283.3, 294.0)">c3de71a</text>
-  <text x="486.7" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 486.7, 294.0)">2a3e303</text>
-  <text x="690.0" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 690.0, 294.0)">e2374c4</text>
+  <text x="232.5" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 232.5, 294.0)">c3de71a</text>
+  <text x="385.0" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 385.0, 294.0)">2a3e303</text>
+  <text x="537.5" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 537.5, 294.0)">e2374c4</text>
+  <text x="690.0" y="294.0" text-anchor="end" font-family="&quot;Segoe UI&quot;, Arial, sans-serif" font-size="10" fill="#666666" transform="rotate(-45, 690.0, 294.0)">a3e4d48</text>
   <line x1="80" y1="40" x2="80" y2="280" stroke="#333333" stroke-width="1" />
   <line x1="80" y1="280" x2="690" y2="280" stroke="#333333" stroke-width="1" />
 </svg>
