@@ -431,5 +431,5 @@ It's also **source-available**, not open source: every version before 1.0 — wh
 
 ---
 
-*Typhon is source-available (see [LICENSE.md](LICENSE.md)) — free for any use pre-1.0, and pre-1.0 is everything that exists today. Written in C#/.NET 10. CI-tested on Linux, Windows and macOS (arm64).*
+*Typhon is source-available (see [LICENSE.md](LICENSE.md)) — free for any use pre-1.0, and pre-1.0 is everything that exists today. Written in C#/.NET 11. CI-tested on Linux, Windows and macOS (arm64).*
 *[GitHub](https://github.com/log2n-io/Typhon) · [User Guide](doc/guide/README.md) · [Feature Catalog](doc/feature-set/README.md) · [In-Depth Overview](doc/in-depth-overview/README.md)*

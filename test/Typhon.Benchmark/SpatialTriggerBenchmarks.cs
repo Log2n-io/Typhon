@@ -85,7 +85,7 @@ partial class TrigTerrainArch : Archetype<TrigTerrainArch>
 //    Fixed 10K entities in tree, one region, vary how many are inside.
 // ═══════════════════════════════════════════════════════════════════════
 
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [JsonExporterAttribute.Full]
 [BenchmarkCategory("SpatialTrigger", "OccupantDensity")]
@@ -163,7 +163,7 @@ public class TriggerOccupantDensityBenchmarks : IDisposable
 // 2. Steady state — no changes (the common case)
 // ═══════════════════════════════════════════════════════════════════════
 
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [JsonExporterAttribute.Full]
 [BenchmarkCategory("SpatialTrigger", "SteadyState")]
@@ -224,7 +224,7 @@ public class TriggerSteadyStateBenchmarks : IDisposable
 //    ~50 occupants, vary total tree size (1K / 10K / 50K / 100K)
 // ═══════════════════════════════════════════════════════════════════════
 
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [JsonExporterAttribute.Full]
 [BenchmarkCategory("SpatialTrigger", "TreeScale")]
@@ -290,7 +290,7 @@ public class TriggerTreeScaleBenchmarks : IDisposable
 //    10 / 50 / 100 regions, each with ~50 occupants
 // ═══════════════════════════════════════════════════════════════════════
 
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [JsonExporterAttribute.Full]
 [BenchmarkCategory("SpatialTrigger", "MultiRegion")]
@@ -376,7 +376,7 @@ public class TriggerMultiRegionBenchmarks : IDisposable
 //    Region with TargetTree=Both, 1K static entities
 // ═══════════════════════════════════════════════════════════════════════
 
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [JsonExporterAttribute.Full]
 [BenchmarkCategory("SpatialTrigger", "StaticCache")]
@@ -444,7 +444,7 @@ public class TriggerStaticCacheBenchmarks : IDisposable
 // 6. Enter/Leave storm — 20% entity churn per tick
 // ═══════════════════════════════════════════════════════════════════════
 
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [JsonExporterAttribute.Full]
 [BenchmarkCategory("SpatialTrigger", "EnterLeaveStorm")]

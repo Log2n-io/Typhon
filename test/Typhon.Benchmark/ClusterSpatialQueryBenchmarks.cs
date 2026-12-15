@@ -57,7 +57,7 @@ partial class ClQBenchUnit : Archetype<ClQBenchUnit>
 //   MissAll — outside the world, 0 hits (measures broadphase-only cost)
 // ═══════════════════════════════════════════════════════════════════════════════════
 
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [JsonExporterAttribute.Full]
 [BenchmarkCategory("ClusterSpatial", "Query")]
@@ -223,7 +223,7 @@ public class ClusterAabbQueryBenchmarks : IDisposable
 // narrowphase radius filter (closest-point-on-AABB distance check).
 // ═══════════════════════════════════════════════════════════════════════════════════
 
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [JsonExporterAttribute.Full]
 [BenchmarkCategory("ClusterSpatial", "Radius")]
