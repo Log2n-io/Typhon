@@ -81,4 +81,5 @@ jobs:
             dotnet pack "src/Typhon.$project" -c Release -o artifacts -p:MinVerVersionOverride=1.0.0-smoke
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          python scripts/subscription-smoke-test.py artifacts --native $env:RID
+          $python = if ($IsWindows) { 'python' } else { 'python3' }  # the arm64 Linux image may lack the bare `python` alias
+          & $python scripts/subscription-smoke-test.py artifacts --native $env:RID
