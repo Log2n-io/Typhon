@@ -18,8 +18,9 @@ config file next to the executable is enough to get a fully working trace, safel
 
 ## ⚙️ How it works (in brief)
 `ProfilerBootstrap` runs automatically at engine load and again inside `TyphonRuntime.Create`: it reads the
-merged configuration, builds the exporters, starts the optional CPU sampler, composes session metadata from the
-live runtime, and calls `TyphonProfiler.Start`. Teardown is wired to the engine storage's disposal so the trace
+merged configuration, builds the exporters, starts the optional CPU sampler (when `Typhon.Diagnostics` has
+been registered via `TyphonDiagnostics.Enable()`), composes session metadata from the live runtime, and calls
+`TyphonProfiler.Start`. Teardown is wired to the engine storage's disposal so the trace
 finalizes on ordinary shutdown; `AppDomain.ProcessExit`/`UnhandledException` handlers act as a backup for hosts
 that skip disposal or crash. `TyphonProfiler.Start`/`Stop` are idempotent, so redundant calls from the bootstrap,
 the safety net, and an explicit host call never conflict.

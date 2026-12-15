@@ -93,7 +93,7 @@ typhon telemetry edit                              # full-screen interactive fla
 typhon telemetry trace --clear                     # back to the default: inside the database bundle
 ```
 
-The CLI changes the configuration. For `CpuSampling`, the JIT application that records the trace must also
+The CLI changes the configuration. For `CpuSampling` or `ThreadScheduling`, the JIT application that records the trace must also
 reference `Typhon.Diagnostics` and call `Typhon.Diagnostics.TyphonDiagnostics.Enable()` before starting the runtime.
 
 `trace <path>` is the **override**, not the norm. With no path set — the scaffold's default — captures go to the
