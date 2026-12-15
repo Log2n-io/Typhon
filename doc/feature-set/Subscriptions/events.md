@@ -16,7 +16,8 @@ message, and only the clients near the fact — or holding the entity it names �
 
 ## ⚙️ How it works (in brief)
 
-- **Declaration**: `subs.Event<T>(e => e.Route…)` over an `unmanaged` struct. Every public field travels; an `EntityId` field travels as the
+- **Declaration**: `subs.Event<T>(e => e.Route…)` over an `unmanaged` struct with sequential or explicit layout and no `bool` or `char` in any field, nested
+  structs included (use `byte`/`ushort`). Every public field travels; an `EntityId` field travels as the
   netId the receiving client knows (0 when it has none). `Field`/`Entity`/`Ignore` override; attributes can declare codecs.
 - **Emission**: `ctx.Subscriptions.Emit(in evt)` from any system; `EmitTo(session, in evt)` for `RouteToSession`. Each worker records into its
   own buffer; a tick's events travel in worker order, then call order.

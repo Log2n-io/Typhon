@@ -12,7 +12,7 @@ Set on the `[Component]` attribute and **fixed for a given `(component name, rev
 
 | Mode | Isolation | `Rollback` reverts a write | Durability | Write cost (Zen 4) |
 |---|---|---|---|---|
-| `Versioned` (default) | snapshot isolation, MVCC history | yes | zero loss, full ACID | ~250 ns |
+| `Versioned` (default) | snapshot isolation, MVCC history | yes | zero loss once the WAL is flushed, full ACID | ~250 ns |
 | `SingleVersion` | none — live, last-writer-wins | no by default; **yes** under the `Commit` discipline (O(1), staging discarded) | ≤ 1 [tick](xref:concept-tick) loss (tick-fence WAL) | ~40 ns |
 | `Transient` | none — live | no | none — heap only, gone on crash | ~40 ns |
 

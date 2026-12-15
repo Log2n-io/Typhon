@@ -17,7 +17,8 @@ refused, not just that time passed.
 
 ## ⚙️ How it works (in brief)
 
-- **Declaration.** `subs.Command<T>(c => …)` over an `unmanaged` struct: `Rate(perSecond, burst)`, `Roles(…)` (none = every role),
+- **Declaration.** `subs.Command<T>(c => …)` over an `unmanaged` struct with sequential or explicit layout and no `bool` or `char` in any field, nested
+  structs included (use `byte`/`ushort`): `Rate(perSecond, burst)`, `Roles(…)` (none = every role),
   `Coalesce(LatestPerSession)` for "only the newest counts" intents, `Precheck(in T → bool)` for stateless validation,
   `WhileHeld(Reject)` for an intent that is stale once a paused engine resumes, `OffTick(handler)` for a control command handled on the receive
   thread instead of in a tick (requires explicit `Roles`), `Field`/`Ignore` for codecs. Every public field
