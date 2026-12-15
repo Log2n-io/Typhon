@@ -5,6 +5,7 @@
         <Configurations>Debug;Release</Configurations>
         <Platforms>AnyCPU</Platforms>
         <LangVersion>15.0</LangVersion>
+        <Features Condition="'$(TargetFramework)' == 'net11.0' and '$(TyphonRuntimeAsync)' == 'true'">$(Features);runtime-async=on</Features>
         <!-- XML doc file: ships in the package for IntelliSense and feeds the published API reference. -->
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <!-- Zero-warning policy: the engine builds clean, so EVERY warning is promoted to an error and no drift can land
