@@ -14,6 +14,7 @@
     <Content Include="typhon.telemetry.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\..\src\Typhon.Diagnostics\Typhon.Diagnostics.csproj" />
     <ProjectReference Include="..\AntHill.Core\AntHill.Core.csproj" />
   </ItemGroup>
 </Project>

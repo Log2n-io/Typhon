@@ -45,7 +45,9 @@ regenerate their HAM pools, and trade credits — across four files:
 | `typhon.telemetry.json` | Turns profiling on. The engine self-wires it — **no profiling code in your app.** |
 
 Step 3 writes a non-empty `./captures/*.typhon-trace` with **zero edits**, and step 4 opens it in the Workbench
-profiler: per-tick spans, system costs, CPU samples, and gauges.
+profiler with per-tick spans, system costs and gauges. To capture CPU samples in a JIT host, reference
+[Typhon.Diagnostics](https://www.nuget.org/packages/Typhon.Diagnostics), call `Typhon.Diagnostics.TyphonDiagnostics.Enable()`
+before starting the runtime and enable CPU sampling in the telemetry configuration.
 
 ---
 

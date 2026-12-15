@@ -32,6 +32,7 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        Typhon.Diagnostics.TyphonDiagnostics.Enable();
         // A load-generator's scratch database is not something anyone wants to find later — stay out of the
         // machine-local registry (#622, design D-7).
         DatabaseRegistry.SuppressForProcess = true;

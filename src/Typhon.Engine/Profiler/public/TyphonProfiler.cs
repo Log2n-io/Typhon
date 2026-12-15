@@ -39,7 +39,7 @@ public static class TyphonProfiler
     private static Thread[] ExporterThreads;
     private static CancellationTokenSource ExporterCts;
     private static GcTracingHost GcTracing;
-    private static EtwSchedulingPump EtwSchedulingPumpInstance;
+    private static ISchedulingPump EtwSchedulingPumpInstance;
     private static bool Running;
 
     // Process-exit safety net — fields are non-null while hooks are wired (Running == true). Both invoke Stop()
@@ -210,8 +210,10 @@ public static class TyphonProfiler
             // a stderr warning on non-Windows or when the NT Kernel Logger can't be opened (insufficient privileges or another tool owns it).
             if (TelemetryConfig.RuntimeThreadSchedulingActive)
             {
-                EtwSchedulingPumpInstance = new EtwSchedulingPump();
-                EtwSchedulingPumpInstance.Start();
+                // #409: the ETW pump lives in the optional Typhon.Diagnostics assembly (TraceEvent is AOT-hostile). An unregistered provider is
+                // reported and skipped, exactly as the pump itself already did on non-Windows or without the NT Kernel Logger privileges.
+                EtwSchedulingPumpInstance = DiagnosticsProviderHooks.CreateSchedulingPump();
+                EtwSchedulingPumpInstance?.Start();
             }
 
             // Snapshot the host's bootstrap thread id so AssignClaim can tag its slot with ThreadKind.Main.
@@ -322,7 +324,7 @@ public static class TyphonProfiler
         CancellationTokenSource ctsToCancel;
         List<IProfilerExporter> exportersToFlush;
         GcTracingHost gcTracingToDispose;
-        EtwSchedulingPump etwPumpToDispose;
+        ISchedulingPump etwPumpToDispose;
 
         lock (LifecycleLock)
         {

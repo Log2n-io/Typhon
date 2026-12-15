@@ -52,6 +52,7 @@ jobs:
           for project in \
               src/Typhon.Protocol/Typhon.Protocol.csproj \
               src/Typhon.Engine/Typhon.Engine.csproj \
+              src/Typhon.Diagnostics/Typhon.Diagnostics.csproj \
               src/Typhon.Client/Typhon.Client.csproj \
               src/Typhon.Subscriptions.AspNetCore/Typhon.Subscriptions.AspNetCore.csproj \
               src/Typhon.Shell/Typhon.Shell.csproj; do

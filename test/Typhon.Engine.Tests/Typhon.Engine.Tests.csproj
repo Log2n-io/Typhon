@@ -46,6 +46,7 @@
 
     <ItemGroup>
         <ProjectReference Include="..\..\src\Typhon.Engine\Typhon.Engine.csproj" />
+        <ProjectReference Include="..\..\src\Typhon.Diagnostics\Typhon.Diagnostics.csproj" />
         <ProjectReference Include="..\..\src\Typhon.Profiler\Typhon.Profiler.csproj" />
         <!-- Direct ref (#427): Protocol ships bundled inside the Typhon package (TickDeltaMessage), no longer transitive. -->
         <ProjectReference Include="..\..\src\Typhon.Protocol\Typhon.Protocol.csproj" />

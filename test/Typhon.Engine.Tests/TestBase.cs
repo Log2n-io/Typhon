@@ -217,7 +217,10 @@ class CompPlayerArch : Archetype<CompPlayerArch>
 }
 
 [PublicAPI]
-public abstract class TestBase{
+public abstract class TestBase
+{
+    static TestBase() => Typhon.Diagnostics.TyphonDiagnostics.Enable();
+
     protected readonly Random Rand;
     private static readonly char[] CharToRemove = ['(', ')', ','];
     private static readonly (string, string)[] WordsToReplace = [("true", "t"), ("false", "f")];
