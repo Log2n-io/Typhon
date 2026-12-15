@@ -960,7 +960,7 @@ jobs:
             --logger "trx;LogFileName=Typhon.Client.Tests.trx" --results-directory TestResults
 
       # The netstandard2.1 builds Unity loads (#1034), on CoreCLR: the protocol's tests — every golden vector among them — through its polyfills and
-      # Bcl ports; the client's, with the protocol's netstandard2.1 build (the pair Unity loads) and with its net10.0 one (a netstandard2.1 library in a
+      # Bcl ports; the client's, with the protocol's netstandard2.1 build (the pair Unity loads) and with its net11.0 one (a netstandard2.1 library in a
       # .NET app, which the IsExternalInit forward is for).
       - name: Test — netstandard2.1 builds
         run: |

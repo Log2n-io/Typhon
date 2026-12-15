@@ -120,7 +120,7 @@ describe('where the retry is offered', () => {
 
   /** Registering a directory now says what it did and what to do next, instead of looking like nothing happened. */
   it('the schema form confirms the registration and offers the reopen', () => {
-    render(withClient(<SchemaReopenPrompt directory="C:\\build\\net10.0" />));
+    render(withClient(<SchemaReopenPrompt directory="C:\\build\\net11.0" />));
 
     expect(screen.getByText(/^Registered/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /reopen the database/i })).toBeTruthy();
@@ -130,7 +130,7 @@ describe('where the retry is offered', () => {
   it('the schema form stays silent when there is nothing to reopen', () => {
     setSession({ sessionState: 'Ready' });
 
-    const { container } = render(withClient(<SchemaReopenPrompt directory="C:\\build\\net10.0" />));
+    const { container } = render(withClient(<SchemaReopenPrompt directory="C:\\build\\net11.0" />));
 
     expect(container.textContent).toBe('');
   });

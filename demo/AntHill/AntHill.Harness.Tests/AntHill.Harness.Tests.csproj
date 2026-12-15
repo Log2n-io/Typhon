@@ -2,7 +2,7 @@
   <!-- AntHill.Harness.Tests — NUnit tests for the harness's scenario loading / validation /
        run-expansion logic. Kept separate from Typhon.Engine.Tests (issue #353, Q4). -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <LangVersion>default</LangVersion>
   </PropertyGroup>

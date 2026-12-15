@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const DEMO_DIR = path.resolve('../bin/Debug/net10.0/DemoData');
+const DEMO_DIR = path.resolve('../bin/Debug/net11.0/DemoData');
 
 // Shared preamble — opens demo.typhon via the Connect Dialog. Mirrors dbmap-basic.spec.ts.
 async function openDemo(page: import('@playwright/test').Page, request: import('@playwright/test').APIRequestContext) {

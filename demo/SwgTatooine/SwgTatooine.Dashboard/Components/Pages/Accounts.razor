@@ -301,7 +301,15 @@ else
             return;
         }
 
-        var saved = await JS.InvokeAsync<string>("swgAccounts.load");
+        string saved;
+        try
+        {
+            saved = await JS.InvokeAsync<string>("swgAccounts.load");
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException)
+        {
+            return; // the remembered sections are a convenience: start collapsed
+        }
         if (!string.IsNullOrEmpty(saved))
         {
             _open.UnionWith(saved.Split(',', StringSplitOptions.RemoveEmptyEntries));
@@ -323,7 +331,14 @@ else
             _open.Add(section);
         }
 
-        await JS.InvokeVoidAsync("swgAccounts.save", string.Join(',', _open));
+        try
+        {
+            await JS.InvokeVoidAsync("swgAccounts.save", string.Join(',', _open));
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException)
+        {
+            // not remembered across visits; the toggle itself still applies
+        }
     }
 
     protected override async Task OnInitializedAsync()

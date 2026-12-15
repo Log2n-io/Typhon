@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
 
         <IsPackable>false</IsPackable>
 
@@ -31,8 +31,8 @@
     <ItemGroup>
         <PackageReference Include="CsCheck" Version="4.7.0" />
         <PackageReference Include="MemoryPack" Version="1.21.4" />
-        <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.9" />
-        <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.9" />
+        <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.1" />
         <!-- Compile-only: [PublicAPI]/[MustUseReturnValue] markers no longer flow transitively from the engine (#434). -->
         <PackageReference Include="JetBrains.Annotations" Version="2026.2.0" PrivateAssets="all" />
         <PackageReference Include="NUnit" Version="4.6.1" />

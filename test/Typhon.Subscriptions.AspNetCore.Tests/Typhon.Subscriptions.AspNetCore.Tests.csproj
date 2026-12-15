@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <IsPackable>false</IsPackable>
         <LangVersion>default</LangVersion>
         <Configurations>Debug;Release</Configurations>
@@ -13,7 +13,7 @@
         <PackageReference Include="NUnit3TestAdapter" Version="6.2.0" />
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.7.0" />
         <!-- TestHost, so the endpoint is exercised through real HTTP and a real WebSocket upgrade with no port to bind. -->
-        <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.0" />
+        <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.1" />
     </ItemGroup>
 
     <ItemGroup>

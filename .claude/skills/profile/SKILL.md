@@ -65,7 +65,7 @@ cd test/Typhon.Benchmark && DOTNET_ROLL_FORWARD=LatestMajor dottrace start \
   --save-to=profiling/<name>.dtp \
   --overwrite \
   --propagate-exit-code \
-  -- bin/Release/net10.0/Typhon.Benchmark.exe <target-args>
+  -- bin/Release/net11.0/Typhon.Benchmark.exe <target-args>
 ```
 
 **For BDN `--filter` targets:**
@@ -75,10 +75,10 @@ cd test/Typhon.Benchmark && DOTNET_ROLL_FORWARD=LatestMajor dottrace start \
   --save-to=profiling/<name>.dtp \
   --overwrite \
   --propagate-exit-code \
-  -- bin/Release/net10.0/Typhon.Benchmark.exe --filter '<filter>'
+  -- bin/Release/net11.0/Typhon.Benchmark.exe --filter '<filter>'
 ```
 
-**IMPORTANT:** Always profile the **built executable directly** (`bin/Release/net10.0/Typhon.Benchmark.exe`), NOT via `dotnet run`. Using `dotnet run` adds MSBuild noise to the profile.
+**IMPORTANT:** Always profile the **built executable directly** (`bin/Release/net11.0/Typhon.Benchmark.exe`), NOT via `dotnet run`. Using `dotnet run` adds MSBuild noise to the profile.
 
 **IMPORTANT:** Always use `DOTNET_ROLL_FORWARD=LatestMajor` — the dotTrace tool targets .NET 8 but we run .NET 10+.
 

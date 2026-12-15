@@ -2,7 +2,7 @@
   <!-- SwgTatooine.Tests — checks on the SWG demo's realms (Realms G1d): portals, inter-planet shuttles, realm isolation at scale. Beside the demo, like
        AntHill.Harness.Tests: it references the demo executable and builds small worlds with it. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <LangVersion>default</LangVersion>

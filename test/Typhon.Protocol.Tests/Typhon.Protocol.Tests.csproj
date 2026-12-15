@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <IsPackable>false</IsPackable>
         <LangVersion>default</LangVersion>
         <Configurations>Debug;Release</Configurations>
@@ -23,7 +23,7 @@
 
     <ItemGroup>
         <!-- -p:TyphonSubjectTfm=netstandard2.1 runs these same tests against the subject's netstandard2.1 build — the one Unity loads (#1034) — on
-             CoreCLR: its polyfills, its Bcl ports, and the golden vectors through them. CI runs it beside the default (net10.0) run. -->
+             CoreCLR: its polyfills, its Bcl ports, and the golden vectors through them. CI runs it beside the default (net11.0) run. -->
         <ProjectReference Include="..\..\src\Typhon.Protocol\Typhon.Protocol.csproj" Condition="'$(TyphonSubjectTfm)' == ''" />
         <ProjectReference Include="..\..\src\Typhon.Protocol\Typhon.Protocol.csproj" Condition="'$(TyphonSubjectTfm)' != ''" SetTargetFramework="TargetFramework=$(TyphonSubjectTfm)" />
     </ItemGroup>

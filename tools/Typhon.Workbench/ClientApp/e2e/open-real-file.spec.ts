@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // Resolve the server's working-dir DemoData so we can type it into the in-app FileBrowser.
-// ClientApp is at tools/Typhon.Workbench/ClientApp; server writes to ../bin/Debug/net10.0/DemoData.
-const DEMO_DIR = path.resolve('../bin/Debug/net10.0/DemoData');
+// ClientApp is at tools/Typhon.Workbench/ClientApp; server writes to ../bin/Debug/net11.0/DemoData.
+const DEMO_DIR = path.resolve('../bin/Debug/net11.0/DemoData');
 
 test.describe('Phase 4 — Connect Dialog', () => {
   // #621 — two entry modes. "Open .typhon-trace" is gone: a capture is reached through the database it was recorded

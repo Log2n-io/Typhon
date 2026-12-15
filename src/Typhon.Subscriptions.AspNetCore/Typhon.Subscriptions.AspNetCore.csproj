@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <LangVersion>default</LangVersion>
         <RootNamespace>Typhon.Subscriptions.AspNetCore</RootNamespace>
         <!-- A library, not an application: the Web SDK is used for the ASP.NET Core framework reference only. -->

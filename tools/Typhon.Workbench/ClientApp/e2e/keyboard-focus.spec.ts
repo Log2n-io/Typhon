@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const DEMO_DIR = path.resolve('../bin/Debug/net10.0/DemoData');
+const DEMO_DIR = path.resolve('../bin/Debug/net11.0/DemoData');
 
 async function openDemo(page: import('@playwright/test').Page, request: import('@playwright/test').APIRequestContext) {
   fs.mkdirSync(DEMO_DIR, { recursive: true });

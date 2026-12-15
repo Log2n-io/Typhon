@@ -34,7 +34,7 @@ run: |
   # Profile on fast LOCAL NVMe — cd there so traces + report land on local disk.
   cd /nvme
   HARNESS=~/sky_workdir/demo/AntHill/AntHill.Harness
-  dotnet "$HARNESS/bin/Release/net10.0/AntHill.Harness.dll" \
+  dotnet "$HARNESS/bin/Release/net11.0/AntHill.Harness.dll" \
     --scenario "$HARNESS/scenarios/anthill-500k-stress.yaml"
   RC=$?
   # Always retrieve whatever artifacts exist — even a failed run's partial traces.

@@ -11,7 +11,7 @@ optionally, the TypeScript SDK's `npm pack` tarball) it builds three fresh proje
    serves them over the engine's TCP listener and the ASP.NET Core WebSocket endpoint.
 3. client — references only `Typhon.Client`: connects over TCP and must hold the three entities.
 4. netstandard2.1 — what Unity loads (#1034): a contracts library at that target's default language (C# 8), whose `[ReplicatedMessage]` compiles only
-   if the generator's output does, used by the net10.0 server at run time (a netstandard2.1 library in a .NET app); and a client library built
+   if the generator's output does, used by the net11.0 server at run time (a netstandard2.1 library in a .NET app); and a client library built
    against `Typhon.Client`'s netstandard2.1 asset.
 
 With --ts-tarball, a Node script installs the tarball and must hold the same three entities over WebSocket.
@@ -275,7 +275,7 @@ def probe(cmd, cwd):
     return r.stdout
 
 
-def project(path, sdk, refs, extra="", tfm="net10.0", library=None):
+def project(path, sdk, refs, extra="", tfm="net11.0", library=None):
     items = "\n".join(refs)
     library = "contracts" in path if library is None else library
     with open(path, "w", encoding="utf-8") as f:

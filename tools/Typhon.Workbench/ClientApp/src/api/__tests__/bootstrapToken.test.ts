@@ -35,7 +35,7 @@ describe('bootstrapToken', () => {
 
   it('captures the optional schema path (typhon ui --open-db) as an initial schema DLL', async () => {
     const dbPath = 'C:\\app\\swg-guide.typhon';
-    const schema = 'C:\\app\\bin\\Debug\\net10.0\\MyApp.dll';
+    const schema = 'C:\\app\\bin\\Debug\\net11.0\\MyApp.dll';
     window.location.hash = `#wbtoken=T&db=${encodeURIComponent(dbPath)}&schema=${encodeURIComponent(schema)}`;
     const mod = await import('../bootstrapToken');
 
