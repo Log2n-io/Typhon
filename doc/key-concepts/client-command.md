@@ -9,8 +9,8 @@ description: 'A typed intent a client sends — a move, an attack — checked on
 > **In one line:** a typed **intent** a client sends — "move there", "attack that" — delivered to systems in the next
 > [tick](xref:concept-tick), per session and in order, and always answered.
 
-A command type is an `unmanaged` struct, declared once with its policy: a **rate** and burst per session, the **roles** allowed to send
-it, whether it **coalesces** (only the newest per session per tick survives — a move target) or queues, and an optional stateless
+A command type is an `unmanaged` struct with sequential or explicit layout and no `bool` or `char` (use `byte`/`ushort`), declared
+once with its policy: a **rate** and burst per session, the **roles** allowed to send it, whether it **coalesces** (only the newest per session per tick survives — a move target) or queues, and an optional stateless
 **pre-check**. Its fields travel under codecs like any replicated field; a contracts assembly that references only `Typhon.Protocol` can
 declare them with attributes (`[ReplicatedMessage]`, `[Quant]`, `[EntityRef]`), so .NET clients share the exact struct.
 
