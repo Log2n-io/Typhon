@@ -65,7 +65,7 @@ int healthOffset = def.FieldsByName["Health"].OffsetInComponentStorage;
 | `ComponentAttribute.DefaultDiscipline` | `CommitDiscipline.TickFence` | `SingleVersion`-only; `Commit` makes writes to this component commit-durable |
 | `[Field(FieldId, Name, PreviousName)]` | name = C# member name, id = auto-assigned | Overrides field name/id; `PreviousName` preserves identity across a rename |
 | `[Index(AllowMultiple)]` | `AllowMultiple = false` | Adds a secondary B+Tree index on the field; `AllowMultiple` allows non-unique values |
-| `[ForeignKey(targetType)]` | — | Declares a referential link (field must be `long`); enables cascade-delete via `IndexAttribute.OnParentDelete` |
+| `[ForeignKey(targetType)]` | — | Declares a referential link (field must be `long`, `EntityId`, or `EntityLink<T>`); enables cascade-delete via `IndexAttribute.OnParentDelete` |
 | `[SpatialIndex(cellSize)]` | — | At most one per component; registers the field with the spatial R-Tree |
 | `schemaValidation` (`RegisterComponentFromAccessor<T>`) | `SchemaValidationMode.Enforce` | Throws on breaking changes detected at reopen; `Skip` bypasses validation (unsafe) |
 
@@ -76,7 +76,7 @@ int healthOffset = def.FieldsByName["Health"].OffsetInComponentStorage;
 - Components must be blittable `unmanaged` structs; only public instance fields are reflected (static fields are ignored).
 - **`bool` and `char` fields are refused on the reflection-only path.** `RegisterComponentFromAccessor<T>()` uses the Typhon source generator's compile-time spec (managed offsets, measured with `Unsafe.ByteOffset`) and is unaffected. `RegisterComponentByType()` falls back to `Marshal.OffsetOf`, which reports the marshalled layout; `bool` is 4 bytes marshalled and 1 managed, `char` is 1 byte marshalled and 2 managed — offsets that are wrong for every field placed after them. Registration throws `InvalidOperationException` for such a component rather than silently storing addresses that read the wrong bytes (rule SCHEMA-07). Use `byte` for a flag and `ushort` for a code unit, or build with the source generator so the correct offsets are measured at compile time.
 - At most one `[SpatialIndex]` field per component; unsupported on `StorageMode.Transient`.
-- `[ForeignKey]` requires the field type to be `long`.
+- `[ForeignKey]` requires the field type to be `long`, `EntityId`, or `EntityLink<T>` — all three resolve to the same 8-byte `FieldType.Long` representation in the schema. Note that `EntityLink<T>` already implies a foreign-key relationship and does not require the attribute.
 - Field names must be a single alphabetic word, UTF-8-encoded, ≤ 63 bytes.
 - Registration is startup-only — `RegisterComponentFromAccessor<T>()` / `RegisterComponentByType()` must run before any `UnitOfWork` is created.
 - This is the declaration layer only: schema validation on reopen, compatible evolution (add/remove fields), and migration functions for breaking changes are separate features (see Related).
