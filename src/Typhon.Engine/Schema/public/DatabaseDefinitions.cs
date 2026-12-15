@@ -326,7 +326,9 @@ public class DatabaseDefinitions
 
         if ((fieldType == FieldType.Collection || fieldType == FieldType.Component) && f.DotNetType != null)
         {
-            if (f.ContainsText ?? HoldsText(fieldType == FieldType.Collection ? f.DotNetType.GenericTypeArguments[0] : f.DotNetType))
+            // Reflection is the rule on CoreCLR; the generated answer is only used where the walk may lack trimmed fields (native builds).
+            var nested = fieldType == FieldType.Collection ? f.DotNetType.GenericTypeArguments[0] : f.DotNetType;
+            if (RuntimeFeature.IsDynamicCodeSupported ? HoldsText(nested) : f.ContainsText ?? HoldsText(nested))
             {
                 var what = fieldType == FieldType.Collection ? "collection whose element" : "nested component that";
                 throw new InvalidOperationException($"{where} is a {what} holds a String1024. A String1024 can only be a field of the component itself, "

@@ -17,6 +17,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR supersedes the run in flight.
+concurrency:
+  group: native-aot-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   native:
     strategy:
@@ -27,6 +32,9 @@ jobs:
             rid: win-x64
           - os: ubuntu-latest
             rid: linux-x64
+          # The engine must be correct under arm64's weaker memory model too (CLAUDE.md), and the native build is where its code generation differs most.
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:

@@ -252,9 +252,19 @@ Check(destroyedCount > 0, $"destroyed {destroyedCount:N0} Imperial characters");
 
 long walletBeforeClose = ReadCredits(dbe, probe);
 float transformXBeforeClose;
+int charactersBeforeClose;
+// A non-zero Transient value before closing, so the reset check below proves a reset rather than an intent that was never set.
+using (var tx = dbe.CreateQuickTransaction())
+{
+    tx.OpenMut(probe).Set(Character.Intent, new Intent { Target = new Point2F { X = 7f, Y = 9f } });
+    tx.Commit();
+}
 using (var tx = dbe.CreateQuickTransaction())
 {
     transformXBeforeClose = tx.Open(probe).Read(Character.Transform).Pos.X;
+    charactersBeforeClose = tx.Query<Character>().Count();
+    var intentBeforeClose = tx.Open(probe).Read(Character.Intent);
+    Check(intentBeforeClose.Target.X == 7f && intentBeforeClose.Target.Y == 9f, "Transient component held a value before closing");
 }
 
 dbe.Dispose();
@@ -273,7 +283,7 @@ using (var reopened = OpenEngine(dbDirectory))
     swReopen.Stop();
     phases.Add(("reopen", swReopen.Elapsed.TotalMilliseconds));
 
-    Check(survivors > 0 && survivors < ShardSize + 1, $"{survivors:N0} characters survived the reopen (destruction persisted)");
+    Check(survivors == charactersBeforeClose && survivors > 0, $"{survivors:N0} characters survived the reopen, exactly as many as before closing ({charactersBeforeClose:N0})");
     Check(wallet.Credits == walletBeforeClose, $"Versioned component came back durable ({wallet.Credits} credits)");
     Check(Math.Abs(transform.Pos.X - transformXBeforeClose) < 0.001f, $"SingleVersion component came back durable (x={transform.Pos.X:F1})");
     Check(intent.Target.X == 0 && intent.Target.Y == 0, "Transient component was reset on reopen, as designed");

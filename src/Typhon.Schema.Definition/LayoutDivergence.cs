@@ -47,6 +47,10 @@ public static class LayoutDivergence
     /// <param name="path">Receives a dotted path to the offending field, for diagnostics; <see langword="null"/> when none is found.</param>
     /// <param name="kind">Receives <c>"bool"</c>, <c>"char"</c> or <see cref="UnverifiableNesting"/>; <see langword="null"/> when none is found.</param>
     /// <returns><see langword="true"/> when the type's reflected offsets must not be trusted.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Native AOT only: a nested struct's fields were not registered with <see cref="GeneratedSchemaRegistry.RegisterNestedFields"/>, so trimming may have
+    /// removed some of them and no verdict can be given. The Typhon source generator registers every nested type its declaring assembly can name.
+    /// </exception>
     /// <remarks>
     /// Walks the CLR type's instance fields rather than a schema's field list, and includes non-public ones. A nested struct the schema does not model is
     /// dropped from that list yet still occupies bytes, and therefore still displaces every field declared after it — scanning the schema's own view would

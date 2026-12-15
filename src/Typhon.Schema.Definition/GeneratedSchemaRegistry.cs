@@ -24,7 +24,18 @@ public static class GeneratedSchemaRegistry
     /// <summary>Records the result of the message field walk. Called by the generated module initializer only.</summary>
     /// <typeparam name="T">The declared command or event struct.</typeparam>
     /// <param name="isBlittable">Whether the struct and all its fields pass the message layout check.</param>
-    public static void RegisterMessageLayout<T>(bool isBlittable) where T : unmanaged => MessageLayout<T>.IsBlittable = isBlittable;
+    /// <remarks>
+    /// Read only by native builds; CoreCLR always runs the runtime field walk. A refusal is sticky: once any registration says <see langword="false"/>, a
+    /// later <see langword="true"/> cannot clear it, so no caller can talk the codec into accepting a layout the generator refused.
+    /// </remarks>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static void RegisterMessageLayout<T>(bool isBlittable) where T : unmanaged
+    {
+        if (MessageLayout<T>.IsBlittable != false)
+        {
+            MessageLayout<T>.IsBlittable = isBlittable;
+        }
+    }
 
     internal static class MessageLayout<T>
     {

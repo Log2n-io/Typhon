@@ -97,7 +97,7 @@ public partial class ArchetypeAccessorGenerator : IIncrementalGenerator
                 }
                 return (Fields: fields, Message: layout);
             });
-        var nested = nestedComponents.Collect().Combine(messages.Where(static m => !m.Fields.IsDefaultOrEmpty || m.Message.Name != null).Collect());
+        var nested = nestedComponents.Collect().Combine(messages.Where(static m => !m.Fields.IsEmpty || m.Message.Name != null).Collect());
 
         // (assembly name, whether Typhon.Engine is referenced by this compilation). The engine-typed ComponentCollection<T> factory can only be emitted when the
         // engine is reachable (directly or transitively); a schema-only assembly (references just Typhon.Schema.Definition) registers component specs via the
@@ -776,12 +776,23 @@ public partial class ArchetypeAccessorGenerator : IIncrementalGenerator
         {
             return true;
         }
-        if (type.TypeKind == TypeKind.Enum || type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_UInt64
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying })
+        {
+            // The runtime unwraps an enum to its underlying type (Enum.GetUnderlyingType); IL can declare a char or bool one.
+            return HasLayoutIssue(underlying, check, depth);
+        }
+        if (type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_UInt64
             or SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
         {
             return check == LayoutCheck.Message && type.SpecialType is SpecialType.System_Boolean or SpecialType.System_Char;
         }
         if (depth > 8 || type is not INamedTypeSymbol { TypeKind: TypeKind.Struct } nested || nested.DeclaringSyntaxReferences.IsEmpty)
+        {
+            return null;
+        }
+        // A non-record primary constructor's captured parameters become compiler-synthesized fields that GetMembers does not return, but the runtime's
+        // GetFields(NonPublic) does: a captured bool shifts the next field exactly as #1785 did. The layout is unknown here, so leave it to the runtime.
+        if (!nested.IsRecord && nested.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is TypeDeclarationSyntax { ParameterList.Parameters.Count: > 0 }))
         {
             return null;
         }
@@ -817,12 +828,14 @@ public partial class ArchetypeAccessorGenerator : IIncrementalGenerator
     private static bool CanName(ITypeSymbol type) => type is INamedTypeSymbol named && !named.IsFileLocal
         && (named.ContainingType == null || CanName(named.ContainingType)) && named.TypeArguments.All(CanName);
 
-    private static ImmutableArray<(string Name, bool Text)> NestedFields(INamedTypeSymbol root, Compilation compilation, CancellationToken ct)
+    // EquatableArray, not ImmutableArray: the incremental pipeline compares step outputs with Equals, and ImmutableArray compares by reference, so every
+    // compilation change looked like a modification and re-emitted the registrar.
+    private static EquatableArray<(string Name, bool Text)> NestedFields(INamedTypeSymbol root, Compilation compilation, CancellationToken ct)
     {
-        var result = ImmutableArray.CreateBuilder<(string Name, bool Text)>();
+        var result = new List<(string Name, bool Text)>();
         var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         Visit(root);
-        return result.ToImmutable();
+        return new EquatableArray<(string Name, bool Text)>(result.ToArray());
 
         void Visit(INamedTypeSymbol parent)
         {
@@ -1860,4 +1873,32 @@ internal sealed class ComponentGenModel : IEquatable<ComponentGenModel>
             return hash;
         }
     }
+}
+
+/// <summary>An immutable array with value equality, for incremental-generator pipeline values (ImmutableArray compares by reference).</summary>
+internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IEnumerable<T> where T : IEquatable<T>
+{
+    private readonly T[] _items;
+
+    public EquatableArray(T[] items) => _items = items;
+
+    public bool IsEmpty => _items == null || _items.Length == 0;
+
+    public bool Equals(EquatableArray<T> other) => (_items ?? []).AsSpan().SequenceEqual(other._items ?? []);
+
+    public override bool Equals(object obj) => obj is EquatableArray<T> other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        var hash = 17;
+        foreach (var item in _items ?? [])
+        {
+            hash = hash * 31 + item.GetHashCode();
+        }
+        return hash;
+    }
+
+    public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)(_items ?? [])).GetEnumerator();
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 }

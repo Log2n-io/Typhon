@@ -618,10 +618,35 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
     }
 
     /// <summary>
+    /// The member a parsed predicate names. The parser accepts a property as well as a field (a property can carry a renamed field's schema name), so
+    /// CoreCLR keeps resolving either, as before; a native build resolves fields only, the members its trimming annotations keep.
+    /// </summary>
+    private static Expression MemberOf<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
+        ParameterExpression p, string name) where T : unmanaged
+    {
+        var field = typeof(T).GetField(name,
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        if (field != null)
+        {
+            return Expression.Field(p, field);
+        }
+        if (RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return PropertyOrFieldDynamic(p, name);
+        }
+        throw new InvalidOperationException($"Unknown field '{name}' on component '{typeof(T).Name}'.");
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2026",
+        Justification = "CoreCLR only (guarded by IsDynamicCodeSupported): the pre-#1790 resolution of a property named by the parser.")]
+    private static Expression PropertyOrFieldDynamic(Expression p, string name) => Expression.PropertyOrField(p, name);
+
+    /// <summary>
     /// The predicate the parsed <paramref name="branches"/> state, as a delegate: an OR of ANDs of <c>field op constant</c>, the field converted to the
     /// constant's type as C# converted it in the original comparison (the parser hands back the value in the comparison's operand type).
     /// </summary>
-    private static Func<T, bool> CompileParsedPredicate<
+    internal static Func<T, bool> CompileParsedPredicate<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] T>(
         FieldPredicate[][] branches) where T : unmanaged
     {
@@ -632,10 +657,7 @@ public unsafe struct EcsQuery<TArchetype> where TArchetype : class
             Expression and = null;
             foreach (var pred in branch)
             {
-                var member = typeof(T).GetField(pred.FieldName,
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
-                    ?? throw new InvalidOperationException($"Unknown field '{pred.FieldName}' on component '{typeof(T).Name}'.");
-                Expression field = Expression.Field(p, member);
+                var field = MemberOf<T>(p, pred.FieldName);
                 if (pred.Value == null)
                 {
                     // An empty nullable: the lifted comparison is false for every operator but != (as NormalizeThreshold states it for the index).

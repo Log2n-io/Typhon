@@ -548,7 +548,8 @@ internal sealed class CommandRegistry
         }
 
         var structType = declaration.CommandType;
-        if (!(declaration.IsBlittable ?? IsBlittable(structType)))
+        // The runtime walk is the rule; the generated answer is native-build evidence only, where the walk may lack trimmed fields (#1790 review).
+        if (!(RuntimeFeature.IsDynamicCodeSupported ? IsBlittable(structType) : declaration.IsBlittable ?? IsBlittable(structType)))
         {
             throw new InvalidOperationException(
                 $"Command '{plan.Name}': '{structType.Name}' is not blittable (a bool, a char, or a type with automatic layout). " +

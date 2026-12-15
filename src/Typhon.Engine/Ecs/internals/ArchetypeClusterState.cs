@@ -3744,11 +3744,39 @@ internal sealed unsafe partial class ArchetypeClusterState
 
     private delegate void TypedRealmKeyWriter(ref EntityRefMut entity, ushort realm, int componentTypeId, int keyOffset);
 
-    // A weak key lets Workbench unload a schema together with its closed generic delegate.
+    // Native builds only: the writer for every declared component, closed at registration because MakeGenericMethod is unavailable there. A weak key
+    // releases a collectible schema with its delegate. CoreCLR keeps closing the writer lazily, for the one realm-key component, outside the registry lock.
     private static readonly ConditionalWeakTable<Type, TypedRealmKeyWriter> RealmKeyWriters = new();
 
-    internal static void RegisterRealmKeyWriter<T>() where T : unmanaged =>
-        RealmKeyWriters.GetValue(typeof(T), static _ => WriteRealmKeyOf<T>);
+    internal static void RegisterRealmKeyWriter<T>() where T : unmanaged
+    {
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            RealmKeyWriters.GetValue(typeof(T), static _ => WriteRealmKeyOf<T>);
+        }
+    }
+
+    private static TypedRealmKeyWriter ResolveRealmKeyWriter(Type keyType)
+    {
+        if (RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return CloseRealmKeyWriter(keyType);
+        }
+        return RealmKeyWriters.TryGetValue(keyType, out var typed)
+            ? typed
+            : throw new InvalidOperationException("The realm key component was not registered with its archetype.");
+    }
+
+    [System.Diagnostics.CodeAnalysis.RequiresDynamicCode("Closes WriteRealmKeyOf<TKey> over a runtime type; native builds use the registered writers.")]
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2060",
+        Justification = "TKey is a component type the archetype declared, so it is kept; only reached on CoreCLR (guarded by IsDynamicCodeSupported).")]
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2071",
+        Justification = "TKey is unmanaged: a struct always has its default constructor. CoreCLR only, as above.")]
+    private static TypedRealmKeyWriter CloseRealmKeyWriter(Type keyType) =>
+        typeof(ArchetypeClusterState)
+            .GetMethod(nameof(WriteRealmKeyOf), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .MakeGenericMethod(keyType)
+            .CreateDelegate<TypedRealmKeyWriter>();
 
     private RealmKeyWriterFn _realmKeyWriter;
 
@@ -3768,10 +3796,7 @@ internal sealed unsafe partial class ArchetypeClusterState
 
             var meta = ArchetypeRegistry.GetMetadata((ushort)ArchetypeId);
             var keySlot = SpatialSlot.RealmKeySlot;
-            if (!RealmKeyWriters.TryGetValue(meta._slotToComponentType[keySlot], out var typed))
-            {
-                throw new InvalidOperationException("The realm key component was not registered with its archetype.");
-            }
+            var typed = ResolveRealmKeyWriter(meta._slotToComponentType[keySlot]);
             var typeId = meta._componentTypeIds[keySlot];
             var offset = SpatialSlot.RealmKeyOffset;
             return _realmKeyWriter = (ref EntityRefMut entity, ushort realm) => typed(ref entity, realm, typeId, offset);

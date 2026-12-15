@@ -128,6 +128,45 @@ namespace Typhon.Engine
     }
 
     [Test]
+    public void Registrar_LeavesPrimaryConstructorCapturesToTheRuntimeAndUnwrapsEnums()
+    {
+        // A captured primary-constructor parameter becomes a synthesized field GetMembers does not return; a captured bool shifts the next field exactly
+        // as #1785 did, so the generator must answer "unknown" (no registration), never "blittable". An enum answers for its underlying type.
+        const string source = """
+            namespace Typhon.Engine
+            {
+                public class DatabaseEngine { }
+                public class SubscriptionsRegistry
+                {
+                    public void Event<T>() { }
+                    public void Command<T>() { }
+                }
+            }
+
+            public enum Small : byte { A, B }
+            public struct Captured(bool flag) { public int Value; public int Flag => flag ? 1 : 0; }
+            public record struct Positional(int Value, float Scale);
+            public struct WithEnum { public Small Kind; public int Value; }
+            public class Host
+            {
+                public void Declare(Typhon.Engine.SubscriptionsRegistry registry)
+                {
+                    registry.Command<Captured>();
+                    registry.Command<Positional>();
+                    registry.Event<WithEnum>();
+                }
+            }
+            """;
+
+        var (sources, errors) = Run(source);
+        Assert.That(errors, Is.Empty);
+        var registry = sources.Single(s => s.Contains("__TyphonRegistry_"));
+        Assert.That(registry, Does.Not.Contain("RegisterMessageLayout<global::Captured>"));
+        Assert.That(registry, Does.Contain("RegisterMessageLayout<global::Positional>(true)"));
+        Assert.That(registry, Does.Contain("RegisterMessageLayout<global::WithEnum>(true)"));
+    }
+
+    [Test]
     public void GlobalNamespace_Archetype_GeneratesParseableCode()
     {
         // #505 repro: [Archetype] in the global namespace. Pre-fix this emitted `namespace <global namespace>` → unparseable.

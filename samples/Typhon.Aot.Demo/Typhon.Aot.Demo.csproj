@@ -12,8 +12,10 @@
         <IsPackable>false</IsPackable>
 
         <!-- PublishAot MUST be csproj-local. Passing -p:PublishAot=true globally leaks the property into the netstandard2.0 analyzer/generator project
-             references and fails the build with NETSDK1207. -->
-        <PublishAot>true</PublishAot>
+             references and fails the build with NETSDK1207. It is also limited to `dotnet publish` (_IsPublishing): set on a plain build, the SDK writes
+             IsDynamicCodeSupported=false into runtimeconfig.json, and `dotnet run` / the solution build would run the native-only branches on CoreCLR —
+             which the engine does not support (ComponentLayout keeps CoreCLR off the generic-delegate path to avoid a registry-lock deadlock). -->
+        <PublishAot Condition="'$(_IsPublishing)' == 'true'">true</PublishAot>
         <InvariantGlobalization>true</InvariantGlobalization>
         <!-- Surface every trim/AOT warning from the whole closure at publish time, including the ones the per-project analyzers cannot see. -->
         <TrimmerSingleWarn>false</TrimmerSingleWarn>

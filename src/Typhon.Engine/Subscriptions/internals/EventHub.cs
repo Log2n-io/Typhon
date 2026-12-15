@@ -631,7 +631,11 @@ internal sealed class EventHub
         }
 
         // Fields are read by their marshalled offsets from the struct's managed bytes: the two layouts must be one, which a bool or a char anywhere breaks.
-        if (marshalled != declaration.PayloadSize || !(declaration.IsBlittable ?? CommandRegistry.IsBlittable(type)))
+        // The runtime walk is the rule on CoreCLR; the generated answer is native-build evidence only (see CommandRegistry).
+        var blittable = RuntimeFeature.IsDynamicCodeSupported
+            ? CommandRegistry.IsBlittable(type)
+            : declaration.IsBlittable ?? CommandRegistry.IsBlittable(type);
+        if (marshalled != declaration.PayloadSize || !blittable)
         {
             throw new InvalidOperationException(
                 $"Event '{declaration.Name}': '{type.Name}' is not blittable (a bool, a char, or a type with automatic layout), so its fields cannot be read " +
