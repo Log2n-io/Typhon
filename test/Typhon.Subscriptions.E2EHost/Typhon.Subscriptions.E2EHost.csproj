@@ -2,10 +2,14 @@
   <!-- The live server the client SDKs' end-to-end tests connect to (design/Subscriptions/07 § 7, 13 § 7): a small deterministic world served over
        TCP, with every kind of block a client applies — moving and static archetypes, change groups, an onEnter field, events, and a command the
        host echoes back as an event. A console, not a test project: the native SDK's live test drives it from outside, and the TypeScript suite
-       will too. It asserts nothing itself. -->
+       will too. The standalone layout check runs without a listener or a client. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <PublishAot Condition="'$(TyphonNative)' == 'true'">true</PublishAot>
     <IsPackable>false</IsPackable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>15.0</LangVersion>
@@ -13,11 +17,14 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\..\src\Typhon.Client\Typhon.Client.csproj" />
     <ProjectReference Include="..\..\src\Typhon.Engine\Typhon.Engine.csproj" />
+    <ProjectReference Include="..\..\src\Typhon.Profiler.AspNetCore\Typhon.Profiler.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\Typhon.Subscriptions.AspNetCore\Typhon.Subscriptions.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Typhon.Schema.Definition\Typhon.Schema.Definition.csproj" />
     <ProjectReference Include="..\..\src\Typhon.Protocol\Typhon.Protocol.csproj" />
     <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
     <ProjectReference Include="..\..\src\Typhon.Analyzers\Typhon.Analyzers.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
     <ProjectReference Include="..\..\src\Typhon.Generators\Typhon.Generators.csproj"
