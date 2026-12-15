@@ -1,6 +1,5 @@
 using JetBrains.Annotations;
 using Typhon.Engine.Internals;
-using Typhon.Engine.Profiler;
 
 namespace Typhon.Diagnostics;
 
@@ -23,8 +22,8 @@ public static class TyphonDiagnostics
 {
     static TyphonDiagnostics()
     {
-        TyphonDiagnosticsHooks.CpuSamplerFactory = static () => new CpuSamplerSession();
-        TyphonDiagnosticsHooks.SchedulingPumpFactory = static () => new EtwSchedulingPump();
+        DiagnosticsProviderHooks.CpuSamplerFactory = static () => new CpuSamplerSession();
+        DiagnosticsProviderHooks.SchedulingPumpFactory = static () => new EtwSchedulingPump();
         DiagnosticsProviderHooks.CpuSampleParse = static path => CpuSampleParser.Parse(path);
     }
 

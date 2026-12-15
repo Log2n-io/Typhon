@@ -11,8 +11,10 @@
 #   4. runs it — opening a real DB, spawning a Character, and reading it back two ways
 #      (runtime `Read` + generated `ReadAll`).
 #
-# The transitive dependencies (MemoryPack, K4os.LZ4, Microsoft.Extensions.*, diagnostics) are
-# restored from nuget.org; only the `Typhon` package itself comes from the local feed.
+# The transitive dependencies (MemoryPack, K4os.LZ4, Microsoft.Extensions.*) are restored from
+# nuget.org; only the `Typhon` package itself comes from the local feed. The tracing libraries
+# (Microsoft.Diagnostics.*) must NOT be among them: they belong to the optional Typhon.Diagnostics
+# package (#1789), and the check below fails the smoke test if the engine package picks them up again.
 #
 # Usage:  scripts/consumer-smoke-test.sh <feed-dir>
 #   <feed-dir>   directory containing Typhon.<version>.nupkg  (e.g. the `dotnet pack -o` output)
@@ -33,6 +35,13 @@ NUPKG="$(ls "$FEED"/Typhon.[0-9]*.nupkg 2>/dev/null | grep -v '\.snupkg$' | head
 [ -n "$NUPKG" ] || { echo "smoke: no Typhon.*.nupkg found in $FEED"; exit 1; }
 VERSION="$(basename "$NUPKG" | sed -E 's/^Typhon\.(.*)\.nupkg$/\1/')"
 echo "smoke: testing package 'Typhon' $VERSION from $FEED"
+
+# The engine package must not depend on TraceEvent / the EventPipe client: they are reflection-heavy (not Native-AOT-safe) and live in
+# Typhon.Diagnostics (#1789). Read the nuspec straight from the .nupkg (a zip) — python3 is on every runner and on Git Bash.
+if python3 -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); n = next(f for f in z.namelist() if f.endswith('.nuspec')); sys.exit(0 if b'Microsoft.Diagnostics.' in z.read(n) else 1)" "$NUPKG"; then
+  echo "smoke: FAIL — the Typhon package depends on Microsoft.Diagnostics.*; those references belong in Typhon.Diagnostics (#1789)"
+  exit 1
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

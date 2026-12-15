@@ -22,9 +22,6 @@
         <!-- Keep the reflection-based tracing providers outside the engine dependency graph. -->
         <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" />
         <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" />
-        <!-- TraceEvent 4.0.2 references both assemblies but omits them from its NuGet dependencies. -->
-        <PackageReference Include="Microsoft.Bcl.HashCode" />
-        <PackageReference Include="System.IO.Hashing" />
         <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
     </ItemGroup>
 
