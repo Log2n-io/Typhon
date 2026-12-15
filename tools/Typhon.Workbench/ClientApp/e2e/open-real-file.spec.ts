@@ -1,6 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { DEMO_DIR, seedDemoFile } from './_session';
-import fs from 'node:fs';
+import { closeAllSessions, DEMO_DIR, seedDemoFile } from './_session';
 
 test.describe('Phase 4 — Connect Dialog', () => {
   // #621 — two entry modes. "Open .typhon-trace" is gone: a capture is reached through the database it was recorded
@@ -35,10 +34,7 @@ test.describe('Phase 4 — Connect Dialog', () => {
   });
 
   test('Open Typhon Database → browse to DemoData → pick demo.typhon → open → tree renders', async ({ page, request }) => {
-    // A Typhon database is a bundle DIRECTORY. This used to hand-write a 0-byte `demo.typhon` marker file, which the
-    // engine rejects outright ("a file exists at the bundle path") — a leftover from the pre-bundle layout where the
-    // engine wrote `demo.bin` and the UI picked a separate marker. `seedDemoFile` creates and initialises the real
-    // bundle through the API (and drops its session, releasing the handle), which is what this preamble wanted.
+    await closeAllSessions(request);
     await seedDemoFile(request);
 
     await page.goto('/');
@@ -46,7 +42,8 @@ test.describe('Phase 4 — Connect Dialog', () => {
     await expect(page.getByRole('dialog')).toBeVisible();
 
     // Navigate the FileBrowser to the demo directory by typing into the breadcrumb input.
-    const pathInput = page.getByPlaceholder(/path/i).first();
+    await page.getByRole('tab', { name: 'Database', exact: true }).click();
+    const pathInput = page.getByPlaceholder('Path…', { exact: true });
     await pathInput.fill(DEMO_DIR);
 
     // Wait for the listing to show the demo file; click it to select.
