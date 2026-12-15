@@ -41,7 +41,7 @@ internal sealed class BackupDrillCommand : Command<BackupDrillCommand.Settings>
         // ReSharper restore UnusedAutoPropertyAccessor.Global
     }
 
-    protected override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, Settings settings, CancellationToken cancellationToken)
         => BackupCli.RejectLeftovers(context, settings) is var usage and >= 0 ? usage : Run(settings, AnsiConsole.Console, Console.Out, cancellationToken);
 
     internal static int Run(Settings settings, IAnsiConsole console, TextWriter json, CancellationToken ct)

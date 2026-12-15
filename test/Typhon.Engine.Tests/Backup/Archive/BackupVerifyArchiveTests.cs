@@ -19,7 +19,7 @@ class BackupVerifyArchiveTests : ArchiveTestBase<BackupVerifyArchiveTests>
 
     private string TimelineDir => Path.Combine(StorePath, "wal", _timeline.ToString("D"));
 
-    private string[] SegmentFiles => Directory.GetFiles(TimelineDir, "*.twal").OrderBy(f => f, StringComparer.Ordinal).ToArray();
+    private string[] SegmentFiles => Directory.GetFiles(TimelineDir, "*.twal").Order(StringComparer.Ordinal).ToArray();
 
     /// <summary>A full point, then four archived segments, the store closed.</summary>
     private void Build()

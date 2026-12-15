@@ -23,7 +23,7 @@ setup: |
   sudo mkfs.ext4 -F "/dev/$DEV"
   sudo mkdir -p /nvme && sudo mount "/dev/$DEV" /nvme
   sudo chown "$(whoami)" /nvme
-  # .NET 10 SDK + build the harness (pulls in AntHill.Core + Typhon.Engine).
+  # .NET 11 SDK + build the harness (pulls in AntHill.Core + Typhon.Engine).
   bash bench/aws/install-dotnet.sh   # the SDK band global.json pins
   export PATH="$HOME/.dotnet:$PATH"
   dotnet build demo/AntHill/AntHill.Harness/AntHill.Harness.csproj -c Release
@@ -34,7 +34,7 @@ run: |
   # Profile on fast LOCAL NVMe — cd there so traces + report land on local disk.
   cd /nvme
   HARNESS=~/sky_workdir/demo/AntHill/AntHill.Harness
-  dotnet "$HARNESS/bin/Release/net10.0/AntHill.Harness.dll" \
+  dotnet "$HARNESS/bin/Release/net11.0/AntHill.Harness.dll" \
     --scenario "$HARNESS/scenarios/anthill-500k-stress.yaml"
   RC=$?
   # Always retrieve whatever artifacts exist — even a failed run's partial traces.

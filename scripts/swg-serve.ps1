@@ -74,7 +74,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $repo "demo/SwgTatooine/SwgTatooine.Server/bin/$Configuration/net10.0/SwgTatooine.Server.exe"
+$exe = Join-Path $repo "demo/SwgTatooine/SwgTatooine.Server/bin/$Configuration/net11.0/SwgTatooine.Server.exe"
 
 # Always, not only when the exe is missing: building only when absent means an edited source file runs as its old binary,
 # which is the "stale test bin" failure this repository has been bitten by before. msbuild's own up-to-date check makes a

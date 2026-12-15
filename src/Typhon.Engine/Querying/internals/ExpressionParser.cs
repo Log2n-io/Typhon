@@ -478,31 +478,21 @@ internal static class ExpressionParser
     #region DNF AST
 
     /// <summary>Intermediate AST node for DNF normalization.</summary>
-    private abstract class DnfNode { }
+    private closed class DnfNode;
 
-    private sealed class LeafNode : DnfNode
+    private sealed class LeafNode(Expression expr, bool negated) : DnfNode
     {
-        public readonly Expression Expr;
-        public readonly bool Negated;
-
-        public LeafNode(Expression expr, bool negated = false)
-        {
-            Expr = expr;
-            Negated = negated;
-        }
+        public readonly Expression Expr = expr;
+        public readonly bool Negated = negated;
     }
 
-    private sealed class AndNode : DnfNode
+    private closed class BranchNode(List<DnfNode> children) : DnfNode
     {
-        public readonly List<DnfNode> Children;
-        public AndNode(List<DnfNode> children) { Children = children; }
+        public readonly List<DnfNode> Children = children;
     }
 
-    private sealed class OrNode : DnfNode
-    {
-        public readonly List<DnfNode> Children;
-        public OrNode(List<DnfNode> children) { Children = children; }
-    }
+    private sealed class AndNode(List<DnfNode> children) : BranchNode(children);
+    private sealed class OrNode(List<DnfNode> children) : BranchNode(children);
 
     /// <summary>
     /// Builds a logical AST from an expression tree, handling AND, OR, and NOT.
@@ -554,12 +544,12 @@ internal static class ExpressionParser
     }
 
     /// <summary>Flatten nested nodes of the same type (AND inside AND, OR inside OR).</summary>
-    private static List<DnfNode> FlattenChildren<TNode>(DnfNode left, DnfNode right) where TNode : DnfNode
+    private static List<DnfNode> FlattenChildren<TNode>(DnfNode left, DnfNode right) where TNode : BranchNode
     {
         var result = new List<DnfNode>();
         if (left is TNode sameLeft)
         {
-            result.AddRange(typeof(TNode) == typeof(AndNode) ? ((AndNode)(DnfNode)sameLeft).Children : ((OrNode)(DnfNode)sameLeft).Children);
+            result.AddRange(sameLeft.Children);
         }
         else
         {
@@ -568,7 +558,7 @@ internal static class ExpressionParser
 
         if (right is TNode sameRight)
         {
-            result.AddRange(typeof(TNode) == typeof(AndNode) ? ((AndNode)(DnfNode)sameRight).Children : ((OrNode)(DnfNode)sameRight).Children);
+            result.AddRange(sameRight.Children);
         }
         else
         {
@@ -648,8 +638,7 @@ internal static class ExpressionParser
                 var distributed = new List<DnfNode>(orChild.Children.Count);
                 for (var i = 0; i < orChild.Children.Count; i++)
                 {
-                    var branchChildren = new List<DnfNode>(rest.Count + 1) { orChild.Children[i] };
-                    branchChildren.AddRange(rest);
+                    List<DnfNode> branchChildren = [with(capacity: rest.Count + 1), orChild.Children[i], .. rest];
                     distributed.Add(new AndNode(branchChildren));
                 }
 

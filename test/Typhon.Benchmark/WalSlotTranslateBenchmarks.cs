@@ -17,7 +17,7 @@ namespace Typhon.Benchmark;
 // look like 15-30 % (measured while writing this), which says nothing about the replay the gate is about.
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [JsonExporterAttribute.Full]
 [BenchmarkCategory("Durability", "Recovery")]

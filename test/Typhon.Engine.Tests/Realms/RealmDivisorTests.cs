@@ -81,7 +81,7 @@ class RealmDivisorTests : TestBase<RealmDivisorTests>
         // The system runs on the ticks its TickDivisor lets through (tick % divisor == 0).
         SpinWait.SpinUntil(() => ticks.Count(t => t % tickDivisor == 0) >= runs + 1, TimeSpan.FromSeconds(5));
         runtime.Shutdown();
-        var runTicks = ticks.Where(t => t % tickDivisor == 0).OrderBy(t => t).Take(runs).ToArray();
+        var runTicks = ticks.Where(t => t % tickDivisor == 0).Order().Take(runs).ToArray();
         Assert.That(runTicks, Has.Length.EqualTo(runs), "the system ran");
         return runTicks.Select(t => seen.TryGetValue(t, out var bag) ? bag.ToHashSet() : []).ToList();
     }

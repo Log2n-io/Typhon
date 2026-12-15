@@ -240,7 +240,7 @@ internal sealed class FleetRunnerChecks
         await using var runner = new FleetRunner();
         var settings = new FleetSettings { Kind = "player", Endpoint = Nowhere, Count = 1, AccountsFile = string.Empty };
 
-        var thrown = Assert.ThrowsAsync<InvalidOperationException>(async () => await runner.StartAsync(settings));
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () => await runner.StartAsync(settings));
 
         Assert.Multiple(() =>
         {

@@ -139,7 +139,7 @@ internal sealed class PackChainPageSourceTests
 
             // The bundle has no WAL beside it; the pack source has none at all: WAL checks are the bundle's only, by design (plan Q7).
             static string[] PageFindings(IntegrityReport r) =>
-                r.Findings.Where(f => !f.Code.StartsWith("WAL", StringComparison.Ordinal)).Select(f => $"{f.Code}@{f.Locus}").OrderBy(s => s).ToArray();
+                r.Findings.Where(f => !f.Code.StartsWith("WAL", StringComparison.Ordinal)).Select(f => $"{f.Code}@{f.Locus}").Order().ToArray();
 
             Assert.That(PageFindings(fromPacks), Is.EqualTo(PageFindings(fromFile)),
                 string.Join("; ", fromFile.Findings.Select(f => f.ToString())));

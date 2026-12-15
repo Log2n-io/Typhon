@@ -197,9 +197,9 @@ static class ParallelDispatchBenchmark
             var view = tx.Query<BenchArch>().ToView();
             ids = new EntityId[view.Count];
             var i = 0;
-            foreach (var pk in view)
+            foreach (var id in view.GetEntityEnumerator())
             {
-                ids[i++] = EntityId.FromRaw(pk);
+                ids[i++] = id;
             }
         }
 
@@ -338,7 +338,7 @@ static class ParallelDispatchBenchmark
                     accumulator += h;
                 }
 
-                Thread.VolatileWrite(ref Dummy, accumulator);
+                Volatile.Write(ref Dummy, accumulator);
             }, input: () => view, parallel: true);
         }, new RuntimeOptions { WorkerCount = workers, BaseTickRate = BenchTickRate });
 

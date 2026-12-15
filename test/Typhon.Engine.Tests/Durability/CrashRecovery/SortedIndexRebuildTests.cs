@@ -488,7 +488,7 @@ internal sealed unsafe class SortedIndexRebuildTests : DiskWalEngineFixture
             GC.WaitForPendingFinalizers();
             baseline = epochs.ActiveSlotCount;
 
-            var thrown = Assert.Catch(() => dbe.InitializeArchetypes(), "the open whose worker failed");
+            var thrown = Assert.Catch<System.Exception>(() => dbe.InitializeArchetypes(), "the open whose worker failed");
             var chain = new List<Exception>();
             for (var e = thrown; e != null; e = e.InnerException)
             {
@@ -818,7 +818,7 @@ internal sealed unsafe class SortedIndexRebuildTests : DiskWalEngineFixture
             var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
             bundle = dbe.MMF.BundleDirectory;
             dbe.RegisterComponentFromAccessor<SrRow>();
-            var ex = Assert.Catch(() => dbe.InitializeArchetypes(), "the open fails");
+            var ex = Assert.Catch<System.Exception>(() => dbe.InitializeArchetypes(), "the open fails");
             var cause = ex;
             while (cause != null && cause is not IndexRebuildTempCorruptException)
             {

@@ -107,7 +107,7 @@ catch
 # --- Build -------------------------------------------------------------------------------
 if (-not $NoBuild)
 {
-    $shellBin = "src/Typhon.Shell/bin/$Config/net10.0"
+    $shellBin = "src/Typhon.Shell/bin/$Config/net11.0"
 
     # Decide the tier. Explicit flags win; otherwise auto-detect from whether the engine is built.
     $useFast = $false

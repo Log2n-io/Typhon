@@ -388,7 +388,7 @@ class ExclusiveWindowTests : TestBase<ExclusiveWindowTests>
                     var count = tree.PrepareMoveBatch(moves, ranges.Length, ranges, ref accessor);
                     Assert.That(count, Is.GreaterThan(1), "premise: the batch was cut into ranges");
                     ranges[0].Slot = int.MaxValue;   // a range whose state cannot be found: the finish, applying it, throws
-                    Assert.Catch(() => tree.FinishMoveBatch(moves, ranges.AsSpan(0, count), ref accessor), "premise: the finish failed");
+                    Assert.Catch<System.Exception>(() => tree.FinishMoveBatch(moves, ranges.AsSpan(0, count), ref accessor), "premise: the finish failed");
                 }
                 finally
                 {

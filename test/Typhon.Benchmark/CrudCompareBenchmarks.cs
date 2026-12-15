@@ -16,7 +16,7 @@ class InProcConfig : ManualConfig
 {
     public InProcConfig()
     {
-        AddJob(Job.MediumRun.WithToolchain(InProcessEmitToolchain.Instance).WithWarmupCount(3).WithIterationCount(10));
+        AddJob(Job.MediumRun.WithToolchain(InProcessEmitToolchain.Default).WithWarmupCount(3).WithIterationCount(10));
     }
 }
 

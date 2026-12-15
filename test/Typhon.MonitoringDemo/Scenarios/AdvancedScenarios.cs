@@ -24,7 +24,7 @@ public class MixedWorkloadScenario : IScenario
         var delayMs = config.TargetOpsPerSecond < int.MaxValue ? 1000.0 / config.TargetOpsPerSecond : 0;
 
         // Bootstrap both domains
-        await BootstrapEntitiesAsync(engine, rand, ct);
+        BootstrapEntities(engine, rand, ct);
 
         // Split workers between factory and RPG
         var factoryWorkers = config.WorkerCount / 2;
@@ -211,7 +211,7 @@ public class MixedWorkloadScenario : IScenario
         await Task.WhenAll(workers);
     }
 
-    private async Task BootstrapEntitiesAsync(DatabaseEngine engine, Random rand, CancellationToken ct)
+    private void BootstrapEntities(DatabaseEngine engine, Random rand, CancellationToken ct)
     {
         using var t = engine.CreateQuickTransaction();
 
@@ -254,7 +254,6 @@ public class MixedWorkloadScenario : IScenario
         }
 
         t.Commit();
-        await Task.CompletedTask;
     }
 }
 
@@ -275,7 +274,7 @@ public class HighContentionScenario : IScenario
         var engine = context.Engine;
 
         // Create a small number of "hotspot" entities that everyone fights over
-        await BootstrapHotspotsAsync(engine, rand, ct);
+        BootstrapHotspots(engine, rand, ct);
 
         // No rate limiting - we want maximum contention
         var workers = Enumerable.Range(0, config.WorkerCount).Select(workerId => Task.Run(async () =>
@@ -333,7 +332,7 @@ public class HighContentionScenario : IScenario
         await Task.WhenAll(workers);
     }
 
-    private async Task BootstrapHotspotsAsync(DatabaseEngine engine, Random rand, CancellationToken ct)
+    private void BootstrapHotspots(DatabaseEngine engine, Random rand, CancellationToken ct)
     {
         using var t = engine.CreateQuickTransaction();
 
@@ -359,6 +358,5 @@ public class HighContentionScenario : IScenario
         }
 
         t.Commit();
-        await Task.CompletedTask;
     }
 }

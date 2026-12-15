@@ -68,7 +68,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root   = Split-Path -Parent $PSScriptRoot
 $client = Join-Path $root 'demo/SwgTatooine/SwgTatooine.Client'
-$exe    = Join-Path $root 'demo/SwgTatooine/SwgTatooine.Server/bin/Release/net10.0/SwgTatooine.Server.exe'
+$exe    = Join-Path $root 'demo/SwgTatooine/SwgTatooine.Server/bin/Release/net11.0/SwgTatooine.Server.exe'
 
 # $ErrorActionPreference='Stop' does NOT cover a native command's exit code here: $PSNativeCommandUseErrorActionPreference
 # is False on PowerShell 7.6 by default, so npm and dotnet failures fall through and the stale exe runs. Checked by hand.

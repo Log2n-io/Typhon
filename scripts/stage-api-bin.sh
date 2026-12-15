@@ -14,7 +14,7 @@ CONFIG="${1:-Debug}"
 # DLLs + their XML docs AND every transitive dependency (MemoryPack, K4os,
 # diagnostics), so DocFX resolves all references. A library bin omits the NuGet
 # deps and leaves those signatures unresolved (the InvalidAssemblyReference warns).
-SRC="src/Typhon.Shell/bin/${CONFIG}/net10.0"
+SRC="src/Typhon.Shell/bin/${CONFIG}/net11.0"
 DEST="doc/.api-bin"
 
 if [ ! -d "$SRC" ]; then

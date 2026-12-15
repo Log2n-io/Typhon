@@ -243,7 +243,7 @@ class EntityMapUpdateStagingTests
         var output = staging.ChunkSpan(0).ToArray();
 
         Assert.That(output, Has.Length.EqualTo(count));
-        Assert.That(output.Select(e => e.EntityKey).OrderBy(k => k), Is.EqualTo(Enumerable.Range(0, count).Select(i => 5_000_000L + i)),
+        Assert.That(output.Select(e => e.EntityKey).Order(), Is.EqualTo(Enumerable.Range(0, count).Select(i => 5_000_000L + i)),
             "a permutation of the input");
         for (var i = 1; i < count; i++)
         {
@@ -278,7 +278,7 @@ class EntityMapUpdateStagingTests
         var output = staging.ChunkSpan(0).ToArray();
 
         Assert.That(output, Has.Length.EqualTo(count), "nothing dropped");
-        Assert.That(output.Select(e => e.EntityKey).OrderBy(k => k), Is.EqualTo(Enumerable.Range(0, count).Select(i => 9_000_000L + i)),
+        Assert.That(output.Select(e => e.EntityKey).Order(), Is.EqualTo(Enumerable.Range(0, count).Select(i => 9_000_000L + i)),
             "a permutation of the input");
         for (var i = 1; i < count; i++)
         {

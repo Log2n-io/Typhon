@@ -60,7 +60,7 @@ public static class TriggerDirect
         {
             double x = (i % 10) * 1000;
             double y = (i / 10) * 1000;
-            handles[i] = ts.CreateRegion(stackalloc double[] { x, y, x + 200, y + 200 });
+            handles[i] = ts.CreateRegion([x, y, x + 200, y + 200]);
         }
 
         // --- Prime all regions ---

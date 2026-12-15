@@ -11,7 +11,7 @@
 # WHY PUBLISH, NOT BUILD — this is the whole reason the script exists. `typhon ui` serves the Workbench SPA from
 # `AppContext.BaseDirectory/wwwroot` (resolved explicitly so the packaged tool doesn't inherit the caller's CWD as its
 # content root). That wwwroot is injected by the `_IncludeWorkbenchSpaInPublish` target in Typhon.Shell.csproj, which
-# hooks `ComputeResolvedFilesToPublishList` — a PUBLISH-only target. So `bin/Debug/net10.0/typhon.dll` has no wwwroot
+# hooks `ComputeResolvedFilesToPublishList` — a PUBLISH-only target. So `bin/Debug/net11.0/typhon.dll` has no wwwroot
 # next to it and `typhon ui` answers a bare 404 on `/` with no warning of any kind. A plain `dotnet build` output is
 # NOT a usable CLI. (The `Typhon.Workbench.staticwebassets.runtime.json` left in the build output is a red herring —
 # it only feeds `dotnet run` from the project directory, and WorkbenchHost never consults it.)

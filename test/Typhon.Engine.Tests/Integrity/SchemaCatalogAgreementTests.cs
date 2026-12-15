@@ -51,7 +51,7 @@ internal sealed class SchemaCatalogAgreementTests : IntegrityFixtureBase
             // comparison is over the whole declared set rather than over the storage-bearing subset.
             var offline = view.Fields.ToDictionary(f => f.Name, f => f);
 
-            Assert.That(offline.Keys.OrderBy(n => n), Is.EqualTo(runtimeFields.Keys.OrderBy(n => n)),
+            Assert.That(offline.Keys.Order(), Is.EqualTo(runtimeFields.Keys.Order()),
                 $"'{componentName}': the decoded field set differs from the runtime definition");
 
             foreach (var (fieldName, runtime) in runtimeFields)

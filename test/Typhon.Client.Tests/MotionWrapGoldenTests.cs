@@ -92,7 +92,6 @@ public class MotionWrapGoldenTests
 
     /// <summary>Builds the stream and the replica after each of its frames, and commits both.</summary>
     [Test]
-    [Order(1)]
     public void TheWrappingStreamIsTheCommittedVector()
     {
         var plan = KitchenSink();
@@ -122,7 +121,7 @@ public class MotionWrapGoldenTests
 
     /// <summary>Seventeen segments over a ring eight deep: the head is back where it started, and only the last eight ticks survive.</summary>
     [Test]
-    [Order(2)]
+    [DependsOnTest(nameof(TheWrappingStreamIsTheCommittedVector))]
     public void TheWrappingBuoyTurnsTheRingTwice()
     {
         var store = Replay();
@@ -150,7 +149,7 @@ public class MotionWrapGoldenTests
 
     /// <summary>Replaying the golden stream and evaluating it gives, to the last bit, what the committed vector says — through both evaluation paths.</summary>
     [Test]
-    [Order(3)]
+    [DependsOnTest(nameof(TheWrappingBuoyTurnsTheRingTwice))]
     public void TheWrappingStreamEvaluatesToTheCommittedVector()
     {
         var store = new WorldStore(KitchenSink());

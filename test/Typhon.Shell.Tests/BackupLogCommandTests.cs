@@ -85,7 +85,7 @@ public sealed class BackupLogCommandTests
     [CancelAfter(30_000)]
     public void AGapNoLaterPointCovers_Exits1_AndAnUnreadableSegment_Exits3()
     {
-        var segments = Directory.GetFiles(Path.Combine(_kit.Store, "wal", _kit.Timeline.ToString("D")), "*.twal").OrderBy(f => f, StringComparer.Ordinal)
+        var segments = Directory.GetFiles(Path.Combine(_kit.Store, "wal", _kit.Timeline.ToString("D")), "*.twal").Order(StringComparer.Ordinal)
             .ToList();
         Assert.That(segments.Count, Is.GreaterThanOrEqualTo(3), "premise: a segment between two others");
         File.Delete(segments[1]);

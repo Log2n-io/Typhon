@@ -223,7 +223,7 @@ class HashMapPartitionTests
         var list = ((IEnumerable<long>)map).ToList();
         Assert.That(list.Count, Is.EqualTo(50));
 
-        var sorted = list.OrderBy(x => x).ToList();
+        var sorted = list.Order().ToList();
         for (int i = 0; i < 50; i++)
         {
             Assert.That(sorted[i], Is.EqualTo(i));

@@ -59,9 +59,9 @@ public unsafe class SpatialInsertBenchmarks
         var accessor = seg.CreateChunkAccessor();
         try
         {
+            Span<double> coords = stackalloc double[desc.CoordCount];
             for (int i = 0; i < count; i++)
             {
-                Span<double> coords = stackalloc double[desc.CoordCount];
                 for (int d = 0; d < halfCoord; d++)
                 {
                     double v = clustered ? 5000 + rng.NextDouble() * 100 : rng.NextDouble() * worldSize;
@@ -134,7 +134,7 @@ public unsafe class SpatialQueryBenchmarks
             for (int i = 0; i < EntityCount; i++)
             {
                 double x = rng.NextDouble() * 10000, y = rng.NextDouble() * 10000;
-                _tree.Insert(i + 1, stackalloc double[] { x, y, x + 5, y + 5 }, ref accessor);
+                _tree.Insert(i + 1, [x, y, x + 5, y + 5], ref accessor);
             }
         }
         finally { accessor.Dispose(); }
@@ -155,7 +155,7 @@ public unsafe class SpatialQueryBenchmarks
         for (int q = 0; q < 100; q++)
         {
             double cx = (q % 10) * 1000 + 450;
-            foreach (var _ in _tree.QueryAABB(stackalloc double[] { cx, 4500, cx + 100, 5500 }))
+            foreach (var _ in _tree.QueryAABB([cx, 4500, cx + 100, 5500]))
             {
                 total++;
             }
@@ -170,7 +170,7 @@ public unsafe class SpatialQueryBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            foreach (var _ in _tree.QueryAABB(stackalloc double[] { 0, 0, 5000, 5000 }))
+            foreach (var _ in _tree.QueryAABB([0, 0, 5000, 5000]))
             {
                 total++;
             }
@@ -185,7 +185,7 @@ public unsafe class SpatialQueryBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            foreach (var _ in _tree.QueryAABB(stackalloc double[] { 20000, 20000, 20100, 20100 }))
+            foreach (var _ in _tree.QueryAABB([20000, 20000, 20100, 20100]))
             {
                 total++;
             }
@@ -290,7 +290,7 @@ public unsafe class SpatialCompoundQueryBenchmarks
             for (int i = 0; i < EntityCount; i++)
             {
                 double x = rng.NextDouble() * 10000, y = rng.NextDouble() * 10000;
-                _tree.Insert(i + 1, stackalloc double[] { x, y, x + 5, y + 5 }, ref accessor,
+                _tree.Insert(i + 1, [x, y, x + 5, y + 5], ref accessor,
                     categoryMask: masks[i % 4]);
             }
         }
@@ -313,7 +313,7 @@ public unsafe class SpatialCompoundQueryBenchmarks
         int accepted = 0;
         for (int q = 0; q < 100; q++)
         {
-            foreach (var hit in _tree.QueryAABB(stackalloc double[] { 0, 0, 5000, 5000 }))
+            foreach (var hit in _tree.QueryAABB([0, 0, 5000, 5000]))
             {
                 // Simulate: "is this an enemy?" post-filter without category mask
                 // Uses the payload id to index into a simulated component array
@@ -336,7 +336,7 @@ public unsafe class SpatialCompoundQueryBenchmarks
         for (int q = 0; q < 100; q++)
         {
             // Pass 1: tree does spatial + category filtering (only enemies: 0x01)
-            foreach (var hit in _tree.QueryAABB(stackalloc double[] { 0, 0, 5000, 5000 }, categoryMask: 0x01))
+            foreach (var hit in _tree.QueryAABB([0, 0, 5000, 5000], categoryMask: 0x01))
             {
                 // Pass 2: component-level predicate on the reduced set
                 if (hit.PayloadId % 2 == 0) // ~50% of enemies pass
@@ -359,7 +359,7 @@ public unsafe class SpatialCompoundQueryBenchmarks
         {
             // Category mask 0x01 matches entities inserted with mask 0x01
             // Only the enemy-category entities pass the tree filter
-            foreach (var hit in _tree.QueryAABB(stackalloc double[] { 0, 0, 5000, 5000 }, categoryMask: 0x01))
+            foreach (var hit in _tree.QueryAABB([0, 0, 5000, 5000], categoryMask: 0x01))
             {
                 // Simulate reading health via the payload id and filtering
                 if (hit.PayloadId > 10)
@@ -380,7 +380,7 @@ public unsafe class SpatialCompoundQueryBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            total += _tree.CountInAABB(stackalloc double[] { 0, 0, 5000, 5000 }, categoryMask: 0x01);
+            total += _tree.CountInAABB([0, 0, 5000, 5000], categoryMask: 0x01);
         }
         return total;
     }
@@ -444,7 +444,7 @@ public unsafe class SpatialCountBenchmarks
                 double x = rng.NextDouble() * 10000, y = rng.NextDouble() * 10000;
                 // Alternate category masks: even=0x01, odd=0x02
                 uint mask = (i % 2 == 0) ? 0x01u : 0x02u;
-                _tree.Insert(i + 1, stackalloc double[] { x, y, x + 5, y + 5 }, ref accessor, categoryMask: mask);
+                _tree.Insert(i + 1, [x, y, x + 5, y + 5], ref accessor, categoryMask: mask);
             }
         }
         finally { accessor.Dispose(); }
@@ -467,7 +467,7 @@ public unsafe class SpatialCountBenchmarks
         for (int q = 0; q < 100; q++)
         {
             double cx = (q % 10) * 1000 + 450;
-            total += _tree.CountInAABB(stackalloc double[] { cx, 4500, cx + 100, 5500 });
+            total += _tree.CountInAABB([cx, 4500, cx + 100, 5500]);
         }
         return total;
     }
@@ -480,7 +480,7 @@ public unsafe class SpatialCountBenchmarks
         for (int q = 0; q < 100; q++)
         {
             double cx = (q % 10) * 1000 + 450;
-            foreach (var _ in _tree.QueryAABB(stackalloc double[] { cx, 4500, cx + 100, 5500 }))
+            foreach (var _ in _tree.QueryAABB([cx, 4500, cx + 100, 5500]))
             {
                 total++;
             }
@@ -497,7 +497,7 @@ public unsafe class SpatialCountBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            total += _tree.CountInAABB(stackalloc double[] { 0, 0, 5000, 5000 });
+            total += _tree.CountInAABB([0, 0, 5000, 5000]);
         }
         return total;
     }
@@ -509,7 +509,7 @@ public unsafe class SpatialCountBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            foreach (var _ in _tree.QueryAABB(stackalloc double[] { 0, 0, 5000, 5000 }))
+            foreach (var _ in _tree.QueryAABB([0, 0, 5000, 5000]))
             {
                 total++;
             }
@@ -526,7 +526,7 @@ public unsafe class SpatialCountBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            total += _tree.CountInAABB(stackalloc double[] { -1, -1, 10001, 10001 });
+            total += _tree.CountInAABB([-1, -1, 10001, 10001]);
         }
         return total;
     }
@@ -538,7 +538,7 @@ public unsafe class SpatialCountBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            foreach (var _ in _tree.QueryAABB(stackalloc double[] { -1, -1, 10001, 10001 }))
+            foreach (var _ in _tree.QueryAABB([-1, -1, 10001, 10001]))
             {
                 total++;
             }
@@ -555,7 +555,7 @@ public unsafe class SpatialCountBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            total += _tree.CountInAABB(stackalloc double[] { 0, 0, 5000, 5000 }, categoryMask: 0x01);
+            total += _tree.CountInAABB([0, 0, 5000, 5000], categoryMask: 0x01);
         }
         return total;
     }
@@ -567,7 +567,7 @@ public unsafe class SpatialCountBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            foreach (var _ in _tree.QueryAABB(stackalloc double[] { 0, 0, 5000, 5000 }, categoryMask: 0x01))
+            foreach (var _ in _tree.QueryAABB([0, 0, 5000, 5000], categoryMask: 0x01))
             {
                 total++;
             }
@@ -584,7 +584,7 @@ public unsafe class SpatialCountBenchmarks
         int total = 0;
         for (int q = 0; q < 100; q++)
         {
-            total += _tree.CountInAABB(stackalloc double[] { 20000, 20000, 20100, 20100 });
+            total += _tree.CountInAABB([20000, 20000, 20100, 20100]);
         }
         return total;
     }
@@ -647,7 +647,7 @@ public unsafe class SpatialGameTickBenchmarks
                 double x = rng.NextDouble() * 10000, y = rng.NextDouble() * 10000;
                 _entityCoords[i * 4] = x; _entityCoords[i * 4 + 1] = y;
                 _entityCoords[i * 4 + 2] = x + 5; _entityCoords[i * 4 + 3] = y + 5;
-                _tree.Insert(i + 1, stackalloc double[] { x, y, x + 5, y + 5 }, ref accessor);
+                _tree.Insert(i + 1, [x, y, x + 5, y + 5], ref accessor);
             }
         }
         finally { accessor.Dispose(); }
@@ -675,7 +675,7 @@ public unsafe class SpatialGameTickBenchmarks
             for (int i = 0; i < spawnCount; i++)
             {
                 double x = rng.NextDouble() * 10000, y = rng.NextDouble() * 10000;
-                _tree.Insert(_entityCount + i + 1, stackalloc double[] { x, y, x + 5, y + 5 }, ref accessor);
+                _tree.Insert(_entityCount + i + 1, [x, y, x + 5, y + 5], ref accessor);
                 ops++;
             }
 
@@ -699,7 +699,7 @@ public unsafe class SpatialGameTickBenchmarks
             for (int q = 0; q < 10; q++)
             {
                 double cx = rng.NextDouble() * 9000, cy = rng.NextDouble() * 9000;
-                foreach (var _ in _tree.QueryAABB(stackalloc double[] { cx, cy, cx + 500, cy + 500 }))
+                foreach (var _ in _tree.QueryAABB([cx, cy, cx + 500, cy + 500]))
                 {
                     ops++;
                 }

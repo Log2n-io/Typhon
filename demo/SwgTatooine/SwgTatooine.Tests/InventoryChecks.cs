@@ -544,13 +544,13 @@ internal sealed class InventoryChecks : ServedChecks
         var systems = sim.Runtime.Systems;
         foreach (var type in new[] { typeof(ItemStack), typeof(ItemLedgerEntry), typeof(ItemLedgerHead) })
         {
-            var writers = systems.Where(s => s.Access.Writes.Contains(type) || s.Access.SideWrites.Contains(type)).Select(s => s.Name).OrderBy(n => n);
+            var writers = systems.Where(s => s.Access.Writes.Contains(type) || s.Access.SideWrites.Contains(type)).Select(s => s.Name).Order();
             Assert.That(writers, Is.EqualTo(new[] { "Ledger", "Loot", "Market", "Missions", "Workshop" }), $"the writers of {type.Name}");
         }
 
         foreach (var type in new[] { typeof(Wallet), typeof(LedgerEntry), typeof(LedgerHead) })
         {
-            var writers = systems.Where(s => s.Access.Writes.Contains(type) || s.Access.SideWrites.Contains(type)).Select(s => s.Name).OrderBy(n => n);
+            var writers = systems.Where(s => s.Access.Writes.Contains(type) || s.Access.SideWrites.Contains(type)).Select(s => s.Name).Order();
             Assert.That(writers, Is.EqualTo(new[] { "Ledger", "Market", "Missions", "Workshop" }), $"the writers of {type.Name}");
         }
 

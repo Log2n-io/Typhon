@@ -10,7 +10,7 @@ using System.Text.Unicode;
 namespace Typhon.Protocol;
 
 /// <summary>
-/// The BCL members this assembly needs that netstandard2.1 lacks (#1034, Unity). On .NET each is an inlined call to the runtime's own, so net10.0's
+/// The BCL members this assembly needs that netstandard2.1 lacks (#1034, Unity). On .NET each is an inlined call to the runtime's own, so net11.0's
 /// code is what it was; on netstandard2.1 each is a port that gives the same bits — the golden vectors run against both builds.
 /// </summary>
 internal static class Bcl

@@ -114,7 +114,7 @@ public sealed class UnknownPagesDiagnosticTest
                     if (nextMap > 0)
                     {
                         fs.Seek((long)nextMap * PageSize, SeekOrigin.Begin);
-                        fs.Read(pageBuf, 0, PageSize);
+                        fs.ReadExactly(pageBuf);
                         var extCount = 0;
                         for (var i = 0; i < 2000; i++)
                         {

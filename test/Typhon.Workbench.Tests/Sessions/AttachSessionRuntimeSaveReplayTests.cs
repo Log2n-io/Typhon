@@ -103,7 +103,7 @@ public sealed class AttachSessionRuntimeSaveReplayTests
         await runtime.MetadataReady.WaitAsync(TimeSpan.FromSeconds(5));
 
         var nonExistent = Path.Combine(Path.GetTempPath(), $"does-not-exist-{Guid.NewGuid():N}", "out.typhon-replay");
-        Assert.ThrowsAsync<DirectoryNotFoundException>(
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(
             async () => await runtime.SaveSessionAsync(nonExistent, cts.Token),
             "save must reject a path whose parent directory does not exist");
     }

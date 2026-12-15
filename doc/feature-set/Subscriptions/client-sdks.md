@@ -61,7 +61,7 @@ and send commands in the server's encoding — without being regenerated every t
 
 | SDK | Where | |
 |---|---|---|
-| .NET | [NuGet](https://www.nuget.org/packages/Typhon.Client) | `dotnet add package Typhon.Client --prerelease` (net10.0, netstandard2.1 for Unity) — and [`Typhon.Protocol`](https://www.nuget.org/packages/Typhon.Protocol) alone for a contracts assembly shared with the server |
+| .NET | [NuGet](https://www.nuget.org/packages/Typhon.Client) | `dotnet add package Typhon.Client --prerelease` (net11.0, netstandard2.1 for Unity) — and [`Typhon.Protocol`](https://www.nuget.org/packages/Typhon.Protocol) alone for a contracts assembly shared with the server |
 | TypeScript | [npm](https://www.npmjs.com/package/@typhondb/client) | `npm install @typhondb/client@alpha` (ESM, Node ≥ 22 or a browser) |
 | C | [GitHub Releases](https://github.com/Log2n-io/Typhon/releases) | `typhon-client-native-<version>-<platform>` for linux-x64, windows-x64, macos-arm64: headers, a static and a shared library, and a CMake package — `find_package(TyphonClient)`, then link `Typhon::typhon_client` (static) or `Typhon::typhon_client_shared` |
 
@@ -107,10 +107,10 @@ await bot.FlushCommandsAsync();
   10 k records decodes in ≈ 0.3 ms on the reference laptop.
 - **Packaging**: each release's smoke tests install the packages from the release itself — a server on `Typhon` + `Typhon.Subscriptions.AspNetCore`,
   the .NET client over TCP, the TypeScript tarball over WebSocket, and the C package through `find_package`, static and shared.
-- **Targets**: `Typhon.Protocol` and `Typhon.Client` target `net10.0` and `netstandard2.1` — Unity 2021.2 and later. The `netstandard2.1` builds
+- **Targets**: `Typhon.Protocol` and `Typhon.Client` target `net11.0` and `netstandard2.1` — Unity 2021.2 and later. The `netstandard2.1` builds
   run the same tests, every golden vector among them, on CoreCLR; a run on Mono or IL2CPP is not yet proven, and WebGL has no sockets. A
   contracts assembly for Unity targets `netstandard2.1` and is built with the .NET SDK (its generator's output is C# 8); `ClientOptions` is
-  settable, since Unity's compiler has no `init` setters. The engine and `Typhon.Subscriptions.AspNetCore` are `net10.0` only.
+  settable, since Unity's compiler has no `init` setters. The engine and `Typhon.Subscriptions.AspNetCore` are `net11.0` only.
 
 ## 🧪 Tests
 

@@ -233,10 +233,10 @@ jobs:
           name: packages
           path: artifacts
 
-      # No checkout here, so no global.json: this job only runs `dotnet nuget push`, which any 10.0 SDK does the same.
+      # No checkout here, so no global.json: this job only runs `dotnet nuget push`, which any 11.0 SDK does the same.
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       # Exchanges the GitHub OIDC token for a short-lived (~1h) nuget.org API key via Trusted Publishing.
       # Requires the Trusted Publishing policy + NUGET_USER secret from the provisioning checklist above.

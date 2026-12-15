@@ -114,7 +114,7 @@ internal sealed class RecoveryCorruptionBoundaryTests
         try { Directory.Delete(Path.Combine(_dbDir, ".."), recursive: true); } catch { /* best-effort */ }
     }
 
-    private string[] WalFiles() => Directory.Exists(_walDir) ? Directory.GetFiles(_walDir, "*.wal").OrderBy(p => p, StringComparer.Ordinal).ToArray() : [];
+    private string[] WalFiles() => Directory.Exists(_walDir) ? Directory.GetFiles(_walDir, "*.wal").Order(StringComparer.Ordinal).ToArray() : [];
 
     /// <summary>Opens a WAL segment for reading while the engine still holds it — the writer keeps its handle open.</summary>
     private static FileStream OpenShared(string path)

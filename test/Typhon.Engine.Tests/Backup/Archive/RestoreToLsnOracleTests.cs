@@ -106,7 +106,7 @@ class RestoreToLsnOracleTests : ArchiveTestBase<RestoreToLsnOracleTests>
     private static List<(long Target, long Cut)> Targets(ArchivedWorkloadResult run, int max)
     {
         var floor = run.History[1].Lsn;   // the first point's P
-        var ends = run.Frames.Select(f => f.LastLsn).Where(l => l >= floor).Distinct().OrderBy(l => l).ToList();
+        var ends = run.Frames.Select(f => f.LastLsn).Where(l => l >= floor).Distinct().Order().ToList();
         var all = new List<(long, long)>();
         foreach (var f in run.Frames.Where(f => f.LastLsn >= floor))
         {

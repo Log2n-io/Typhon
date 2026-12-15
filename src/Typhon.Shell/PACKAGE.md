@@ -133,7 +133,7 @@ Prerelease packages are opt-in — the `--prerelease` flag (or "Include prerelea
 
 ## Requirements
 
-- **.NET 10** (`net10.0`) SDK/runtime.
+- **.NET 11** (`net11.0`) SDK/runtime.
 
 ## Links
 

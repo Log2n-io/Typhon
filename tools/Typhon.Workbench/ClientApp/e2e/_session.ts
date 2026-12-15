@@ -5,7 +5,7 @@ import path from 'node:path';
 // Shared session helpers for the Stage-1 e2e suites (slice / nav-history / palette / density / session-switch).
 // All `/api/...` calls route through the Vite dev proxy at :5173 so the bootstrap token is auto-attached.
 
-export const DEMO_DIR = path.resolve('../bin/Debug/net10.0/DemoData');
+export const DEMO_DIR = path.resolve('../bin/Debug/net11.0/DemoData');
 
 export async function closeAllSessions(request: APIRequestContext): Promise<void> {
   const list = await request.get('http://localhost:5173/api/sessions');

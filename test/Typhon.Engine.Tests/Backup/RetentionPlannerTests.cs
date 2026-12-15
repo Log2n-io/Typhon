@@ -158,7 +158,7 @@ internal sealed class RetentionPlannerTests
     public void Mutant_MinKeepCountingUnrestorablePoints_IsReported()
     {
         var view = BrokenNewestView();
-        var all = view.Catalog.Packs.Select(p => p.BackupId).Distinct().OrderByDescending(i => i).Take(2).ToList();
+        var all = view.Catalog.Packs.Select(p => p.BackupId).Distinct().OrderDescending().Take(2).ToList();
 
         RuleMutants.AssertDetects("BKP-14", "BKP-14: MinKeep", () => AssertMinKeepHonoured(view, all, 2));
     }
@@ -400,7 +400,7 @@ internal sealed class RetentionPlannerTests
     /// <summary>The newest MinKeep RESTORABLE points are all kept.</summary>
     internal static void AssertMinKeepHonoured(StoreView view, IReadOnlyCollection<uint> kept, int minKeep)
     {
-        var newest = ChainResolver.RestorablePoints(view).OrderByDescending(i => i).Take(minKeep).ToList();
+        var newest = ChainResolver.RestorablePoints(view).OrderDescending().Take(minKeep).ToList();
         Assert.That(kept, Is.SupersetOf(newest), $"BKP-14: MinKeep {minKeep} promises points {string.Join(", ", newest)}; kept {string.Join(", ", kept)}");
     }
 

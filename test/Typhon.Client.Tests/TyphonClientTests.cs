@@ -187,8 +187,8 @@ public class TyphonClientTests
         await client.ConnectAsync();
         var pending = client.SubscribeAsync("nowhere", 1);
         await client.DisposeAsync();
-        Assert.DoesNotThrowAsync(async () => await client.DisposeAsync());
-        Assert.ThrowsAsync<ArgumentException>(() => pending, "no such group set");
+        await Assert.DoesNotThrowAsync(async () => await client.DisposeAsync());
+        await Assert.ThrowsAsync<ArgumentException>(() => pending, "no such group set");
     }
 
     /// <summary>
@@ -339,7 +339,7 @@ public class TyphonClientTests
             () => transport);
         await client.ConnectAsync();
         await client.CloseAsync();
-        Assert.ThrowsAsync<InvalidOperationException>(() => client.ConnectAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.ConnectAsync());
     }
 
     private static async Task<Outcome> RunUntilDisconnected(FakeTransport transport, IEventHandler handler)

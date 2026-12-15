@@ -89,7 +89,7 @@ class EngineBackupServiceTests : BackupTestBase<EngineBackupServiceTests>
 
     [Test]
     [CancelAfter(15_000)]
-    public void ASecondCallWhileOneRuns_IsRefusedWithBackupInProgress()
+    public async Task ASecondCallWhileOneRuns_IsRefusedWithBackupInProgress()
     {
         using var scope = ServiceProvider.CreateScope();
         var dbe = Open(scope);
@@ -110,7 +110,7 @@ class EngineBackupServiceTests : BackupTestBase<EngineBackupServiceTests>
         try
         {
             Assert.That(frozen.Wait(Budget), Is.True, "premise: the first backup is running");
-            var second = Assert.ThrowsAsync<TyphonException>(() => dbe.Backup.CreateAsync(_store));
+            var second = await Assert.ThrowsAsync<TyphonException>(() => dbe.Backup.CreateAsync(_store));
             Assert.That(second.ErrorCode, Is.EqualTo(TyphonErrorCode.BackupInProgress));
         }
         finally
@@ -124,7 +124,7 @@ class EngineBackupServiceTests : BackupTestBase<EngineBackupServiceTests>
 
     [Test]
     [CancelAfter(15_000)]
-    public void Cancelled_PublishesNothing_AndTheNextPointStillContinuesTheChain()
+    public async Task Cancelled_PublishesNothing_AndTheNextPointStillContinuesTheChain()
     {
         using var scope = ServiceProvider.CreateScope();
         var dbe = Open(scope);
@@ -153,7 +153,7 @@ class EngineBackupServiceTests : BackupTestBase<EngineBackupServiceTests>
             }
         };
 
-        var cancelled = Assert.ThrowsAsync<BackupAbortedException>(() => dbe.Backup.CreateAsync(_store, ct: cts.Token));
+        var cancelled = await Assert.ThrowsAsync<BackupAbortedException>(() => dbe.Backup.CreateAsync(_store, ct: cts.Token));
         Assert.That(cancelled.Reason, Is.EqualTo(BackupAbortReason.Cancelled));
         Assert.That(cancelled.ErrorCode, Is.EqualTo(TyphonErrorCode.BackupAborted));
         Assert.That(cancelled, Is.InstanceOf<BackupException>(), "an application catches every backup failure as a BackupException");
@@ -177,7 +177,7 @@ class EngineBackupServiceTests : BackupTestBase<EngineBackupServiceTests>
     /// </summary>
     [Test]
     [CancelAfter(15_000)]
-    public void ThePacksWriteBuffers_AreTheCoordinatorsResources_WhileThePointIsWritten_AndReleasedAfter()
+    public async Task ThePacksWriteBuffers_AreTheCoordinatorsResources_WhileThePointIsWritten_AndReleasedAfter()
     {
         using var scope = ServiceProvider.CreateScope();
         var dbe = Open(scope);
@@ -207,7 +207,7 @@ class EngineBackupServiceTests : BackupTestBase<EngineBackupServiceTests>
         whileWriting = null;
         cancelAt = CapturePhase.ScannerClaimed;
         Update(dbe, ids, 9);
-        Assert.ThrowsAsync<BackupAbortedException>(() => dbe.Backup.CreateAsync(_store, ct: cts.Token));
+        await Assert.ThrowsAsync<BackupAbortedException>(() => dbe.Backup.CreateAsync(_store, ct: cts.Token));
         Assert.That(whileWriting, Is.Not.Empty, "premise: the abandoned point had its buffers");
         Assert.That(PackBuffers(coordinator), Is.Empty, "released once the point is abandoned");
     }
@@ -276,12 +276,12 @@ class EngineBackupServiceTests : BackupTestBase<EngineBackupServiceTests>
     }
 
     [Test]
-    public void BadArguments_AreRejectedBeforeAnyCapture()
+    public async Task BadArguments_AreRejectedBeforeAnyCapture()
     {
         using var scope = ServiceProvider.CreateScope();
         var dbe = Open(scope);
-        Assert.ThrowsAsync<ArgumentException>(() => dbe.Backup.CreateAsync(""));
-        Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => dbe.Backup.CreateAsync(_store, (BackupRequestKind)7));
+        await Assert.ThrowsAsync<ArgumentException>(() => dbe.Backup.CreateAsync(""));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => dbe.Backup.CreateAsync(_store, (BackupRequestKind)7));
         Assert.That(Directory.Exists(_store), Is.False, "nothing was started");
     }
 

@@ -98,9 +98,9 @@ public sealed class UiCommandTests
     [Test]
     public void FindSchemaAssembly_ReturnsNewestNonRefMatch()
     {
-        // bin/Debug/net10.0/MyApp.dll (older) and bin/Release/net10.0/MyApp.dll (newer) → newest wins.
-        var dbg = Path.Combine(_tempDir, "bin", "Debug", "net10.0");
-        var rel = Path.Combine(_tempDir, "bin", "Release", "net10.0");
+        // bin/Debug/net11.0/MyApp.dll (older) and bin/Release/net11.0/MyApp.dll (newer) → newest wins.
+        var dbg = Path.Combine(_tempDir, "bin", "Debug", "net11.0");
+        var rel = Path.Combine(_tempDir, "bin", "Release", "net11.0");
         Directory.CreateDirectory(dbg);
         Directory.CreateDirectory(rel);
         var older = Path.Combine(dbg, "MyApp.dll");
@@ -118,8 +118,8 @@ public sealed class UiCommandTests
     [Test]
     public void FindSchemaAssembly_SkipsReferenceAssemblies()
     {
-        // Only a ref assembly exists (bin/Debug/net10.0/ref/MyApp.dll) — metadata-only, must NOT be chosen.
-        var refDir = Path.Combine(_tempDir, "bin", "Debug", "net10.0", "ref");
+        // Only a ref assembly exists (bin/Debug/net11.0/ref/MyApp.dll) — metadata-only, must NOT be chosen.
+        var refDir = Path.Combine(_tempDir, "bin", "Debug", "net11.0", "ref");
         Directory.CreateDirectory(refDir);
         File.WriteAllText(Path.Combine(refDir, "MyApp.dll"), "x");
 

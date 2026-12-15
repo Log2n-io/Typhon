@@ -76,7 +76,7 @@ internal sealed class TelemetryListSettings : TelemetryFileSettings
 
 internal sealed class TelemetryListCommand : Command<TelemetryListSettings>
 {
-    protected override int Execute(CommandContext context, TelemetryListSettings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, TelemetryListSettings settings, CancellationToken cancellationToken)
     {
         var file = TelemetryCommandSupport.FilePath(settings.File);
         var model = TelemetryFile.Load(file);
@@ -108,7 +108,7 @@ internal sealed class TelemetryListCommand : Command<TelemetryListSettings>
 
 internal sealed class TelemetryEnableCommand : Command<TelemetryPathSettings>
 {
-    protected override int Execute(CommandContext context, TelemetryPathSettings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, TelemetryPathSettings settings, CancellationToken cancellationToken)
     {
         var r = TelemetryCommandSupport.ResolveOrReport(settings.Path);
         if (r is null)
@@ -137,7 +137,7 @@ internal sealed class TelemetryTraceSettings : TelemetryFileSettings
 /// path, preserving the gate flags. Unlike the flag verbs, the argument is a file path, not a catalog flag path.</summary>
 internal sealed class TelemetryTraceCommand : Command<TelemetryTraceSettings>
 {
-    protected override int Execute(CommandContext context, TelemetryTraceSettings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, TelemetryTraceSettings settings, CancellationToken cancellationToken)
     {
         var model = TelemetryFile.Load(TelemetryCommandSupport.FilePath(settings.File));
 
@@ -208,7 +208,7 @@ internal sealed class TelemetryLiveSettings : TelemetryFileSettings
 /// </remarks>
 internal sealed class TelemetryLiveCommand : Command<TelemetryLiveSettings>
 {
-    protected override int Execute(CommandContext context, TelemetryLiveSettings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, TelemetryLiveSettings settings, CancellationToken cancellationToken)
     {
         var model = TelemetryFile.Load(TelemetryCommandSupport.FilePath(settings.File));
         var port = settings.Port?.Trim();
@@ -263,7 +263,7 @@ internal sealed class TelemetryLiveCommand : Command<TelemetryLiveSettings>
 
 internal sealed class TelemetryDisableCommand : Command<TelemetryPathSettings>
 {
-    protected override int Execute(CommandContext context, TelemetryPathSettings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, TelemetryPathSettings settings, CancellationToken cancellationToken)
     {
         var r = TelemetryCommandSupport.ResolveOrReport(settings.Path);
         if (r is null)
@@ -279,7 +279,7 @@ internal sealed class TelemetryDisableCommand : Command<TelemetryPathSettings>
 
 internal sealed class TelemetryResetCommand : Command<TelemetryPathSettings>
 {
-    protected override int Execute(CommandContext context, TelemetryPathSettings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, TelemetryPathSettings settings, CancellationToken cancellationToken)
     {
         var r = TelemetryCommandSupport.ResolveOrReport(settings.Path);
         if (r is null)
@@ -302,7 +302,7 @@ internal sealed class TelemetryEffectiveSettings : TelemetryFileSettings
 
 internal sealed class TelemetryEffectiveCommand : Command<TelemetryEffectiveSettings>
 {
-    protected override int Execute(CommandContext context, TelemetryEffectiveSettings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, TelemetryEffectiveSettings settings, CancellationToken cancellationToken)
     {
         var model = TelemetryFile.Load(TelemetryCommandSupport.FilePath(settings.File));
         var eff = model.ResolveEffective();
@@ -374,7 +374,7 @@ internal sealed class TelemetryPresetSettings : TelemetryFileSettings
 
 internal sealed class TelemetryPresetCommand : Command<TelemetryPresetSettings>
 {
-    protected override int Execute(CommandContext context, TelemetryPresetSettings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, TelemetryPresetSettings settings, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(settings.Name))
         {
@@ -404,7 +404,7 @@ internal sealed class TelemetryPresetCommand : Command<TelemetryPresetSettings>
 
 internal sealed class TelemetryEditCommand : Command<TelemetryFileSettings>
 {
-    protected override int Execute(CommandContext context, TelemetryFileSettings settings, CancellationToken cancellationToken)
+    public override int Execute(CommandContext context, TelemetryFileSettings settings, CancellationToken cancellationToken)
     {
         if (Console.IsInputRedirected || Console.IsOutputRedirected)
         {

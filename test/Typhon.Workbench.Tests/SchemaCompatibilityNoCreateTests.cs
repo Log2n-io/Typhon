@@ -90,7 +90,7 @@ public sealed class SchemaCompatibilityNoCreateTests
             // fragile against when their rows land in the in-memory dictionary.
             var swgPersisted = lifecycle.Engine.PersistedComponents.Keys
                 .Where(k => k.StartsWith("Swg.", StringComparison.Ordinal))
-                .OrderBy(k => k, StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
                 .ToArray();
             TestContext.Out.WriteLine("SWG components persisted after open: " + string.Join(", ", swgPersisted));
 

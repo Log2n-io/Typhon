@@ -6,11 +6,11 @@
        generator holding engine internals would measure a path no real client takes, and the blueprint claim of AC-20
        is the same argument one level down. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <AssemblyName>SwgTatooine.Bots</AssemblyName>
     <RootNamespace>SwgTatooine.Bots</RootNamespace>
-    <LangVersion>default</LangVersion>
+    <LangVersion>15.0</LangVersion>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <!-- SERVER GC, because this process is a server in every way that matters to the collector: tens of threads, thousands of

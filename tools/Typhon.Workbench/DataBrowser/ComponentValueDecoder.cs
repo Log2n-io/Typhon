@@ -37,7 +37,7 @@ internal static class ComponentValueDecoder
         }
 
         var bytes = componentBytes.Slice(offset, size);
-        var raw = Convert.ToHexString(bytes).ToLowerInvariant();
+        var raw = Convert.ToHexStringLower(bytes);
         var value = field.IsArray ? null
             : field.Type == FieldType.String1024 ? DecodeText(bytes, table)
             : DecodeScalar(field.Type, bytes);

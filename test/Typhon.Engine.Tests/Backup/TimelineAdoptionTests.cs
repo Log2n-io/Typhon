@@ -153,7 +153,7 @@ internal sealed class TimelineAdoptionTests
         using (var provider = Provider(image, bundle))
         using (var scope = provider.CreateScope())
         {
-            var ex = Assert.Catch(() => Open(scope), what);
+            var ex = Assert.Catch<System.Exception>(() => Open(scope), what);
             Assert.That(Flatten(ex), Has.Some.Matches<Exception>(e => e is StorageException { ErrorCode: TyphonErrorCode.InvalidDatabaseBundle }
                                                                        && e.Message.Contains(message)), what);
         }

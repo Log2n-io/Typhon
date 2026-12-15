@@ -27,7 +27,7 @@ internal sealed class RestorePlanTests
     }
 
     private static Dictionary<string, uint> Everything(InMemorySparseFileSystem fs) =>
-        fs.AllFiles.OrderBy(f => f, StringComparer.Ordinal).ToDictionary(f => f, f => Crc32CUtil.Compute(fs.ReadAll(f)));
+        fs.AllFiles.Order(StringComparer.Ordinal).ToDictionary(f => f, f => Crc32CUtil.Compute(fs.ReadAll(f)));
 
     private static RestorePlanPreview Preview(InMemorySparseFileSystem fs, PointSelector point, string target, bool replace = false)
     {

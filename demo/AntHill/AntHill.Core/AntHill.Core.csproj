@@ -2,10 +2,10 @@
   <!-- AntHill.Core — all AntHill gameplay + Typhon-engine code, with ZERO Godot dependency.
        Consumed by AntHill.Demo (Godot app) and AntHill.Harness (console). -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>AntHill.Core</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <LangVersion>default</LangVersion>
+    <LangVersion>15.0</LangVersion>
   </PropertyGroup>
   <ItemGroup>
     <!-- AntHill.Demo and AntHill.Harness were one assembly with this code before the split; they consume
@@ -19,9 +19,9 @@
          transitively via the engine; JetBrains.Annotations is compile-only (#434). -->
     <ProjectReference Include="..\..\..\src\Typhon.Schema.Definition\Typhon.Schema.Definition.csproj" />
     <ProjectReference Include="..\..\..\src\Typhon.Profiler\Typhon.Profiler.csproj" />
-    <PackageReference Include="JetBrains.Annotations" Version="2026.2.0" PrivateAssets="all" />
+    <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
     <!-- AddConsole() sink: no longer flows transitively now that the engine dropped Logging.Console (#434). -->
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.9" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
     <ProjectReference Include="..\..\..\src\Typhon.Analyzers\Typhon.Analyzers.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
     <ProjectReference Include="..\..\..\src\Typhon.Generators\Typhon.Generators.csproj"

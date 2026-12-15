@@ -19,7 +19,7 @@ class InProcessConfig : ManualConfig
     public InProcessConfig()
     {
         var job = BenchmarkDotNet.Jobs.Job.MediumRun.UnfreezeCopy();
-        job.Infrastructure.Toolchain = new InProcessEmitToolchain(TimeSpan.FromMinutes(10), true);
+        job.Infrastructure.Toolchain = InProcessEmitToolchain.Default;
         AddJob(job);
     }
 }

@@ -26,12 +26,12 @@ To keep the world alive everywhere without simulating 10M entities at full rate,
 ## Tech stack
 
 - **Engine:** Typhon, embedded via `ProjectReference` — one process, renderers pull directly from ECS SoA memory.
-- **Client/rendering:** Godot 4.6, C# / .NET 10, Forward+ renderer. Creatures are drawn with per-archetype `MultiMeshInstance3D` and custom vertex/fragment shaders ("alive without animation" via shader-driven bob + align-to-velocity). The ground is a single shader-composited plane (heightmap + pheromone heatmap + density). Fire and smoke use `GpuParticles3D`.
+- **Client/rendering:** Godot 4.6, C# / .NET 11, Forward+ renderer. Creatures are drawn with per-archetype `MultiMeshInstance3D` and custom vertex/fragment shaders ("alive without animation" via shader-driven bob + align-to-velocity). The ground is a single shader-composited plane (heightmap + pheromone heatmap + density). Fire and smoke use `GpuParticles3D`.
 - **Persistence:** WAL + checkpoint files on disk, independent of the Godot process — the basis of the kill-and-recover demo.
 
 ## Current status
 
-AntHill is **buildable and runnable** (Godot 4.6 + .NET 10). It is developed in ten phases (0–9), each a runnable vertical slice:
+AntHill is **buildable and runnable** (Godot 4.6 + .NET 11). It is developed in ten phases (0–9), each a runnable vertical slice:
 
 | Phase | Scope | Status |
 |-------|-------|--------|
@@ -58,7 +58,7 @@ AntHill lives at [`demo/AntHill/`](https://github.com/Log2n-io/Typhon/tree/main/
 - **AntHill.Demo** — the Godot 4 project (scenes, renderers, camera, HUD).
 - **AntHill.Harness** — a headless driver for running the simulation without the Godot client.
 
-Open the `AntHill.Demo` Godot project in Godot 4.6 (with the .NET 10 SDK installed) and run it, or drive the simulation headless through `AntHill.Harness`.
+Open the `AntHill.Demo` Godot project in Godot 4.6 (with the .NET 11 SDK installed) and run it, or drive the simulation headless through `AntHill.Harness`.
 
 ## Links
 

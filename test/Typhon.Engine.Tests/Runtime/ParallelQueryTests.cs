@@ -122,7 +122,7 @@ public class ParallelQueryTests
         RunOneTick(scheduler);
 
         Assert.That(chunksExecuted, Has.Count.EqualTo(4));
-        Assert.That(chunksExecuted.OrderBy(x => x), Is.EqualTo(new[] { 0, 1, 2, 3 }));
+        Assert.That(chunksExecuted.Order(), Is.EqualTo(new[] { 0, 1, 2, 3 }));
     }
 
     [Test]
@@ -150,7 +150,7 @@ public class ParallelQueryTests
         // All entities covered exactly once
         Assert.That(allEntities, Has.Count.EqualTo(totalEntities));
         Assert.That(allEntities.Distinct().Count(), Is.EqualTo(totalEntities));
-        Assert.That(allEntities.OrderBy(x => x), Is.EqualTo(Enumerable.Range(0, totalEntities)));
+        Assert.That(allEntities.Order(), Is.EqualTo(Enumerable.Range(0, totalEntities)));
     }
 
     [Test]

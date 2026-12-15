@@ -563,10 +563,7 @@ internal sealed class CommandExecutor
         }
 
         // Also discover commands from sibling assemblies in the same directory
-        var scanned = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            System.IO.Path.GetFullPath(path)
-        };
+        HashSet<string> scanned = [with(StringComparer.OrdinalIgnoreCase), System.IO.Path.GetFullPath(path)];
 
         var siblingCommands = AssemblySchemaLoader.DiscoverCommandsInDirectory(path, scanned);
         foreach (var (command, _) in siblingCommands)

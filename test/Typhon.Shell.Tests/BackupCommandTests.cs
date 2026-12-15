@@ -393,11 +393,11 @@ public sealed class BackupCommandTests
         Assert.That(again.GetProperty("result").GetProperty("alreadyBase").GetBoolean(), Is.True);
         Assert.That(Compact("99").Code, Is.EqualTo(BackupCli.ExitStoreDamaged), "a point that does not resolve");
 
-        var packs = Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        var packs = Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray();
         var dry = Prune(new BackupPruneCommand.Settings { MinKeep = 1, MaxCount = 1, DryRun = true });
         Assert.That(dry.Code, Is.EqualTo(BackupCli.ExitOk), dry.Text);
         Assert.That(dry.Text, Does.Contain("Would keep 1 point(s) from #3").And.Contain("Would compact #3").And.Contain("Would delete 4 pack(s)"));
-        Assert.That(Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal), Is.EqualTo(packs),
+        Assert.That(Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).Order(StringComparer.Ordinal), Is.EqualTo(packs),
             "a dry run changes nothing");
 
         var applied = Json(Prune(new BackupPruneCommand.Settings { MinKeep = 1, MaxCount = 1, Format = "json" }));
@@ -782,7 +782,7 @@ public sealed class BackupCommandTests
 
     private void TruncateNewestPack()
     {
-        var newest = Directory.GetFiles(Path.Combine(_store, "packs"), "*.tpack").OrderBy(f => f, StringComparer.Ordinal).Last();
+        var newest = Directory.GetFiles(Path.Combine(_store, "packs"), "*.tpack").Order(StringComparer.Ordinal).Last();
         using var fs = new FileStream(newest, FileMode.Open, FileAccess.ReadWrite);
         fs.SetLength(fs.Length - 64);
     }

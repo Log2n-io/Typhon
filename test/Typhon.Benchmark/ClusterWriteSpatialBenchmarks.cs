@@ -28,7 +28,7 @@ partial class ClWsBenchUnit : Archetype<ClWsBenchUnit>
 /// archetype. Each move stays inside its cell, alternating ±0.25 so positions never drift: the steady state of a moving population, no crossing. No fence
 /// runs between operations — the fence is not what is measured.
 /// </summary>
-[InProcess(true)]
+[InProcess]
 [MemoryDiagnoser]
 [BenchmarkCategory("ClusterSpatial", "WriteSpatial")]
 public class ClusterWriteSpatialBenchmarks : IDisposable

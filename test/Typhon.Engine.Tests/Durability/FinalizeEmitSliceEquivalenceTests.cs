@@ -300,7 +300,7 @@ internal sealed class FinalizeEmitSliceEquivalenceTests
         => WalScanner.ScanAll(walDir)
             .Where(r => r.FromFenceBlock && r.Tsn <= WriteFenceTsn + 1)
             .Select(r => $"{r.Tsn}|{r.EntityId:X}|{r.SlotIndex}|{Convert.ToHexString(r.Payload)}")
-            .OrderBy(s => s, StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
             .ToList();
 
     [Test]

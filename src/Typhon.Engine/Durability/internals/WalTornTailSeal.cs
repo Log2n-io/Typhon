@@ -38,7 +38,7 @@ internal static class WalTornTailSeal
         WalSegmentScan torn = default;
         using (var reader = new WalSegmentReader(io))
         {
-            foreach (var path in io.EnumerateSegmentPaths(walDir).OrderBy(p => p, StringComparer.Ordinal))
+            foreach (var path in io.EnumerateSegmentPaths(walDir).Order(StringComparer.Ordinal))
             {
                 if (!reader.OpenSegment(path))
                 {

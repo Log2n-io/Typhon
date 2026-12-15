@@ -71,8 +71,8 @@ class VdbSpatialGridTests
 
         Assert.That(vdb.CellCount, Is.EqualTo(dense.OccupiedCount), "the two must have found the same number of distinct cells");
 
-        var vdbGroups = byVdbKey.Values.Select(g => string.Join(",", g)).OrderBy(s => s).ToList();
-        var denseGroups = byDenseKey.Values.Select(g => string.Join(",", g)).OrderBy(s => s).ToList();
+        var vdbGroups = byVdbKey.Values.Select(g => string.Join(",", g)).Order().ToList();
+        var denseGroups = byDenseKey.Values.Select(g => string.Join(",", g)).Order().ToList();
         Assert.That(vdbGroups, Is.EqualTo(denseGroups), "the two must induce the same partition of the population");
     }
 

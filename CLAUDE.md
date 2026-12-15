@@ -209,9 +209,9 @@ cd test/Typhon.Benchmark
 dotnet run -c Release --filter '*PagedMemoryFile*'
 ```
 
-### Quick POC / single-file scripts (.NET 10)
+### Quick POC / single-file scripts (.NET 10+ SDK)
 
-For throwaway experiments, repro cases, or API exploration that don't belong in the test suite, use .NET 10 single-file execution — no `.csproj` required:
+For throwaway experiments, repro cases, or API exploration that don't belong in the test suite, use single-file execution (available since the .NET 10 SDK) — no `.csproj` required:
 
 ```bash
 dotnet run poc.cs

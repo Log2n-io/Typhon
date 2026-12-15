@@ -32,7 +32,7 @@ dotnet tool install Typhon.Cli --prerelease
 dotnet tool run typhon          # or just `typhon` once restored
 ```
 
-Requires the **.NET 10** SDK/runtime. The `--prerelease` flag is required — prerelease packages are opt-in.
+Requires the **.NET 11** SDK/runtime. The `--prerelease` flag is required — prerelease packages are opt-in.
 
 ## The REPL
 

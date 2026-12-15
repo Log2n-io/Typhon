@@ -1,10 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <!-- netstandard2.1 for Unity (#1034): the same sources, the BCL gaps filled by Compat/ (compiled for that target only), so net10.0's code path
+        <!-- netstandard2.1 for Unity (#1034): the same sources, the BCL gaps filled by Compat/ (compiled for that target only), so net11.0's code path
              is unchanged. The language is the latest on both: what the newer BCL lacks is polyfilled, not avoided. -->
-        <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
-        <LangVersion>latest</LangVersion>
+        <TargetFrameworks>net11.0;netstandard2.1</TargetFrameworks>
+        <LangVersion>15.0</LangVersion>
         <!-- XML doc file: ships in the package for IntelliSense and feeds the published API reference.
              Doc-comment warnings are promoted to errors so drift cannot land silently. -->
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -16,9 +16,9 @@
         <!-- The versions Unity 6.6 itself ships (Editor/Data/BCLExtensions/runtime/netstandard2.1: System.Text.Json 8.0.0.0, Unsafe 6.0.0.0), so a Unity
              project resolves these to its own copies and needs no DLL beside Typhon.Protocol and Typhon.Client: a newer one would be a second copy of an
              assembly Unity already loads. System.Text.Json reads the catalog (source-generated, no feature past 8.0); Unsafe.AsRef the read-only span over
-             Utf8Buffer256 (Codec/Utf8Text.cs). In-box on net10.0. -->
-        <PackageReference Include="System.Text.Json" Version="8.0.6" />
-        <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="6.0.0" />
+             Utf8Buffer256 (Codec/Utf8Text.cs). In-box on net11.0. -->
+        <PackageReference Include="System.Text.Json" />
+        <PackageReference Include="System.Runtime.CompilerServices.Unsafe" />
     </ItemGroup>
 
     <ItemGroup Condition="'$(TargetFramework)' != 'netstandard2.1'">

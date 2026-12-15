@@ -91,7 +91,7 @@ internal static class GoldenFiles
         return array;
     }
 
-    internal static string Hex(ReadOnlySpan<byte> bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
+    internal static string Hex(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(bytes);
 
     private static string Directory()
     {

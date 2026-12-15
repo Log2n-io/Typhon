@@ -154,7 +154,7 @@ public sealed class CaptureShutdownSaveTests
 
         await h.Server.SendShutdownAsync(Timeout15s);
 
-        var failure = Assert.ThrowsAsync<InvalidOperationException>(() => h.AutoSave.WaitAsync(TimeSpan.FromSeconds(15)));
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => h.AutoSave.WaitAsync(TimeSpan.FromSeconds(15)));
         Assert.That(failure.Message, Does.Contain("engine_shutdown"), "the reason names the teardown that asked for the save");
         Assert.That(h.Runtime.AutoSavedPath, Is.Null);
 

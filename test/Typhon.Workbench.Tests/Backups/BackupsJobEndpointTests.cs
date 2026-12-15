@@ -329,13 +329,13 @@ public sealed class BackupsJobEndpointTests
         Assert.That(plan.PackDeletions, Is.Empty, "premise: the reviewed plan deletes nothing");
 
         BackupOperations.Create(_bundle, _store, new BackupCreateOptions { Full = true });
-        var before = Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).OrderBy(f => f).ToList();
+        var before = Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).Order().ToList();
 
         var job = await Terminal((await Start("retention", new BackupRetentionApplyRequestDto(_store, plan.Fingerprint))).JobId);
 
         Assert.That(job.State, Is.EqualTo(BackupJobStates.Error));
         Assert.That(job.Error.Category, Is.EqualTo("plan_changed"));
-        Assert.That(Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).OrderBy(f => f), Is.EqualTo(before), "nothing deleted");
+        Assert.That(Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).Order(), Is.EqualTo(before), "nothing deleted");
 
         var fresh = await Post<BackupRetentionPlanDto>(_client, "/api/backups/retention/plan", new BackupRetentionPlanRequestDto(_store, policy));
         Assert.That(fresh.PackDeletions, Is.Not.Empty, "premise: the plan reviewed now deletes something");

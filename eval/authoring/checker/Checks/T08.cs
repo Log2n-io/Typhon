@@ -10,7 +10,7 @@ namespace EvalChecker;
 public class T08
 {
     [Test]
-    public void Concurrent_Deposits_None_Lost()
+    public async System.Threading.Tasks.Task Concurrent_Deposits_None_Lost()
     {
         using var db = Solution.Open(H.NewDbPath("t08"));
         var accounts = Enumerable.Range(0, 5).Select(_ => Solution.CreateAccount(db)).ToArray();
@@ -31,7 +31,7 @@ public class T08
                 }
             })));
         }
-        Assert.DoesNotThrowAsync(() => Task.WhenAll(tasks));
+        await Assert.DoesNotThrowAsync(() => Task.WhenAll(tasks));
         foreach (var a in accounts)
         {
             Assert.That(Solution.GetBalance(db, a), Is.EqualTo(80), "deposits lost or duplicated");

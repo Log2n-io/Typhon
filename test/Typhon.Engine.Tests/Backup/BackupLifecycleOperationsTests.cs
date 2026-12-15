@@ -112,7 +112,7 @@ internal sealed class BackupLifecycleOperationsTests
     }
 
     private string[] Packs() =>
-        Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray();
 
     /// <summary>A full point and <paramref name="depth"/> − 1 incrementals, on disk; returns the chain id.</summary>
     private Guid WriteChain(int depth)

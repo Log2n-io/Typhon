@@ -88,7 +88,7 @@ public class WebSocketEndpointTests
 
         // TestHost surfaces a refused upgrade as a throw carrying the status, which is also what a browser's WebSocket constructor reports: the handshake
         // failed, with a status that says why, rather than a socket that opens and closes.
-        var error = Assert.ThrowsAsync<InvalidOperationException>(
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
             async () => await client.ConnectAsync(new Uri("http://localhost/ws"), CancellationToken.None).ConfigureAwait(false));
 
         Assert.Multiple(() =>
@@ -174,7 +174,7 @@ public class WebSocketEndpointTests
         var client = host.GetTestServer().CreateWebSocketClient();
         client.ConfigureRequest = request => request.Headers["Sec-WebSocket-Protocol"] = "typhon.99";
 
-        var error = Assert.ThrowsAsync<InvalidOperationException>(
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
             async () => await client.ConnectAsync(new Uri("http://localhost/ws"), CancellationToken.None).ConfigureAwait(false));
 
         Assert.Multiple(() =>

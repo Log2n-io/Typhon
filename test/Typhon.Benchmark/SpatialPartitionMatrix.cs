@@ -27,7 +27,7 @@ namespace Typhon.Benchmark;
 // Everything reported is either a wall-clock measurement taken here or a counter the engine already publishes on
 // SpatialMigrationTelemetry. Nothing is derived from a model.
 //
-// Run:  bin/Release/net10.0/Typhon.Benchmark.exe --profile-partition [--matrix A|B|C|D|all] [--ticks N] [--csv path]
+// Run:  bin/Release/net11.0/Typhon.Benchmark.exe --profile-partition [--matrix A|B|C|D|all] [--ticks N] [--csv path]
 // ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
 [Component("Typhon.Benchmark.SpMat.Pos2", 1, StorageMode = StorageMode.SingleVersion)]

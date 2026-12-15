@@ -59,7 +59,7 @@ internal static class WalScanner
 
         using (var reader = new WalSegmentReader(walIO))
         {
-            foreach (var path in walIO.EnumerateSegmentPaths(walDir).OrderBy(p => p, StringComparer.Ordinal))
+            foreach (var path in walIO.EnumerateSegmentPaths(walDir).Order(StringComparer.Ordinal))
             {
                 if (!reader.OpenSegment(path))
                 {
@@ -115,7 +115,7 @@ internal static class WalScanner
         var chunks = 0;
         var walIO = new WalFileIO();
         using var reader = new WalSegmentReader(walIO);
-        foreach (var path in walIO.EnumerateSegmentPaths(walDir).OrderBy(p => p, StringComparer.Ordinal))
+        foreach (var path in walIO.EnumerateSegmentPaths(walDir).Order(StringComparer.Ordinal))
         {
             if (!reader.OpenSegment(path))
             {

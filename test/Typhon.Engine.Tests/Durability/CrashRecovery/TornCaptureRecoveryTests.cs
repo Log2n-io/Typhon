@@ -1815,7 +1815,7 @@ internal sealed class TornCaptureRecoveryTests : TestBase<TornCaptureRecoveryTes
         ChaosPageIO.DamagePageOnDisk(path, oldTail, PageDamageType.TornPage, PagedMMF.PageSize);
 
         using var scope2 = ServiceProvider.CreateScope();
-        var thrown = Assert.Catch(() => RegisterMarket(scope2.ServiceProvider.GetRequiredService<DatabaseEngine>()),
+        var thrown = Assert.Catch<System.Exception>(() => RegisterMarket(scope2.ServiceProvider.GetRequiredService<DatabaseEngine>()),
             "the open over a torn page backing checkpointed chunks");
         var e = thrown;
         while (e is not InvalidOperationException && e?.InnerException != null)
@@ -2062,7 +2062,8 @@ internal sealed class TornCaptureRecoveryTests : TestBase<TornCaptureRecoveryTes
         }
 
         using var scope2 = ServiceProvider.CreateScope();
-        var thrown = Assert.Catch(() => RegisterMarket(scope2.ServiceProvider.GetRequiredService<DatabaseEngine>()), "the open over a page the directory lost");
+        var thrown = Assert.Catch<System.Exception>(() => RegisterMarket(scope2.ServiceProvider.GetRequiredService<DatabaseEngine>()),
+            "the open over a page the directory lost");
         var e = thrown;
         while (e is not InvalidOperationException && e?.InnerException != null)
         {

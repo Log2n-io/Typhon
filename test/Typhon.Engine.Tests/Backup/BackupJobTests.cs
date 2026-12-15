@@ -99,7 +99,7 @@ class BackupJobTests : BackupTestBase<BackupJobTests>
             Assert.That(ended.Wait(Budget), Is.True, "the job (retention included) did not end");
         }
 
-        var packs = Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        var packs = Directory.GetFiles(Path.Combine(_store, "packs")).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray();
         Assert.That(packs, Is.EqualTo(new[] { "00000003-C.tpack", "00000004-I.tpack" }));
         var status = dbe.Backup.Status;
         Assert.That((status.PointsTotal, status.RestorablePoints, status.RetentionBlocked), Is.EqualTo((4L, 2, BackupRetentionBlock.None)));

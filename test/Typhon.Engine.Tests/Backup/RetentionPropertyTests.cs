@@ -149,7 +149,7 @@ internal sealed class RetentionPropertyTests
     {
         var policy = RandomPolicy(random);
         var before = Restorable(fs);
-        var promisedByMinKeep = before.OrderByDescending(i => i).Take(policy.MinKeep).ToList();
+        var promisedByMinKeep = before.OrderDescending().Take(policy.MinKeep).ToList();
         var drilled = model.NewestDrill.Where(kv => kv.Value).Select(kv => kv.Key).ToList();
         var promisedByDrill = policy.KeepLastDrilled ? drilled.Where(before.Contains).DefaultIfEmpty(0u).Max() : 0u;
 

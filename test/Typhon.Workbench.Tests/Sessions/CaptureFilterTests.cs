@@ -107,7 +107,7 @@ public sealed class CaptureFilterTests
         var summaries = h.Summaries;
         // Tick numbers must be contiguous — the spine guarantees no renumbering.
         var numbers = summaries.Select(s => s.TickNumber).ToArray();
-        Assert.That(numbers, Is.EqualTo(numbers.OrderBy(n => n).ToArray()), "tick numbers must be monotonic");
+        Assert.That(numbers, Is.EqualTo(numbers.Order().ToArray()), "tick numbers must be monotonic");
         for (var i = 1; i < numbers.Length; i++)
         {
             Assert.That(numbers[i] - numbers[i - 1], Is.EqualTo(1u), "tick numbers must be contiguous while idle");

@@ -74,8 +74,8 @@ sealed class LiveGroupSubscriptionTests : TestBase<LiveGroupSubscriptionTests>
                 Assert.That(client.Store.Anomalies, Is.Zero);
             });
 
-            Assert.ThrowsAsync<ArgumentException>(() => client.SubscribeAsync("nowhere", 1));
-            Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.SubscribeAsync(Lists, 0));
+            await Assert.ThrowsAsync<ArgumentException>(() => client.SubscribeAsync("nowhere", 1));
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.SubscribeAsync(Lists, 0));
 
             // The session ends with a request still waiting: it is dropped, never left pending.
             await client.CloseAsync();

@@ -7,10 +7,10 @@
        and run against the current engine. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>disable</Nullable>
-    <LangVersion>default</LangVersion>
+    <LangVersion>15.0</LangVersion>
     <RootNamespace>SwgGuide</RootNamespace>
     <AssemblyName>SwgGuide</AssemblyName>
   </PropertyGroup>

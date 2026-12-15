@@ -678,7 +678,7 @@ class ArchetypeSetMigrationCrashTests : TestBase<ArchetypeSetMigrationCrashTests
                 }
             };
 
-            var thrown = Assert.Catch(() => dbe.InitializeArchetypes(), "the open must refuse a window value of another size");
+            var thrown = Assert.Catch<System.Exception>(() => dbe.InitializeArchetypes(), "the open must refuse a window value of another size");
             var refusal = thrown;
             while (refusal != null && refusal is not InvalidDataException)
             {

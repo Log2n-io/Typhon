@@ -17,7 +17,7 @@ namespace Typhon.Benchmark;
 // fence, for many ticks. No destroys, no spawns after the first tick, no queries, no concurrency. An entity that
 // becomes unreachable here was lost by migration and nothing else.
 //
-// Run: bin/Release/net10.0/Typhon.Benchmark.exe --profile-openmut [--entities N] [--ticks N] [--cell F] [--seeds N]
+// Run: bin/Release/net11.0/Typhon.Benchmark.exe --profile-openmut [--entities N] [--ticks N] [--cell F] [--seeds N]
 // ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
 public static class OpenMutLossProfile

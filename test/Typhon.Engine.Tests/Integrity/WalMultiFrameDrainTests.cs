@@ -120,6 +120,6 @@ internal sealed class WalMultiFrameDrainTests : IntegrityFixtureBase
         => MemoryMarshal.Read<WalSegmentHeader>(File.ReadAllBytes(FirstWrittenSegment(Path.Combine(bundle, "wal")))).FirstLSN;
 
     private static string FirstWrittenSegment(string walDir) => Directory.GetFiles(walDir)
-        .OrderBy(p => p, StringComparer.Ordinal)
+        .Order(StringComparer.Ordinal)
         .First(p => new FileInfo(p).Length > WalSegmentHeader.SizeInBytes);
 }

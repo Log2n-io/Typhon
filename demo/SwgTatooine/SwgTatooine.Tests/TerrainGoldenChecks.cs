@@ -220,7 +220,7 @@ public sealed class TerrainGoldenChecks
     /// The golden, found by walking up for the solution file.
     /// </summary>
     /// <remarks>
-    /// A relative path from the test binary would be a path into <c>bin/Debug/net10.0</c> and would break the first time
+    /// A relative path from the test binary would be a path into <c>bin/Debug/net11.0</c> and would break the first time
     /// the target framework moved. Walking up for a sentinel is the same trick the repo's scripts use and it fails with a
     /// sentence rather than a <c>FileNotFoundException</c> naming a directory nobody recognises.
     /// </remarks>
