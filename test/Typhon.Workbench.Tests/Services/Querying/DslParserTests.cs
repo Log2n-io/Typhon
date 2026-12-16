@@ -113,6 +113,18 @@ public sealed class DslParserTests
     }
 
     [Test]
+    public void Parse_RepeatedStagesKeepIdentifierCaseAndOrder()
+    {
+        var r = DslParser.Parse("from PlayerArch WiTh Pos WITH World.Tag select Pos SELECT World.Tag");
+        Assert.That(r.Errors, Is.Empty);
+        Assert.That(r.Spec.With, Is.EqualTo(new[] { "Pos", "World.Tag" }));
+        Assert.That(r.Spec.Select, Is.EqualTo(r.Spec.With));
+        Assert.That(r.Spec.Without, Is.Empty);
+        Assert.That(r.Spec.Spatial, Is.Empty);
+        Assert.That(r.Spec.Navigate, Is.Empty);
+    }
+
+    [Test]
     public void Parse_NoSelect_SelectIsEmpty()
     {
         // The no-SELECT default must surface as an empty (not null) list so the compiler's projection fallback holds.
@@ -243,6 +255,18 @@ public sealed class DslParserTests
         var r = DslParser.Parse("FROM A WHERE C.F == -42");
         Assert.That(r.Errors, Is.Empty);
         Assert.That(r.Spec.Where.Value, Is.EqualTo(-42L));
+    }
+
+    [Test]
+    public void Parse_LiteralsKeepTheirTypeAndBits()
+    {
+        var integer = DslParser.Parse("FROM A WHERE C.F == 9007199254740993");
+        var fraction = DslParser.Parse("FROM A WHERE C.F == -0.0");
+        var flag = DslParser.Parse("FROM A WHERE C.F == false");
+
+        Assert.That(integer.Spec.Where.Value, Is.TypeOf<long>().And.EqualTo(9007199254740993L));
+        Assert.That(BitConverter.DoubleToInt64Bits((double)fraction.Spec.Where.Value), Is.EqualTo(long.MinValue));
+        Assert.That(flag.Spec.Where.Value, Is.False);
     }
 
     [Test]
