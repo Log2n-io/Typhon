@@ -296,9 +296,9 @@ v11 carries the Tracks + DAGs tables that support the Track→DAG hierarchy [10-
 
 ## 6. ETW off-CPU pump
 
-[`Profiler/internals/EtwSchedulingPump.cs`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Profiler/internals/EtwSchedulingPump.cs)
+[`Diagnostics/EtwSchedulingPump.cs`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Diagnostics/EtwSchedulingPump.cs)
 
-Windows-only, opt-in. Gated on `RuntimeThreadSchedulingActive`. Opens the singleton NT Kernel Logger ETW session with the `ContextSwitch` + `Dispatcher` keywords, runs `TraceEventSession.Source.Process()` on a dedicated thread, and emits one `ThreadContextSwitch` record (kind 254) per ON-CPU slice closed for a Typhon-registered OS thread.
+Windows-only, opt-in. Gated on `RuntimeThreadSchedulingActive`. Requires `Typhon.Diagnostics` to be referenced and `TyphonDiagnostics.Enable()` called before the runtime starts — without it the bootstrap has no `ISchedulingPump` implementation to wire. Opens the singleton NT Kernel Logger ETW session with the `ContextSwitch` + `Dispatcher` keywords, runs `TraceEventSession.Source.Process()` on a dedicated thread, and emits one `ThreadContextSwitch` record (kind 254) per ON-CPU slice closed for a Typhon-registered OS thread.
 
 The pump tracks per-OS-TID state (`StartTick`, `ReadyTick`, `ProcessorNumber`), emits on each `CSwitchOldThread`, and reattributes the record to the correct Workbench lane via a `TargetSlotIdx` payload byte (the pump itself produces the record on its own slot — the wire format separates "producer" from "subject").
 
@@ -335,7 +335,7 @@ Output: off-CPU gaps visible in the Workbench timeline overlaid on the affected 
 
 `ProfilerBootstrap.TryStart(runtime, sp)` runs at the end of `TyphonRuntime.Create`. When `ProfilerActive` is on AND a launch config declares an output channel:
 1. Resolves `ProfilerLaunchConfig` (file + env + optional host DI override via `AddTyphonProfiler` + `ProfilerLaunchOverride`).
-2. Builds exporter list — `FileExporter` for a `.typhon-trace` path, `TcpExporter` for a live port. **CPU sampler starts before metadata is built** so its QPC anchor lands in the trace header (ordering matters).
+2. Builds exporter list — `FileExporter` for a `.typhon-trace` path, `TcpExporter` for a live port. **CPU sampler starts before metadata is built** (if `TyphonDiagnostics.Enable()` was called earlier to register the `ICpuSamplerSession` provider) so its QPC anchor lands in the trace header (ordering matters).
 3. Builds `ProfilerSessionMetadata` (system definitions, archetype catalog, component types, runtime config, resource graph snapshot — all the static-structure tables the Workbench needs to label spans meaningfully).
 4. Calls `TyphonProfiler.Start(parent, metadata, processExitTeardown: FinishStop)`.
 5. Subscribes `runtime.Engine.MMF.DisposingEvent` to `FinishStop` so the trace finalizes deterministically when the engine's storage tears down (after the engine's own shutdown teardown, so engine-shutdown events make it into the trace).
@@ -359,7 +359,7 @@ The cache's `ChunkerVersion` is independent of the trace-file version. Mismatche
 
 ### CPU sampling integration
 
-When `ProfilerCpuSamplingActive` is on, the bootstrap starts an in-process `CpuSamplerSession` via .NET's EventPipe. Samples land in a temp `.nettrace` file; at session stop, [`CpuSampleParser`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Profiler/internals/CpuSampleParser.cs) transcodes and resolves symbols off-thread (the parse can take seconds — running it during shutdown overlap is the optimisation). Results land in the trace file's `CpuSampleSection` (v10+) where the Workbench overlays them on the timeline.
+When `ProfilerCpuSamplingActive` is on **and** `TyphonDiagnostics.Enable()` was called before the runtime started (registering the `ICpuSamplerSession` provider from `Typhon.Diagnostics`), the bootstrap starts an in-process `CpuSamplerSession` via .NET's EventPipe. Samples land in a temp `.nettrace` file; at session stop, [`CpuSampleParser`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Diagnostics/CpuSampleParser.cs) transcodes and resolves symbols off-thread (the parse can take seconds — running it during shutdown overlap is the optimisation). Results land in the trace file's `CpuSampleSection` (v10+) where the Workbench overlays them on the timeline.
 
 ---
 
