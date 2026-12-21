@@ -80,7 +80,7 @@ Each Versioned component, per entity, owns a small linked list of 64-byte chunks
        │ CompRevStorageHeader (28 B):                     │
        │   NextChunkId, Control (AccessControlSmall),     │
        │   FirstItemIndex, ItemCount, ChainLength,        │
-       │   LastCommitRevisionIndex, EntityPK,             │
+       │   Reserved (zero), EntityPK,                     │
        │   CommitSequence                                 │
        │ ─────────────────────────────                    │
        │ CompRevStorageElement[3]   (36 B = 3 × 12)       │
@@ -126,7 +126,7 @@ internal static unsafe void AddCompRev(
 
 The caller is `ComponentRevisionManager.AddCompRev`, reached from the transaction's write paths in `Transaction.ECS.cs` (first mutation, tombstone for a destroy, spawn) and from commit-time conflict resolution in `Transaction.cs`. It reads `UowId => OwningUnitOfWork?.UowId ?? 0` from the current `UnitOfWork` ([01-foundation](01-foundation.md) — `UnitOfWorkContext`, [08-transactions](08-transactions.md) §UowRegistry).
 
-At commit time the only Revision-layer mutation is **clearing the IsolationFlag** (and updating `LastCommitRevisionIndex` on the chain header) — the UowId is already there from the write. There is no second pass that walks the chain and stamps UowIds.
+At commit time the only Revision-layer mutation is **clearing the IsolationFlag** (and incrementing `CommitSequence` on the chain header) — the UowId is already there from the write. There is no second pass that walks the chain and stamps UowIds.
 
 Why does this matter? Two reasons:
 
@@ -200,7 +200,7 @@ After this, the writing transaction can see its own change (it caches `CurCompCo
 
 - An uncommitted entry (`IsolationFlag = true`) is **invisible to every reader except its own writer**. The writer doesn't walk the chain to see its own writes — it uses the cached `CurCompContentChunkId` directly.
 - Cleanup **must not touch a chunk referenced by an `IsolationFlag = true` element**: that chunk's data still belongs to the writing transaction. The skip-phase logic in `CleanUpUnusedEntriesCore` explicitly tests `!enumerator.Current.IsolationFlag` before considering an entry for compaction (line 256).
-- At commit, the per-component commit step (`Transaction.CommitComponentCore`) acquires the chain lock if a conflict handler is provided, runs `DetectAndResolveConflict`, possibly resolves the conflict under the chain lock (`ResolveConflictUnderLock`), appending a new revision past `LastCommitRevisionIndex`, then **clears `IsolationFlag`** on the entry and updates `LastCommitRevisionIndex` on the header. The element is now visible to any reader with TSN ≥ this revision's TSN.
+- At commit, the per-component commit step (`Transaction.CommitComponentCore`) acquires the chain lock if a conflict handler is provided, runs `DetectAndResolveConflict`, possibly resolves the conflict under the chain lock (`ResolveConflictUnderLock`), then **clears `IsolationFlag`** on the entry and increments `CommitSequence` on the header. The element is now visible to any reader with TSN ≥ this revision's TSN.
 
 <a href="assets/typhon-data-mvcc-write.svg">
   <img src="assets/typhon-data-mvcc-write.svg" width="1200" alt="MVCC write path">
@@ -302,7 +302,7 @@ Called by:
 - `Transaction.cs` — `DetectAndResolveConflict` and `ResolveConflictUnderLock` (commit-time conflict resolution; these append *additional* entries to handle write-write races, not the original write).
 - *(Crash recovery does **not** go through `AddCompRev`: `RecoveryApplier` in `Durability/internals/` rebuilds committed chain roots directly via `ComponentRevisionManager.AllocCompRevStorage`.)*
 
-**Not called at commit.** The commit step (`Transaction.CommitComponentCore`) clears `IsolationFlag` on already-stamped entries and updates `LastCommitRevisionIndex` on the chain header. The TSN on the entry was set when the mutation happened; the UowId likewise. If a commit needs to *insert* additional entries (because of conflict resolution), that goes through `AddCompRev` too — but the original user-driven mutation already wrote its entry well before the commit started.
+**Not called at commit.** The commit step (`Transaction.CommitComponentCore`) clears `IsolationFlag` on already-stamped entries and increments `CommitSequence` on the chain header. The TSN on the entry was set when the mutation happened; the UowId likewise. If a commit needs to *insert* additional entries (because of conflict resolution), that goes through `AddCompRev` too — but the original user-driven mutation already wrote its entry well before the commit started.
 
 ### Why the split: write-time vs commit-time
 
