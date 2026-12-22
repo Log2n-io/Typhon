@@ -926,6 +926,50 @@ class TcpExporterControlTests : TestBase<TcpExporterControlTests>
     }
 
     /// <summary>
+    /// A remote Step whose tick cannot start has already faulted when the exporter looks at it, with the engine held and not terminal (#1819). It is not
+    /// refused, and its hold is the remote's: the lease releases it when the Workbench dies.
+    /// </summary>
+    [Test]
+    [VerifiesRule("TC-06")]
+    public void ARemoteStepWhoseTickCannotStart_IsStillReleasedByTheLease()
+    {
+        using var dbe = SetupEngine();
+        using var runtime = NewRuntime(dbe);
+        runtime.Start();
+        var exporter = StartExporter(Allowed, runtime);
+        try
+        {
+            var peer = ControllerOf(exporter);
+            peer.Pause(1);
+            peer.ReadState(s => s.AckSeq == 1 && s.RunState == LiveRunState.Paused);
+
+            runtime.TickPublishStateObserver = _ => throw new InvalidOperationException("no start");
+            runtime.OnRunStateChanged += (_, c) =>
+            {
+                if (c.Current == RunState.Stepping)
+                {
+                    // On the exporter's thread, inside its Step call: hold it until the step has faulted (the task completes right after Paused is stored).
+                    SpinWait.SpinUntil(() => runtime.RunState == RunState.Paused, 5000);
+                    Thread.Sleep(50);
+                }
+            };
+            peer.Step(2, 1);
+            var state = peer.ReadState(s => s.AckSeq == 2);
+            Assert.That(state.IsRefused, Is.False, "the engine is held, not stopped or faulted");
+            Assert.That(runtime.LastTickOutcome.Reason, Is.EqualTo(TickOutcomeReason.TickStartFailure), "premise: the stepped tick could not start");
+
+            runtime.TickPublishStateObserver = null;
+            peer.Dispose();
+            WaitFor(() => runtime.RunState == RunState.Running, "the lease releases the hold the failed step left", LeaseMs + 3000);
+        }
+        finally
+        {
+            Stop(exporter);
+            runtime.Shutdown();
+        }
+    }
+
+    /// <summary>
     /// Review 2: a remote Step made while Running holds nothing until its last paced tick. A controller that dies mid-step must not leave the engine held
     /// once that tick is reached — the lease keeps trying while its generation is current, and the engine ends running, never held.
     /// </summary>

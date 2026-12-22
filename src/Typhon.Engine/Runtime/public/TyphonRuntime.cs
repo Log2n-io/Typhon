@@ -312,7 +312,8 @@ public sealed partial class TyphonRuntime : IDisposable
     public TickOutcome LastTickOutcome { get; private set; }
 
     /// <summary>
-    /// Fires once when a tick is aborted under <see cref="SystemExceptionPolicy.AbortTickAndStop"/>, on the tick thread, after the tick has fully drained.
+    /// Fires once when a tick leaves the runtime terminal — aborted under <see cref="SystemExceptionPolicy.AbortTickAndStop"/>, or its fence or its flush
+    /// failed for good, under any policy (<see cref="TickOutcome.Reason"/>) — on the tick thread, after the tick has fully drained.
     /// Never fires for a successful tick, and never fires twice — the runtime is terminal after an abort. The handler should stop the runtime
     /// (<see cref="FatalStop"/>) and let the host decide whether to exit or rebuild the engine.
     /// <para>
@@ -463,6 +464,8 @@ public sealed partial class TyphonRuntime : IDisposable
         // Wire tick lifecycle hooks
         Scheduler.TickStartCallback = OnTickStartInternal;
         Scheduler.TickEndCallback = OnTickEndInternal;
+        Scheduler.TickEscapedCallback = OnTickEscapedInternal;
+        Scheduler.TickStartFailedCallback = () => _currentUow != null;
         Scheduler.SystemStartCallback = OnSystemStartInternal;
         Scheduler.SystemEndCallback = OnSystemEndInternal;
         Scheduler.ParallelQueryPrepareCallback = OnParallelQueryPrepare;
@@ -1146,6 +1149,8 @@ public sealed partial class TyphonRuntime : IDisposable
         {
             UnnoteTicking();   // no tick runs any more: a write from any thread is legal again (#1651)
         }
+        // Before OnShutdown: no tick is coming for a pending step, and a handler waiting on one would wait for the cancellation that follows it.
+        Scheduler.CancelStepWaiters();
         CloseInTick(null);
 
         StopInternal(true);
@@ -1184,32 +1189,38 @@ public sealed partial class TyphonRuntime : IDisposable
         // No-op unless the profiler was self-wired by ProfilerBootstrap.TryStart.
         ProfilerBootstrap.BeginStop();
 
-        // Execute OnShutdown callback with a dedicated transaction
-        if (runOnShutdown && OnShutdown != null)
+        // Whatever the handler or its Immediate commit throws (a dead WAL, for one), the scheduler stops: the exception surfaces after.
+        try
         {
-            using var serial = DagThread.Serial();   // OnShutdown is a runtime serial point (#1651)
-            using var tx = Engine.CreateQuickTransaction(DurabilityMode.Immediate);
-            var ctx = new TickContext
+            // Execute OnShutdown callback with a dedicated transaction
+            if (runOnShutdown && OnShutdown != null)
             {
-                TickNumber = Scheduler.CurrentTickNumber,
-                WorldTick = Scheduler.CurrentWorldTick,
-                DeltaTime = 0f,
-                Transaction = tx,
-                CreateSideTransaction = _createSideTxDelegate,
-                Entities = PooledEntityList.Empty,
-                TierBudgetMetrics = _previousTickMetrics,
-                SpatialGrid = new SpatialGridAccessor(Engine?.Realm0Grid),
-                Subscriptions = _subscriptionsRuntime?.Commands,
-                CommandBuffer = _entityCommands,
-                // Runs on whichever thread called Shutdown()/FatalStop() — no worker slot belongs to it (#860).
-                WorkerId = TickContext.NonWorkerId,
-                ChunkCount = 1
-            };
-            OnShutdown.Invoke(ctx);
-            tx.Commit();
+                using var serial = DagThread.Serial();   // OnShutdown is a runtime serial point (#1651)
+                using var tx = Engine.CreateQuickTransaction(DurabilityMode.Immediate);
+                var ctx = new TickContext
+                {
+                    TickNumber = Scheduler.CurrentTickNumber,
+                    WorldTick = Scheduler.CurrentWorldTick,
+                    DeltaTime = 0f,
+                    Transaction = tx,
+                    CreateSideTransaction = _createSideTxDelegate,
+                    Entities = PooledEntityList.Empty,
+                    TierBudgetMetrics = _previousTickMetrics,
+                    SpatialGrid = new SpatialGridAccessor(Engine?.Realm0Grid),
+                    Subscriptions = _subscriptionsRuntime?.Commands,
+                    CommandBuffer = _entityCommands,
+                    // Runs on whichever thread called Shutdown()/FatalStop() — no worker slot belongs to it (#860).
+                    WorkerId = TickContext.NonWorkerId,
+                    ChunkCount = 1
+                };
+                OnShutdown.Invoke(ctx);
+                tx.Commit();
+            }
         }
-
-        Scheduler.Shutdown();
+        finally
+        {
+            Scheduler.Shutdown();
+        }
     }
 
     /// <inheritdoc />
@@ -3884,7 +3895,19 @@ public sealed partial class TyphonRuntime : IDisposable
         // Serially, which is a retreat from the ENG-01 design and is priced: about 1 us a spawn plus 0.2 us an indexed field, measured over a hundred
         // 3 000-entity bursts, so the realistic mass-death burst is ~3 ms. Worth removing from the tick eventually, not worth new concurrency inside the
         // B+Tree and the EntityMap to remove today.
-        _entityCommandDrain?.Apply(_entityCommands);
+        //
+        // Caught (#1819): a duplicate unique key in one queued spawn is the application's mistake, and escaping here it skipped the fence and the flush of a
+        // tick whose systems had committed (TP-01a), then ran those systems again under the same number. Its transaction rolls back: no command took effect.
+        Exception commandFailure = null;
+        try
+        {
+            _entityCommandDrain?.Apply(_entityCommands);
+        }
+        catch (Exception ex)
+        {
+            commandFailure = ex;
+            scheduler.ReportDriverFailure(ex);
+        }
 
         // The world clock (#1495, TICK-01): this tick ended — an aborted one too, its number is spent. Both fence arms, one call; the fence's records then
         // carry the next tick's clock, as a commit made between ticks would.
@@ -3947,6 +3970,11 @@ public sealed partial class TyphonRuntime : IDisposable
         // Timed unconditionally (#CLI-04). The InspectorPhase span below measures the same thing but exists only while the profiler records, so with the
         // profiler off there was no durability number at all and typhon.durability.wait.p99 emitted a hard zero. One Stopwatch pair per tick, on the path
         // that just waited for an fsync, is not a cost worth gating — and a gated measurement is how the metric came to be unsourced in the first place.
+        //
+        // Caught, like the fence above and for the same reason (#1819): escaping, it skipped the outcome, the terminal notification and the tick count, so a
+        // step reported zero ticks for one that ran. A dead WAL is terminal; an expired deadline is not (it is the unit of work's, taken at the tick's start,
+        // so a debugger break inside a system spends it on a healthy WAL).
+        Exception flushFailure = null;
         var flushStart = Stopwatch.GetTimestamp();
         try
         {
@@ -3955,13 +3983,6 @@ public sealed partial class TyphonRuntime : IDisposable
                 try
                 {
                     _currentUow?.Flush();
-                }
-                catch (Exception)
-                {
-                    // SUB-02's fourth clause, at the only point it can be observed: the flush throws out of this phase and the publication gate below is never
-                    // reached, so the frames this tick produced would sit in their slots forever. Every session that produced one is closed here instead.
-                    _subscriptionsRuntime?.DiscardFrames();
-                    throw;
                 }
                 finally
                 {
@@ -3976,6 +3997,11 @@ public sealed partial class TyphonRuntime : IDisposable
                 }
             }
         }
+        catch (Exception ex)
+        {
+            flushFailure = ex;
+            scheduler.RecordFlushFailure(ex, ex is not TyphonTimeoutException || Engine.WalManager is { HasFatalError: true });
+        }
         finally
         {
             // In a `finally` for the same reason the stamp above is: a flush that THREW still waited, and it is the slowest durability event the engine can
@@ -3983,10 +4009,6 @@ public sealed partial class TyphonRuntime : IDisposable
             // driver's own thread cannot itself throw, so this cannot displace the flush's exception.
             scheduler.NoteUowFlushMs((float)Stopwatch.GetElapsedTime(flushStart).TotalMilliseconds);
         }
-
-        // Issue #234: compute per-tier budget metrics from this tick's system telemetry, for the next tick's TickContext.
-        ComputeTierBudgetMetrics();
-        CaptureChunkCosts();
 
         // Publish this tick's outcome BEFORE the output phase, so a host reading LastTickOutcome from a subscription callback already sees the verdict.
         // Written on EVERY tick under EVERY policy (#567 AC8b) — a stale outcome must never be mistaken for a fresh one. Under Isolate this is always Success:
@@ -3996,12 +4018,23 @@ public sealed partial class TyphonRuntime : IDisposable
         // nothing but per-system telemetry recorded it. Checked after the abort so a tick carrying both keeps naming the user system that started it.
         var tickAborted = scheduler.IsTickAborted;
         var fenceFailed = !tickAborted && scheduler.IsFenceFailed;
-        LastTickOutcome = tickAborted ? scheduler.AbortedOutcome : fenceFailed 
-            ? scheduler.FenceFailureOutcome : TickOutcome.ForSuccess(scheduler.CurrentTickNumber);
+        LastTickOutcome = tickAborted ? scheduler.AbortedOutcome
+            : fenceFailed ? scheduler.FenceFailureOutcome
+            : flushFailure != null
+                ? new TickOutcome(scheduler.CurrentTickNumber, TickOutcomeReason.FlushFailure, -1, DagScheduler.FlushDriverName, flushFailure)
+            : scheduler.CurrentTickStartFailure is { } startFailure
+                ? new TickOutcome(scheduler.CurrentTickNumber, TickOutcomeReason.TickStartFailure, -1, DagScheduler.TickDriverName, startFailure)
+            : commandFailure != null
+                ? new TickOutcome(scheduler.CurrentTickNumber, TickOutcomeReason.EntityCommandFailure, -1, DagScheduler.TickDriverName, commandFailure)
+                : TickOutcome.ForSuccess(scheduler.CurrentTickNumber);
+
+        // Issue #234: compute per-tier budget metrics from this tick's system telemetry, for the next tick's TickContext.
+        ComputeTierBudgetMetrics();
+        CaptureChunkCosts();
 
         // Publication is the ONE tick-end act carrying tick-wide "this was a good tick" semantics, so it is the only one of the three that may be skipped on an
         // aborted or fence-failed tick (#567) — the fence and the flush above ran unconditionally and must keep doing so, rule TP-01a.
-        if (!tickAborted && !fenceFailed)
+        if (!tickAborted && !fenceFailed && flushFailure == null)
         {
             // Replication publishes here, after the flush, under the same gate as the compute half PLUS the fault check — SUB-02 makes the two skippable
             // together and only together. The extra condition exists because making a replication failure non-terminal (Track.FailureIsTerminal) removed the
@@ -4024,12 +4057,25 @@ public sealed partial class TyphonRuntime : IDisposable
         }
         else
         {
-            // Aborted or fence-failed: same reasoning as the faulted case above, and it has to happen on every such tick rather than only on the first, since
+            // Aborted, fence-failed, or not known durable (SUB-02: a frame never tells a session a story the WAL does not carry): same reasoning as the faulted case above, and it has to happen on every such tick rather than only on the first, since
             // each one can have produced frames of its own.
             _subscriptionsRuntime?.DiscardFrames();
         }
 
-        if ((tickAborted || fenceFailed) && !_tickAbortedNotified)
+        if (tickAborted || fenceFailed)
+        {
+            NotifyTerminalOnce(scheduler);
+        }
+
+        // Last statement of the tick, and on EVERY path through it — an aborted or fence-failed tick seals a journal too, because "nothing was computed or
+        // published" is an observation that needs a sealed record to be read from, not an absence of one.
+        SubscriptionsJournalObserver?.Invoke(_subscriptionsContext);
+    }
+
+    /// <summary>The runtime ran its last tick: fails the callers no later tick will serve, then tells the host. Once; timer thread.</summary>
+    private void NotifyTerminalOnce(DagScheduler scheduler)
+    {
+        if (!_tickAbortedNotified)
         {
             // One event for both verdicts: a host that reacts to OnTickAborted by stopping the runtime wants to do exactly that here too, and
             // TickOutcome.Reason tells the two apart.
@@ -4043,10 +4089,42 @@ public sealed partial class TyphonRuntime : IDisposable
             scheduler.NoteFaulted(LastTickOutcome.FailedSystemException);
             OnTickAborted?.Invoke(this, LastTickOutcome);
         }
+    }
 
-        // Last statement of the tick, and on EVERY path through it — an aborted or fence-failed tick seals a journal too, because "nothing was computed or
-        // published" is an observation that needs a sealed record to be read from, not an absence of one.
-        SubscriptionsJournalObserver?.Invoke(_subscriptionsContext);
+    /// <summary>
+    /// An exception escaped the tick. Dropped before it had a unit of work, it only needs its outcome. Past that, what matters is whether its flush was
+    /// reached: if not, writes may stand that no fence covered, which is a fence failure and terminal (TP-01a); if so the tick is complete and keeps the
+    /// outcome its end published. Timer thread.
+    /// </summary>
+    private void OnTickEscapedInternal(Exception ex, bool bodyReached)
+    {
+        if (!bodyReached)
+        {
+            LastTickOutcome = new TickOutcome(Scheduler.CurrentTickNumber, TickOutcomeReason.TickStartFailure, -1, DagScheduler.TickDriverName, ex);
+            return;
+        }
+
+        var uow = _currentUow;
+        _currentUow = null;
+        if (uow != null)
+        {
+            Scheduler.RecordFenceDriverFailure(ex);
+            _subscriptionsRuntime?.DiscardFrames();
+            try
+            {
+                uow.Dispose();
+            }
+            catch (Exception release)
+            {
+                Scheduler.ReportDriverFailure(release);
+            }
+        }
+
+        if (Scheduler.IsTickAborted || Scheduler.IsFenceFailed)
+        {
+            LastTickOutcome = Scheduler.IsTickAborted ? Scheduler.AbortedOutcome : Scheduler.FenceFailureOutcome;
+            NotifyTerminalOnce(Scheduler);
+        }
     }
 
     /// <summary>

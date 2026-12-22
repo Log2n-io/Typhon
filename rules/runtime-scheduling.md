@@ -396,7 +396,8 @@ this is the only thing that sees it.
     (N checkpoints, a wall-clock age) is timing, not context, so it would either miss the slow violator or refuse the slow compliant host.
     The guide states the obligation and its phantom-data consequence instead.
   verified: SubscriptionsTrackTests.AbortedTick_StillFencesAndFlushes_ButNeitherComputesNorPublishes [VerifiesRule];
-    ShutdownDrainTests.AShutdownDuringATick_LeavesThatTickFenced [VerifiesRule] (red when the drain does not wait)
+    ShutdownDrainTests.AShutdownDuringATick_LeavesThatTickFenced [VerifiesRule] (red when the drain does not wait);
+    TickEndFailureTests.DeferredCommandsThatFail_DoNotCostTheTickItsFenceOrItsNumber [VerifiesRule]
 
 ### TP-02: Parallel cluster dispatch binds to the system's own view archetype `[fatal][silent]`
   invariant a system's cluster-range dispatch binds to the ArchetypeClusterState of THAT system's queried archetype,
@@ -1318,20 +1319,38 @@ releases it (`Resume`), and runs N ticks out of a hold or before one (`Step`), o
             Resume of a pause still pending keeps the phase — the engine never stopped)
 
 ### TC-03: Terminal states win `[fatal]`
-  invariant no tick runs after a tick abort, a fence failure, a Shutdown or a FatalStop, whatever Resume or Step is called: `_held` is separate from
+  invariant no tick runs after a tick abort, a fence failure, a flush the WAL can no longer serve (#1819), a Shutdown or a FatalStop, whatever Resume or Step is called: `_held` is separate from
             `_ticksStopped`, so a resume clears only the hold. Stopped is derived from `_ticksStopped || _workerShutdown` (FatalStop sets only the
-            latter) and Faulted from IsTickAborted || IsFenceFailed; neither is stored, neither is cleared, and Faulted wins over Stopped
+            latter) and Faulted from IsTickAborted || IsFenceFailed; neither is stored, neither is cleared, and Faulted wins over Stopped.
+            A terminal flush failure latches IsFenceFailed with TickOutcomeReason.FlushFailure: one latch, so every terminal gate honours both
   invariant once terminal, Resume returns false, Step returns a faulted task, Pause returns Terminal; a Pause whose drain ends on a tick that aborted
             re-checks after the drain and returns Terminal; pending steps are cancelled by the stop (Shutdown, FatalStop, Dispose: StopWorkers) and
             faulted by a fault (the runtime's tick end, NoteFaulted)
   invariant nothing follows Faulted: TryReachPausedLocked returns early once terminal, so a stepped or pause-pending tick that aborts reports Faulted
             and no Paused after it
-  scope: DagScheduler.RunState, DagScheduler.IsTerminalState, DagScheduler.ExecuteCallbacks, DagScheduler.Hold, DagScheduler.Release, DagScheduler.StepTicks,
+  invariant a throw never leaves the tick's end unreported: the flush's is caught like the fence's, so the outcome, NoteFaulted and OnTickAborted run
+            whatever failed, together or alone. Not terminal when only the flush's deadline expired on a healthy WAL: the tick counts, nothing is
+            published for it, and LastTickOutcome says FlushFailure
+  invariant a throw in the tick's start (an OnFirstTick handler, the tick's setup) runs no system and is not terminal; a pending step never reports it as
+            zero executed ticks: it faults at the boundary and the engine holds (NoteTickDropped). The tick still ends and counts (TP-01a), unless it had
+            no unit of work yet: then nothing was written, and it is dropped whole
+  invariant a tick number whose systems were dispatched never runs again, whatever throws after them: deferred commands that fail, or an
+            OnCriticalOverload handler that throws, are reported and the tick completes; a throw that skipped the fence or the flush is a fence failure
+  invariant the kind of a tick and the waiters it stamps are decided together under _holdLock when a hold or a new step is in play
+            (TryEnterControlledTick), so a step never claims a tick that ran on another step's budget
+  scope: DagScheduler.TryEnterControlledTick, DagScheduler.RunTickStart, TyphonRuntime.OnTickEscapedInternal, DagScheduler.RecordFlushFailure, DagScheduler.NoteTickDropped,
+         TyphonRuntime.OnTickEndInternal,
+         DagScheduler.RunState, DagScheduler.IsTerminalState, DagScheduler.ExecuteCallbacks, DagScheduler.Hold, DagScheduler.Release, DagScheduler.StepTicks,
          DagScheduler.NoteStopped, DagScheduler.NoteFaulted, DagScheduler.CancelStepWaiters, DagScheduler.FaultStepWaiters, TyphonRuntime.Resume,
          TyphonRuntime.Step, TyphonRuntime.FatalStop
   on_violation: a resume restarts a simulation whose systems only partly ran (08 D3), or layers ticks on a fence that did not finish — un-logged page
-                mutations compounding every tick
-  verified: StrictTickAbortRuntimeTests.AfterAnAbort_ResumeIsRefused_StepFaults_AndNoTickRunsAgain [VerifiesRule];
+                mutations compounding every tick; a step completed with Executed = 0 for a tick whose edits committed makes a host apply them twice
+  verified: TickEndFailureTests.AStepWhoseFlushFails_Faults_AndTheRuntimeIsTerminal [VerifiesRule];
+            TickEndFailureTests.AnAbortWhoseFlushAlsoFails_StillFaultsTheStep_AndNamesTheSystem [VerifiesRule];
+            TickEndFailureTests.AFlushThatTimesOut_CountsTheTick_AndIsNotTerminal; TickEndFailureTests.AThrowingOnFirstTick_FaultsTheStep_AndTheRuntimeHolds;
+            TickEndFailureTests.ATickDroppedBeforeItsUnitOfWork_DoesNotCount_AndResumeReportsTheNextTick [VerifiesRule];
+            TickEndFailureTests.AStepLandingAtATicksEntry_DoesNotClaimThatTick; TickEndFailureTests.AThrowingOverloadHandler_DoesNotCostTheTick;
+            StrictTickAbortRuntimeTests.AfterAnAbort_ResumeIsRefused_StepFaults_AndNoTickRunsAgain [VerifiesRule];
             TyphonRuntimeTests.FatalStop_WhilePaused_IsTerminal_AndCancelsAPendingStep [VerifiesRule];
             StrictTickAbortRuntimeTests.AStepThatAborts_EndsTheEventStreamAtFaulted [VerifiesRule] (red without the terminal check)
 

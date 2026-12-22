@@ -608,7 +608,9 @@ internal sealed partial class TcpExporter
                 {
                     // The generation the step was set up under, captured with it; the hold the step reaches carries it (TC-06).
                     var step = runtime.Step((int)command.Steps, ControlSource.Remote, out var generation);
-                    if (step.IsFaulted)
+                    // The state, not the task alone: an accepted step whose first tick could not start has faulted too by now, with the engine held — by this
+                    // step, so the lease must record its generation or nothing releases it once the controller is gone (TC-06, #1819).
+                    if (step.IsFaulted && runtime.RunState is RunState.Faulted or RunState.Stopped)
                     {
                         _ = step.Exception;
                         return new CommandOutcome(0, TerminalRefusal);

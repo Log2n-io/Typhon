@@ -83,7 +83,7 @@ public readonly record struct RunStateChange(RunState Previous, RunState Current
 /// <param name="LastTick">The last tick that ran before the boundary that completed the step.</param>
 /// <param name="Executed">How many ticks ran between the call and that boundary: <c>LastTick - FirstTick + 1</c>. More than asked when a later
 /// <c>Step</c> added its ticks to this one's (budgets add).</param>
-/// <param name="Preempted">A <see cref="TyphonRuntime.Pause(TimeSpan)"/> or a <see cref="TyphonRuntime.Resume()"/> ended the step before its ticks ran
-/// out.</param>
+/// <param name="Preempted">A <see cref="TyphonRuntime.Pause(TimeSpan)"/> ended the step before all the ticks it asked for ran, or a
+/// <see cref="TyphonRuntime.Resume()"/> took away the hold it ends in — even during its last tick: the engine runs on.</param>
 [PublicAPI]
 public readonly record struct StepResult(long FirstTick, long LastTick, int Executed, bool Preempted);
