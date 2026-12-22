@@ -116,7 +116,9 @@ public sealed partial class DagScheduler
 
             if (_overloadDetector.CurrentLevel == OverloadLevel.PlayerShedding && previousLevel != OverloadLevel.PlayerShedding)
             {
-                OnCriticalOverloadCallback?.Invoke();
+                // The application's handler: its throw must not cost the tick, whose systems, fence and flush are done, its count (#1819).
+                try { OnCriticalOverloadCallback?.Invoke(); }
+                catch (Exception ex) { ReportDriverFailure(ex); }
             }
         }
 

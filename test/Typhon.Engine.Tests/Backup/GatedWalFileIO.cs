@@ -80,7 +80,18 @@ internal sealed class GatedWalFileIO : IWalFileIO
         _inner.WriteAligned(handle, offset, data);
     }
 
-    public void FlushBuffers(SafeFileHandle handle) => _inner.FlushBuffers(handle);
+    /// <summary>Makes every later explicit flush throw, which kills the WAL writer.</summary>
+    public volatile bool FailFlush;
+
+    public void FlushBuffers(SafeFileHandle handle)
+    {
+        if (FailFlush)
+        {
+            throw new System.IO.IOException("injected flush failure");
+        }
+
+        _inner.FlushBuffers(handle);
+    }
 
     public void PreAllocate(SafeFileHandle handle, long size) => _inner.PreAllocate(handle, size);
 

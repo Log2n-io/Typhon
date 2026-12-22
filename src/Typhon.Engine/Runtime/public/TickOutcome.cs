@@ -25,7 +25,29 @@ public enum TickOutcomeReason : byte
     /// A system on an engine-internal track (the Fence DAG) threw. This is an engine fault rather than a user-system failure, and it is never reported as a
     /// tick abort — the fence is the work that must complete, so there is no "rest of the tick" left to cancel.
     /// </summary>
-    FenceFailure = 2
+    FenceFailure = 2,
+
+    /// <summary>
+    /// The flush that makes the tick durable failed (#1819). The tick's systems ran, their commits stand and may be durable: never read this as a rollback.
+    /// Terminal when the WAL can take no more writes (<see cref="WalWriteException"/>), and <see cref="TyphonRuntime.OnTickAborted"/> fires. Not terminal when
+    /// the wait only ran out of time: the WAL is healthy, a later flush covers these records, the tick counts and the runtime keeps ticking — but nothing
+    /// was published for it.
+    /// </summary>
+    FlushFailure = 3,
+
+    /// <summary>
+    /// Something threw on the tick driver before any system ran — an <see cref="TyphonRuntime.OnFirstTick"/> handler, the tick's setup. No system ran in this
+    /// tick. Not terminal; a pending <see cref="TyphonRuntime.Step(int)"/> faults and the runtime holds. The tick still ends as any other — fence, flush,
+    /// counted — because in-tick work may already have written. The one exception is a tick that could not even get its unit of work: nothing was written, so it
+    /// is dropped whole and its number runs again.
+    /// </summary>
+    TickStartFailure = 4,
+
+    /// <summary>
+    /// The tick's deferred entity commands (<c>TickContext.Commands</c>) could not be applied, a duplicate unique key for example: none of them took effect.
+    /// Not terminal. The systems' own commits stand; the tick was fenced, flushed, published and counted.
+    /// </summary>
+    EntityCommandFailure = 5
 }
 
 /// <summary>

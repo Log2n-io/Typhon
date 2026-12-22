@@ -31,7 +31,8 @@ time scale that slows *everything* together.
   tick, so tick-counted logic (cooldowns in ticks, divisors, dormancy) and `dt`-based logic slow down and speed up together. The overload response
   (time dilation, see [Overload Management](./overload-management.md)) is the same mechanism: wall interval = base × multiplier ÷ scale.
 - **`RunState`** (`NotStarted`, `Running`, `Paused`, `Stepping`, `Stopped`, `Faulted`) is the pull surface; `OnRunStateChanged` the push.
-  `Stopped` and `Faulted` are terminal: no `Resume` or `Step` ever runs another tick after a shutdown, an aborted tick or a failed fence.
+  `Stopped` and `Faulted` are terminal: no `Resume` or `Step` ever runs another tick after a shutdown, an aborted tick, a failed fence or
+  a flush the WAL can no longer serve.
 
 ## 💻 Usage
 
@@ -62,6 +63,10 @@ Assert.That(runtime.CurrentTickNumber, Is.EqualTo(100));
 
 No wall-clock waits, no `SpinWait.SpinUntil(… CurrentTickNumber …)`: the task completes at the fenced boundary after the last tick, with
 [`StepResult`](xref:Typhon.Engine.StepResult)`(FirstTick, LastTick, Executed, Preempted)`.
+
+A step that faults never means "nothing happened": ticks that ran before the failure, and the failing tick's own commits, stand and may be durable. Do not
+retry its input blindly. When `RunState` is then `Faulted`, reopen the database and read back what is there; when it is `Paused`, a tick could
+not start (an `OnFirstTick` handler threw, for example): its systems did not run, and the runtime can still step.
 
 ### Slow motion, fast forward, unpaced
 

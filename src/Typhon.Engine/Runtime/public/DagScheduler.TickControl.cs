@@ -148,6 +148,15 @@ public sealed partial class DagScheduler
         public int RunTicks;
 
         public bool Preempted;
+
+        // How many ticks the call asked for: a step a pause caught during its last tick ran them all and holds as it promised, so it was not preempted.
+        public int Requested;
+
+        // A resume took the step's hold away: preempted even when every tick ran, since the engine runs on.
+        public bool Released;
+
+        // What dropped a tick this step was waiting for (#1819): the step faults with it at the boundary.
+        public Exception Dropped;
     }
 
     /// <summary>Raised after every run-state transition, on the thread that completed it — possibly the timer thread. Set by the runtime.</summary>
@@ -333,6 +342,13 @@ public sealed partial class DagScheduler
             {
                 TryReachPausedLocked(ref done);
             }
+            else if ((RunState)_runState == RunState.NotStarted && _stepWaiters.Count > 0)
+            {
+                // Steps made before Start, preempted before Start: no tick is coming for them and Start enters Paused directly, so they complete here.
+                done = new StepCompletion(new List<StepWaiter>(_stepWaiters), Volatile.Read(ref _currentTickNumber) - 1);
+                _stepWaiters.Clear();
+                Volatile.Write(ref _unstampedWaiters, 0);
+            }
 
             var state = (RunState)_runState;
             outcome = state is RunState.NotStarted or RunState.Paused ? PauseOutcome.Held : PauseOutcome.Requested;
@@ -454,7 +470,7 @@ public sealed partial class DagScheduler
             {
                 foreach (var w in _stepWaiters)
                 {
-                    w.Preempted = true;
+                    w.Released = true;
                 }
                 done = new StepCompletion(new List<StepWaiter>(_stepWaiters), last);
                 _stepWaiters.Clear();
@@ -488,7 +504,14 @@ public sealed partial class DagScheduler
 
     private void PublishStepBudgetLocked(int ticks)
     {
-        Interlocked.Add(ref _stepBudget, ticks);
+        // Saturating: two steps whose sum passes int.MaxValue wrapped to a negative budget, which runs no tick and never reaches Paused. The timer thread
+        // decrements without the lock, hence the CAS.
+        int budget;
+        do
+        {
+            budget = Volatile.Read(ref _stepBudget);
+        }
+        while (Interlocked.CompareExchange(ref _stepBudget, (int)Math.Min((long)budget + ticks, int.MaxValue), budget) != budget);
         StepBudgetPublishedProbe?.Invoke(Volatile.Read(ref _unstampedWaiters) != 0);
     }
 
@@ -514,7 +537,7 @@ public sealed partial class DagScheduler
                     "The runtime is stopped or faulted: it runs no more ticks, so it cannot step."));
             }
 
-            waiter = new StepWaiter();
+            waiter = new StepWaiter { Requested = ticks };
             var cur = (RunState)_runState;
 
             // StartPaused is a hold from the outset: a Step before Start steps out of it, it does not set a running step's hold (which Start's own hold
@@ -774,6 +797,31 @@ public sealed partial class DagScheduler
     // Timer-thread side
     // ═══════════════════════════════════════════════════════════════
 
+    /// <summary>
+    /// The entry of a tick with a hold or an unstamped step in play: decides its kind, stamps the waiters it is the first tick of and records it as the last
+    /// tick that decided to run, in one step to every control call. Timer thread, after <c>_tickExecuting</c> is set.
+    /// </summary>
+    /// <returns>False when held with no step left: the tick does not run.</returns>
+    private bool TryEnterControlledTick(long tick, out TickKind kind)
+    {
+        lock (_holdLock)
+        {
+            kind = Volatile.Read(ref _held) != 0 ? TickKind.Stepped : TickKind.Normal;
+            if (kind == TickKind.Stepped && !TryConsumeStep())
+            {
+                return false;
+            }
+
+            if (Volatile.Read(ref _unstampedWaiters) != 0)
+            {
+                StampWaiters(tick);   // the first tick after a Step call: it counts from here, and a running step's hold is placed
+            }
+
+            Volatile.Write(ref _lastRunTick, tick);
+            return true;
+        }
+    }
+
     /// <summary>Takes one step from the budget, or reports there is none. Timer thread, at tick entry.</summary>
     private bool TryConsumeStep()
     {
@@ -895,9 +943,17 @@ public sealed partial class DagScheduler
 
         foreach (var w in done)
         {
+            if (w.Dropped != null)
+            {
+                w.Completion.TrySetException(new InvalidOperationException(
+                    "A tick could not start: something threw on the tick driver before any system ran (see the inner exception). The step stopped there and "
+                  + "the runtime holds. Work already committed, by this tick's start or by earlier ticks of the step, stands.", w.Dropped));
+                continue;
+            }
+
             var first = w.FirstTick < 0 ? last + 1 : w.FirstTick;
             var executed = (int)Math.Clamp(last - first + 1, 0, int.MaxValue);
-            w.Completion.TrySetResult(new StepResult(first, last, executed, w.Preempted));
+            w.Completion.TrySetResult(new StepResult(first, last, executed, w.Released || (w.Preempted && executed < w.Requested)));
         }
     }
 
@@ -946,6 +1002,49 @@ public sealed partial class DagScheduler
             Volatile.Write(ref _runState, (int)to);
             SignalHoldLocked();
             EnqueueChangeLocked(new RunStateChange(RunState.NotStarted, to, Volatile.Read(ref _currentTickNumber), ControlSource.Application));
+        }
+    }
+
+    /// <summary>
+    /// The tick's start threw (#1819), so its systems do not run and a pending step can no longer run "exactly N ticks". The step stops, faults at this tick's
+    /// boundary, and the engine holds, as the step promised — a step called during this very tick included: its ticks had not started, and will not. With no
+    /// step pending a running engine carries on. Timer thread, inside the tick.
+    /// </summary>
+    /// <param name="reason">What was thrown.</param>
+    /// <param name="counted">Whether the tick still ends and counts; false when it is dropped whole and its number runs again.</param>
+    private void NoteTickDropped(Exception reason, bool counted)
+    {
+        if (IsTerminalState)
+        {
+            FaultStepWaiters(reason);   // no boundary completes them any more (TryReachPausedLocked)
+            return;
+        }
+
+        lock (_holdLock)
+        {
+            if (!counted)
+            {
+                Volatile.Write(ref _lastRunTick, _currentTickNumber - 1);   // it did not run: a Resume must not report it as the last tick that did
+            }
+
+            if (_stepWaiters.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var w in _stepWaiters)
+            {
+                w.Dropped = reason;
+                w.RunTicks = 0;
+            }
+
+            Interlocked.Exchange(ref _stepBudget, 0);
+            Volatile.Write(ref _holdAtTick, 0);
+            Volatile.Write(ref _unstampedWaiters, 0);
+            if (Interlocked.Exchange(ref _held, 1) == 0)
+            {
+                _holdSource = _holdAtSource;   // a running step's hold, reached early: same owner, same generation as at its own boundary (TC-06)
+            }
         }
     }
 

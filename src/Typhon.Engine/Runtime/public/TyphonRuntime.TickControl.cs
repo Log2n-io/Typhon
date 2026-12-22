@@ -99,8 +99,11 @@ public sealed partial class TyphonRuntime
     /// </summary>
     /// <param name="ticks">At least 1.</param>
     /// <returns>A task completed at the fenced boundary after the last tick (on a thread-pool thread, never inline on the tick driver), with what ran.
-    /// Faulted when the runtime is stopped or faulted, or faults before the ticks ran; canceled when it is stopped.</returns>
+    /// Faulted when the runtime is stopped or faulted, or faults before the ticks ran, or when a tick is dropped (the runtime then holds, and can step
+    /// again); canceled when it is stopped.</returns>
     /// <remarks>
+    /// <para><b>A faulted step is not a rollback.</b> The ticks before the failure ran, and the failing tick's commits stand and may be durable: retrying the
+    /// same input can apply it twice.</para>
     /// <para>A step while stepping adds its ticks to the budget, and every pending task completes at the boundary that reaches
     /// <see cref="RunState.Paused"/>. <see cref="Pause(TimeSpan)"/> and <see cref="Resume()"/> preempt it.</para>
     /// <para>Each stepped tick drains at most <see cref="RuntimeOptions.InTickMaxItemsPerTick"/> in-tick items, exactly as a running tick does, so a step

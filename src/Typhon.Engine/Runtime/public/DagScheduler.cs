@@ -166,6 +166,9 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     private Exception _fenceFailedException;
     private long _fenceFailedTickNumber;
 
+    // Which half of the tick's end failed: the fence, or the flush that makes it durable (#1819). One latch for both, so every terminal gate honours both.
+    private TickOutcomeReason _fenceFailedReason;
+
     // First-failure record, written by whichever thread wins the CAS on _tickAborted — see TryRecordTickAbort for why the latch is taken before these are
     // written, and why that ordering is safe.
     private int _abortedSystemIndex = -1;
@@ -262,6 +265,7 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             // stomp it.
             if (Interlocked.CompareExchange(ref _fenceFailed.Value, 1, 0) == 0)
             {
+                _fenceFailedReason = TickOutcomeReason.FenceFailure;
                 _fenceFailedSystemIndex = sysIdx;
                 _fenceFailedException = ex;
                 _fenceFailedTickNumber = _currentTickNumber;
@@ -282,23 +286,44 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     /// </remarks>
     internal void RecordFenceDriverFailure(Exception ex)
     {
-        LogSystemException(-1, FenceDriverName, ex);
-        if (Interlocked.CompareExchange(ref _fenceFailed.Value, 1, 0) == 0)
+        RecordTickEndFailure(TickOutcomeReason.FenceFailure, FenceDriverName, ex, true);
+    }
+
+    /// <summary>
+    /// The flush that ends the tick threw (#1819). Terminal when the WAL is gone: every later tick would run its systems on writes that can never be durable.
+    /// Before, the throw escaped to the tick driver's safety net, which latched nothing: a <c>Step</c> reported zero ticks for one whose systems had run and
+    /// committed, and a running engine repeated the same tick number for good.
+    /// </summary>
+    /// <param name="ex">What the flush threw.</param>
+    /// <param name="terminal">False when only the wait's deadline expired: the WAL is healthy and a later flush covers these records.</param>
+    internal void RecordFlushFailure(Exception ex, bool terminal) => RecordTickEndFailure(TickOutcomeReason.FlushFailure, FlushDriverName, ex, terminal);
+
+    private void RecordTickEndFailure(TickOutcomeReason reason, string name, Exception ex, bool terminal)
+    {
+        LogSystemException(-1, name, ex);
+        if (terminal && Interlocked.CompareExchange(ref _fenceFailed.Value, 1, 0) == 0)
         {
+            _fenceFailedReason = reason;
             _fenceFailedSystemIndex = -1;
             _fenceFailedException = ex;
             _fenceFailedTickNumber = _currentTickNumber;
         }
 
-        try { UnhandledExceptionCallback?.Invoke(-1, FenceDriverName, ex); }
+        try { UnhandledExceptionCallback?.Invoke(-1, name, ex); }
         catch { /* swallow — the callback itself threw; we are the last line of defence */ }
     }
 
     /// <summary>What <see cref="RecordFenceDriverFailure"/> reports as the failing system's name.</summary>
     internal const string FenceDriverName = "<tick fence>";
 
+    /// <summary>What <see cref="RecordFlushFailure"/> reports as the failing system's name.</summary>
+    internal const string FlushDriverName = "<tick flush>";
+
+    /// <summary>What the tick driver's own safety net reports as the failing system's name.</summary>
+    internal const string TickDriverName = "<tick driver>";
+
     /// <summary>
-    /// True once an engine-track (Fence-DAG) system has thrown. Terminal — never cleared; the tick that follows one is not a tick that completed.
+    /// True once an engine-track (Fence-DAG) system has thrown, or the tick's flush failed for good (#1819). Terminal — never cleared; the tick that follows one is not a tick that completed.
     /// </summary>
     public bool IsFenceFailed => Volatile.Read(ref _fenceFailed.Value) != 0;
 
@@ -320,8 +345,9 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
 
             var idx = _fenceFailedSystemIndex;
             // -1 is the driver's own failure, which has a name but no system; a host reading the outcome should not have to special-case it.
-            var name = (uint)idx < (uint)Systems.Length ? Systems[idx].Name : FenceDriverName;
-            return new TickOutcome(_fenceFailedTickNumber, TickOutcomeReason.FenceFailure, idx, name, _fenceFailedException);
+            var reason = _fenceFailedReason;
+            var name = (uint)idx < (uint)Systems.Length ? Systems[idx].Name : reason == TickOutcomeReason.FlushFailure ? FlushDriverName : FenceDriverName;
+            return new TickOutcome(_fenceFailedTickNumber, reason, idx, name, _fenceFailedException);
         }
     }
 
@@ -532,6 +558,13 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
     /// <summary>Called at tick end (after all systems complete). Flushes/disposes UoW.</summary>
     internal Action<DagScheduler> TickEndCallback;
 
+    /// <summary>Called on the timer thread when an exception escaped the tick, with whether the tick got past its start hook (it then counts) or is dropped.
+    /// Set by TyphonRuntime.</summary>
+    internal Action<Exception, bool> TickEscapedCallback;
+
+    /// <summary>Asked on the timer thread when the start hook threw: must the tick still run its end? Set by TyphonRuntime.</summary>
+    internal Func<bool> TickStartFailedCallback;
+
     /// <summary>
     /// Called before a CallbackSystem/QuerySystem executes. Creates per-system Transaction. Returns TickContext.
     /// Arguments: <c>sysIdx</c>, then the zero-based index of the worker running the system (#860) — the callback stamps it onto
@@ -712,25 +745,18 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
             }
 
             // The tick's kind is decided here, at its start, once (#1695): everything that differs between a paced and a stepped tick switches on it.
-            TickKind kind;
-            if (Volatile.Read(ref _held) != 0)
-            {
-                if (!TryConsumeStep())
-                {
-                    return;   // held, no step: a tick that saw the hold at its entry does not run
-                }
-                kind = TickKind.Stepped;
-                SteppedTickProbe?.Invoke();
-            }
-            else
-            {
-                kind = TickKind.Normal;
-            }
-
+            // With a hold or a new step in play, the kind and the stamping are ONE decision under _holdLock (#1819): decided apart, a Step landing between
+            // the two was stamped with a tick that had consumed someone else's budget, and reported one tick more than it ran. The hold is read before the
+            // waiters, and StepTicks raises the waiter flag before the budget, so a tick that skips the lock belongs to no pending step.
             var tick = _currentTickNumber;
-            if (Volatile.Read(ref _unstampedWaiters) != 0)
+            var kind = TickKind.Normal;
+            if ((Volatile.Read(ref _held) != 0 || Volatile.Read(ref _unstampedWaiters) != 0) && !TryEnterControlledTick(tick, out kind))
             {
-                StampWaiters(tick);   // the first tick after a Step call: it counts from here, and a running step's hold is placed
+                return;   // held, no step: a tick that saw the hold at its entry does not run
+            }
+            if (kind == TickKind.Stepped)
+            {
+                SteppedTickProbe?.Invoke();
             }
 
             _tickKind = kind;
@@ -832,11 +858,13 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         // the WorkerLoop net: log loudly, surface via the hook, drop this tick. (A persistently-throwing tick keeps being surfaced every tick rather
         // than silently — the hook can escalate to graceful shutdown.)
         // Clear the staged flush duration HERE, before the tick runs, not when telemetry consumes it. `NoteUowFlushMs` is stamped in the runtime's `finally`
-        // so a flush that threw still reports its wait — but the throw propagates out of `TickEndCallback`, which this method's own catch below turns into
-        // "log it and drop the tick", so `ComputeAndRecordTelemetry` never runs and never consumes the value. The next successful tick then reported the
-        // FAILED tick's wait, which is precisely what `DagScheduler.Telemetry.cs`'s "a tick that did not flush reports 0 rather than the previous tick's wait"
+        // so a flush that threw still reports its wait — but a throw later in `TickEndCallback` reaches this method's own catch below, which drops the tick,
+        // so `ComputeAndRecordTelemetry` never runs and never consumes the value. The next successful tick then reported the FAILED tick's wait, which is precisely what `DagScheduler.Telemetry.cs`'s "a tick that did not flush reports 0 rather than the previous tick's wait"
         // promises cannot happen. Clearing at the start makes that promise true on every path out of the tick.
         _uowFlushMs = 0f;
+        _tickBodyReached = false;
+        _tickStartFailure = null;
+        var tick = _currentTickNumber;
 
         try
         {
@@ -851,11 +879,67 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         }
         catch (Exception ex)
         {
-            LogSystemException(-1, "<tick driver>", ex);
-            try { UnhandledExceptionCallback?.Invoke(-1, "<tick driver>", ex); }
+            LogSystemException(-1, TickDriverName, ex);
+            try { UnhandledExceptionCallback?.Invoke(-1, TickDriverName, ex); }
             catch { /* swallow — the callback itself threw; we are the last line of defense before the host aborts */ }
+
+            // The owner first (it releases the tick's unit of work and publishes the outcome), then the steps: a caller whose step faults reads that outcome.
+            try { TickEscapedCallback?.Invoke(ex, _tickBodyReached); }
+            catch (Exception cleanup) { LogSystemException(-1, TickDriverName, cleanup); }
+
+            if (!_tickBodyReached)
+            {
+                NoteTickDropped(ex, false);
+            }
+            else if (_currentTickNumber == tick)
+            {
+                // Its systems ran, so its number is spent: running it again would apply their work twice under one number.
+                try { ComputeAndRecordTelemetry(actualTick, Stopwatch.GetTimestamp()); }
+                catch (Exception again)
+                {
+                    LogSystemException(-1, TickDriverName, again);
+                    if (_currentTickNumber == tick)
+                    {
+                        Volatile.Write(ref _currentTickNumber, tick + 1);
+                    }
+                }
+            }
         }
     }
+
+    // Timer thread, one tick each. _tickBodyReached: the tick got past its start hook, so it will count whatever throws. _tickStartFailure: what the start hook
+    // threw when the tick goes on without its systems.
+    private bool _tickBodyReached;
+    private Exception _tickStartFailure;
+
+    /// <summary>What this tick's start threw, null when it did not. Timer thread, inside a tick.</summary>
+    internal Exception CurrentTickStartFailure => _tickStartFailure;
+
+    /// <summary>
+    /// The tick's start hook. When it throws after the tick got its unit of work, in-tick work may already have committed writes that only a fence covers
+    /// (TP-01a), so the tick goes on to its end without its systems (#1819). Before that nothing was written, and the throw drops the tick.
+    /// </summary>
+    /// <returns>Whether the tick's systems may be dispatched.</returns>
+    private bool RunTickStart()
+    {
+        try
+        {
+            TickStartCallback?.Invoke(this);
+            _tickBodyReached = true;
+            return true;
+        }
+        catch (Exception ex) when (TickStartFailedCallback?.Invoke() ?? false)
+        {
+            _tickBodyReached = true;
+            _tickStartFailure = ex;
+            ReportDriverFailure(ex);
+            NoteTickDropped(ex, true);
+            return false;
+        }
+    }
+
+    /// <summary>Logs a throw on the tick driver that does not end the runtime, and tells the host.</summary>
+    internal void ReportDriverFailure(Exception ex) => RecordTickEndFailure(default, TickDriverName, ex, false);
 
     /// <summary>
     /// Emit a <see cref="TraceEventKind.SchedulerMetronomeWait"/> span for the inter-tick wait that just completed. Called on the TickDriver thread
@@ -1393,12 +1477,12 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         TyphonEvent.CurrentTickNumber = (int)_currentTickNumber;
 
         // 2. Tick start hook (TyphonRuntime creates UoW)
-        TickStartCallback?.Invoke(this);
+        var dispatch = RunTickStart();
         InspectorTickStart(_currentTickNumber, tickStartTimestamp);
 
         // 3. Dispatch the in-tick tracks in execution order — one wake/barrier cycle per non-empty track. Tracks
         //    [_deferredTrackStartIndex, count) (Engine-Post) are dispatched later by the runtime after serial fence prep.
-        for (var t = 0; t < _deferredTrackStartIndex; t++)
+        for (var t = 0; dispatch && t < _deferredTrackStartIndex; t++)
         {
             DispatchTrackMultiThreaded(t);
         }
@@ -1443,11 +1527,11 @@ public sealed partial class DagScheduler : HighResolutionTimerServiceBase
         TyphonEvent.CurrentTickNumber = (int)_currentTickNumber;
 
         // Tick start hook
-        TickStartCallback?.Invoke(this);
+        var dispatch = RunTickStart();
         InspectorTickStart(_currentTickNumber, tickStartTimestamp);
 
         // Dispatch the in-tick tracks in execution order. Engine-Post is dispatched separately by the runtime (DispatchTrack).
-        for (var t = 0; t < _deferredTrackStartIndex; t++)
+        for (var t = 0; dispatch && t < _deferredTrackStartIndex; t++)
         {
             RunTrackSingleThreaded(t);
         }

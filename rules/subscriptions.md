@@ -55,7 +55,7 @@
     describing a tick that never becomes durable can never be sent — the committed-tick gate refuses it forever — so the session holding it fills its K slots
     and stalls, while its client's baseline is already ahead of what the WAL can prove. Closing is the only outcome that does not silently diverge. It is
     reached from four places, which are the four ways a tick can fail to publish: an abort, a fence failure, a faulted replication stage, and a flush that
-    threw (the last one from inside the flush phase, because the publication gate below it is never reached).
+    threw (#1819: caught, and the publication gate below it then discards; terminal or not, that tick publishes nothing).
   verified: SubscriptionsTrackTests.NormalTick_RunsFenceThenComputeThenFlushThenPublish,
     SubscriptionsTrackTests.AbortedTick_StillFencesAndFlushes_ButNeitherComputesNorPublishes,
     SubscriptionsTrackTests.AStageThatThrows_DoesNotStopTheEngine,
