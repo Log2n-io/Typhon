@@ -173,7 +173,7 @@ engine's own `Pause` / `Step` / `TimeScale`, recorded with source `Remote`, and 
   [`WallDeltaTime`](xref:Typhon.Engine.TickContext.WallDeltaTime) is the measured wall time since the previous tick (the time held included, flagged by
   `HeldBefore`) — integrating by it teleports entities after a pause and under overload. Use it for wall-clock logic only (a real-time rate limit).
 - **No catch-up debt crosses a hold, a step or a scale change**; a real stall repays at most `MaxCatchUpTicks` ticks.
-- **Terminal states win**: after `Shutdown`, `FatalStop`, an aborted tick or a failed fence, `Resume()` returns `false`, `Step()` returns a faulted task,
+- **Terminal states win**: after `Shutdown`, `FatalStop`, an aborted tick, a failed fence or a flush the WAL can no longer serve, `Resume()` returns `false`, `Step()` returns a faulted task,
   `Pause()` returns `Terminal`. Pending steps are cancelled by a stop and faulted by a fault.
 - **In-tick control calls never block.** `OnRunStateChanged` may fire on the tick thread — never block in it.
 - **A hold is the whole tick loop.** There is no "simulation-only" pause in which engine tracks keep ticking: tick-counted state (dormancy, divisors,

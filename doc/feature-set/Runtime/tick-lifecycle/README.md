@@ -72,8 +72,10 @@ runtime.Shutdown();
   running in parallel with it.
 - Destroyed entities remain readable (tombstoned, `DiedTSN` set) until deferred GC reclaims them; they cannot
   be written.
-- UoW flush failure is not retried — input queues and side effects from the tick may have already changed, so
-  the tick is skipped rather than replayed; the previous tick's committed state remains safe via the WAL.
+- UoW flush failure is not retried — input queues and side effects from the tick may have already changed. The
+  tick still counts (its systems ran and their commits stand); when the WAL is dead the runtime becomes Faulted,
+  and when only the flush deadline expired a later flush covers it. The previous tick's committed state is always
+  safe via the WAL.
 - `OnFirstTick`/`OnShutdown` handlers receive their own `TickContext` with a dedicated Transaction (Immediate
   durability for `OnShutdown`) for one-time initialization/cleanup work.
 
