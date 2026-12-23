@@ -55,7 +55,8 @@ same DAG and the same tick; class-based registration is required to use RFC-07 a
   every user system not already started is skipped with `SkipReason.TickAborted`, the runtime becomes terminal
   (no further ticks), and `TyphonRuntime.OnTickAborted` fires. Two exemptions — engine tracks (the parallel fence)
   never observe the abort, and a system that has already started runs to completion, because abort granularity is
-  the system, never the chunk.
+  the system, never the chunk. `OnTickAborted` also fires under any policy when the fence fails or when the tick's
+  flush hits a dead WAL — `TickOutcome.Reason` distinguishes all three cases.
 - `CompoundSystem.Add(...)` expands each sub-system into its own DAG registration at `dag.Add(compound)` time —
   there is no aggregate group name and no group-level DAG node; other systems depend on individual sub-system
   names, not the group.
