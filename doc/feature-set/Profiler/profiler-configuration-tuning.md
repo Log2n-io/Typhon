@@ -13,7 +13,9 @@ description: 'Dial each profiler subsystem on or off, and tune the drain pipelin
 Profiling is only "zero when disabled" if disabling it truly costs nothing, and only safe to enable in
 production if you can turn on just the subsystem you need — not the whole tracer. Typhon exposes both knobs
 outside the binary: a config file (or environment variables) toggles each opt-in subsystem independently, and
-a settings object governs how the drain pipeline buffers events, trading latency against CPU.
+a settings object governs how the drain pipeline buffers events, trading latency against CPU. (CPU sampling and
+thread scheduling are exceptions: in addition to their config flags they require the `Typhon.Diagnostics` package
+and `TyphonDiagnostics.Enable()` called before the runtime starts.)
 
 ## ⚙️ How it works (in brief)
 `typhon.telemetry.json` (or `TYPHON__*` env vars) is read once, at class load, into
@@ -64,7 +66,7 @@ TYPHON__PROFILER__GAUGES__ENABLED=false dotnet run
 | `Typhon:Profiler:Enabled` | `false` | Master gate — every flag below is forced off when this is `false` |
 | `Typhon:Profiler:GcTracing:Enabled` | `false` | GC ingestion thread; `GcStart`/`GcEnd`/`GcSuspension` records |
 | `Typhon:Profiler:MemoryAllocations:Enabled` | `false` | Per-alloc/free `MemoryAllocEvent` for `PinnedMemoryBlock` traffic |
-| `Typhon:Profiler:CpuSampling:Enabled` | `false` | In-process CPU stack sampling, embedded in the trace file |
+| `Typhon:Profiler:CpuSampling:Enabled` | `false` | In-process CPU stack sampling, embedded in the trace file. Also requires `Typhon.Diagnostics` + `TyphonDiagnostics.Enable()` |
 | `Typhon:Profiler:Gauges:Enabled` | `false` | Per-tick `PerTickSnapshot` (memory, page cache, WAL, tx/UoW) |
 
 `ProfilerOptions` fields (engine-internal defaults today — see limits):
