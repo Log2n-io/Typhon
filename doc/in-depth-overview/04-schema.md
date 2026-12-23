@@ -416,9 +416,9 @@ Throws `ArgumentException` if `componentType` is a reference type or an open gen
 
 > **Note on the diagram:** the embedded SVG labels the entry point `RegisterComponent<T>()`. The API surface is `RegisterComponentFromAccessor<T>` / `RegisterComponentByType`; there is no `RegisterComponent<T>` to look for.
 
-### StorageMode is fixed for a component's life
+### Changing StorageMode is not supported yet
 
-`StorageMode` comes solely from the component's `[Component]` attribute — there is no per-registration override. On reopen, re-declaring a persisted component with a different `StorageMode` throws `InvalidOperationException`, whatever its revision: reinterpreting persisted bytes under a different storage discipline would be silent corruption, and no migration moves data between modes. To store a component another way, declare it under another name or recreate the database.
+`StorageMode` comes solely from the component's `[Component]` attribute — there is no per-registration override. On reopen, re-declaring a persisted component with a different `StorageMode` throws `InvalidOperationException`, whatever its revision: reinterpreting persisted bytes under a different storage discipline would be silent corruption, and no migration moves data between modes yet ([#546](https://github.com/Log2n-io/Typhon/issues/546)). Until one does, to store a component another way, declare it under another name or recreate the database.
 
 ---
 

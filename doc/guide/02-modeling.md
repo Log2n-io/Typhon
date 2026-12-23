@@ -148,7 +148,7 @@ Schemas live *in* the database, so reopening with a changed struct is a real ope
 2. Bump the `[Component]` revision (`("Shard.Wallet", 1)` → `2`).
 3. Reopen. The engine compares persisted vs runtime schema and migrates the stored data **before** your code runs.
 
-A **storage mode cannot change once a database holds the component**, not even with a new revision: no migration moves data between modes, so the open refuses it. Choose the mode before you ship, declare the component under another name, or recreate the database. The sample's `Hopper` moved from Versioned to SingleVersion that last way: `[Component("Swg.Hopper", 2, StorageMode = StorageMode.SingleVersion)]`.
+A **storage mode cannot change yet once a database holds the component**, not even with a new revision: no migration moves data between modes ([#546](https://github.com/Log2n-io/Typhon/issues/546)), so the open refuses it. For now, choose the mode before you ship, declare the component under another name, or recreate the database. The sample's `Hopper` moved from Versioned to SingleVersion that last way: `[Component("Swg.Hopper", 2, StorageMode = StorageMode.SingleVersion)]`.
 
 For changes the engine can't infer (a field that needs computing from old data) you supply a migration function. The point for *modeling*: you're free to evolve components; you don't hand-write storage migrations for the common cases. The mechanics are in [04-schema](../in-depth-overview/04-schema.md) of the in-depth reference.
 

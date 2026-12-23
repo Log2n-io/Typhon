@@ -17,11 +17,12 @@ A component's durable identity is `(schema name, revision)` — persisted in `Co
 (Versioned / SingleVersion / Transient) is part of the schema for that identity, not a per-engine or per-registration choice: it decides the physical storage
 discipline (MVCC revision chains vs in-place SV vs heap-backed Transient), so reinterpreting persisted bytes under a different mode is silent corruption.
 
-### SCHEMA-01: StorageMode is fixed for a component's life `[fatal][silent]`
-  invariant ∀ component name: the StorageMode a database stores it in never changes, whatever the revision — the value declared on `[Component]` is the sole
-            source of truth; there is NO per-registration override
+### SCHEMA-01: A persisted component's StorageMode does not change, as no migration converts it `[fatal][silent]`
+  invariant ∀ component a database holds: it opens only under the StorageMode it is stored in, whatever the revision — the value declared on `[Component]`
+            is the sole source of truth; there is NO per-registration override
   never two registrations (in one process or across a reopen) resolve the same (name, rev) to different StorageModes
   requires to change how a component is stored, the author declares it under another name, or recreates the database: no migration moves data between modes
+  note this is a missing feature, not a principle: #546 adds the migration on a revision bump, and then narrows this rule to the transitions it leaves out
   enforce (registration) StorageMode comes only from the `[Component]` attribute — `RegisterComponentFromAccessor` has no `storageModeOverride`; the definition's
           mode is never mutated post-build (DatabaseEngine.cs)
   enforce (reopen) if a persisted component is re-declared with a different StorageMode, registration throws, at any revision and whether or not a field
