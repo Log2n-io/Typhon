@@ -267,7 +267,7 @@ internal sealed class BackupCreateCommand : Command<BackupCreateCommand.Settings
         refusal = null;
         if (!DatabaseLockFile.TryReadLock(bundle, out var holder) || !holder.Yieldable
             || !string.Equals(holder.MachineName, Environment.MachineName, StringComparison.OrdinalIgnoreCase)
-            || !DatabaseLockFile.IsOwnerLive(holder.Pid, holder.MachineName))
+            || !DatabaseLockFile.IsOwnerLive(holder))
         {
             return true;
         }

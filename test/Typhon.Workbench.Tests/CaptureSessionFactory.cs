@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Typhon.Workbench.Dtos.Profiler;
 using Typhon.Workbench.Dtos.Sessions;
+using Typhon.Workbench.Sessions;
 
 namespace Typhon.Workbench.Tests;
 
@@ -45,6 +46,7 @@ internal static class CaptureSessionFactory
         // A distinct bundle per call keeps fixtures that create several sessions from sharing one database — and from
         // sharing its lock, which the second open would otherwise fail on (or, since #621, release on).
         var bundle = Path.Combine(rootDirectory, "capture-" + Guid.NewGuid().ToString("N")[..8] + ".typhon");
+        (await EngineLifecycle.OpenAsync(bundle)).Dispose();   // a session opens a database, it never creates one
         var profilings = TraceLocation.ProfilingsDirectoryOf(bundle);
         Directory.CreateDirectory(profilings);
 

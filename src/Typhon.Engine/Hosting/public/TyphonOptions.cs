@@ -66,6 +66,47 @@ public sealed class TyphonOptions
     }
 
     /// <summary>
+    /// Opens an existing database and never creates one: a missing database is refused with <see cref="TyphonErrorCode.DatabaseNotFound"/>, and nothing is
+    /// written. The last of <see cref="OpenExisting()"/>, <see cref="OpenExisting(Guid)"/> and <see cref="CreateNew"/> wins; with none, a missing database
+    /// is created.
+    /// </summary>
+    public TyphonOptions OpenExisting() => SetOpenMode(DatabaseOpenMode.OpenExisting, Guid.Empty);
+
+    /// <summary>
+    /// <see cref="OpenExisting()"/>, and refuses any database but the one with this <see cref="DatabaseEngine.DatabaseId"/>
+    /// (<see cref="TyphonErrorCode.DatabaseIdentityMismatch"/>) before recovery and before its data file or WAL changes. See
+    /// <see cref="PagedMMFOptions.ExpectedDatabaseId"/>.
+    /// </summary>
+    /// <param name="expectedDatabaseId">The expected id. <see cref="Guid.Empty"/> is refused: it is an id that was never read, not a request for no check.</param>
+    public TyphonOptions OpenExisting(Guid expectedDatabaseId)
+    {
+        if (expectedDatabaseId == Guid.Empty)
+        {
+            throw new ArgumentException("The expected database id is empty. Call OpenExisting() to open without checking the identity.",
+                nameof(expectedDatabaseId));
+        }
+
+        return SetOpenMode(DatabaseOpenMode.OpenExisting, expectedDatabaseId);
+    }
+
+    /// <summary>
+    /// Creates a database and never opens one: an existing database is refused with <see cref="TyphonErrorCode.DatabaseAlreadyExists"/>, leftover content
+    /// with <see cref="TyphonErrorCode.InvalidDatabaseBundle"/>. If the open throws, what it created is removed and it can be tried again; a process killed
+    /// during it leaves a partial bundle, which the next <see cref="CreateNew"/> refuses: deleting that one is the host's decision.
+    /// </summary>
+    public TyphonOptions CreateNew() => SetOpenMode(DatabaseOpenMode.CreateNew, Guid.Empty);
+
+    private TyphonOptions SetOpenMode(DatabaseOpenMode mode, Guid expectedDatabaseId)
+    {
+        _storage.Add(o =>
+        {
+            o.OpenMode = mode;
+            o.ExpectedDatabaseId = expectedDatabaseId;
+        });
+        return this;
+    }
+
+    /// <summary>
     /// Registers a component type for the engine. AOT-safe: captures a closed-generic call to
     /// <see cref="DatabaseEngine.RegisterComponentFromAccessor{T}"/>, applied once the engine is built.
     /// </summary>

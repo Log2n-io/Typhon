@@ -433,7 +433,39 @@ public partial class ManagedPagedMMF : PagedMMF, IMetricSource, IDebugProperties
     /// This is the layer that owns the meta pair, the bootstrap dictionary and the occupancy segment, so it is the layer
     /// where verifying them means anything.
     /// </remarks>
-    protected override void VerifyOnOpen() => VerifyBundleSpineOnOpen();
+    protected override void VerifyOnOpen()
+    {
+        RefuseAnotherDatabaseBeforeVerifying();
+        VerifyBundleSpineOnOpen();
+    }
+
+    /// <summary>
+    /// Another database is reported as that, not as the damage it also looks like: one of another name, renamed into place, fails the verification's name
+    /// check. What cannot be read here is left to the verification and to <see cref="RefuseUnexpectedDatabase"/>, which has the last word.
+    /// </summary>
+    private void RefuseAnotherDatabaseBeforeVerifying()
+    {
+        if (Options.ExpectedDatabaseId == Guid.Empty)
+        {
+            return;
+        }
+
+        BackupImageMeta meta;
+        try
+        {
+            using var source = new OfflineBundlePageSource(Options.BundleDirectory, heldByCaller: true);
+            meta = BackupImageMeta.Read(source);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        if (meta.Usable)
+        {
+            RefuseUnexpectedDatabase(meta.DatabaseId);
+        }
+    }
 
     protected override void OnFileLoading()
     {
@@ -473,6 +505,9 @@ public partial class ManagedPagedMMF : PagedMMF, IMetricSource, IDebugProperties
         // Load bootstrap dictionary from page 0
         LoadBootstrap();
 
+        // On the handle this open keeps, so a bundle replaced since the caller looked at it is caught.
+        RefuseUnexpectedDatabase(Bootstrap.TryGet(DatabaseEngine.BK_DatabaseId, out var id) ? BackupImageMeta.UnpackGuid(id) : Guid.Empty);
+
         // Initialize the occupancy segment and map from bootstrap
         _segments = new ConcurrentDictionary<int, LogicalSegment<PersistentStore>>();
 
@@ -488,6 +523,19 @@ public partial class ManagedPagedMMF : PagedMMF, IMetricSource, IDebugProperties
         _occupancyNextReservedMapTwinPageIndex = occupancyReserved.GetInt(2);
         // ReSharper restore InconsistentlySynchronizedField
     }
+
+    /// <summary>Refuses a database whose id is not <see cref="PagedMMFOptions.ExpectedDatabaseId"/> (OPEN-03). Nothing has been written yet.</summary>
+    private void RefuseUnexpectedDatabase(Guid found)
+    {
+        var expected = Options.ExpectedDatabaseId;
+        if (expected != Guid.Empty && found != expected)
+        {
+            throw new StorageException(TyphonErrorCode.DatabaseIdentityMismatch,
+                $"'{Options.BundleDirectory}' holds {(found == Guid.Empty ? "a database that records no id" : $"database {found}")}, not the expected "
+                + $"{expected}. Nothing was changed in it.");
+        }
+    }
+
     public LogicalSegment<PersistentStore> GetSegment(int filePageIndex)
     {
         var dic = _segments;

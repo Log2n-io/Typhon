@@ -261,6 +261,22 @@ public sealed class DatabaseReleaseTests
         Assert.That(session.IsReleased, Is.True);
     }
 
+    /// <summary>
+    /// The application closed its database to delete it. The poll sees nobody holding it and opens it again: created on that open, an empty database took its
+    /// place, and the application's own creation then found one already there (#1821).
+    /// </summary>
+    [Test]
+    public async Task ReleasedSession_NeverCreatesADatabaseThatIsGone()
+    {
+        var path = Path.Combine(_tempDir, "deleted.typhon");
+        var session = new OpenSession(Guid.NewGuid(), path, holder: null, []);
+        _sessions.Create(session);
+        _coordinator.TrackReleasedSession(session, []);
+
+        var appeared = await WaitUntilAsync(() => Directory.Exists(path) || !session.IsReleased, TimeSpan.FromSeconds(2.5));   // the poll runs every second
+        Assert.That(appeared, Is.False, "the Workbench created a database");
+    }
+
     [Test]
     public async Task SessionRemovedWhileReacquiring_DoesNotStrandAnEngineHoldingTheDatabase()
     {

@@ -42,7 +42,10 @@ public enum TyphonErrorCode
     /// <summary>The database bundle is already locked by another process (see <see cref="DatabaseLockedException"/>).</summary>
     DatabaseLocked                  = 2007,
 
-    /// <summary>A file occupies the database bundle path, which must be a directory (raised as a <see cref="StorageException"/>).</summary>
+    /// <summary>
+    /// The path does not hold a database that can be opened or created (raised as a <see cref="StorageException"/>): a file occupies the bundle path, which
+    /// must be a directory; WAL segments or a restore marker remain without a data file; its creation was interrupted; or <see cref="DatabaseOpenMode.CreateNew"/> found other leftovers.
+    /// </summary>
     InvalidDatabaseBundle           = 2008,
 
     /// <summary>
@@ -50,6 +53,17 @@ public enum TyphonErrorCode
     /// <see cref="StorageException"/>).
     /// </summary>
     PageCacheAllocationFailed       = 2009,
+
+    /// <summary><see cref="DatabaseOpenMode.OpenExisting"/> found no database at the path (raised as a <see cref="StorageException"/>).</summary>
+    DatabaseNotFound                = 2010,
+
+    /// <summary><see cref="DatabaseOpenMode.CreateNew"/> found a database already at the path (raised as a <see cref="StorageException"/>).</summary>
+    DatabaseAlreadyExists           = 2011,
+
+    /// <summary>
+    /// The database is not the one <see cref="PagedMMFOptions.ExpectedDatabaseId"/> names, or records no identity (raised as a <see cref="StorageException"/>).
+    /// </summary>
+    DatabaseIdentityMismatch        = 2012,
 
     // 3xxx — Component
 

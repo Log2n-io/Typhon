@@ -98,6 +98,35 @@ public class PagedMMFOptions
     public OpenVerification VerifyOnOpen { get; set; } = OpenVerification.Spine;
 
     /// <summary>
+    /// Whether opening may create the database, or must. Default <see cref="DatabaseOpenMode.OpenOrCreate"/>. Prefer the fluent
+    /// <c>TyphonOptions.OpenExisting(...)</c> and <c>TyphonOptions.CreateNew()</c> to set it.
+    /// </summary>
+    public DatabaseOpenMode OpenMode { get; set; }
+
+    /// <summary>
+    /// The <see cref="DatabaseEngine.DatabaseId"/> the database must have, or <see cref="Guid.Empty"/> (the default) for no check. Valid only with
+    /// <see cref="DatabaseOpenMode.OpenExisting"/>.
+    /// </summary>
+    /// <remarks>
+    /// Compared once the open holds the lock and the data file, before recovery and before anything is written to the data file or the WAL. A database with
+    /// another id, or none, is refused with <see cref="TyphonErrorCode.DatabaseIdentityMismatch"/>; the refusal only created and removed <c>db.lock</c> (and
+    /// cleared a dead process's), and asked a yieldable holder to leave. A copy of a database keeps its id, so this tells two databases apart, not two copies of one.
+    /// </remarks>
+    public Guid ExpectedDatabaseId { get; set; }
+
+    /// <summary>
+    /// Where the database's recovery log lies. The storage layer asks it whether a log without a data file is left, before it creates one; it does not read
+    /// the log. The DI factory replaces it when the engine is configured with a log directory or a backend of its own.
+    /// </summary>
+    internal RecoveryLogFiles LogFiles { get; set; } = new();
+
+    /// <summary>
+    /// How long a lock that names no live holder may resist before the open is refused: past the age from which an unreadable one is taken for corrupt and
+    /// removed. Tests shorten it.
+    /// </summary>
+    internal TimeSpan LockContentionLimit { get; set; } = DatabaseLockFile.UnreadableLockGrace + TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
     /// Factory that creates the backpressure strategy for page cache allocation.
     /// Defaults to <see cref="WaitForIOStrategy"/> (signal-driven passive wait).
     /// </summary>
@@ -111,10 +140,11 @@ public class PagedMMFOptions
     internal bool TestMode { get; set; }
 
     /// <summary>
-    /// Deletes the entire database bundle directory (<see cref="BundleDirectory"/>) — data file, lock, and WAL. A Typhon
+    /// Deletes the entire database bundle directory (<see cref="BundleDirectory"/>) — data file, lock, and the WAL in it. A WAL directory configured outside
+    /// the bundle is not deleted, and its segments make the next open refuse to create a database: delete it as well. A Typhon
     /// database is one directory, so "delete the database" is a single recursive directory delete. Must only be called
-    /// when the database is <b>closed</b>: an open <c>data</c> handle would block the recursive delete (the throw is
-    /// swallowed, potentially leaving a half-deleted bundle).
+    /// when the database is <b>closed</b>: an open handle would block the recursive delete (the throw is
+    /// swallowed, potentially leaving a half-deleted bundle, which the next open refuses when WAL segments are left in it).
     /// </summary>
     public void EnsureFileDeleted()
     {
@@ -180,7 +210,7 @@ public class PagedMMFOptions
         // DatabaseDirectory
         var absDir = DatabaseDirectory;
         var di = new DirectoryInfo(absDir);
-        if (di.Exists == false)
+        if (di.Exists == false && OpenMode != DatabaseOpenMode.OpenExisting)    // OpenExisting refuses it as DatabaseNotFound: one signal for "not there"
         {
             sb.AppendLine($"Database Directory '{absDir}' does not exist or is not accessible.");
             success = false;
@@ -216,6 +246,18 @@ public class PagedMMFOptions
         if (dcs / (ulong)PagedMMF.PageSize > (ulong)PagedMMF.MaximumMemPageCount)
         {
             sb.AppendLine($"Database Cache Size must be at most {PagedMMF.MaximumMemPageCount} pages (about 16 TiB): a slot index is an int.");
+            success = false;
+        }
+
+        // Open mode
+        if (OpenMode is < DatabaseOpenMode.OpenOrCreate or > DatabaseOpenMode.CreateNew)
+        {
+            sb.AppendLine($"Open Mode '{OpenMode}' is unknown.");
+            success = false;
+        }
+        if (ExpectedDatabaseId != Guid.Empty && OpenMode != DatabaseOpenMode.OpenExisting)
+        {
+            sb.AppendLine($"Expected Database Id requires the {nameof(DatabaseOpenMode.OpenExisting)} mode, not {OpenMode}: only an existing database has an id.");
             success = false;
         }
 

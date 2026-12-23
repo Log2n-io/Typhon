@@ -15,7 +15,7 @@ Two processes (or two `DatabaseEngine` instances in the same process) writing to
 
 ## ⚙️ How it works (in brief)
 
-Opening a database acquires two independent locks. The OS-level one is the real guarantee: the data file handle is opened with `FileShare.Read`, so a second process requesting read-write access is rejected by the OS kernel (mandatory on Windows; advisory-only on POSIX). The advisory one is a JSON sidecar, `db.lock`, written inside the database's `{name}.typhon` bundle directory with the owning process's PID, machine name, start time, whether it will yield the database on request, and (when configured) the live-profiler TCP endpoint — its primary job is to turn an opaque OS sharing-violation into a `DatabaseLockedException` that names the culprit; the profiler endpoint lets an observer that already has the database path (e.g. the Workbench opening a bundle the application holds) discover where to watch without the user retyping an address they never chose. The lock file is acquired before the data file is opened and removed on `Dispose()`; a dead owner's lock is detected (PID not running) and cleared automatically rather than blocking the new open. Deleting a database (`EnsureFileDeleted`: the whole bundle directory) polls for NTFS's deferred directory-entry removal so a delete-then-recreate of the same name doesn't race the filesystem.
+Opening a database acquires two independent locks. The OS-level one is the real guarantee: the data file handle is opened with `FileShare.Read`, so a second process requesting read-write access is rejected by the OS kernel (mandatory on Windows; advisory-only on POSIX). The advisory one is a JSON sidecar, `db.lock`, written inside the database's `{name}.typhon` bundle directory with the owning process's PID, machine name, start time, whether it will yield the database on request, and (when configured) the live-profiler TCP endpoint — its primary job is to turn an opaque OS sharing-violation into a `DatabaseLockedException` that names the culprit; the profiler endpoint lets an observer that already has the database path (e.g. the Workbench opening a bundle the application holds) discover where to watch without the user retyping an address they never chose. The lock file is created atomically, so of two processes opening at once exactly one holds it; it is acquired before the data file is opened and removed on `Dispose()`; a dead owner's lock is detected (PID not running) and cleared automatically rather than blocking the new open. Deleting a database (`EnsureFileDeleted`: the whole bundle directory) polls for NTFS's deferred directory-entry removal so a delete-then-recreate of the same name doesn't race the filesystem.
 
 ## 💻 Usage
 
@@ -46,8 +46,9 @@ sp.EnsureFileDeleted<ManagedPagedMMFOptions>();
 | Lock file owner PID alive, same machine, owner opened with `PagedMMFOptions.YieldableLock` | Release requested; the open waits up to `LockHandoffTimeout` (default 5 s) for the holder to let go, then throws `DatabaseLockedException` |
 | Lock file owner PID dead, same machine | Stale — logged, removed, open proceeds |
 | Lock file from a **different machine name** | Can't verify a remote PID — always treated as live, throws |
-| Lock file corrupt / unreadable JSON | Logged, removed, open proceeds |
-| Lock file write itself fails (e.g. read-only dir) | Logged, open proceeds — the OS `FileShare.Read` layer is still active |
+| Lock file unreadable | Taken for one being written: the open waits. Once it is 5 s old it is corrupt, removed, and the open proceeds |
+| Lock file can be neither created nor read (access rights, full disk) | The open is refused: an engine never opens without its lock |
+| Lock file names this process, but is older than it | A dead predecessor's (a container restarted after a crash gets the same pid and machine name) — removed, open proceeds |
 
 ## ⚠️ Guarantees & limits
 
@@ -55,7 +56,8 @@ sp.EnsureFileDeleted<ManagedPagedMMFOptions>();
 - On POSIX, OS file sharing is advisory only (the kernel doesn't block a second writer), so the `db.lock` file is the *only* cross-process guard there — don't rely on this feature for safety on a network filesystem shared between hosts that don't see each other's processes.
 - A stale lock from a crashed process on the **same machine** is detected and cleared automatically (`Process.GetProcessById` liveness check) — no manual cleanup needed after an ungraceful shutdown.
 - A lock file from a **different machine name** is always treated as live and blocks the open, even if that machine is long gone — there's no way to verify a remote PID. Clearing it (delete the `db.lock` file) is a manual, deliberate operation after confirming the other machine truly isn't using the file.
-- PID reuse is a narrow theoretical gap: if a crashed owner's PID is later reassigned by the OS to an unrelated live process before the next open, that lock would be (incorrectly) treated as live. In practice this requires PID exhaustion/wraparound in the window between crash and reopen.
+- PID reuse is a narrow gap (except for the engine's own PID, which is checked against the process's start time): if a crashed owner's PID is later reassigned by the OS to an unrelated live process before the next open, that lock would be (incorrectly) treated as live. In practice this requires PID exhaustion/wraparound in the window between crash and reopen.
+- On Linux and macOS, taking over a dead process's lock leaves an empty `db.lock.takeover` in the bundle. It is part of the locking protocol; leave it there.
 - `Dispose()` always releases the lock file, even on an initialization failure that occurs after it was acquired — a failed open doesn't leave a phantom lock behind.
 - `PagedMMFOptions.EnsureFileDeleted()` (and the `IServiceProvider.EnsureFileDeleted<TO>()` DI helper) delete the whole `{name}.typhon` bundle directory (data file, `db.lock`, WAL) and poll for NTFS's deferred-delete to actually complete; `PagedMMF.DeleteDatabaseFile()` only removes the data file and does not wait — prefer `EnsureFileDeleted` before recreating a database under the same name.
 
@@ -65,7 +67,7 @@ sp.EnsureFileDeleted<ManagedPagedMMFOptions>();
 
 ## 🔗 Related
 
-- Source: `src/Typhon.Engine/Storage/internals/PagedMMF.cs` (`AcquireLockFile`/`ReleaseLockFile`/`DeleteFileAndWait`), `src/Typhon.Engine/Storage/public/PagedMMFOptions.cs` (`EnsureFileDeleted`/`DeleteDirectoryAndWait`), `src/Typhon.Engine/Storage/public/DatabaseLockFile.cs`
+- Source: `src/Typhon.Engine/Storage/internals/PagedMMF.cs` (`AcquireLockFile`/`ReleaseLockFile`), `src/Typhon.Engine/Storage/public/PagedMMFOptions.cs` (`EnsureFileDeleted`/`DeleteDirectoryAndWait`), `src/Typhon.Engine/Storage/public/DatabaseLockFile.cs`
 
 <!-- Overview: claude/overview/03-storage.md — File Locking -->
 <!-- Overview: claude/overview/10-errors.md (exception hierarchy, DatabaseLockedException) -->

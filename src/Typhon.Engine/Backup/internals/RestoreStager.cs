@@ -501,7 +501,6 @@ internal static class RestoreStager
     /// <summary>Refuses a live, unreplaceable or foreign target and removes a dead restore's staging; holds an existing target until the swap.</summary>
     private static TargetHold Guard(IStoreFileSystem fs, ILogger log, string target, string staging, RestoreOptions options)
     {
-        var data = Path.Combine(target, IntegrityConstants.DataFileName);
         TargetHold hold;
         if (fs.DirectoryExists(target) || fs.FileExists(target))
         {
@@ -513,32 +512,49 @@ internal static class RestoreStager
             }
 
             hold = new TargetHold(fs, target) { Exists = true, Lock = acquired };
-            if (fs.FileExists(data))
-            {
-                hold.DataFile = fs.TryLockExclusive(data);
-                if (hold.DataFile == null)
-                {
-                    hold.Dispose();
-                    Refuse(log, RestoreRefusalReason.TargetLocked, target, "a live process holds this database; close it first");
-                }
-            }
-
-            if (!options.Replace)
-            {
-                hold.Dispose();
-                Refuse(log, RestoreRefusalReason.TargetExists, target, "it exists; pass Replace to move it aside (it is never deleted)");
-            }
         }
         else
         {
             hold = new TargetHold(fs, target);
         }
 
+        try
+        {
+            GuardHeld(fs, log, target, staging, options, hold);
+            return hold;
+        }
+        catch
+        {
+            // Every way out but success lets the target go: a refusal, and an I/O failure too. A lock kept by a live process blocks the database until it exits.
+            hold.Dispose();
+            throw;
+        }
+    }
+
+    private static void GuardHeld(IStoreFileSystem fs, ILogger log, string target, string staging, RestoreOptions options, TargetHold hold)
+    {
+        if (hold.Exists)
+        {
+            var data = Path.Combine(target, IntegrityConstants.DataFileName);
+            if (fs.FileExists(data))
+            {
+                hold.DataFile = fs.TryLockExclusive(data);
+                if (hold.DataFile == null)
+                {
+                    Refuse(log, RestoreRefusalReason.TargetLocked, target, "a live process holds this database; close it first");
+                }
+            }
+
+            if (!options.Replace)
+            {
+                Refuse(log, RestoreRefusalReason.TargetExists, target, "it exists; pass Replace to move it aside (it is never deleted)");
+            }
+        }
+
         if (fs.DirectoryExists(staging) || fs.FileExists(staging))
         {
             if (!fs.FileExists(Path.Combine(staging, RestoreMarker.StagingFileName)))
             {
-                hold.Dispose();
                 Refuse(log, RestoreRefusalReason.ForeignStaging, target,
                     $"'{staging}' exists and was not left by a restore (no {RestoreMarker.StagingFileName}); move or delete it yourself");
             }
@@ -546,8 +562,6 @@ internal static class RestoreStager
             // A dead restore's leftover (a live one would hold the lock): the only directory a restore ever deletes.
             fs.DeleteDirectory(staging);
         }
-
-        return hold;
     }
 
     /// <summary>

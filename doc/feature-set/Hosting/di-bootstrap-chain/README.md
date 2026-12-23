@@ -53,8 +53,8 @@ services
     {
         engineOpts.Wal = new WalWriterOptions
         {
-            WalDirectory = @"C:\data\myapp\wal",
-            UseFUA       = false,
+            // WalDirectory unset: the log lives in the bundle, MyApp.typhon\wal, and goes with it.
+            UseFUA = false,
         };
     });
 

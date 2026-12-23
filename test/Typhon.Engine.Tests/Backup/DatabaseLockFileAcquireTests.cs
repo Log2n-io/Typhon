@@ -145,6 +145,83 @@ internal sealed class DatabaseLockFileAcquireTests
     }
 
     /// <summary>
+    /// A container restarted after a crash runs with the machine name and the pid of the process that died: its lock named "this process", read as live,
+    /// and the database could never be opened again (#1821).
+    /// </summary>
+    [Test]
+    [CancelAfter(5_000)]
+    public void ALockOfThisPid_OlderThanThisProcess_IsADeadPredecessors()
+    {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        var before = new DateTimeOffset(self.StartTime) - TimeSpan.FromMinutes(1);
+        File.WriteAllText(DatabaseLockFile.PathFor(_bundle), DatabaseLockFile.SerializeLock(Environment.ProcessId, before, Environment.MachineName, false));
+
+        Assert.That(DatabaseLockFile.IsHeldByLiveProcess(_bundle), Is.False);
+        Assert.That(DatabaseLockFile.TryAcquire(_bundle, false, out _), Is.True);
+        Assert.That(DatabaseLockFile.TryAcquire(_bundle, false, out _), Is.False, "this process's own lock is live");
+    }
+
+    /// <summary>
+    /// A reader that opened the lock file without sharing deletion (Windows) must not make its owner leave it behind: naming a live process, it blocked the
+    /// database until that process exited (#1821).
+    /// </summary>
+    [Test]
+    [CancelAfter(5_000)]
+    public void Release_OutlastsAReader()
+    {
+        Assert.That(DatabaseLockFile.TryAcquire(_bundle, false, out var acquired), Is.True);
+        var reader = new FileStream(DatabaseLockFile.PathFor(_bundle), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var release = Task.Factory.StartNew(() => DatabaseLockFile.Release(_bundle, acquired), TaskCreationOptions.LongRunning);
+        release.Wait(TimeSpan.FromMilliseconds(30));   // long enough to have met the reader; the outcome does not depend on it
+        reader.Dispose();
+
+        Assert.That(release.Result, Is.True);
+        Assert.That(File.Exists(DatabaseLockFile.PathFor(_bundle)), Is.False);
+    }
+
+    /// <summary>Claimants of one dead lock, released together: exactly one takes it, and none of them throws.</summary>
+    [Test]
+    [CancelAfter(30_000)]
+    [VerifiesRule("OPEN-05")]
+    public void ConcurrentTakeovers_HaveOneWinner_AndNeverThrow()
+    {
+        const int claimants = 4;
+        for (var round = 0; round < 150; round++)
+        {
+            File.WriteAllText(DatabaseLockFile.PathFor(_bundle),
+                DatabaseLockFile.SerializeLock(DeadPid, DateTimeOffset.UtcNow.AddHours(-1), Environment.MachineName, yieldable: false));
+            using var start = new Barrier(claimants);
+            var claims = new Task<bool>[claimants];
+            for (var i = 0; i < claimants; i++)
+            {
+                claims[i] = Task.Factory.StartNew(() =>
+                {
+                    start.SignalAndWait();
+                    return DatabaseLockFile.TryAcquire(_bundle, false, out _);
+                }, TaskCreationOptions.LongRunning);
+            }
+
+            Task.WaitAll(claims);
+            AssertOneWinner(Array.ConvertAll(claims, c => c.Result), round);
+            File.Delete(DatabaseLockFile.PathFor(_bundle));
+        }
+    }
+
+    private static void AssertOneWinner(bool[] acquired, int round) =>
+        Assert.That(Array.FindAll(acquired, a => a), Has.Length.EqualTo(1), $"one holder per lock, round {round}");
+
+    /// <summary>A claimant that deletes a lock on an earlier reading, not under the takeover: both hold it, and the verifier must say so.</summary>
+    [Test]
+    [RuleMutant("OPEN-05")]
+    public void Mutant_ALiveLockDeletedAsStale_IsReported()
+    {
+        var first = DatabaseLockFile.TryAcquire(_bundle, false, out _);
+        File.Delete(DatabaseLockFile.PathFor(_bundle));
+        var second = DatabaseLockFile.TryAcquire(_bundle, false, out _);
+        RuleMutants.AssertDetects("OPEN-05", "one holder per lock", () => AssertOneWinner([first, second], 0));
+    }
+
+    /// <summary>
     /// M8 (c): on Windows an open of a lock name that is being deleted (classic delete disposition) fails with access denied, and so does one over a
     /// name that is not a file at all; that is "not acquired", never an exception escaping to the capture or the restore. Modern NTFS deletes with
     /// POSIX semantics (the name goes at once), so the access-denied case is staged with a directory named db.lock.

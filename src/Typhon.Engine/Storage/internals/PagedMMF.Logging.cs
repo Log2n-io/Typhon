@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using System;
 
 namespace Typhon.Engine.Internals;
 
@@ -70,6 +71,30 @@ public partial class PagedMMF
         Message = "Open-time integrity verification found {Count} non-fatal finding(s) (verdict {Verdict}). The database "
                 + "opened. Run `typhon check <bundle> --depth deep` for the full report.")]
     private static partial void LogOpenVerificationFindingsCore(ILogger logger, int count, string verdict);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Stale lock file detected for PID {Pid} (started {StartedAt:u}). Previous process may have crashed. Removing lock file")]
+    private static partial void LogStaleLock(ILogger logger, int pid, DateTimeOffset startedAt);
+
+    [LoggerMessage(
+        Level = LogLevel.Information,
+        Message = "Database is held by PID {Pid}, which advertises it will yield. Requesting release (waiting up to {TimeoutMs} ms)")]
+    private static partial void LogReleaseRequested(ILogger logger, int pid, int timeoutMs);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Lock file '{LockFilePath}' was not deleted: it is not the one this instance wrote, or another process has it open")]
+    private static partial void LogLockNotReleased(ILogger logger, string lockFilePath);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Open of '{Bundle}' refused: {Reason}")]
+    private static partial void LogOpenRefused(ILogger logger, string bundle, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The creation of '{Bundle}' failed: what it had written was removed")]
+    private static partial void LogFailedCreationDiscarded(ILogger logger, string bundle);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The creation of '{Bundle}' failed, and what it had written was kept: {Reason}")]
+    private static partial void LogFailedCreationKept(ILogger logger, string bundle, string reason);
 
     private void LogOpenVerificationDisabled() => LogOpenVerificationDisabledCore(Logger);
 

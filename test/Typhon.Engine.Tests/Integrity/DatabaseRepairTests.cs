@@ -44,6 +44,12 @@ internal sealed class DatabaseRepairTests
     [SetUp]
     public void Setup()
     {
+        BuildProvider();
+        _serviceProvider.EnsureFileDeleted<ManagedPagedMMFOptions>();
+    }
+
+    private void BuildProvider()
+    {
         _root = Path.Combine(TestStorage.Root, nameof(DatabaseRepairTests), CurrentDatabaseName);
         Directory.CreateDirectory(DbDir);
         Directory.CreateDirectory(Path.Combine(_root, "wal"));
@@ -75,7 +81,6 @@ internal sealed class DatabaseRepairTests
             });
 
         _serviceProvider = services.BuildServiceProvider();
-        _serviceProvider.EnsureFileDeleted<ManagedPagedMMFOptions>();
     }
 
     [TearDown]
@@ -336,11 +341,15 @@ internal sealed class DatabaseRepairTests
         DatabaseRepair.Apply(BundlePath, plan, backupFirst: false);
 
         // The real proof is not that the scan is green — it is that the engine still opens it and the data is there.
-        Setup();
+        // Not Setup(): it deletes the bundle, and this then opened a new empty database instead of the repaired one (#1821).
+        BuildProvider();
         using var scope = _serviceProvider.CreateScope();
         var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
+        Assert.That(dbe.IsNewlyCreated, Is.False, "premise: the repaired database is the one opened");
         dbe.RegisterComponentFromAccessor<CompA>();
         Assert.DoesNotThrow(() => dbe.InitializeArchetypes(), "the repaired database must still open through the normal path");
+        using var tx = dbe.CreateQuickTransaction();
+        Assert.That(tx.Query<CompAArch>().Count(), Is.EqualTo(64), "and its data is there");
     }
 
     // ── Refusals ─────────────────────────────────────────────────────────────────────────────────────────────────────

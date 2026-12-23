@@ -2854,6 +2854,77 @@ The 8-step checkpoint pipeline. Step ordering is load-bearing.
 
 ---
 
+## Module: OPEN — What an open may create, open and refuse (#1821)
+
+`PagedMMFOptions.OpenMode` and `ExpectedDatabaseId`, decided by `PagedMMF` before the engine exists: once from the paths alone, then again under
+`db.lock`, where the answer stands.
+
+### OPEN-01: No mode creates a database over what remains of another `[fatal]` `[silent]`
+  invariant ∀ mode: ¬exists(bundle/data) ∧ (∃ *.wal in bundle/wal or in a configured WalDirectory ∨ exists(bundle/restore.json))
+            → the open throws InvalidDatabaseBundle, and data and WAL are as they were
+  invariant the data file is created with FileMode.CreateNew in every mode: one that appears after the check is never truncated
+  invariant CreateNew also refuses an existing data file (DatabaseAlreadyExists) and any other entry but the locking protocol's own files
+  invariant a CreateNew that throws removes what it created, under its lock, and nothing else: with segments in a WAL directory outside the bundle it
+            keeps everything, since they may be another database's
+  rationale: a creation writes data before the first segment, so the engine's own crash never leaves a log without a data file. An empty database
+             created there was served under the lost one's name, and its WAL manager deleted the last segment
+  scope: PagedMMF.RefuseByOpenMode, PagedMMF.FindLeftoversRefusal, PagedMMF.CreateFile, PagedMMF.DiscardCreation, RecoveryLogFiles.FindOrphanRefusal,
+         ServiceCollectionExtensions.ApplyEngineOptions (hands over a configured WalDirectory and an injected backend)
+  on_violation: an application is given an empty database in place of its data, and the log that could have helped is gone
+  verified: DatabaseOpenModeTests.AWalWithoutItsDataFile_IsRefusedInEveryMode_AndKept [VerifiesRule],
+            DatabaseOpenModeTests.ARestoreMarkerWithoutItsDataFile_IsRefusedInEveryMode,
+            DatabaseOpenModeTests.OrphanedSegmentsInAConfiguredWalDirectory_AreFoundBeforeTheDataFileIsCreated,
+            DatabaseOpenModeTests.OrphanedSegments_AreFoundThroughAnInjectedBackend,
+            DatabaseOpenModeTests.ACreateNewThatThrows_LeavesNothing_AndCanBeRetried, DatabaseOpenModeTests.AFailedCreation_KeepsWhatMayNotBeItsOwn
+  requires: BKP-05
+
+### OPEN-02: OpenExisting creates nothing `[correctness]`
+  invariant mode = OpenExisting ∧ ¬exists(bundle/data) → the open throws (DatabaseNotFound, or OPEN-01's refusal) and writes nothing: no directory, no
+            lock, no data file
+  invariant an exact-schema open (SchemaMatch.Exact) is an OpenExisting
+  scope: PagedMMF.RefuseByOpenMode, PagedMMFOptions.Validate (a missing parent directory is left to the same refusal),
+         ServiceCollectionExtensions.ApplyEngineOptions
+  on_violation: "open the saved world" hands back a new empty one
+  verified: DatabaseOpenModeTests.OpenExisting_WithNoDatabase_IsRefused_AndWritesNothing [VerifiesRule], DatabaseOpenModeTests.AnExactOpen_CreatesNothing
+
+### OPEN-03: An unexpected database is refused before anything changes in it `[correctness]`
+  invariant ExpectedDatabaseId ≠ ∅ ∧ the DatabaseId read through the handle the open keeps ≠ ExpectedDatabaseId → the open throws before the WAL is
+            scanned and before any write to data or wal/. A database that records no id is refused too
+  invariant the refusal is DatabaseIdentityMismatch whenever the meta pair can be read, whatever else the verification would find
+  note: a refusal does take and release db.lock, clearing a dead process's, and asks a yieldable holder to leave. A copy keeps its original's id, and a
+        WAL segment records none, so neither two copies of one database nor a foreign wal/ beside the right data file is told apart
+  scope: ManagedPagedMMF.RefuseUnexpectedDatabase, ManagedPagedMMF.RefuseAnotherDatabaseBeforeVerifying, ManagedPagedMMF.OnFileLoading,
+         TyphonOptions.OpenExisting
+  on_violation: a bundle swapped after the host looked at it is recovered, migrated or written as if it were the one it chose
+  verified: DatabaseOpenModeTests.AnotherDatabaseUnderTheSameName_IsRefused_BeforeAnythingChangesInIt [VerifiesRule] (clean and crashed),
+            DatabaseOpenModeTests.ADatabaseOfAnotherName_RenamedIntoPlace_IsAnIdentityMismatch
+
+### OPEN-04: A database whose creation did not finish is refused `[fatal]` `[silent]`
+  invariant ¬creating ∧ SystemSchemaRevision = 0 → the engine throws InvalidDatabaseBundle before it writes anything
+  invariant a creation makes its system-schema pages durable before the meta flip that names them: SystemSchemaRevision ≠ 0 → they are on disk
+  rationale: the state was read as "a deliberately schemaless database". It has no table to record a component in, so it took durable commits that the
+             next open could not find: 100 entities became 0, with no error, after a creation killed at the right moment
+  scope: DatabaseEngine.RefuseInterruptedCreation, DatabaseEngine.CreateSystemSchemaR1
+  on_violation: every commit of the session after an interrupted creation is lost
+  verified: DatabaseOpenModeTests.ADatabaseWithNoSystemSchema_IsRefused_AndLeftAsItIs [VerifiesRule]
+
+### OPEN-05: No engine opens without db.lock, and the lock has one holder `[fatal]`
+  invariant an engine that has not created db.lock itself throws; it never goes on without it
+  invariant db.lock is created with FileMode.CreateNew. An existing one is deleted by its owner, or under db.lock.takeover once found there to name a
+            dead process or to be unreadable past the grace: never on an earlier reading
+  invariant only the holder deletes its lock, and it does so through a reader that briefly holds the file open
+  invariant a lock naming this process's pid but older than this process is a dead predecessor's (a restarted container)
+  rationale: on Linux FileShare.Read keeps no second engine out (#1424), so the lock is the only exclusion there
+  scope: PagedMMF.AcquireLockFile, PagedMMF.ReleaseLockFile, DatabaseLockFile.TryAcquireForEngine, DatabaseLockFile.Inspect, DatabaseLockFile.TryTakeover,
+         DatabaseLockFile.Release, DatabaseLockFile.IsOwnerLive
+  on_violation: two engines write one database; or a database nobody holds stays locked until some process exits
+  verified: DatabaseLockFileAcquireTests.ConcurrentTakeovers_HaveOneWinner_AndNeverThrow [VerifiesRule],
+            DatabaseLockFileAcquireTests.TwoClaimantsOfAStaleLock_OnlyOneTakesItOver, DatabaseLockFileAcquireTests.Release_OutlastsAReader,
+            DatabaseLockFileAcquireTests.ALockOfThisPid_OlderThanThisProcess_IsADeadPredecessors,
+            DatabaseOpenModeTests.AnOpenThatCannotTakeTheLock_IsRefused, DatabaseOpenModeTests.ConcurrentCreators_AtMostOneSucceeds_AndKeepsItsLock
+
+---
+
 ## Module: Versioned HEAD Reopen
 
 Versioned-component HEAD values live in-place in the persisted cluster slot (07-versioned-overlay.md §Write-Path),
@@ -3719,7 +3790,7 @@ BKP-05, BKP-08), the chain lifecycle (#1415: BKP-13, BKP-14), the ops loop (#141
   scope: RestoreStager.Run, RestoreStager.WriteWalSegment, RestoreStager.Swap, ChainMaterializer.Materialize,
     PackWriter.Complete, OfflineCapture.Create, WalTailInspector.CaptureTailOffline, RestoreMarker.TryRead,
     DatabaseEngine.CheckRestoreMarkerAtOpen, DatabaseEngine.AdoptRestoredTimeline, DatabaseEngine.AdoptTimeline,
-    PagedMMF.RefuseRestoreMarkerWithoutData
+    PagedMMF.FindLeftoversRefusal
   on_violation: a restored database that opens without error and holds another state than the point it names —
     transactions missing or half-applied (an image replayed with no tail, or none), replayed from a foreign WAL directory,
     or writing its new history under the original's timeline; found when the data is needed

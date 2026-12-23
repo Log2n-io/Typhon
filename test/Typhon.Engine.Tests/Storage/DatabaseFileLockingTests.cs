@@ -201,6 +201,9 @@ class DatabaseFileLockingTests
         var sp = BuildServiceProvider(dbName);
         PlantLock(dbName, "this is not valid json {{{");
 
+        // Aged: an unreadable lock is taken for one being written until it is older than the grace, and waited on.
+        File.SetLastWriteTimeUtc(lockPath, DateTime.UtcNow - DatabaseLockFile.UnreadableLockGrace - TimeSpan.FromMinutes(1));
+
         // Opening database should succeed (corrupt lock file removed with warning)
         var dbe = sp.GetRequiredService<DatabaseEngine>();
 

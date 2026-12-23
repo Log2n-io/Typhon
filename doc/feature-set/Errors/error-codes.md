@@ -42,7 +42,7 @@ catch (TyphonException ex)
 | Range | Subsystem | Example codes |
 |---|---|---|
 | 1xxx | Transaction | `TransactionTimeout` (1002) |
-| 2xxx | Storage | `DataCorruption` (2003), `PageChecksumMismatch` (2005), `DatabaseLocked` (2007), `PageCacheAllocationFailed` (2009) |
+| 2xxx | Storage | `DataCorruption` (2003), `PageChecksumMismatch` (2005), `DatabaseLocked` (2007), `PageCacheAllocationFailed` (2009), `DatabaseNotFound` (2010), `DatabaseAlreadyExists` (2011), `DatabaseIdentityMismatch` (2012) |
 | 3xxx | Component / Schema | `SchemaValidation` (3001), `SchemaMigration` (3002), `SchemaMismatch` (3003) |
 | 4xxx | Index | `UniqueConstraintViolation` (4001), `ForeignKeyViolation` (4002) |
 | 6xxx | Resource | `ResourceExhausted` (6001), `LockTimeout` (6003) |

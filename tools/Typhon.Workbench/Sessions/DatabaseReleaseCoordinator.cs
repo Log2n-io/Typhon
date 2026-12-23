@@ -274,7 +274,9 @@ public sealed partial class DatabaseReleaseCoordinator : IDisposable
             // Registered schema directories are re-read now rather than captured at release: the user may have pointed the Workbench at a rebuilt schema while
             // the application was running, which is exactly the dev loop this feature exists to serve.
             var registeredSchemaDirs = _options.Get().Schema?.Directories ?? [];
-            var engine = EngineLifecycle.OpenAsync(session.FilePath, watch.RequestedSchemaDllPaths, registeredSchemaDirs).GetAwaiter().GetResult();
+            // Never created here: an application that closed its database to delete it would find an empty one in its place.
+            var engine = EngineLifecycle.OpenAsync(session.FilePath, watch.RequestedSchemaDllPaths, registeredSchemaDirs,
+                openMode: DatabaseOpenMode.OpenExisting).GetAwaiter().GetResult();
 
             // Re-check AFTER the open, not just before it. Opening a database takes hundreds of milliseconds — schema
             // load, archetype init, WAL recovery — and the session can be closed during that window (a user closing a

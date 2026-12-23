@@ -455,6 +455,8 @@
       href: Storage/epoch-dirty-tracking.md
     - name: 'Database File Locking & Lifecycle'
       href: Storage/file-locking-lifecycle.md
+    - name: 'Open Modes & Expected Identity'
+      href: Storage/open-modes.md
     - name: 'Page Allocation & Occupancy Tracking'
       href: Storage/page-allocation-occupancy.md
     - name: 'Page Cache & Clock-Sweep Eviction'
