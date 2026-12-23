@@ -159,7 +159,7 @@ Commit walks every modified component type and, per entity:
    - Detects write-write conflicts via `CommitSequence` + invisible-commit TSN checks; with no handler, falls back to "last writer wins".
    - When a conflict fires, copies the read / committed / committing / to-commit pointers into a thread-local `ConcurrencyConflictSolver` and invokes the handler.
    - Calls `Transaction.ReconcileClusterIndexAndViews` for per-archetype B+Tree maintenance and View-delta publication, from `PrepareClusterVersionedSlot` (Versioned) and `PublishStagedEntry` (staged/Committed), which also copy the committed value into the cluster slot. There is no per-`ComponentTable` index path: every archetype is cluster-backed, so index maintenance always runs through the cluster reconciler.
-   - Updates `LastCommitRevisionIndex`, increments `CommitSequence`, clears the revision element's `IsolationFlag`.
+   - Increments `CommitSequence`, clears the revision element's `IsolationFlag`.
 4. `FlushEcsPendingOperations` → `FinalizeSpawns` — walks pending spawns from `Transaction.ECS.cs`, allocates final `EntityRecord`s, stamps `BornTSN = TSN`, copies into the cluster layout for cluster-eligible archetypes.
 5. `PersistAndFinalize`:
    - Appends the transaction's logical record batch to the WAL: `DurabilityLog.Append(ref batch, ref wc)` — built by `CommitBatchBuilder`, encoded by `RecordCodec`, claimed into the commit buffer via `WalCommitBuffer.TryClaim`. (There is no WAL-less mode — ADR-054; a disk-free run registers an in-memory `IWalFileIO`.)
