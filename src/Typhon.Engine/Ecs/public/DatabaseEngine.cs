@@ -2320,7 +2320,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             return "the engine is closing.";
         }
 
-        if (!_openCompleted || _archetypeInitIncomplete)
+        if (OpenIncomplete)
         {
             return "the database's open has not completed (InitializeArchetypes).";
         }
@@ -2345,6 +2345,17 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
     /// <summary>Set by the first <see cref="InitializeArchetypes"/> that completes: the database's open is done.</summary>
     private bool _openCompleted;
+
+    /// <summary>
+    /// Whether the database's open has not completed: <see cref="InitializeArchetypes"/> never ran, or its last run (or a component registration) threw.
+    /// <see cref="DisposeCore"/> then closes as a crash (CS-04).
+    /// </summary>
+    /// <remarks>
+    /// "Never ran" counts because crash recovery runs in <see cref="InitializeArchetypes"/>: an engine constructed over a crashed database and disposed
+    /// without it has replayed nothing, and a clean flag written by its close would make the next open skip the WAL, losing every commit past the last
+    /// checkpoint (#1820).
+    /// </remarks>
+    private bool OpenIncomplete => !_openCompleted || _archetypeInitIncomplete;
 
     /// <summary>The backup-state file read at open (null when none was usable), until <see cref="AdoptBackupState"/> decides.</summary>
     private BackupStateContents _backupStateAtOpen;
@@ -2781,14 +2792,14 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             Logger?.LogInformation("Engine disposing: CheckpointManager");
             // An open that did not complete closes as a crash (CS-04): no final cycle either. It would flush the half-built session's pages and, with the
             // SPI hook armed, persist its half-built archetype table — #1147 again, through the checkpoint.
-            if (_archetypeInitIncomplete && _constructed)
+            if (OpenIncomplete && _constructed)
             {
                 CheckpointManager?.PrepareCrashStop();
             }
 
             // Before the final cycle, so what the drain changes is written with everything else.
             var freesLostAtClose = false;
-            if (!_simulateHardCrash && !SimulateUncleanShutdownForTest && _constructed && !_archetypeInitIncomplete)
+            if (!_simulateHardCrash && !SimulateUncleanShutdownForTest && _constructed && !OpenIncomplete)
             {
                 // A drain that fails is never the close itself undone: the final checkpoint follows. What it did not free is in no chain, so the close marks
                 // the sweep owed instead of a clean shutdown (#1268): marked clean, it stayed allocated in the file for good.
@@ -2825,7 +2836,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             var freesHeldAtClose = false;
             try
             {
-                MMF.EndFreeQuarantine(release: !_simulateHardCrash && !SimulateUncleanShutdownForTest && _constructed && !_archetypeInitIncomplete
+                MMF.EndFreeQuarantine(release: !_simulateHardCrash && !SimulateUncleanShutdownForTest && _constructed && !OpenIncomplete
                                                && CommitPipelineFailure == null);
             }
             catch (Exception e)
@@ -2836,7 +2847,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
             // The WAL archive's final pass (WA-23): after the drains, so it archives what they appended; before the final cycle, which then sees the raised
             // floor. A close treated as a crash makes no pass, as a crash would not.
-            StopWalArchiverAtClose(_simulateHardCrash || SimulateUncleanShutdownForTest || !_constructed || _archetypeInitIncomplete);
+            StopWalArchiverAtClose(_simulateHardCrash || SimulateUncleanShutdownForTest || !_constructed || OpenIncomplete);
 
             // Checkpoint must dispose first: runs final cycle, writes pages + advances LSN before WAL shuts down
             CheckpointManager?.Dispose();
@@ -2850,11 +2861,11 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             // PersistArchetypeState would persist EntityMap state — both would smuggle committed data onto disk that a real crash would have lost, masking the
             // dependency on WAL replay. The clean-shutdown marker is likewise never written. Only what is already fsynced (prior checkpoints + WAL) survives.
             // `_constructed` short-circuits a failed open (see the field docs): there is nothing to persist, and trying would bury the construction exception
-            // under a teardown fault. `_archetypeInitIncomplete` does the same for an open that failed after the constructor, in InitializeArchetypes: it
+            // under a teardown fault. `OpenIncomplete` does the same for an open that failed after the constructor, or never ran InitializeArchetypes: it
             // closes as a crash, because persisting a half-built archetype table orphans data and flags it clean (#1147).
             // A stopped commit pipeline (AP-03) closes as a crash too: memory holds a partial publish, and the next open must replay its records — persisting
             // the pages and the clean flag would make that open trust them instead.
-            if (!_simulateHardCrash && _constructed && !_archetypeInitIncomplete && CommitPipelineFailure == null)
+            if (!_simulateHardCrash && _constructed && !OpenIncomplete && CommitPipelineFailure == null)
             {
                 Logger?.LogInformation("Engine disposing: PersistArchetypeState");
                 // Persist EntityMap SPIs and NextEntityKey counters so reopen can load EntityMaps directly
@@ -3970,6 +3981,21 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         }
     }
 
+    /// <summary>Refuses a database whose system components are laid out for another build: their rows would be read under the wrong stride (#615).</summary>
+    internal static void CheckSystemSchemaRevision(int systemSchemaRevision)
+    {
+        if (systemSchemaRevision == CurrentSystemSchemaRevision)
+        {
+            return;
+        }
+
+        var remedy = systemSchemaRevision < CurrentSystemSchemaRevision ?
+            "Recreate the database." : "This database was written by a newer build of Typhon — upgrade this one.";
+        throw new InvalidDataException(
+            $"This database uses system schema revision {systemSchemaRevision}, but this build works with {CurrentSystemSchemaRevision}. The engine's own "
+            + $"components changed layout and there is no migration path for them, so the existing rows cannot be read. {remedy}");
+    }
+
     /// <summary>
     /// Restores the system schema (FieldR1 and ComponentR1 tables) from persisted SPIs on database reopen.
     /// Populates <see cref="_persistedComponents"/> so that subsequent <see cref="RegisterComponentFromAccessor{T}"/>
@@ -4004,14 +4030,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         //
         // Both directions are rejected, and for the same reason — a mismatch is a mismatch, and the harm does not depend on which side is newer. Only the
         // remedy differs, so only the remedy is branched on.
-        if (systemSchemaRevision != CurrentSystemSchemaRevision)
-        {
-            var remedy = systemSchemaRevision < CurrentSystemSchemaRevision ? 
-                "Recreate the database." : "This database was written by a newer build of Typhon — upgrade this one.";
-            throw new InvalidDataException(
-                $"This database uses system schema revision {systemSchemaRevision}, but this build works with {CurrentSystemSchemaRevision}. The engine's own "
-                + $"components changed layout and there is no migration path for them, so the existing rows cannot be read. {remedy}");
-        }
+        CheckSystemSchemaRevision(systemSchemaRevision);
 
         // Strictly AFTER the gate: this can write to the database, and a database we are refusing to open must not be modified on the way out.
         EnsureDatabaseIdentity();
@@ -4763,7 +4782,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     internal Action<Type> ComponentRegistrationProbe { get; set; }
 
     /// <summary>Whether this engine's dispose will close it as a crash, its open not completed (CS-04; tests).</summary>
-    internal bool OpenIncompleteForTests => _archetypeInitIncomplete;
+    internal bool OpenIncompleteForTests => OpenIncomplete;
 
     /// <summary>The body of <see cref="RegisterComponentFromAccessor{T}"/>.</summary>
     private bool RegisterComponentFromAccessorCore<

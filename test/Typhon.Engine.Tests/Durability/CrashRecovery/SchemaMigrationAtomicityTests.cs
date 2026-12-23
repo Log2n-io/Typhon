@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using System;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -412,6 +413,41 @@ class SchemaMigrationAtomicityTests : TestBase<SchemaMigrationAtomicityTests>
         }
 
         Assert.That(ReadV2(StorageMode.Versioned, id), Is.EqualTo((1111, 2222, 0L)));
+    }
+
+    // #1820: an offline inspection of a committed-but-unapplied migration reports the migrated schema, which is what the next open will load, and leaves the
+    // rows for that open to write.
+    [Test]
+    public void InspectOfACommittedButUnappliedMigration_ReportsTheMigratedSchema_AndWritesNothing()
+    {
+        SpawnV1(StorageMode.Versioned, crash: true, updateAfterCheckpoint: true);
+
+        string bundle = null;
+        Assert.Throws<InjectedFault>(() =>
+        {
+            using var scope = ServiceProvider.CreateScope();
+            using var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
+            bundle = dbe.MMF.BundleDirectory;
+            dbe.RegisterComponentFromAccessor<WalMigrationV2>();
+            dbe.SchemaCommitProbe = s =>
+            {
+                if (s == SchemaCommitStage.Committed)
+                {
+                    throw new InjectedFault("stopped after the flip");
+                }
+            };
+            dbe.InitializeArchetypes();
+        });
+
+        var before = BundleSnapshot.Take(bundle);
+        var component = DatabaseSchema.Inspect(bundle).Components.Single(c => c.Name == "Typhon.Schema.UnitTest.WalMigration");
+        Assert.That(component.Fields.Select(f => f.Name), Is.EquivalentTo(new[] { "A", "B", "C" }));
+        Assert.That(BundleSnapshot.Take(bundle), Is.EqualTo(before));
+
+        using (var source = new OfflineBundlePageSource(bundle))
+        {
+            Assert.That(BootstrapReader.Read(source).TryGet(DatabaseEngine.BK_SchemaCommit, out _), Is.True, "premise: the migration's rows were not written");
+        }
     }
 
     // The open after a committed-but-unapplied migration writes the rows itself; stopped inside that, the open after it finishes the job.

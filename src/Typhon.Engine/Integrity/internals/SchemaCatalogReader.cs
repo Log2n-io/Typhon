@@ -305,6 +305,122 @@ internal sealed class SchemaCatalogReader
     }
 
     /// <summary>
+    /// The component catalog as the engine loads it at open (<c>DatabaseEngine.LoadSystemSchemaR1</c>): every row with its whole field list, a committed
+    /// schema migration whose rows are not all written yet (SCHEMA-09) included. That migration's rows are applied to the copies read here, not to the file.
+    /// </summary>
+    /// <remarks>
+    /// Pointers are returned as recorded, not checked against <c>knownSegmentRoots</c>; those only have to name the component-collection segments. What could
+    /// not be read is in <see cref="Diagnostics"/>, and the result is then incomplete.
+    /// </remarks>
+    /// <param name="bootstrap">The parsed bootstrap.</param>
+    public List<(ComponentR1 Row, FieldR1[] Fields)> ReadPersistedComponents(BootstrapView bootstrap)
+    {
+        var result = new List<(ComponentR1, FieldR1[])>();
+        if (!bootstrap.TryGet(ComponentCatalogKey, out var spi) || spi.IntCount < 1)
+        {
+            _diagnostics.Add($"The bootstrap does not name '{ComponentCatalogKey}', so no component definitions could be read.");
+            return result;
+        }
+
+        IndexCollectionSegments();
+
+        var catalogRoot = spi.GetInt(0);
+        var patches = ReadCommittedPatches(bootstrap, catalogRoot);
+        foreach (var (id, bytes) in ReadChunks(catalogRoot, "component catalog"))
+        {
+            if (id == 0)
+            {
+                continue;   // the segment's reserved sentinel chunk
+            }
+
+            foreach (var patch in patches)
+            {
+                if (patch.ChunkId == id)
+                {
+                    patch.Bytes.CopyTo(bytes.AsSpan(patch.Offset));
+                }
+            }
+
+            var row = ReadRow<ComponentR1>(bytes);
+            result.Add((row, [.. ReadCollection<FieldR1>(row.Fields._bufferId, row.Name.AsString, nameof(ComponentR1.Fields))]));
+        }
+
+        return result;
+    }
+
+    /// <summary>The rows of the component catalog a committed migration has yet to write, in the order the engine would write them. Empty when none.</summary>
+    private List<DatabaseEngine.CatalogPatch> ReadCommittedPatches(BootstrapView bootstrap, int catalogRoot)
+    {
+        var patches = new List<DatabaseEngine.CatalogPatch>();
+        if (!bootstrap.TryGet(DatabaseEngine.BK_SchemaCommit, out var commit))
+        {
+            return patches;
+        }
+
+        DatabaseEngine.CheckSchemaIntentFormat(commit);
+        var found = 0;
+        foreach (var (id, bytes) in ReadChunks(commit.GetInt(0), "schema commit intent"))
+        {
+            if (id == 0)
+            {
+                continue;
+            }
+
+            found++;
+            var patch = DatabaseEngine.CatalogPatch.Parse(id, bytes);
+            if (patch.SegmentRoot == catalogRoot)
+            {
+                patches.Add(patch);
+            }
+        }
+
+        DatabaseEngine.CheckSchemaIntentCount(commit.GetInt(1), found);
+        return patches;
+    }
+
+    /// <summary>
+    /// Counts the allocated chunks of the segment rooted at <paramref name="segmentRoot"/>, its reserved chunk 0 left out, from its pages' occupancy bitmaps.
+    /// Counts what can be read: a segment a crash left unwritten counts 0.
+    /// </summary>
+    /// <param name="source">The source to read through.</param>
+    /// <param name="segmentRoot">The segment's root page.</param>
+    public static int CountAllocatedChunks(IPageSource source, int segmentRoot)
+    {
+        var page = new byte[IntegrityConstants.PageSize];
+        if (!source.TryReadPage(segmentRoot, page))
+        {
+            return 0;
+        }
+
+        var geometry = ChunkGeometry.FromPage(page);
+        if (!geometry.IsUsable)
+        {
+            return 0;
+        }
+
+        var pages = new SegmentWalker(source).WalkSegment(segmentRoot).Pages;
+        var count = 0;
+        for (var ordinal = 0; ordinal < pages.Count; ordinal++)
+        {
+            if (!source.TryReadPage(pages[ordinal], page))
+            {
+                continue;
+            }
+
+            var chunks = ordinal == 0 ? geometry.ChunkCountRootPage : geometry.ChunkCountPerPage;
+            for (var i = 0; i < chunks; i++)
+            {
+                if (geometry.IsChunkAllocated(page, ordinal == 0, i))
+                {
+                    count++;
+                }
+            }
+        }
+
+        return Math.Max(0, count - 1);
+    }
+
+    /// <summary>
     /// Maps every component-collection segment by its chunk stride.
     /// </summary>
     /// <remarks>
@@ -476,6 +592,15 @@ internal sealed class SchemaCatalogReader
     /// <summary>Enumerates one catalog segment's allocated chunks, decoded as <typeparamref name="T"/> rows.</summary>
     private IEnumerable<T> ReadRows<T>(int segmentRoot, string what) where T : unmanaged
     {
+        foreach (var (_, bytes) in ReadChunks(segmentRoot, what))
+        {
+            yield return ReadRow<T>(bytes);
+        }
+    }
+
+    /// <summary>Enumerates one segment's allocated chunks: each one's id and a copy of its bytes.</summary>
+    private IEnumerable<(int Id, byte[] Bytes)> ReadChunks(int segmentRoot, string what)
+    {
         if (segmentRoot <= 0 || segmentRoot >= _source.PageCount)
         {
             _diagnostics.Add($"The {what} points at page {segmentRoot}, which is outside the file.");
@@ -497,8 +622,15 @@ internal sealed class SchemaCatalogReader
         }
 
         var segment = _walker.WalkSegment(segmentRoot);
+        foreach (var problem in segment.WalkDiagnostics)
+        {
+            _diagnostics.Add($"The {what}: {problem}");
+        }
+
         var pages = segment.Pages;
         var capacity = geometry.Capacity(pages.Count);
+        var loaded = -1;
+        var readable = false;
 
         for (var id = 0; id < capacity; id++)
         {
@@ -507,7 +639,17 @@ internal sealed class SchemaCatalogReader
                 continue;
             }
 
-            if (!_source.TryReadPage(pages[ordinal], page) || !geometry.IsChunkAllocated(page, ordinal == 0, chunkInPage))
+            if (ordinal != loaded)
+            {
+                loaded = ordinal;
+                readable = _source.TryReadPage(pages[ordinal], page);
+                if (!readable)
+                {
+                    _diagnostics.Add($"The {what}'s page {pages[ordinal]} could not be read; its rows were skipped.");
+                }
+            }
+
+            if (!readable || !geometry.IsChunkAllocated(page, ordinal == 0, chunkInPage))
             {
                 continue;
             }
@@ -519,7 +661,7 @@ internal sealed class SchemaCatalogReader
                 continue;
             }
 
-            yield return ReadRow<T>(new ReadOnlySpan<byte>(page, at, geometry.Stride));
+            yield return (id, page.AsSpan(at, geometry.Stride).ToArray());
         }
     }
 

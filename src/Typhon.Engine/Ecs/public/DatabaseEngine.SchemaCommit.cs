@@ -102,7 +102,7 @@ public partial class DatabaseEngine
     /// The new bytes of one catalog row: <see cref="Bytes"/> at <see cref="Offset"/> in chunk <see cref="ChunkId"/> of the segment rooted at
     /// <see cref="SegmentRoot"/>.
     /// </summary>
-    private readonly struct CatalogPatch
+    internal readonly struct CatalogPatch
     {
         public CatalogPatch(int segmentRoot, int stride, int chunkId, int offset, byte[] bytes)
         {
@@ -118,6 +118,25 @@ public partial class DatabaseEngine
         public int ChunkId { get; }
         public int Offset { get; }
         public byte[] Bytes { get; }
+
+        /// <summary>Decodes one entry of a schema commit intent, as <see cref="WriteSchemaIntent"/> wrote it.</summary>
+        /// <param name="chunkId">The entry's chunk in the intent segment, for the message of a corrupt one.</param>
+        /// <param name="src">The entry's chunk.</param>
+        public static CatalogPatch Parse(int chunkId, ReadOnlySpan<byte> src)
+        {
+            var length = BinaryPrimitives.ReadUInt16LittleEndian(src[14..]);
+            if (length > SchemaIntentStride - SchemaIntentHeaderSize)
+            {
+                throw new InvalidDataException($"The schema commit intent is corrupt: entry {chunkId} claims {length} bytes.");
+            }
+
+            return new CatalogPatch(
+                BinaryPrimitives.ReadInt32LittleEndian(src),
+                BinaryPrimitives.ReadInt32LittleEndian(src[4..]),
+                BinaryPrimitives.ReadInt32LittleEndian(src[8..]),
+                BinaryPrimitives.ReadUInt16LittleEndian(src[12..]),
+                src.Slice(SchemaIntentHeaderSize, length).ToArray());
+        }
 
         /// <summary>The patch <see cref="SystemCrud.Update{T}"/> of <paramref name="row"/> would make.</summary>
         public static CatalogPatch ForRow<T>(ComponentTable table, int chunkId, in T row) where T : unmanaged
@@ -466,19 +485,7 @@ public partial class DatabaseEngine
                     continue;
                 }
 
-                var src = accessor.GetChunkAsReadOnlySpan(chunkId);
-                var length = BinaryPrimitives.ReadUInt16LittleEndian(src[14..]);
-                if (length > SchemaIntentStride - SchemaIntentHeaderSize)
-                {
-                    throw new InvalidDataException($"The schema commit intent is corrupt: entry {chunkId} claims {length} bytes.");
-                }
-
-                patches.Add(new CatalogPatch(
-                    BinaryPrimitives.ReadInt32LittleEndian(src),
-                    BinaryPrimitives.ReadInt32LittleEndian(src[4..]),
-                    BinaryPrimitives.ReadInt32LittleEndian(src[8..]),
-                    BinaryPrimitives.ReadUInt16LittleEndian(src[12..]),
-                    src.Slice(SchemaIntentHeaderSize, length).ToArray()));
+                patches.Add(CatalogPatch.Parse(chunkId, accessor.GetChunkAsReadOnlySpan(chunkId)));
             }
         }
         finally
@@ -486,13 +493,30 @@ public partial class DatabaseEngine
             accessor.Dispose();
         }
 
-        if (patches.Count != expectedCount)
+        CheckSchemaIntentCount(expectedCount, patches.Count);
+        return patches;
+    }
+
+    /// <summary>Refuses an intent holding fewer or more rows than its commit names.</summary>
+    internal static void CheckSchemaIntentCount(int expected, int found)
+    {
+        if (found != expected)
         {
             throw new InvalidDataException(
-                $"The schema commit intent is corrupt: the commit names {expectedCount} catalog row(s), the intent holds {patches.Count}.");
+                $"The schema commit intent is corrupt: the commit names {expected} catalog row(s), the intent holds {found}.");
         }
+    }
 
-        return patches;
+    /// <summary>Refuses a commit whose intent this build cannot read.</summary>
+    /// <param name="commit">The <see cref="BK_SchemaCommit"/> value.</param>
+    internal static void CheckSchemaIntentFormat(BootstrapDictionary.Value commit)
+    {
+        if (commit.GetInt(2) != SchemaIntentFormat)
+        {
+            throw new InvalidDataException(
+                $"This database holds a committed schema migration in intent format {commit.GetInt(2)}, which this build does not know "
+                + $"(it reads format {SchemaIntentFormat}). Open it with the build that wrote it.");
+        }
     }
 
     private void DeleteSchemaIntent(ChunkBasedSegment<PersistentStore> segment)
@@ -550,12 +574,7 @@ public partial class DatabaseEngine
             return;
         }
 
-        if (commit.GetInt(2) != SchemaIntentFormat)
-        {
-            throw new InvalidDataException(
-                $"This database holds a committed schema migration in intent format {commit.GetInt(2)}, which this build does not know "
-                + $"(it reads format {SchemaIntentFormat}). Open it with the build that wrote it.");
-        }
+        CheckSchemaIntentFormat(commit);
 
         _schemaIntentSegmentAtOpen = MMF.LoadChunkBasedSegment(commit.GetInt(), SchemaIntentStride)
             ?? throw new InvalidDataException("The schema commit intent named by the bootstrap could not be loaded.");

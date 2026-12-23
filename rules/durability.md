@@ -2905,8 +2905,8 @@ of the LSN value).
   on_violation: skipping when not provably clean → stale HEAD served from the cluster slot
 
 ### CS-04: An open that did not complete closes as a crash `[fatal][silent]`
-  invariant an engine whose InitializeArchetypes threw, or whose component registration before it threw (DatabaseEngine.RegisterComponentFromAccessor),
-            is disposed as a crash would leave it: no PersistArchetypeState, no
+  invariant an engine whose InitializeArchetypes threw or never ran, or whose component registration before it threw
+            (DatabaseEngine.RegisterComponentFromAccessor), is disposed as a crash would leave it: no PersistArchetypeState, no
             PersistEngineState, no chunk summary, no MarkCleanShutdown, and no final checkpoint cycle (the checkpoint manager is
             crash-stopped). CS-02 cleared the flag at open, so the next open recovers
   invariant an open that follows a clean close (or an open that never completed after one) sets the failed-open marker in the same
@@ -2930,8 +2930,10 @@ of the LSN value).
              enough: the retry of an open that failed on a damaged segment replaced the segment with an empty one and opened. The
              marker was first cleared at the start of the open and written again only by the close of an open that failed in
              InitializeArchetypes, so a kill or a constructor failure erased it; and a forced repair open after a clean close
-             tolerated a torn segment, emptying it while the repair reported success
-  scope: DatabaseEngine.InitializeArchetypes, DatabaseEngine.DisposeCore, DatabaseEngine.TolerateTornSegmentsAtOpen,
+             tolerated a torn segment, emptying it while the repair reported success. An engine disposed with no InitializeArchetypes at all
+             escaped the guard: over a crashed database it had replayed nothing, and only a NullReferenceException the close swallowed kept it
+             from setting the clean flag, which would have made the next open skip the WAL (#1820)
+  scope: DatabaseEngine.InitializeArchetypes, DatabaseEngine.DisposeCore, DatabaseEngine.OpenIncomplete, DatabaseEngine.TolerateTornSegmentsAtOpen,
          DurabilityWatermarks.BeginOpenAfterCleanClose, DurabilityWatermarks.ClearFailedOpen, DurabilityWatermarks.MarkSweepOwed,
          DatabaseEngine.MarkSweepOwed
   on_violation: silent loss of every entity of the archetypes the failed open had not reached, behind a clean flag; or, on the
@@ -2940,6 +2942,7 @@ of the LSN value).
             DatabaseEngine.ArchetypeClusterInitProbe), HealthyOpenTests.ADamagedClusterSegment_IsRefusedOnTheRetry_AndCompletedAfterACrash (the
             retry of a failed open refuses; after a real crash the chain is completed at load, CS-08, its entities kept — it used to be replaced),
             HealthyOpenTests.AnOpenKilledBeforeItCompletes_LeavesTheMarker_AndTheNextOpenRefusesADamagedSegment,
+            HealthyOpenTests.AnOpenThatNeverInitializes_ClosesAsACrash [VerifiesRule] (over a crashed database and a cleanly closed one),
             HealthyOpenTests.ARepairOpenAfterACleanClose_RefusesADamagedClusterSegment_InsteadOfEmptyingIt [VerifiesRule],
             RevisionChunkRetentionTests.ACloseAfterACleanupLostFrees_MarksTheSweepOwed_AndTheNextOpenSweepsStrictly [VerifiesRule]
 

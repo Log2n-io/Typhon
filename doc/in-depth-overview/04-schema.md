@@ -462,7 +462,7 @@ Format-revision compatibility is binary: a given engine build understands exactl
 
 [`Schema/public/DatabaseSchema.cs`](https://github.com/Log2n-io/Typhon/blob/main/src/Typhon.Engine/Schema/public/DatabaseSchema.cs)
 
-Two static utilities open a temporary engine read-only:
+Two static utilities read the bundle's data file directly, with no engine, and write nothing to it:
 
 - **`DatabaseSchema.Inspect(path)`** — returns a `DatabaseSchemaReport` with name, format revision, system & user schema versions, and per-component `ComponentSchemaReport` (fields, indexes, entity counts).
 - **`DatabaseSchema.ValidateEvolution(path, configure)`** — dry-run. The caller registers types and migrations against an `ISchemaRegistrar`; the engine computes diffs and verifies migration paths exist, without modifying the DB. Returns `EvolutionValidationResult` with per-component diff results and errors. Use this in CI to catch missing migration functions before a release ships.
