@@ -68,7 +68,8 @@ public sealed partial class SessionsController : ControllerBase
         EngineLifecycle engine;
         try
         {
-            engine = await EngineLifecycle.OpenAsync(resolvedFile, requestedSchemaDllPaths, registeredSchemaDirs, ct);
+            engine = await EngineLifecycle.OpenAsync(resolvedFile, requestedSchemaDllPaths, registeredSchemaDirs, ct,
+                openMode: IsDemoAlias(request.FilePath) ? DatabaseOpenMode.OpenOrCreate : DatabaseOpenMode.OpenExisting);
         }
         catch (Exception ex) when (ex is DatabaseLockedException || (ex is WorkbenchException { ErrorCode: "file_locked" }))
         {
@@ -207,6 +208,9 @@ public sealed partial class SessionsController : ControllerBase
         return NoContent();
     }
 
+    private static bool IsDemoAlias(string requestPath) =>
+        string.Equals(Path.GetFileNameWithoutExtension(requestPath), "demo", StringComparison.OrdinalIgnoreCase) && !Path.IsPathRooted(requestPath);
+
     private string ResolveFilePath(string requestPath)
     {
         if (string.IsNullOrWhiteSpace(requestPath))
@@ -214,9 +218,7 @@ public sealed partial class SessionsController : ControllerBase
             throw new WorkbenchException(400, "invalid_path", "filePath is required.");
         }
         // Bundled demo alias: "demo.typhon" → DemoDataProvider path. Any other path is used as-is.
-        var stem = Path.GetFileNameWithoutExtension(requestPath);
-        if (string.Equals(stem, "demo", StringComparison.OrdinalIgnoreCase)
-            && !Path.IsPathRooted(requestPath))
+        if (IsDemoAlias(requestPath))
         {
             // The demo is the ONE path allowed not to exist yet: DemoDataProvider materialises it on first use, so it
             // is a create-on-demand fixture rather than a database the user is claiming to already have.
@@ -225,9 +227,9 @@ public sealed partial class SessionsController : ControllerBase
 
         var fullPath = Path.GetFullPath(requestPath);
 
-        // A viewer never creates data. EngineLifecycle.OpenAsync is create-if-missing — deliberately, since that is what
-        // makes an application's first run produce its database — so without this check a mistyped or stale path does not
-        // fail: it FABRICATES a new empty database and returns a perfectly healthy session onto it. The user then browses
+        // A viewer never creates data: the open below is OpenExisting for anything but the demo, and this check gives the
+        // plain cause first. Before either, a mistyped or stale path did not
+        // fail: it FABRICATED a new empty database and returned a perfectly healthy session onto it. The user then browses
         // an empty bundle wondering where their entities went, which reads as data loss rather than as the typo it is.
         // Observed via `typhon ui .\does-not-exist.typhon`, which left a real 565 KB `data` file behind.
         //

@@ -723,6 +723,9 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
                     $"database must be a '{options.DatabaseName}.typhon' directory. This looks like a legacy or foreign artifact " +
                     "(e.g. a pre-bundle data file or the old Workbench marker) — remove or migrate it, then retry.");
             }
+
+            // Here too, before the page cache is allocated, a yieldable holder is asked to leave or anything is written; decided for good under the lock.
+            RefuseByOpenMode(options);
         }))
     {
         EpochManager = epochManager;
@@ -784,19 +787,19 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
         {
             // The database is a bundle directory ({name}.typhon) — ensure it exists before the lock + data files that live inside it. Idempotent: a no-op when
             // reopening an existing bundle.
-            Directory.CreateDirectory(Options.BundleDirectory);
+            if (Options.OpenMode != DatabaseOpenMode.OpenExisting)
+            {
+                Directory.CreateDirectory(Options.BundleDirectory);
+            }
 
             // Acquire advisory lock file before opening the database
             _lockFilePath = BuildLockFilePath();
             AcquireLockFile();
 
             // Init or load the file
-            var filePathName = Options.BuildDatabasePathFileName();
-            var fi = new FileInfo(filePathName);
-            IsDatabaseFileCreating = fi.Exists == false;
+            IsDatabaseFileCreating = RefuseByOpenMode(Options);
             if (IsDatabaseFileCreating)
             {
-                RefuseRestoreMarkerWithoutData();
                 CreateFile();
             }
             else
@@ -809,6 +812,13 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
         {
             // Lock violation — propagate without wrapping for clear diagnostics. Disposed as every other failure here is: releasing the lock alone left the
             // node and its page cache in the tree, and a retry once the other holder closed registered beside it (#1774). Dispose releases the lock too.
+            Dispose();
+            throw;
+        }
+        catch (TyphonException e)
+        {
+            // Already says what went wrong, by code: wrapping it would leave a host nothing to switch on (#1821).
+            LogOpenRefused(Logger, Options.BundleDirectory, e.Message);
             Dispose();
             throw;
         }
@@ -829,17 +839,119 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
     }
 
     /// <summary>
-    /// Create path only: a bundle holding a restore marker but no data file is a restore that lost its image, never a new database. Creating an empty
-    /// one in its place would hand the application an empty database under the restored name (BKP-05).
+    /// Applies <see cref="PagedMMFOptions.OpenMode"/> to what is at the bundle path: returns whether the data file is to be created, or throws. Writes nothing.
     /// </summary>
-    private void RefuseRestoreMarkerWithoutData()
+    private static bool RefuseByOpenMode(PagedMMFOptions options)
     {
-        var marker = Path.Combine(Options.BundleDirectory, RestoreMarker.FileName);
-        if (File.Exists(marker))
+        var bundle = options.BundleDirectory;
+        if (!File.Exists(options.BuildDatabasePathFileName()))
         {
-            throw new StorageException(TyphonErrorCode.InvalidDatabaseBundle,
-                $"'{Options.BundleDirectory}' holds a restore marker but no data file: the restore that wrote it is incomplete. Restore the point again "
-                + "instead of creating an empty database here.");
+            // Read before the data file is looked for again: a creator writes data first, so leftovers seen beside a data file are its own.
+            var refusal = FindLeftoversRefusal(options);
+            if (!File.Exists(options.BuildDatabasePathFileName()))
+            {
+                if (refusal != null)
+                {
+                    throw new StorageException(TyphonErrorCode.InvalidDatabaseBundle, refusal);
+                }
+
+                if (options.OpenMode == DatabaseOpenMode.OpenExisting)
+                {
+                    throw new StorageException(TyphonErrorCode.DatabaseNotFound, Directory.Exists(bundle)
+                        ? $"'{bundle}' holds no data file: there is no database to open."
+                        : $"There is no database at '{bundle}'.");
+                }
+
+                return true;
+            }
+        }
+
+        if (options.OpenMode == DatabaseOpenMode.CreateNew)
+        {
+            throw DatabaseAlreadyExists(bundle);
+        }
+
+        return false;
+    }
+
+    private static StorageException DatabaseAlreadyExists(string bundle) =>
+        new(TyphonErrorCode.DatabaseAlreadyExists, $"Cannot create a new database at '{bundle}': one is already there.");
+
+    /// <summary>Why what lies in a bundle without a data file forbids creating one (OPEN-01); <c>null</c> when nothing does.</summary>
+    private static string FindLeftoversRefusal(PagedMMFOptions options)
+    {
+        var bundle = options.BundleDirectory;
+
+        // A restore that lost its image: an empty database in its place would be served under the restored name (BKP-05).
+        if (File.Exists(Path.Combine(bundle, RestoreMarker.FileName)))
+        {
+            return $"'{bundle}' holds a restore marker but no data file: the restore that wrote it is incomplete. Restore the point again instead of creating "
+                   + "an empty database here.";
+        }
+
+        // A creation writes the data file first, so a recovery log without one is a database that lost it. An empty one in its place would be served as the
+        // database, and its log would be deleted or adopted.
+        if (options.LogFiles.FindOrphanRefusal(bundle) is { } orphan)
+        {
+            return orphan;
+        }
+
+        if (options.OpenMode == DatabaseOpenMode.CreateNew && Directory.Exists(bundle))
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(bundle))
+            {
+                if (!DatabaseLockFile.IsLockArtifact(Path.GetFileName(entry)))
+                {
+                    return $"Cannot create a new database at '{bundle}': it holds '{entry}' and no data file. Move or delete what is there first.";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether this instance created the data file under <see cref="DatabaseOpenMode.CreateNew"/> and its open has not succeeded yet.</summary>
+    private bool _discardOnDispose;
+
+    /// <summary>The open that created this database succeeded: from here on it is kept whatever happens.</summary>
+    internal void KeepCreatedDatabase() => _discardOnDispose = false;
+
+    /// <summary>
+    /// A step after the engine's construction (a registration, a seed) failed: a database this instance created under <see cref="DatabaseOpenMode.CreateNew"/>
+    /// is removed when it closes, so that the same <c>CreateNew</c> can be tried again. No effect on any other.
+    /// </summary>
+    internal void DiscardCreatedDatabase() => _discardOnDispose = IsDatabaseFileCreating && Options.OpenMode == DatabaseOpenMode.CreateNew;
+
+    /// <summary>
+    /// Removes what a failed <see cref="DatabaseOpenMode.CreateNew"/> wrote, under its lock: the bundle held nothing else when it started. The WAL directory
+    /// goes first, in one rename, so a failure leaves the bundle whole. Segments in a WAL directory outside the bundle may be another database's: with any
+    /// there, everything is kept.
+    /// </summary>
+    private void DiscardCreation()
+    {
+        var bundle = Options.BundleDirectory;
+        try
+        {
+            if (Options.LogFiles.HasExternalSegments)
+            {
+                LogFailedCreationKept(Logger, bundle, "its WAL directory lies outside the bundle and holds segments");
+                return;
+            }
+
+            var setAside = Options.LogFiles.SetAside(bundle);
+            File.Delete(Options.BuildDatabasePathFileName());
+            File.Delete(Path.Combine(bundle, ChunkSummaryFile.FileName));
+            File.Delete(BackupStateFile.PathIn(bundle));
+            if (Directory.Exists(setAside))
+            {
+                Directory.Delete(setAside, recursive: true);
+            }
+
+            LogFailedCreationDiscarded(Logger, bundle);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            LogFailedCreationKept(Logger, bundle, e.Message);
         }
     }
 
@@ -856,9 +968,9 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
 
     private string BuildLockFilePath() => DatabaseLockFile.PathFor(Options.BundleDirectory);
 
-    /// <summary>True once THIS instance successfully wrote the advisory lock file. Gates <see cref="ReleaseLockFile"/> so a rejected open never deletes the
+    /// <summary>What THIS instance wrote to the advisory lock file, or <c>null</c>. Gates <see cref="ReleaseLockFile"/> so a rejected open never deletes the
     /// lock belonging to the live holder that rejected it.</summary>
-    private bool _lockFileOwned;
+    private DatabaseLockFile.LockInfo? _ownedLock;
 
     /// <summary>How often to re-check while waiting for a yieldable holder to let go.</summary>
     private static readonly TimeSpan HandoffPollInterval = TimeSpan.FromMilliseconds(50);
@@ -867,9 +979,14 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
     /// Takes the advisory lock, waiting briefly for a <i>yieldable</i> incumbent to release it (#621).
     /// </summary>
     /// <remarks>
-    /// <para>Three outcomes for an existing lock, unchanged in the first two:</para>
+    /// <para>The file is created atomically (<see cref="DatabaseLockFile.TryAcquireForEngine"/>), so of two
+    /// openers one holds it: written after an existence check, the loser overwrote the winner's lock and then deleted it as its own (#1821).</para>
+    /// <para>Outcomes for an existing lock:</para>
     /// <list type="bullet">
-    /// <item><b>Dead PID</b> (or unreadable, or a different machine's file we can prove nothing about) — stale, removed, we proceed.</item>
+    /// <item><b>Dead PID</b> — stale, removed, we proceed.</item>
+    /// <item><b>Unreadable</b> — perhaps being written: waited on until it is older than <see cref="DatabaseLockFile.UnreadableLockGrace"/>, then corrupt
+    /// and removed.</item>
+    /// <item><b>Neither</b> (the file can be neither created nor read) — the open is refused; it never goes on without the lock.</item>
     /// <item><b>Live and not yieldable</b> — <see cref="DatabaseLockedException"/>, immediately. This is every ordinary
     /// application-versus-application collision, and it behaves exactly as it did before this protocol existed.</item>
     /// <item><b>Live and yieldable</b> — publish a claim and wait up to <see cref="PagedMMFOptions.LockHandoffTimeout"/>.</item>
@@ -880,76 +997,59 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
     /// </remarks>
     private void AcquireLockFile()
     {
+        var bundle = Options.BundleDirectory;
         var handoffDeadline = (DateTimeOffset?)null;
         var claimPublished = false;
+        var profilerEndpoint = ResolveAdvertisedProfilerEndpoint();
 
-        while (true)
+        if (DatabaseLockFile.TryReadLock(bundle, out var previous) && !DatabaseLockFile.IsOwnerLive(previous))
         {
-            if (!TryClearOrRejectExistingLock(ref handoffDeadline, ref claimPublished))
-            {
-                Thread.Sleep(HandoffPollInterval);
-                continue;
-            }
-            break;
+            LogStaleLock(Logger, previous.Pid, previous.StartedAt);
         }
 
-        // Write new lock file
         try
         {
-            File.WriteAllText(_lockFilePath, DatabaseLockFile.SerializeLock(
-                Environment.ProcessId, DateTimeOffset.UtcNow, Environment.MachineName, Options.YieldableLock, ResolveAdvertisedProfilerEndpoint()));
+            var unnamed = Stopwatch.StartNew();
+            DatabaseLockFile.LockInfo info;
+            while (!DatabaseLockFile.TryAcquireForEngine(bundle, Options.YieldableLock, profilerEndpoint, out info))
+            {
+                if (DatabaseLockFile.IsOwnerLive(info))
+                {
+                    WaitForYieldableHolderOrThrow(info, ref handoffDeadline, ref claimPublished);
+                    unnamed.Restart();
+                }
+                else if (unnamed.Elapsed > Options.LockContentionLimit)
+                {
+                    // Never opened without it: on Linux nothing else keeps a second engine out (#1424).
+                    throw new StorageException(TyphonErrorCode.DatabaseLocked,
+                        $"Cannot open '{bundle}': its lock file '{_lockFilePath}' could be neither created nor read for {Options.LockContentionLimit.TotalSeconds:0.#} s. "
+                        + "Check the access rights on the directory; if no process uses the database, delete the file.");
+                }
 
-            // Only now may this instance ever delete that file — see ReleaseLockFile. A failed write below leaves this false,
-            // so an instance that never owned a lock can never remove one.
-            _lockFileOwned = true;
-        }
-        catch (Exception ex)
-        {
-            // Lock file creation failed — log warning but proceed (OS file share is the real protection)
-            Logger.LogWarning(ex, "Failed to create lock file '{LockFilePath}'. OS-level file sharing will still prevent concurrent access", _lockFilePath);
-        }
+                Thread.Sleep(HandoffPollInterval);
+            }
 
-        if (claimPublished)
+            _ownedLock = info;
+        }
+        finally
         {
-            // Ours to retire, and only now: while it existed the holder knew not to re-acquire into the gap.
-            DatabaseLockFile.DeleteRequest(Options.BundleDirectory);
+            if (claimPublished)
+            {
+                // Ours to retire, and only now: while it existed the holder knew not to re-acquire into the gap.
+                DatabaseLockFile.DeleteRequest(bundle);
+            }
         }
     }
 
     /// <summary>
-    /// One pass of the acquisition loop. Returns <c>true</c> when the path is clear to write our own lock, <c>false</c> when the caller should wait and try
-    /// again. Throws <see cref="DatabaseLockedException"/> when it never will be.
+    /// The lock has a live holder: returns when the caller should wait and try again, throws <see cref="DatabaseLockedException"/> when it never will be free.
     /// </summary>
-    private bool TryClearOrRejectExistingLock(ref DateTimeOffset? handoffDeadline, ref bool claimPublished)
+    private void WaitForYieldableHolderOrThrow(in DatabaseLockFile.LockInfo info, ref DateTimeOffset? handoffDeadline, ref bool claimPublished)
     {
-        if (!File.Exists(_lockFilePath))
-        {
-            return true;
-        }
-
-        if (!DatabaseLockFile.TryReadLock(Options.BundleDirectory, out var info))
-        {
-            // Corrupt, truncated or mid-write. Treated as removable, exactly as before this protocol — the OS file share is the real protection, so a bad
-            // advisory file must never be able to wedge an open permanently.
-            Logger.LogWarning("Lock file '{LockFilePath}' is corrupt or unreadable. Removing it", _lockFilePath);
-            try { DeleteFileAndWait(_lockFilePath); } catch { /* best effort */ }
-            return true;
-        }
-
         var owner = Options.BuildDatabasePathFileName();
+
+        // A remote holder's PID is unverifiable, so it is treated as live and — since we cannot ask it to yield either — never eligible for handoff.
         var isRemote = !string.Equals(info.MachineName, Environment.MachineName, StringComparison.OrdinalIgnoreCase);
-
-        if (!isRemote && !IsProcessAlive(info.Pid))
-        {
-            // Stale lock — process is dead, delete and proceed.
-            Logger.LogWarning("Stale lock file detected for PID {Pid} (started {StartedAt:u}). Previous process may have crashed. Removing lock file",
-                info.Pid, info.StartedAt);
-            DeleteFileAndWait(_lockFilePath);
-            return true;
-        }
-
-        // Live. A remote holder's PID is unverifiable, so it is treated as live and — since we cannot ask it to yield
-        // either — never eligible for handoff.
         if (isRemote || !info.Yieldable || Options.LockHandoffTimeout <= TimeSpan.Zero)
         {
             ThrowHelper.ThrowDatabaseLocked(owner, info.Pid, info.MachineName, info.StartedAt);
@@ -960,21 +1060,17 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
             handoffDeadline = DateTimeOffset.UtcNow + Options.LockHandoffTimeout;
             DatabaseLockFile.WriteRequest(Options.BundleDirectory);
             claimPublished = true;
-            Logger.LogInformation("Database is held by PID {Pid}, which advertises it will yield. Requesting release (waiting up to {TimeoutMs} ms)",
-                info.Pid, (int)Options.LockHandoffTimeout.TotalMilliseconds);
+            LogReleaseRequested(Logger, info.Pid, (int)Options.LockHandoffTimeout.TotalMilliseconds);
         }
         else if (DateTimeOffset.UtcNow > handoffDeadline)
         {
             // The holder advertised yieldable and did not deliver — hung, or an older build that writes the flag without
             // honouring it. Say so: "locked" alone would send the user hunting for a process that believes it cooperated.
-            DatabaseLockFile.DeleteRequest(Options.BundleDirectory);
             throw new DatabaseLockedException(owner, info.Pid, info.MachineName, info.StartedAt,
                 new TimeoutException(
                     $"PID {info.Pid} advertised that it would yield the database but did not release it within "
                     + $"{(int)Options.LockHandoffTimeout.TotalMilliseconds} ms."));
         }
-
-        return false;
     }
 
     /// <summary>
@@ -1011,72 +1107,23 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
 
     private void ReleaseLockFile()
     {
-        if (!_lockFileOwned)
+        if (_ownedLock is not { } owned)
         {
             return;
         }
 
-        try
+        if (!DatabaseLockFile.Release(Options.BundleDirectory, owned))
         {
-            if (_lockFilePath != null)
-            {
-                DeleteFileAndWait(_lockFilePath);
-            }
-
-            _lockFileOwned = false;
-        }
-        catch (Exception ex)
-        {
-            Logger.LogWarning(ex, "Failed to delete lock file '{LockFilePath}'", _lockFilePath);
-        }
-    }
-
-    private static bool IsProcessAlive(int pid)
-    {
-        // A lock can only ever have been written by a real, running process, so a non-positive id is a corrupt or synthetic record — pid 0 is the System Idle
-        // Process on Windows and not a process at all on POSIX. Probing it would hit the "cannot inspect" branch below and read as LIVE, which would let one
-        // bogus lock file wedge a database permanently. Rejected up front instead.
-        if (pid <= 0)
-        {
-            return false;
-        }
-
-        try
-        {
-            using var process = Process.GetProcessById(pid);
-            return !process.HasExited;
-        }
-        catch (ArgumentException)
-        {
-            // Process does not exist
-            return false;
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            // The process exists but cannot be inspected — another user's session, a protected process, or PID 0 (the System Idle Process, whose HasExited
-            // throws ERROR_ACCESS_DENIED). "Cannot tell" must read as LIVE: the alternative is stealing a lock from a process that is very much running. Before
-            // this was handled the exception escaped the constructor and surfaced as "Virtual Disk Manager initialization error", which describes neither the
-            // cause nor the fix.
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// Deletes a file and polls until the NTFS pending-delete completes.
-    /// On Windows, <see cref="File.Delete"/> returns immediately but the directory entry removal is deferred — <see cref="File.Exists"/> can return true
-    /// briefly after deletion.
-    /// Without polling, a subsequent <see cref="File.WriteAllText(string, string)"/> to the same path can fail with <see cref="IOException"/>.
-    /// </summary>
-    private static void DeleteFileAndWait(string path, int maxWaitMs = 500)
-    {
-        if (!File.Exists(path))
-        {
+            LogLockNotReleased(Logger, _lockFilePath);
             return;
         }
 
-        File.Delete(path);
+        _ownedLock = null;
+
+        // Windows completes a delete when the last handle on the file closes; until then the name still exists and reads as nothing. One that reads is the
+        // next holder's.
         var sw = Stopwatch.StartNew();
-        while (File.Exists(path) && sw.ElapsedMilliseconds < maxWaitMs)
+        while (File.Exists(_lockFilePath) && !DatabaseLockFile.TryReadLock(Options.BundleDirectory, out _) && sw.ElapsedMilliseconds < 500)
         {
             Thread.Sleep(1);
         }
@@ -1095,12 +1142,23 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
         // Create the Files
         var filePathName = Options.BuildDatabasePathFileName();
 
-        _fileHandle = File.OpenHandle(filePathName, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, FileOptions.Asynchronous);
+        // CreateNew in every mode: a file that appeared since it was found missing is somebody's database, and Create would truncate it.
+        try
+        {
+            _fileHandle = File.OpenHandle(filePathName, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, FileOptions.Asynchronous);
+        }
+        catch (IOException) when (Options.OpenMode == DatabaseOpenMode.CreateNew && File.Exists(filePathName))
+        {
+            throw DatabaseAlreadyExists(Options.BundleDirectory);
+        }
+
+        _discardOnDispose = Options.OpenMode == DatabaseOpenMode.CreateNew;
+
         _readHandle = OpenReadHandle(filePathName);
         _fileSize = 0L;
         _filePathId = filePathName.GetHashCode(StringComparison.Ordinal);
 
-        TyphonEvent.EmitStorageFileHandle(0, _filePathId, (byte)FileMode.Create);
+        TyphonEvent.EmitStorageFileHandle(0, _filePathId, (byte)FileMode.CreateNew);
 
         Logger.LogInformation("Create Database '{DatabaseName}' in file '{FilePathName}'", Options.DatabaseName, filePathName);
 
@@ -1256,6 +1314,11 @@ public partial class PagedMMF : ResourceNode, IMemoryResource
                 TyphonEvent.EmitStorageFileHandle(1, _filePathId, 0);
                 _fileHandle.Dispose();
                 _fileHandle = null;
+            }
+
+            if (_discardOnDispose)
+            {
+                DiscardCreation();
             }
 
             ReleaseLockFile();

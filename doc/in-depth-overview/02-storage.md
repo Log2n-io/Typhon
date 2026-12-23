@@ -428,6 +428,8 @@ The Workbench's Database File Map (Module 15) reads the engine's storage state w
 | `VerifyOnOpen` | `OpenVerification.Spine` | How much of the database to verify when opening it (the spine tier reads kilobytes, bounded by segment count). |
 | `YieldableLock` | `false` | Advertise this holder as willing to release the database on request (written as `yieldable` in `db.lock`; the Workbench sets it). |
 | `LockHandoffTimeout` | 5 s | How long a claimant waits for a yieldable holder to release; `TimeSpan.Zero` fails fast. |
+| `OpenMode` | `OpenOrCreate` | `OpenExisting` never creates a database, `CreateNew` never opens one. |
+| `ExpectedDatabaseId` | `Guid.Empty` (no check) | With `OpenExisting`: any other database is refused before recovery. |
 | `BackpressureStrategyFactory` (internal) | `() => new WaitForIOStrategy()` | Test hook to substitute the backpressure strategy. |
 
 Also exposed: `EnsureFileDeleted()` (best-effort delete of the backing file + lock file; for tests), `IsValid`, and the internal `Validate(silent, out validation)` (returns the multi-line error string or throws).

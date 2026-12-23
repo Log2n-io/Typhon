@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System;
+using System.IO;
 using System.Diagnostics.CodeAnalysis;
 using Typhon.Engine.internals;
 
@@ -393,6 +394,7 @@ public static class ServiceCollectionExtensions
                         // Post-construction init failed — dispose the engine we built (releases its MMF handle) before the
                         // exception unwinds: the DI container never took ownership of it (this factory hasn't returned). The
                         // cleanup dispose is itself guarded so a teardown throw can't mask the original init failure.
+                        engine.MMF.DiscardCreatedDatabase();
                         try
                         {
                             engine.Dispose();
@@ -488,6 +490,8 @@ public static class ServiceCollectionExtensions
         {
             var resourceRegistry = serviceProvider.GetRequiredService<IResourceRegistry>();
             var epochManager = serviceProvider.GetRequiredService<EpochManager>();
+
+            ApplyEngineOptions(serviceProvider, options.Value);
             return (TS)(object)new ManagedPagedMMF(resourceRegistry, epochManager, memoryAllocator, options.Value, resourceRegistry.Storage, options.Value.DatabaseName, logger);
         }
 
@@ -505,6 +509,28 @@ public static class ServiceCollectionExtensions
         // (serviceProvider, options, logger), which matches neither real constructor.
         throw new NotSupportedException(
             $"Unsupported storage type '{typeof(TS).FullName}'. AddPagedMemoryMappedFile supports {nameof(PagedMMF)} and {nameof(ManagedPagedMMF)} only.");
+    }
+
+    // The storage layer decides whether a data file may be created, and two engine options bear on that.
+    private static void ApplyEngineOptions(IServiceProvider serviceProvider, PagedMMFOptions storage)
+    {
+        var engine = serviceProvider.GetService<IOptions<DatabaseEngineOptions>>()?.Value;
+        if (engine == null)
+        {
+            return;
+        }
+
+        // Segments left in a WAL directory of their own forbid a new database (OPEN-01). The engine writes the default back into its options, hence the test.
+        var wal = engine.Wal?.WalDirectory;
+        var isOwn = wal == null || string.Equals(Path.GetFullPath(wal), Path.GetFullPath(Path.Combine(storage.BundleDirectory, "wal")),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        storage.LogFiles = new RecoveryLogFiles(isOwn ? null : wal, serviceProvider.GetService<IWalFileIO>());
+
+        // An exact open reproduces a database as written: it creates none. Refused by the engine, the data file would already exist, holding no schema.
+        if (engine.SchemaMatch == SchemaMatch.Exact && storage.OpenMode == DatabaseOpenMode.OpenOrCreate)
+        {
+            storage.OpenMode = DatabaseOpenMode.OpenExisting;
+        }
     }
 
     private static IServiceCollection AddDatabaseEngine(IServiceCollection services, ServiceLifetime lifetime, Action<DatabaseEngineOptions> configure)
@@ -564,7 +590,7 @@ public static class ServiceCollectionExtensions
 
     /// <summary>
     /// Resolves the <typeparamref name="TO"/> storage options from <paramref name="provider"/> and deletes the entire database bundle they point at (data file,
-    /// lock, and WAL). Intended for tests and tooling that reset a database between runs; the database must be <b>closed</b> first — see
+    /// lock, and the WAL in it; not a WAL directory configured elsewhere). Intended for tests and tooling that reset a database between runs; the database must be <b>closed</b> first — see
     /// <see cref="PagedMMFOptions.EnsureFileDeleted"/>.
     /// </summary>
     /// <typeparam name="TO">The storage options type (a <see cref="PagedMMFOptions"/> subtype) whose bundle location is deleted.</typeparam>

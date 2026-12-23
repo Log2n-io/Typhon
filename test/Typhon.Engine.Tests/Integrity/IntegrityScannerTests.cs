@@ -573,6 +573,7 @@ internal sealed class IntegrityScannerTests
             smallPages = small.PageCount;
         }
 
+        Directory.Delete(_root, recursive: true);   // the WAL lies outside the bundle: left behind, it forbids a new database (OPEN-01)
         Setup();
         BuildHealthyDatabase(30_000);
         _serviceProvider.Dispose();

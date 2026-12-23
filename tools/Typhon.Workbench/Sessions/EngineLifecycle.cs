@@ -79,9 +79,11 @@ public sealed class EngineLifecycle : IDisposable
     /// downgrade, the engine stays open but non-<see cref="SchemaCompatibility.State.Ready"/> —
     /// the caller surfaces a banner.
     /// </summary>
+    /// <param name="openMode">Whether a missing database is created. A session on the user's own database passes <see cref="DatabaseOpenMode.OpenExisting"/>.</param>
     /// <param name="pageCacheBytes">The page cache: a session's <see cref="SessionPageCacheBytes"/> by default; 0 = the engine's default (a settle).</param>
     /// <exception cref="WorkbenchException">
     /// 409 file_locked — file held by another process/session.
+    /// 404 database_not_found — no database at the path, and <paramref name="openMode"/> does not create one.
     /// 400 engine_open_failed — any other engine open failure.
     /// 404 schema_missing / 400 schema_load_failed / 400 schema_missing_dependency.
     /// </exception>
@@ -92,7 +94,8 @@ public sealed class EngineLifecycle : IDisposable
         CancellationToken ct = default,
         ulong pageCacheBytes = SessionPageCacheBytes,
         bool exactSchema = false,
-        bool consoleLog = true)
+        bool consoleLog = true,
+        DatabaseOpenMode openMode = DatabaseOpenMode.OpenOrCreate)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         schemaDllPaths ??= [];
@@ -105,7 +108,11 @@ public sealed class EngineLifecycle : IDisposable
             throw new WorkbenchException(400, "engine_open_failed", $"Invalid path: {filePath}");
         }
 
-        Directory.CreateDirectory(directory);
+        if (openMode != DatabaseOpenMode.OpenExisting)
+        {
+            Directory.CreateDirectory(directory);
+        }
+
         var databaseName = Path.GetFileNameWithoutExtension(fullPath);
 
         // Windows doesn't release MMF file handles synchronously on Dispose — a fresh POST arriving
@@ -117,7 +124,8 @@ public sealed class EngineLifecycle : IDisposable
         {
             try
             {
-                return TryOpenOnce(fullPath, directory, databaseName, schemaDllPaths, registeredSchemaDirs, pageCacheBytes, exactSchema, consoleLog);
+                return TryOpenOnce(fullPath, directory, databaseName, schemaDllPaths, registeredSchemaDirs, pageCacheBytes, exactSchema, consoleLog,
+                    openMode);
             }
             catch (WorkbenchException wb) when (wb.ErrorCode == "file_locked" && attempt < maxAttempts)
             {
@@ -134,7 +142,8 @@ public sealed class EngineLifecycle : IDisposable
         string[] registeredSchemaDirs,
         ulong pageCacheBytes,
         bool exactSchema,
-        bool consoleLog)
+        bool consoleLog,
+        DatabaseOpenMode openMode)
     {
         ServiceProvider sp = null;
         WorkbenchAssemblyLoadContext alc = null;
@@ -168,6 +177,7 @@ public sealed class EngineLifecycle : IDisposable
                 {
                     opts.DatabaseName = databaseName;
                     opts.DatabaseDirectory = directory;
+                    opts.OpenMode = openMode;
                     // #621 — advertise that this holder will step aside. The Workbench is a long-lived, read-only
                     // observer; an application that wants the database it is sitting on should not have to wait for a
                     // human to close a window. Only a holder's own advertisement enables handoff, so setting it here
@@ -406,6 +416,12 @@ public sealed class EngineLifecycle : IDisposable
             alc?.Dispose();
             sp?.Dispose();
             throw;
+        }
+        catch (StorageException ex) when (ex.ErrorCode == TyphonErrorCode.DatabaseNotFound)
+        {
+            alc?.Dispose();
+            sp?.Dispose();
+            throw new WorkbenchException(404, "database_not_found", ex.Message, ex);
         }
         catch (Exception ex)
         {

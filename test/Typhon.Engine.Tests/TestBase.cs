@@ -421,6 +421,15 @@ abstract class TestBase<T> : TestBase
 
         ServiceProvider = ServiceCollection.BuildServiceProvider();
         ServiceProvider.EnsureFileDeleted<ManagedPagedMMFOptions>();
+
+        // The profile's WAL directory is the fixture's, outside the bundle: a fixture on the disk backend must not start on the previous test's segments, which
+        // the engine takes for a database that lost its data file (OPEN-01).
+        var walDirectory = Path.Combine(_testDatabaseDir, "wal");
+        if (Directory.Exists(walDirectory))
+        {
+            Directory.Delete(walDirectory, recursive: true);
+        }
+
         Logger = ServiceProvider.GetRequiredService<ILogger<T>>();
     }
 

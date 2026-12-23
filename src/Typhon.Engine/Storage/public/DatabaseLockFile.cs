@@ -220,7 +220,7 @@ public static class DatabaseLockFile
     /// the real lock. A false positive costs one delayed poll; a false negative costs one failed open.</para>
     /// </remarks>
     /// <param name="bundleDirectory">The database's <c>{name}.typhon</c> directory.</param>
-    public static bool IsHeldByLiveProcess(string bundleDirectory) => TryReadLock(bundleDirectory, out var info) && IsOwnerLive(info.Pid, info.MachineName);
+    public static bool IsHeldByLiveProcess(string bundleDirectory) => TryReadLock(bundleDirectory, out var info) && IsOwnerLive(info);
 
     /// <summary>
     /// Whether another handle holds <paramref name="path"/>, asked of the OS: an exclusive open that fails because of a sharing violation or a held
@@ -252,6 +252,30 @@ public static class DatabaseLockFile
         {
             return true;
         }
+    }
+
+    /// <summary>
+    /// Whether the holder a lock records is still running: <see cref="IsOwnerLive(int, string)"/>, and a lock that names this very process but is older than
+    /// it is a dead predecessor's. A container restarted after a crash gets the same machine name and the same pid, and could never open its database again.
+    /// </summary>
+    /// <param name="holder">The recorded holder.</param>
+    public static bool IsOwnerLive(in LockInfo holder)
+    {
+        if (holder.Pid == Environment.ProcessId && string.Equals(holder.MachineName, Environment.MachineName, StringComparison.OrdinalIgnoreCase))
+        {
+            return holder.StartedAt >= ThisProcessStartedAt;
+        }
+
+        return IsOwnerLive(holder.Pid, holder.MachineName);
+    }
+
+    // Read once, so a clock changed later cannot move it. A second early: the OS derives it from the boot time, which is only that exact.
+    private static readonly DateTimeOffset ThisProcessStartedAt = ReadProcessStart();
+
+    private static DateTimeOffset ReadProcessStart()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return new DateTimeOffset(process.StartTime) - TimeSpan.FromSeconds(1);
     }
 
     /// <summary>Whether the recorded owner of a lock or claim is still running. A different machine is always treated as live.</summary>
@@ -292,7 +316,7 @@ public static class DatabaseLockFile
         }
     }
 
-    // ── Acquisition by a tool ────────────────────────────────────────────────────────────────────────────────────
+    // ── Acquisition ────────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Takes the advisory lock for a tool that works on a closed database (an offline backup), atomically: the lock file is created with
@@ -300,12 +324,12 @@ public static class DatabaseLockFile
     /// </summary>
     /// <remarks>
     /// <para>
-    /// An existing lock whose owner is dead, or that cannot be read, is removed and the creation retried once — the engine's own acceptance rule
-    /// (a corrupt lock is removable). A live owner, including a different machine's, is never displaced.
+    /// An existing lock whose owner is dead, or that is still unreadable after <see cref="UnreadableLockGrace"/>, is taken over. A live owner, including a
+    /// different machine's, is never displaced.
     /// </para>
     /// <para>
-    /// <b>Advisory only.</b> The engine itself takes the lock exists-then-write, which this cannot exclude; a tool that must keep an engine out
-    /// also holds the data file open with <see cref="FileShare.None"/>, the OS-enforced exclusion on Windows and Linux alike.
+    /// The engine takes the lock the same way and refuses to open without it. A tool that must also keep out a process that ignores the lock holds the
+    /// data file open with <see cref="FileShare.None"/>, the OS-enforced exclusion on Windows and Linux alike.
     /// </para>
     /// </remarks>
     /// <param name="bundleDirectory">The database's <c>{name}.typhon</c> directory.</param>
@@ -314,12 +338,16 @@ public static class DatabaseLockFile
     /// On success, what was written: pass it to <see cref="Release"/>. On failure, the live holder, or <c>default</c> when it could not be read.
     /// </param>
     /// <returns><c>true</c> when this call created the lock.</returns>
-    public static bool TryAcquire(string bundleDirectory, bool yieldable, out LockInfo lockInfo)
+    public static bool TryAcquire(string bundleDirectory, bool yieldable, out LockInfo lockInfo) =>
+        TryAcquireForEngine(bundleDirectory, yieldable, null, out lockInfo);
+
+    /// <summary><see cref="TryAcquire"/> for the engine, which also advertises its live profiler.</summary>
+    internal static bool TryAcquireForEngine(string bundleDirectory, bool yieldable, string profilerEndpoint, out LockInfo lockInfo)
     {
         var path = PathFor(bundleDirectory);
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            var mine = new LockInfo(Environment.ProcessId, Environment.MachineName, DateTimeOffset.UtcNow, yieldable, null);
+            var mine = new LockInfo(Environment.ProcessId, Environment.MachineName, DateTimeOffset.UtcNow, yieldable, profilerEndpoint);
             switch (TryCreate(path, mine))
             {
                 case Created.Yes:
@@ -331,22 +359,13 @@ public static class DatabaseLockFile
                     continue;
             }
 
-            if (TryReadLock(bundleDirectory, out var holder) && IsOwnerLive(holder.Pid, holder.MachineName))
+            switch (Inspect(bundleDirectory, path, out lockInfo))
             {
-                lockInfo = holder;
-                return false;
-            }
-
-            // A lock that cannot be read yet may be one a claimant is writing right now (Linux: CreateNew, then the write): only an old one is corrupt.
-            if (!File.Exists(path) || (!TryReadLock(bundleDirectory, out _) && IsYoung(path)))
-            {
-                if (File.Exists(path))
-                {
-                    lockInfo = default;
+                case Existing.Absent:
+                    continue;
+                case Existing.Live:
+                case Existing.BeingWritten:
                     return false;
-                }
-
-                continue;
             }
 
             // A dead owner's lock, or an old unreadable one: taken over by one claimant at a time. Without the takeover lock, two claimants that both
@@ -359,21 +378,25 @@ public static class DatabaseLockFile
                     return false;
                 }
 
-                if (TryReadLock(bundleDirectory, out var again) && IsOwnerLive(again.Pid, again.MachineName))
+                // Asked again: only a lock found stale here is deleted. One that is gone may be replaced by another opener's at any moment.
+                switch (Inspect(bundleDirectory, path, out lockInfo))
                 {
-                    lockInfo = again;
-                    return false;
-                }
+                    case Existing.Live:
+                    case Existing.BeingWritten:
+                        return false;
+                    case Existing.Stale:
+                        BeforeStaleLockDeletedForTest?.Invoke(path);
+                        try
+                        {
+                            File.Delete(path);
+                        }
+                        catch (Exception ex) when (IsExpectedIoOrFormatFailure(ex))
+                        {
+                            // Held open by a reader: the next attempt finds it again.
+                            continue;
+                        }
 
-                BeforeStaleLockDeletedForTest?.Invoke(path);
-                try
-                {
-                    File.Delete(path);
-                }
-                catch (Exception ex) when (IsExpectedIoOrFormatFailure(ex))
-                {
-                    // Held open by its writer: the next attempt finds it again and reports what it can read.
-                    continue;
+                        break;
                 }
 
                 if (TryCreate(path, mine) == Created.Yes)
@@ -394,6 +417,44 @@ public static class DatabaseLockFile
     /// <summary>How long an unreadable lock is taken for one being written rather than a corrupt one.</summary>
     internal static readonly TimeSpan UnreadableLockGrace = TimeSpan.FromSeconds(5);
 
+    private enum Existing
+    {
+        Absent,
+        Live,
+        BeingWritten,
+        Stale,
+    }
+
+    private static Existing Inspect(string bundleDirectory, string path, out LockInfo holder)
+    {
+        if (TryReadLock(bundleDirectory, out holder))
+        {
+            return IsOwnerLive(holder) ? Existing.Live : Existing.Stale;
+        }
+
+        // Unreadable: absent, corrupt, or one a claimant is writing right now. Only an old one is corrupt.
+        DateTime written;
+        try
+        {
+            written = File.GetLastWriteTimeUtc(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Existing.BeingWritten;
+        }
+
+        if (written == NoFileTime)
+        {
+            return Existing.Absent;
+        }
+
+        // Duration: a timestamp in the future (a clock set back) must not keep a corrupt lock young forever.
+        return (DateTime.UtcNow - written).Duration() < UnreadableLockGrace ? Existing.BeingWritten : Existing.Stale;
+    }
+
+    /// <summary>What <see cref="File.GetLastWriteTimeUtc(string)"/> returns for a path that does not exist.</summary>
+    private static readonly DateTime NoFileTime = DateTime.FromFileTimeUtc(0);
+
     private enum Created
     {
         Yes,
@@ -403,45 +464,92 @@ public static class DatabaseLockFile
 
     private static Created TryCreate(string path, in LockInfo mine)
     {
+        FileStream stream;
         try
         {
-            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            stream.Write(System.Text.Encoding.UTF8.GetBytes(SerializeLock(mine.Pid, mine.StartedAt, mine.MachineName, mine.Yieldable)));
-            return Created.Yes;
+            // FileShare.Read: with None, .NET on Unix creates the file and then fails to lock it when a reader got there first, leaving a lock nobody owns.
+            stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, bufferSize: 0);
         }
         catch (IOException) when (File.Exists(path))
         {
             return Created.Exists;
         }
+        catch (IOException ex) when (IsAlreadyExists(ex))
+        {
+            // It existed when the creation was tried and its owner has deleted it since: the name is free again.
+            return Created.Pending;
+        }
         catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
         {
             return Created.Pending;
         }
-    }
 
-    private static bool IsYoung(string path)
-    {
         try
         {
-            return DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < UnreadableLockGrace;
+            using (stream)
+            {
+                stream.Write(Encoding.UTF8.GetBytes(SerializeLock(mine.Pid, mine.StartedAt, mine.MachineName, mine.Yieldable, mine.ProfilerEndpoint)));
+            }
+
+            return Created.Yes;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch
         {
-            return true;
+            // Ours and unusable (a full disk): left behind, it would read as another claimant's.
+            TryDelete(path);
+            throw;
         }
     }
 
     /// <summary>
-    /// The exclusive right to take over a stale lock: <c>db.lock.takeover</c> held with no sharing and deleted on close; <c>null</c> while another
-    /// claimant holds it.
+    /// Deletes a file, for half a second if need be: on Windows a reader that has it open without <see cref="FileShare.Delete"/> refuses the delete, and a
+    /// lock left behind by a live process blocks its database until that process exits.
+    /// </summary>
+    private static bool TryDelete(string path)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                File.Delete(path);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (clock.ElapsedMilliseconds >= 500)
+                {
+                    return false;
+                }
+
+                System.Threading.Thread.Sleep(5);
+            }
+        }
+    }
+
+    /// <summary>Whether a <see cref="FileMode.CreateNew"/> failed because the name was taken: <c>ERROR_FILE_EXISTS</c> or <c>ERROR_ALREADY_EXISTS</c> on
+    /// Windows, <c>EEXIST</c> elsewhere.</summary>
+    internal static bool IsAlreadyExists(IOException ex) =>
+        OperatingSystem.IsWindows() ? ex.HResult is unchecked((int)0x80070050) or unchecked((int)0x800700B7) : ex.HResult == 17;
+
+    /// <summary>Whether <paramref name="fileName"/> is one of the locking protocol's own files, which say nothing about the bundle holding a database.</summary>
+    internal static bool IsLockArtifact(string fileName) => fileName is FileName or RequestFileName or FileName + TakeoverSuffix;
+
+    private const string TakeoverSuffix = ".takeover";
+
+    /// <summary>
+    /// The exclusive right to take over a stale lock: <c>db.lock.takeover</c> held with no sharing; <c>null</c> while another claimant holds it. Deleted on
+    /// close on Windows only: on Unix a claimant that opened the file before the unlink would lock the unlinked one while the next locks a new one, and
+    /// both would hold the takeover. There the empty file stays in the bundle.
     /// </summary>
     private static IDisposable TryTakeover(string path)
     {
         try
         {
-            return File.OpenHandle(path + ".takeover", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, FileOptions.DeleteOnClose);
+            return File.OpenHandle(path + TakeoverSuffix, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,
+                OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None);
         }
-        catch (IOException) when (File.Exists(path + ".takeover"))
+        catch (IOException ex) when (StoreFileSystem.IsSharingViolation(ex))
         {
             return null;
         }
@@ -467,15 +575,7 @@ public static class DatabaseLockFile
             return false;
         }
 
-        try
-        {
-            File.Delete(PathFor(bundleDirectory));
-            return true;
-        }
-        catch (Exception ex) when (IsExpectedIoOrFormatFailure(ex))
-        {
-            return false;
-        }
+        return TryDelete(PathFor(bundleDirectory));
     }
 
     // ── Claim requests ───────────────────────────────────────────────────────────────────────────────────────────
@@ -605,8 +705,8 @@ public static class DatabaseLockFile
 
     private static string ReadAllTextShared(string path)
     {
-        // FileShare.ReadWrite: the writer may still have this path open, and a reader must never be the reason an open fails.
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        // The writer may still have this path open, and a reader must never be the reason an open, or a release, fails.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }

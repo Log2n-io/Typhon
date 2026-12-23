@@ -81,6 +81,11 @@ public static class BulkLoadProfile
     private static double RunOnce(int n, Route route, string name)
     {
         var walDir = Path.Combine(Path.GetTempPath(), "typhon-blp-wal", name);
+        if (Directory.Exists(walDir))
+        {
+            Directory.Delete(walDir, true);   // an interrupted run's: its segments forbid a new database (OPEN-01)
+        }
+
         Directory.CreateDirectory(walDir);
         var sp = Build(name, walDir);
         try

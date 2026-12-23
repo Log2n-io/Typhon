@@ -68,7 +68,7 @@ public sealed class OfflineBundlePageSource : IPageSource
         // Before this source's own handle exists: a FileShare.None probe made after it would fail on that handle, and every scan would read as live.
         if (!heldByCaller)
         {
-            if (DatabaseLockFile.TryReadLock(BundlePath, out var holder) && DatabaseLockFile.IsOwnerLive(holder.Pid, holder.MachineName))
+            if (DatabaseLockFile.TryReadLock(BundlePath, out var holder) && DatabaseLockFile.IsOwnerLive(holder))
             {
                 LockHolder = holder;
             }

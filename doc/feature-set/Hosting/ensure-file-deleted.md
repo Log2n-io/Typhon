@@ -50,8 +50,12 @@ var engine = sp.GetRequiredService<DatabaseEngine>();
   resolution would open.
 - **Deletes the whole bundle.** The `{name}.typhon` directory — data file, `db.lock`, and `wal/` —
   is removed as a unit, so a stale lock can't block reopening.
+- **A WAL directory configured outside the bundle is not deleted.** Its segments then make the next open refuse
+  to create a database (`InvalidDatabaseBundle`, see [Open Modes](../Storage/open-modes.md)): delete it as well.
 - **Waits out NTFS deferred delete.** Polls briefly after the recursive `Directory.Delete` so a
   subsequent create at the same path doesn't race the OS's pending-delete state.
+- **A partial deletion shows at the next open.** If another process holds a WAL segment, `data` is deleted and the segment
+  stays: the open refuses, and says the WAL remains.
 - **Best-effort, silent on failure.** A missing bundle is a no-op; errors (e.g. a file still held open) are caught and ignored —
   this is a convenience for clean-slate setup, not a verified-delete guarantee. Do not use it to
   assert deletion succeeded.

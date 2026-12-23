@@ -14,6 +14,7 @@ public partial class DatabaseEngine
     /// Opens (or creates) a database backed by a self-contained service container — the standalone counterpart to the DI
     /// <see cref="ServiceCollectionExtensions.AddTyphon"/> path. The returned engine <b>owns</b> the container and disposes
     /// it as part of its own disposal, so <c>using var dbe = DatabaseEngine.Open(...)</c> is leak-free.
+    /// To only open or only create, set <see cref="TyphonOptions.OpenExisting()"/> or <see cref="TyphonOptions.CreateNew"/>.
     /// </summary>
     /// <param name="databaseFile">The database path; the canonical extension is <c>.typhon</c>. See <see cref="TyphonOptions.DatabaseFile"/>.</param>
     /// <param name="configure">Optional further configuration — component/archetype registrations and advanced options.</param>

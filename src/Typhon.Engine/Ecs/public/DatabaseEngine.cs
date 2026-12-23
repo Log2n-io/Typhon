@@ -2579,6 +2579,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // A bundle a restore wrote: refused here, before InitializeUowRegistry scans the WAL, when its marker cannot be trusted or the WAL directory is not
         // its own (DC-4). Late enough that a refused open disposes like any other.
         CheckRestoreMarkerAtOpen();
+        RefuseInterruptedCreation();
         InitializeUowRegistry();
 
         if (MMF.IsDatabaseFileCreating)
@@ -2637,6 +2638,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // Workbench's EngineLifecycle — funnels through this constructor, so one call covers all of them, and an open that threw (the #615 system-schema gate
         // refuses one from above) never reaches here and so is never recorded as a database this machine has. Silent and best-effort by contract.
         DatabaseRegistry.TryRecordOpen(Logger, MMF.BundleDirectory, MMF.DatabaseName, DatabaseId);
+        MMF.KeepCreatedDatabase();
     }
 
     /// <summary><c>true</c> once the engine has been disposed; further operations on it are invalid.</summary>
@@ -3353,6 +3355,20 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         _componentTableByWalTypeId = new ConcurrentDictionary<ushort, ComponentTable>();
     }
 
+    /// <summary>
+    /// Refuses a data file that holds no system schema (OPEN-04): the creation that wrote it died, or threw, before its last step, or storage was opened
+    /// without an engine. Opened, it took commits and had nowhere to record a component: the next open found none of them. It never held any data.
+    /// </summary>
+    private void RefuseInterruptedCreation()
+    {
+        if (!MMF.IsDatabaseFileCreating && MMF.Bootstrap.GetInt(BK_SystemSchemaRevision) == 0)
+        {
+            throw new StorageException(TyphonErrorCode.InvalidDatabaseBundle,
+                $"'{MMF.BundleDirectory}' holds a database whose creation was interrupted: it has no system schema, and no data. Delete the bundle, then create "
+                + "the database again.");
+        }
+    }
+
     private void InitializeUowRegistry()
     {
         using var guard = EpochGuard.Enter(EpochManager);
@@ -3734,16 +3750,8 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         _assembliesTable = GetComponentTable<AssemblyR1>();
 
         using var guard = EpochGuard.Enter(EpochManager);
-        var epoch = guard.Epoch;
 
-        MMF.RequestPageEpoch(0, epoch, out var memPageIdx);
-        var latched = MMF.TryLatchPageExclusive(memPageIdx);
-        Debug.Assert(latched, "TryLatchPageExclusive failed on root page during schema save");
-        MMF.GetPage(memPageIdx);
-
-        // Save the entry points in the bootstrap dictionary
-        cs.AddByMemPageIndex(memPageIdx);
-
+        // The entry points: in memory until the meta flip at the end, which is what makes this a database.
         var bootstrap = MMF.Bootstrap;
         bootstrap.SetInt(BK_SystemSchemaRevision, CurrentSystemSchemaRevision);
         // Two roots per system table, not four. The third and fourth used to be the per-ComponentTable index segments, which no longer exist (#629) — every
@@ -3765,8 +3773,6 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         PublishOpenedTimeline(Guid.NewGuid());
         bootstrap.Set(BK_TimelineId, PackDatabaseId(TimelineId));
 
-        MMF.UnlatchPageExclusive(memPageIdx);
-
         // Pre-allocate the FieldR1 ComponentCollection segment
         GetComponentCollectionSegment(sizeof(FieldR1), cs);
 
@@ -3777,11 +3783,11 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // Persist the FieldCollection SPI in bootstrap
         bootstrap.SetInt(BK_CollectionFieldR1, GetComponentCollectionSegment<FieldR1>().RootPageIndex);
 
-        // Save bootstrap to page 0
-        MMF.SaveBootstrap(cs);
-
+        // The pages first, durable, then the bootstrap that names them: a creation that dies in between has no system schema and is refused (OPEN-04). The other
+        // way round, a file could claim a schema whose pages never reached the disk.
         cs.SaveChanges();
         MMF.FlushToDisk();
+        MMF.SaveBootstrap();
     }
 
     private (int ChunkId, ComponentR1 Comp, FieldR1[] Fields) SaveInSystemSchema(ComponentTable table)
@@ -4091,12 +4097,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
         _lastTickFenceLSN = bootstrap.GetLong(BK_LastTickFenceLSN);
 
-        var systemSchemaRevision = bootstrap.GetInt(BK_SystemSchemaRevision);
-        if (systemSchemaRevision == 0)
-        {
-            // No system schema written yet — a brand-new or deliberately schemaless database. Nothing to load and nothing to gate.
-            return;
-        }
+        var systemSchemaRevision = bootstrap.GetInt(BK_SystemSchemaRevision);   // never 0: RefuseInterruptedCreation
 
         // Gate BEFORE the tables are constructed (#615). Everything below rebuilds them from the CLR types at the current layout; against a different on-disk
         // layout that silently reinterprets rows under the wrong stride rather than failing, so the check has to come first.
