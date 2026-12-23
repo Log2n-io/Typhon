@@ -786,8 +786,10 @@ public partial class DatabaseEngine
         var wordCount = (Math.Max(capacity, pageCount) + 63) / 64;
         var owned = new long[wordCount];
 
-        // Claim limit for pages whose ownership is recorded in durable metadata rather than discovered by walking written pages: the occupancy reserves and the
-        // CK-05 twins. Those are allocated — and bit-set in the persisted occupancy bitmap — the moment they are handed out, but nothing writes to them until
+        // Claim limit: the bitmap's extent, not the file's. A page is owned from its allocation, and reaches the file only when a checkpoint writes it: a crash
+        // open with nothing to replay writes none before the re-derive, so every page of the segments it allocated is still past the file's end. Clipped to
+        // the file, those were written free and handed to a second segment, silently (#1820 review). The occupancy reserves and the CK-05 twins stay unwritten
+        // longer still. Those are allocated — and bit-set in the persisted occupancy bitmap — the moment they are handed out, but nothing writes to them until
         // they are first used, and `pageCount` is the high-water of what has been WRITTEN. Clipping them to the file therefore drops pages that are genuinely
         // owned, and this bitmap is adopted WHOLESALE by the crash-path re-derive: a dropped page is written free while the metadata still names it, and the
         // next allocation hands it to a second owner (CK-09 on_violation).
@@ -806,10 +808,10 @@ public partial class DatabaseEngine
         {
             foreach (var page in seg.Pages)
             {
-                if ((uint)page < (uint)pageCount)
+                if ((uint)page < ownedLimit)
                 {
                     owned[page >> 6] |= 1L << (page & 0x3F);
-                    claimed++;
+                    claimed += page < pageCount ? 1 : 0;
                 }
             }
         }
@@ -824,7 +826,7 @@ public partial class DatabaseEngine
                 seg.CollectDirectoryMapExtensionPages(dirMapGuard.Epoch, extBuf);
                 foreach (var p in extBuf)
                 {
-                    if ((uint)p < (uint)pageCount)
+                    if ((uint)p < ownedLimit)
                     {
                         owned[p >> 6] |= 1L << (p & 0x3F);
                     }
@@ -993,10 +995,10 @@ public partial class DatabaseEngine
             while (rd[i] != 0)
             {
                 var dataPage = rd[i];
-                if ((uint)dataPage < (uint)pageCount && ((owned[dataPage >> 6] >> (dataPage & 0x3F)) & 1) == 0)
+                if ((uint)dataPage < ownedLimit && ((owned[dataPage >> 6] >> (dataPage & 0x3F)) & 1) == 0)
                 {
                     owned[dataPage >> 6] |= 1L << (dataPage & 0x3F);
-                    claimed++;
+                    claimed += dataPage < pageCount ? 1 : 0;
                 }
 
                 if (++i != maxIndicesForPage)
@@ -1005,6 +1007,11 @@ public partial class DatabaseEngine
                 }
 
                 var next = page.StructAt<LogicalSegmentHeader>(LogicalSegmentHeader.Offset).LogicalSegmentNextMapPBID;
+                if ((uint)next >= (uint)pageCount && (uint)next < ownedLimit)
+                {
+                    owned[next >> 6] |= 1L << (next & 0x3F);   // named, never written: not to be handed out, and nothing to walk
+                }
+
                 if (next == 0 || (uint)next >= (uint)pageCount || ++walkedExtensions > MaxDirectoryMapExtensionWalk)
                 {
                     break;

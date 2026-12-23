@@ -355,17 +355,24 @@ public partial class DatabaseEngine
     }
 
     /// <summary>A component's catalog row re-pointed at manifest row <paramref name="assemblyId"/> (its type moved to another assembly), durably.</summary>
-    private void RepointComponentAssembly(string persistedKey, int chunkId, ushort assemblyId)
+    private void RepointComponentAssembly(int chunkId, ushort assemblyId)
     {
         var cs = MMF.CreateChangeSet();
         SystemCrud.Read(_componentsTable, chunkId, out ComponentR1 comp, EpochManager);
         comp.AssemblyId = assemblyId;
         SystemCrud.Update(_componentsTable, chunkId, ref comp, EpochManager, cs);
         cs.SaveChanges();
-        if (_persistedComponents.TryGetValue(persistedKey, out var cached))
+
+        // By row, not by the name it was found under: a rename in the same open has re-keyed the cache since.
+        foreach (var (name, cached) in _persistedComponents)
         {
-            cached.Comp.AssemblyId = assemblyId;
-            _persistedComponents[persistedKey] = cached;
+            if (cached.ChunkId == chunkId)
+            {
+                var updated = cached.Comp;
+                updated.AssemblyId = assemblyId;
+                _persistedComponents[name] = (chunkId, updated);
+                break;
+            }
         }
     }
 

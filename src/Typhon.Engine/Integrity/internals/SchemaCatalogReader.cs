@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Typhon.Schema.Definition;
@@ -177,13 +178,20 @@ internal sealed class SchemaCatalogReader
     /// <summary>Component-collection segments by chunk stride — how a buffer id is resolved to the segment holding it.</summary>
     private readonly Dictionary<int, (SegmentView Segment, ChunkGeometry Geometry)> _collectionsByStride = [];
 
+    /// <summary>The catalog rows a committed migration has yet to write (SCHEMA-09), applied to every row read from the segments they name.</summary>
+    private List<DatabaseEngine.CatalogPatch> _patches = [];
+
     /// <summary>Creates a reader over a page source.</summary>
     /// <param name="source">The source to read through.</param>
     /// <param name="knownSegmentRoots">Segment roots the physical sweep found, used to validate every pointer.</param>
-    public SchemaCatalogReader(IPageSource source, IEnumerable<int> knownSegmentRoots)
+    /// <param name="directorySource">
+    /// The source to read segment directories through, when <paramref name="source"/> refuses a page whose checksum fails: a directory page is one of a
+    /// pair, and a torn one still has to be read to find its twin. Null for <paramref name="source"/> itself.
+    /// </param>
+    public SchemaCatalogReader(IPageSource source, IEnumerable<int> knownSegmentRoots, IPageSource directorySource = null)
     {
         _source = source;
-        _walker = new SegmentWalker(source);
+        _walker = new SegmentWalker(directorySource ?? source);
         _knownRoots = [.. knownSegmentRoots];
         _vsbs = new VsbsReader(source);
     }
@@ -199,6 +207,12 @@ internal sealed class SchemaCatalogReader
 
     /// <summary>Whether anything at all was recovered.</summary>
     public bool IsUsable => Components.Count > 0;
+
+    /// <summary>
+    /// Whether the file holds a schema migration that is committed but not finished: its rows are the ones reported, and what it replaced is still allocated
+    /// until the next open frees it.
+    /// </summary>
+    public bool HasUnfinishedMigration { get; private set; }
 
     /// <summary>The component-collection segments found, by chunk stride — what <c>ALO-04</c> accounts for handles in.</summary>
     public IReadOnlyDictionary<int, (SegmentView Segment, ChunkGeometry Geometry)> CollectionSegments => _collectionsByStride;
@@ -220,6 +234,7 @@ internal sealed class SchemaCatalogReader
         }
 
         IndexCollectionSegments();
+        ReadCommittedPatches(bootstrap);
 
         var catalogRoot = spi.GetInt(0);
         foreach (var row in ReadRows<ComponentR1>(catalogRoot, "component catalog"))
@@ -305,6 +320,218 @@ internal sealed class SchemaCatalogReader
     }
 
     /// <summary>
+    /// The component catalog as the engine loads it at open (<c>DatabaseEngine.LoadSystemSchemaR1</c>): every row with its whole field list, a committed
+    /// schema migration whose rows are not all written yet (SCHEMA-09) included. That migration's rows are applied to the copies read here, not to the file.
+    /// </summary>
+    /// <remarks>
+    /// Pointers are returned as recorded, not checked against <c>knownSegmentRoots</c>; those only have to name the component-collection segments. What could
+    /// not be read is in <see cref="Diagnostics"/>, and the result is then incomplete.
+    /// </remarks>
+    /// <param name="bootstrap">The parsed bootstrap.</param>
+    public Dictionary<string, (ComponentR1 Row, FieldR1[] Fields)> ReadPersistedComponents(BootstrapView bootstrap)
+    {
+        var result = new Dictionary<string, (ComponentR1 Row, FieldR1[] Fields)>(StringComparer.Ordinal);
+        if (!bootstrap.TryGet(ComponentCatalogKey, out var spi) || spi.IntCount < 1)
+        {
+            _diagnostics.Add($"The bootstrap does not name '{ComponentCatalogKey}', so no component definitions could be read.");
+            return result;
+        }
+
+        IndexCollectionSegments();
+        ReadCommittedPatches(bootstrap);
+
+        var catalogRoot = spi.GetInt(0);
+        foreach (var (id, bytes) in ReadChunks(catalogRoot, "component catalog"))
+        {
+            if (id == 0)
+            {
+                continue;   // the segment's reserved sentinel chunk
+            }
+
+            var row = ReadRow<ComponentR1>(bytes);
+            var name = row.Name.AsString;
+            var fields = ReadCollection<FieldR1>(row.Fields._bufferId, name, nameof(ComponentR1.Fields)).ToArray();
+
+            // The row and its field list are separate pages, written without a barrier between them: a crash or a live read can find one without the other.
+            var stored = 0;
+            foreach (var field in fields)
+            {
+                stored += field.IsStatic ? 0 : 1;
+            }
+
+            if (stored != row.FieldCount)
+            {
+                _diagnostics.Add($"Component '{name}' records {row.FieldCount} field(s), but its field list holds {stored}.");
+            }
+
+            result[name] = (row, fields);
+        }
+
+        var archetypeRoot = result.TryGetValue(ArchetypeR1.SchemaName, out var archetypes) ? archetypes.Row.ComponentSPI : 0;
+        foreach (var patch in _patches)
+        {
+            if (patch.SegmentRoot != catalogRoot && (archetypeRoot == 0 || patch.SegmentRoot != archetypeRoot))
+            {
+                _diagnostics.Add($"A committed schema migration names segment {patch.SegmentRoot}, which is not the component or archetype catalog.");
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// How many entities each component of <paramref name="components"/> has: those of every archetype it is part of, as each archetype's entity map records
+    /// them. A component of no archetype, the engine's own catalogs among them, has no entry.
+    /// </summary>
+    /// <remarks>
+    /// The maps' counts are written by each checkpoint, so a file a clean close left is exact. In any other the count is its last checkpoint's, and a map that
+    /// checkpoint did not finish writing counts nothing: the next open rebuilds it (RB-01). In a cleanly closed file that is damage, and a diagnostic.
+    /// </remarks>
+    /// <param name="bootstrap">The parsed bootstrap.</param>
+    /// <param name="components">What <see cref="ReadPersistedComponents"/> returned.</param>
+    public Dictionary<string, long> CountEntities(BootstrapView bootstrap, IReadOnlyDictionary<string, (ComponentR1 Row, FieldR1[] Fields)> components)
+    {
+        var counts = new Dictionary<string, long>(StringComparer.Ordinal);
+        if (!components.TryGetValue(ArchetypeR1.SchemaName, out var catalog) || catalog.Row.ComponentSPI == 0)
+        {
+            return counts;   // InitializeArchetypes never ran on this database
+        }
+
+        var clean = bootstrap.ReadWatermarks().CleanShutdown;
+        var renames = ReadComponentRenames(bootstrap);
+        foreach (var (id, bytes) in ReadChunks(catalog.Row.ComponentSPI, "archetype catalog"))
+        {
+            if (id == 0)
+            {
+                continue;
+            }
+
+            var archetype = ReadRow<ArchetypeR1>(bytes);
+            var owner = archetype.Name.AsString;
+            if (archetype.EntityMapSPI == 0)
+            {
+                continue;   // never persisted: no checkpoint has seen an entity of it
+            }
+
+            if (!TryReadEntityCount(archetype.EntityMapSPI, out var entities, out var problem))
+            {
+                if (clean)
+                {
+                    _diagnostics.Add($"The entity map of archetype '{owner}' could not be read: {problem}.");
+                }
+
+                continue;
+            }
+
+            var names = ReadCollection<String64>(archetype.ComponentNames._bufferId, owner, nameof(ArchetypeR1.ComponentNames));
+            if (names.Count != archetype.ComponentCount)
+            {
+                _diagnostics.Add($"Archetype '{owner}' records {archetype.ComponentCount} component(s), but its list holds {names.Count}.");
+            }
+
+            foreach (var stored in names)
+            {
+                // An archetype no open has rewritten since a rename still lists the old name (SCHEMA-04).
+                var name = stored.AsString;
+                if (!components.ContainsKey(name) && renames != null && renames.TryGetValue(name, out var current))
+                {
+                    name = current;
+                }
+
+                counts[name] = counts.GetValueOrDefault(name) + entities;
+            }
+        }
+
+        return counts;
+    }
+
+    /// <summary>The entry count an entity map's meta chunk records.</summary>
+    private bool TryReadEntityCount(int segmentRoot, out long entities, out string problem)
+    {
+        entities = 0;
+        var segment = _walker.WalkSegment(segmentRoot);
+        if (segment.WalkDiagnostics.Count > 0)
+        {
+            problem = segment.WalkDiagnostics[0];
+            return false;
+        }
+
+        var page = new byte[IntegrityConstants.PageSize];
+        var geometry = segment.Geometry;
+        if (!geometry.TryLocate(0, out var ordinal, out var chunkInPage) || ordinal >= segment.Pages.Count
+            || !_source.TryReadPage(segment.Pages[ordinal], page))
+        {
+            problem = $"its first page, in the segment rooted at page {segmentRoot}, is unreadable";
+            return false;
+        }
+
+        var meta = ReadRow<PagedHashMapMeta>(page.AsSpan(geometry.OffsetInPage(ordinal, chunkInPage), geometry.Stride));
+        if (!PagedHashMapMeta.IsUsable(meta, DatabaseEngine.EntityMapInitialBuckets, geometry.Capacity(segment.Pages.Count), allowMultiple: false, out problem))
+        {
+            return false;
+        }
+
+        entities = meta.EntryCount;
+        return true;
+    }
+
+    /// <summary>Every former component name with the one its component carries now, or null when none was renamed.</summary>
+    private Dictionary<string, string> ReadComponentRenames(BootstrapView bootstrap)
+    {
+        if (!bootstrap.TryGet(DatabaseEngine.BK_SysSchemaHistory, out var spi) || spi.IntCount < 1)
+        {
+            return null;
+        }
+
+        var history = new List<SchemaHistoryR1>();   // in chunk order, as DatabaseEngine.GetSchemaHistory returns it
+        foreach (var (id, bytes) in ReadChunks(spi.GetInt(0), "schema history"))
+        {
+            if (id != 0)
+            {
+                history.Add(ReadRow<SchemaHistoryR1>(bytes));
+            }
+        }
+
+        return DatabaseEngine.BuildComponentRenameMap(history);
+    }
+
+    /// <summary>Reads the catalog rows a committed migration has yet to write into <see cref="_patches"/>, in the order the engine would write them.</summary>
+    private void ReadCommittedPatches(BootstrapView bootstrap)
+    {
+        if (!bootstrap.TryGet(DatabaseEngine.BK_SchemaCommit, out var commit))
+        {
+            return;
+        }
+
+        HasUnfinishedMigration = true;
+        var patches = new List<DatabaseEngine.CatalogPatch>();
+        var before = _diagnostics.Count;
+        try
+        {
+            DatabaseEngine.CheckSchemaIntentFormat(commit);
+            foreach (var (id, bytes) in ReadChunks(commit.GetInt(0), "schema commit intent"))
+            {
+                if (id != 0)
+                {
+                    patches.Add(DatabaseEngine.CatalogPatch.Parse(id, bytes));
+                }
+            }
+
+            if (_diagnostics.Count == before)   // else the rows missing are the unreadable ones, already named
+            {
+                DatabaseEngine.CheckSchemaIntentCount(commit.GetInt(1), patches.Count);
+            }
+        }
+        catch (InvalidDataException e)
+        {
+            _diagnostics.Add(e.Message);
+            return;
+        }
+
+        _patches = patches;
+    }
+
+    /// <summary>
     /// Maps every component-collection segment by its chunk stride.
     /// </summary>
     /// <remarks>
@@ -316,22 +543,15 @@ internal sealed class SchemaCatalogReader
     /// </remarks>
     private void IndexCollectionSegments()
     {
-        var page = new byte[IntegrityConstants.PageSize];
-
         foreach (var root in _knownRoots)
         {
-            if (!_source.TryReadPage(root, page))
-            {
-                continue;
-            }
-
             var segment = _walker.WalkSegment(root);
             if (segment.Kind != StorageSegmentKind.ComponentCollection)
             {
                 continue;
             }
 
-            var geometry = ChunkGeometry.FromPage(page);
+            var geometry = segment.Geometry;
             if (!geometry.IsUsable)
             {
                 _diagnostics.Add($"The component-collection segment rooted at page {root} records no chunk stride, so its buffers cannot be located.");
@@ -476,29 +696,43 @@ internal sealed class SchemaCatalogReader
     /// <summary>Enumerates one catalog segment's allocated chunks, decoded as <typeparamref name="T"/> rows.</summary>
     private IEnumerable<T> ReadRows<T>(int segmentRoot, string what) where T : unmanaged
     {
+        foreach (var (_, bytes) in ReadChunks(segmentRoot, what))
+        {
+            yield return ReadRow<T>(bytes);
+        }
+    }
+
+    /// <summary>Enumerates one segment's allocated chunks: each one's id and a copy of its bytes, as a committed migration leaves them.</summary>
+    private IEnumerable<(int Id, byte[] Bytes)> ReadChunks(int segmentRoot, string what)
+    {
         if (segmentRoot <= 0 || segmentRoot >= _source.PageCount)
         {
             _diagnostics.Add($"The {what} points at page {segmentRoot}, which is outside the file.");
             yield break;
         }
 
-        var page = new byte[IntegrityConstants.PageSize];
-        if (!_source.TryReadPage(segmentRoot, page))
+        var segment = _walker.WalkSegment(segmentRoot);
+        foreach (var problem in segment.WalkDiagnostics)
         {
-            _diagnostics.Add($"The {what}'s root page {segmentRoot} could not be read.");
-            yield break;
+            _diagnostics.Add($"The {what}: {problem}");
         }
 
-        var geometry = ChunkGeometry.FromPage(page);
+        var geometry = segment.Geometry;
         if (!geometry.IsUsable)
         {
-            _diagnostics.Add($"The {what}'s root page {segmentRoot} records no chunk stride, so its rows cannot be located.");
+            if (segment.WalkDiagnostics.Count == 0)
+            {
+                _diagnostics.Add($"The {what}'s root page {segmentRoot} records no chunk stride, so its rows cannot be located.");
+            }
+
             yield break;
         }
 
-        var segment = _walker.WalkSegment(segmentRoot);
+        var page = new byte[IntegrityConstants.PageSize];
         var pages = segment.Pages;
         var capacity = geometry.Capacity(pages.Count);
+        var loaded = -1;
+        var readable = false;
 
         for (var id = 0; id < capacity; id++)
         {
@@ -507,7 +741,17 @@ internal sealed class SchemaCatalogReader
                 continue;
             }
 
-            if (!_source.TryReadPage(pages[ordinal], page) || !geometry.IsChunkAllocated(page, ordinal == 0, chunkInPage))
+            if (ordinal != loaded)
+            {
+                loaded = ordinal;
+                readable = _source.TryReadPage(pages[ordinal], page);
+                if (!readable)
+                {
+                    _diagnostics.Add($"The {what}'s page {pages[ordinal]} could not be read; its rows were skipped.");
+                }
+            }
+
+            if (!readable || !geometry.IsChunkAllocated(page, ordinal == 0, chunkInPage))
             {
                 continue;
             }
@@ -519,7 +763,29 @@ internal sealed class SchemaCatalogReader
                 continue;
             }
 
-            yield return ReadRow<T>(new ReadOnlySpan<byte>(page, at, geometry.Stride));
+            var bytes = page.AsSpan(at, geometry.Stride).ToArray();
+            ApplyPatches(segmentRoot, id, bytes, what);
+            yield return (id, bytes);
+        }
+    }
+
+    private void ApplyPatches(int segmentRoot, int chunkId, byte[] bytes, string what)
+    {
+        foreach (var patch in _patches)
+        {
+            if (patch.SegmentRoot != segmentRoot || patch.ChunkId != chunkId)
+            {
+                continue;
+            }
+
+            try
+            {
+                patch.ApplyTo(bytes);
+            }
+            catch (InvalidDataException e)
+            {
+                _diagnostics.Add($"The {what}: {e.Message}");
+            }
         }
     }
 

@@ -35,6 +35,9 @@ internal sealed class SegmentView
     /// <summary>Kind recorded in the root page's header.</summary>
     public StorageSegmentKind Kind { get; init; }
 
+    /// <summary>Chunk geometry the root page records; unusable when it records no stride. From the slot the walk selected, which may be the twin.</summary>
+    public ChunkGeometry Geometry { get; init; }
+
     /// <summary>The file pages the directory enumerates, in directory order. <c>[0]</c> is the root.</summary>
     public IReadOnlyList<int> Pages { get; init; } = [];
 
@@ -181,6 +184,7 @@ internal sealed class SegmentWalker
         }
 
         var kind = PageImage.SegmentKind(image);
+        var geometry = ChunkGeometry.FromPage(image);
         if (rootRes.TwinPage != 0)
         {
             twins.Add(rootRes.TwinPage);
@@ -268,6 +272,7 @@ internal sealed class SegmentWalker
         {
             RootPageIndex = rootPageIndex,
             Kind = kind,
+            Geometry = geometry,
             Pages = pages,
             MapExtensionPages = mapExtensions,
             TwinPages = twins,

@@ -93,11 +93,18 @@ public static partial class BackupOperations
     /// settle: the build to open it with (#1485). Empty for a database whose manifest names none.
     /// </summary>
     /// <param name="bundle">The <c>{name}.typhon</c> bundle.</param>
+    /// <exception cref="System.IO.InvalidDataException">The manifest cannot be read whole.</exception>
     public static IReadOnlyList<System.Reflection.AssemblyName> ReadSchemaManifest(string bundle)
     {
         ArgumentException.ThrowIfNullOrEmpty(bundle);
         using var source = new OfflineBundlePageSource(bundle);
-        var rows = new SchemaCatalogReader(source, []).ReadAssemblies(BootstrapReader.Read(source));
+        var reader = new SchemaCatalogReader(source, []);
+        var rows = reader.ReadAssemblies(BootstrapReader.Read(source));
+        if (reader.Diagnostics.Count > 0)
+        {
+            throw new System.IO.InvalidDataException($"The schema manifest of '{bundle}' could not be read whole. {string.Join(" ", reader.Diagnostics)}");
+        }
+
         var result = new List<System.Reflection.AssemblyName>(rows.Count);
         foreach (var row in rows)
         {

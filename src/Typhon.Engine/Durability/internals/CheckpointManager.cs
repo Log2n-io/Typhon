@@ -1877,6 +1877,9 @@ internal sealed partial class CheckpointManager : ResourceNode, IMetricSource
     [LoggerMessage(LogLevel.Warning, "A direct page save could not flush the WAL first: its pages stay owed, for the checkpoint to write")]
     private partial void LogDirectSaveBarrierFailed(Exception exception);
 
+    [LoggerMessage(LogLevel.Warning, "Checkpoint: the shutdown cycle still runs after {Seconds} s ({PagesWritten} pages written so far); the close waits")]
+    private partial void LogCheckpointShutdownWaiting(int seconds, long pagesWritten);
+
     [LoggerMessage(LogLevel.Information, "Checkpoint: writing {PageCount} dirty pages")]
     private partial void LogCheckpointPass(int pageCount);
 
@@ -1895,6 +1898,9 @@ internal sealed partial class CheckpointManager : ResourceNode, IMetricSource
 
     private bool _disposed;
 
+    /// <summary>Test seam: how long the close waits for the shutdown cycle before it says so, and waits again. 10 s in production.</summary>
+    internal TimeSpan ShutdownWaitStepForTest { get; set; } = TimeSpan.FromSeconds(10);
+
     /// <inheritdoc />
     protected override void Dispose(bool disposing)
     {
@@ -1908,7 +1914,15 @@ internal sealed partial class CheckpointManager : ResourceNode, IMetricSource
             _shutdown = true;
             WakeForcedWaiters(); // they stop waiting now, not when the shutdown cycle ends, which may be never if the thread was not started
             _wakeEvent.Set(); // Wake the thread so it sees _shutdown
-            _thread?.Join(TimeSpan.FromSeconds(10));
+
+            // However long the shutdown cycle takes: the caller frees next what the thread writes from and to (the staging buffers, the page cache). Given up
+            // on after 10 s, a cycle that was only slow went on writing from freed memory, into a file the close then marked clean.
+            var started = Stopwatch.GetTimestamp();
+            while (_thread != null && !_thread.Join(ShutdownWaitStepForTest))
+            {
+                LogCheckpointShutdownWaiting((int)Stopwatch.GetElapsedTime(started).TotalSeconds, TotalPagesWritten);
+            }
+
             _waveWriters?.Dispose();
 
             _wakeEvent.Dispose();

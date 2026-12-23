@@ -17,20 +17,25 @@ A component's durable identity is `(schema name, revision)` — persisted in `Co
 (Versioned / SingleVersion / Transient) is part of the schema for that identity, not a per-engine or per-registration choice: it decides the physical storage
 discipline (MVCC revision chains vs in-place SV vs heap-backed Transient), so reinterpreting persisted bytes under a different mode is silent corruption.
 
-### SCHEMA-01: StorageMode is fixed per (name, revision) `[fatal]`
-  invariant ∀ component identity (name, rev): StorageMode(name, rev) is immutable across the schema's lifetime — the value declared on `[Component]` is the sole
-            source of truth; there is NO per-registration override
+### SCHEMA-01: A persisted component's StorageMode does not change, as no migration converts it `[fatal][silent]`
+  invariant ∀ component a database holds: it opens only under the StorageMode it is stored in, whatever the revision — the value declared on `[Component]`
+            is the sole source of truth; there is NO per-registration override
   never two registrations (in one process or across a reopen) resolve the same (name, rev) to different StorageModes
-  requires to change how a component is stored, the author increases the `[Component]` revision (a new identity), which routes through schema evolution/migration
+  requires to change how a component is stored, the author declares it under another name, or recreates the database: no migration moves data between modes
+  note this is a missing feature, not a principle: #546 adds the migration on a revision bump, and then narrows this rule to the transitions it leaves out
   enforce (registration) StorageMode comes only from the `[Component]` attribute — `RegisterComponentFromAccessor` has no `storageModeOverride`; the definition's
           mode is never mutated post-build (DatabaseEngine.cs)
-  enforce (reopen) if a persisted component is re-declared at the SAME revision with a different StorageMode, registration throws
-          (`definition.Revision == persisted.Comp.SchemaRevision ∧ declared ≠ persisted → throw`) — DatabaseEngine.cs reopen load path
+  enforce (reopen) if a persisted component is re-declared with a different StorageMode, registration throws, at any revision and whether or not a field
+          changed too (`DatabaseEngine.ThrowIfEvolutionRefused`), before anything is written; `DatabaseSchema.ValidateEvolution` runs the same check
+  scope: DatabaseEngine.ThrowIfEvolutionRefused, DatabaseSchema.ValidateEvolution
   on_violation: persisted data is read under the wrong storage discipline (e.g. Versioned revision-chain heads parsed as SingleVersion in-place) → silent wrong
                 data. Cross-engine, a peer's divergent mode also stomped the shared cluster layout keyed off StorageMode (the #530/#514 flaky-fixture bug).
-  rationale: the old `storageModeOverride` (test-only) let one process hold two contradictory definitions of the same (name, rev); removing it makes the invariant
-             hold by construction and lets cluster-eligibility/layout (derived from StorageMode) stay safely on the process-shared `ArchetypeMetadata`.
-  verified: StorageModeRevisionLockTests [VerifiesRule]
+  rationale: until #1820's review only a same-revision change was refused, and its error told the author to increase the revision. That opened, with no field
+             changed, on the persisted mode at the DECLARED mode's stride, 8 bytes apart: every value past the first was read and written at the wrong offset.
+             And the old `storageModeOverride` (test-only) let one process hold two contradictory definitions of the same (name, rev); removing it
+             makes the invariant hold by construction and lets cluster-eligibility/layout (derived from StorageMode) stay safely on the
+             process-shared `ArchetypeMetadata`.
+  verified: StorageModeRevisionLockTests [VerifiesRule], DatabaseSchemaReadOnlyTests.WhatAnOpenRefuses_ValidateEvolutionReports [VerifiesRule]
 
 ### SCHEMA-02: ComponentTypeId is a process-global in-memory handle `[fatal]`
   invariant a component type's dense ComponentTypeId is assigned once per process (first `Register<T>()` / DeclareComponent), stable for the type's lifetime,
@@ -191,7 +196,8 @@ discipline (MVCC revision chains vs in-place SV vs heap-backed Transient), so re
   scope: DatabaseEngine.StageMigratedComponentRow, DatabaseEngine.PrepareSchemaCommit, DatabaseEngine.WaitForSchemaCommit,
          DatabaseEngine.CompleteSchemaCommit, DatabaseEngine.NotePendingSchemaCommitBuffers, DatabaseEngine.ApplyCommittedSchemaIntentToComponents,
          DatabaseEngine.ApplyCommittedSchemaIntentToArchetypes, DatabaseEngine.ThrowIfMigrationChainDoesNotFit,
-         DatabaseEngine.ThrowIfMigrationChangesStorageMode, CheckpointManager.StageMetaCommit, CheckpointManager.UnstageMetaCommit, StagedMetaCommit,
+         DatabaseEngine.ThrowIfEvolutionRefused, SchemaCatalogReader.ReadCommittedPatches, CheckpointManager.StageMetaCommit,
+         CheckpointManager.UnstageMetaCommit, StagedMetaCommit,
          DurabilityWatermarks.UpdateCheckpointLsn, SchemaEvolutionEngine.MigrateWalPayload, RecoveryApplier.MigrateSlots,
          DatabaseEngine.StageArchetypeSetChange, DatabaseEngine.PersistArchetypeStateInto, DatabaseEngine.RewriteArchetypeRowForSetChange,
          DatabaseEngine.JournalArchetypeSetChanges, DatabaseEngine.FreeReplacedComponentNameLists, DatabaseEngine.TranslateWalSlot,
@@ -203,7 +209,8 @@ discipline (MVCC revision chains vs in-place SV vs heap-backed Transient), so re
                 `ComponentR1` naming the new segments while `ArchetypeR1` still named the old EntityMap and cluster the migration had freed: the entity was
                 gone at the next open (#1473). Neither raised an error.
   rationale: the catalog spans several pages and several tables, so it cannot itself be written atomically; the meta pair can. Redo through an intent keeps
-             the catalog's format unchanged and leaves every reader of `ComponentR1` / `ArchetypeR1` as it is: they only ever see one image. A migration
+             the catalog's format unchanged and leaves every reader of `ComponentR1` / `ArchetypeR1` in an engine as it is: they only ever see one image. One
+             that reads the file with no engine applies the intent to what it reads (`SchemaCatalogReader`, #1820). A migration
              is therefore committed when its open completes — `InitializeArchetypes` — never at registration, which is also when its archetype clusters are
              migrated: committing the component rows any earlier would publish a catalog whose clusters are still in the old layout.
   verified: SchemaMigrationAtomicityTests [VerifiesRule] [RuleMutant], SchemaMigrationRecoveryTests [VerifiesRule],

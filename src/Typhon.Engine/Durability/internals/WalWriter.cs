@@ -475,6 +475,9 @@ internal sealed unsafe partial class WalWriter : ResourceNode, IMetricSource
     [LoggerMessage(Level = LogLevel.Debug, Message = "WAL writer: shutdown requested, draining remaining")]
     private static partial void LogShutdownDraining(ILogger logger);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "WAL writer: still draining after {Seconds} s; the close waits")]
+    private static partial void LogShutdownWaiting(ILogger logger, int seconds);
+
     [LoggerMessage(Level = LogLevel.Critical, Message = "WAL writer FATAL error — thread terminating")]
     private static partial void LogWriterFatal(ILogger logger, Exception error);
 
@@ -1055,15 +1058,21 @@ internal sealed unsafe partial class WalWriter : ResourceNode, IMetricSource
         {
             _shutdown = true;
             _commitBuffer.Signal(); // Wake the writer thread so it sees _shutdown immediately
-            _thread?.Join(TimeSpan.FromSeconds(5));
 
-            // The shutdown drain has advanced the watermark as far as it will ever go: wake whoever is still waiting past it. Not when the join timed out
-            // — the thread may still advance it.
-            if (_thread == null || !_thread.IsAlive)
+            // However long the drain takes: the thread writes from the staging block freed below, into segments the caller closes next.
+            var waited = 0;
+            while (_thread != null && !_thread.Join(TimeSpan.FromSeconds(5)))
             {
-                _stopped = true;
-                PulseDurabilityWaiters();
+                waited += 5;
+                if (Logger != null)
+                {
+                    LogShutdownWaiting(Logger, waited);
+                }
             }
+
+            // The shutdown drain has advanced the watermark as far as it will ever go: wake whoever is still waiting past it.
+            _stopped = true;
+            PulseDurabilityWaiters();
 
             _stagingBlock.Dispose();
         }
