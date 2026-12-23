@@ -29,7 +29,7 @@ public static class DatabaseSchema
     /// <returns>A <see cref="DatabaseSchemaReport"/> with all persisted component and field metadata.</returns>
     public static DatabaseSchemaReport Inspect(string path)
     {
-        var schema = PersistedSchema.Read(path);
+        var schema = PersistedSchema.Read(path, countEntities: true);
 
         var components = new List<ComponentSchemaReport>(schema.Components.Count);
         foreach (var (schemaName, component) in schema.Components)
@@ -107,7 +107,7 @@ public static class DatabaseSchema
         + "database and is never reached by an embedded engine.")]
     public static EvolutionValidationResult ValidateEvolution(string path, Action<ISchemaRegistrar> configure)
     {
-        var schema = PersistedSchema.Read(path);
+        var schema = PersistedSchema.Read(path, countEntities: false);
         var definitions = new DatabaseDefinitions();
 
         // Capture user registrations
@@ -116,7 +116,6 @@ public static class DatabaseSchema
 
         var componentResults = new List<EvolutionComponentResult>();
         var errors = new List<string>();
-        var allValid = true;
 
         foreach (var componentType in registrar.ComponentTypes)
         {
@@ -138,15 +137,16 @@ public static class DatabaseSchema
             var definition = definitions.CreateFromAccessor(componentType, resolver);
             if (definition == null)
             {
-                componentResults.Add(new EvolutionComponentResult
-                {
-                    ComponentName = schemaName, Summary = "New component (no persisted data)",
-                });
-                continue;
+                continue;   // registered twice: an open ignores the second
             }
 
             if (!isPersisted)
             {
+                if (Refusal(() => DatabaseEngine.ThrowIfTransientWithCollection(definition)) is { } refusal)
+                {
+                    errors.Add(refusal);
+                }
+
                 componentResults.Add(new EvolutionComponentResult
                 {
                     ComponentName = schemaName, Summary = "New component (no persisted data)",
@@ -154,31 +154,27 @@ public static class DatabaseSchema
                 continue;
             }
 
-            // Compute diff
             var diff = SchemaValidator.ComputeDiff(
                 schemaName, persisted.Fields, persisted.Row, definition, resolver?.Renames ?? (IReadOnlyList<(string, string, int)>)[]);
 
-            var needsMigration = false;
-            var hasMigrationPath = true;
+            var persistedRevision = persisted.Row.SchemaRevision;
+            var chain = DatabaseEngine.FindMigrationChain(registrar.Registry, schemaName, persistedRevision, definition.Revision);
+            var hasMigrationPath = !diff.HasBreakingChanges || chain != null;
+            var needsMigration = diff.HasBreakingChanges
+                || (!diff.IsIdentical && SchemaEvolutionEngine.NeedsMigration(
+                    diff, persisted.Row.CompSize + persisted.Row.CompOverhead, definition.ComponentStorageTotalSize));
 
-            if (diff.HasBreakingChanges)
+            var error = Refusal(() =>
             {
-                needsMigration = true;
-                var targetRevision = componentAttr?.Revision ?? 1;
-                var chain = registrar.Registry.GetChain(schemaName, persisted.Row.SchemaRevision, targetRevision);
-                hasMigrationPath = chain != null;
-
-                if (!hasMigrationPath)
-                {
-                    allValid = false;
-                    errors.Add($"Component '{schemaName}': breaking changes with no migration path (rev {persisted.Row.SchemaRevision} → {targetRevision})");
-                }
-            }
-            else if (!diff.IsIdentical)
+                DatabaseEngine.ThrowIfTransientWithCollection(definition);
+                DatabaseEngine.ThrowIfEvolutionRefused(
+                    schemaName, persisted.Row, definition, resolver != null ? diff : null, chain, SchemaValidationMode.Enforce);
+            });
+            if (error != null)
             {
-                var oldStride = persisted.Row.CompSize + persisted.Row.CompOverhead;
-                var newStride = definition.ComponentStorageTotalSize;
-                needsMigration = SchemaEvolutionEngine.NeedsMigration(diff, oldStride, newStride);
+                errors.Add(hasMigrationPath || persistedRevision > definition.Revision
+                    ? error
+                    : $"Component '{schemaName}': breaking changes with no migration path (rev {persistedRevision} → {definition.Revision})");
             }
 
             componentResults.Add(new EvolutionComponentResult
@@ -193,10 +189,24 @@ public static class DatabaseSchema
 
         return new EvolutionValidationResult
         {
-            IsValid = allValid,
+            IsValid = errors.Count == 0,
             Components = componentResults,
             Errors = errors,
         };
+    }
+
+    /// <summary>Why an open would refuse what <paramref name="check"/> checks, or null when it would not.</summary>
+    private static string Refusal(Action check)
+    {
+        try
+        {
+            check();
+            return null;
+        }
+        catch (Exception e) when (e is InvalidOperationException or SchemaValidationException or SchemaDowngradeException)
+        {
+            return e.Message;
+        }
     }
 
     /// <summary>

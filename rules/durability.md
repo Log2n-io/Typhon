@@ -958,8 +958,10 @@ CK-08 (flush-only cycles) are later increments.
   note (2026-10-05, #850): the occupancy reserves and the CK-05 twins (both walks) are claimed up to the bitmap's extent, not
         the file's page count. Both are bit-set when handed out and written only on first use, so a fresh one legitimately
         sits past the written end of the file; bounding them by it dropped them, and the wholesale adoption wrote them free
-        while the metadata still named them. Segment pages, directory-map extensions and the reserved roots stay bounded by
-        the file.
+        while the metadata still named them. The reserved roots stay bounded by the file.
+  note (#1820 review): so are segment pages and directory-map extensions, in both walks. A crash open with nothing to replay writes no page
+        before the re-derive, so every page of the segments it allocated is still past the file's end: bounded by it, they were written
+        free and the next grow gave them to a second segment, silently.
   verified: TornOccupancyPage_WithFpiDisabled_RecoversViaRederive (FPI off + torn checkpointed occupancy page ⇒
             `RunStorageIntegrityCheck` reports 0 orphans / 0 phantoms; `LastOpenOccupancyRederiveWordsChanged > 0` genuineness)
             [VerifiesRule]; OwnedBitmapIsIdenticalWithAndWithoutSchema (#771 — the file-only property itself: the derived
@@ -967,6 +969,7 @@ CK-08 (flush-only cycles) are later increments.
             CrashRederiveKeepsTheUnwrittenReserveAndTwinsOwned (#850 — after a hard crash, the occupancy data reserve and a
             directory twin both past the written end stay allocated through the re-derive; genuineness: the re-derive reclaims
             a leaked page) [VerifiesRule], falsified for each half by Mutant_ARederiveClippedToTheWrittenEndIsCaught [RuleMutant];
+            HealthyOpenTests.ANewDatabaseThatNeverInitialized_Opens [VerifiesRule] (the segments an open allocated and never wrote stay owned);
             UnwrittenTwinsAreOwnedWithAndWithoutSchema (#850 — the registered and the persisted walk each claim a twin past the
             written end) [VerifiesRule]; RederiveRefusesWhenAPersistedSpiCannotBeAccounted (a partial reconstruction refuses
             and leaves the bitmap untouched); CleanShutdownReopenDoesNotRederive (the heal does not run on the clean path)
@@ -2786,7 +2789,8 @@ The 8-step checkpoint pipeline. Step ordering is load-bearing.
       up, and a crash open retires them (RetireSetAsideSegments, IWalFileIO.RetireSegment, `.dropped`) after its timeline
       fork: earlier, a failed open left the next one no break to find, and no fork. Left in place they would read as the
       log's continuation to the next crash, and the segment before them could never be sealed. Their bytes stay for a
-      manual salvage, and their ids stay spent
+      manual salvage, and their ids stay spent. A segment above a torn tail that holds no frame is nothing dropped (an open that
+      never completed leaves one): taken for it, each such open kept one more
     - deletes valid segments whose records are all < CheckpointLSN, AND segments covering no live LSN
       (computed LastLSN < FirstLSN — header-only / never-written), via the existing MarkReclaimable gate
     - adopts the remaining valid segments (records ≥ CheckpointLSN) into _sealedSegments for normal
@@ -2905,8 +2909,8 @@ of the LSN value).
   on_violation: skipping when not provably clean → stale HEAD served from the cluster slot
 
 ### CS-04: An open that did not complete closes as a crash `[fatal][silent]`
-  invariant an engine whose InitializeArchetypes threw or never ran, or whose component registration before it threw
-            (DatabaseEngine.RegisterComponentFromAccessor), is disposed as a crash would leave it: no PersistArchetypeState, no
+  invariant an engine whose constructor or InitializeArchetypes threw, whose InitializeArchetypes never ran, or whose last component
+            registration threw (DatabaseEngine.RegisterComponentFromAccessor), is disposed as a crash would leave it: no PersistArchetypeState, no
             PersistEngineState, no chunk summary, no MarkCleanShutdown, and no final checkpoint cycle (the checkpoint manager is
             crash-stopped). CS-02 cleared the flag at open, so the next open recovers
   invariant an open that follows a clean close (or an open that never completed after one) sets the failed-open marker in the same
@@ -2917,6 +2921,11 @@ of the LSN value).
   invariant DatabaseEngine.TolerateTornSegmentsAtOpen = CrashRecoveryAtOpen ∧ ¬clean flag at open ∧ ¬marker: a repair's forced
             recovery open (CS-06) after a clean close refuses a damaged segment too, for the same reason
   invariant a repeat InitializeArchetypes disarms the checkpoint's segment-pointer persistence until it completes
+  invariant a repeat InitializeArchetypes never replaces the storage of an archetype that has held entities: after one that completed it is
+            refused, before anything changes; after one that threw it takes the segments that one loaded. It read them as missing and gave the
+            archetype empty ones, which the close persisted behind a clean flag (#1820 review)
+  invariant a close that fails to persist still releases every thread, the native memory and the bundle's files, and sets no clean flag; and it frees
+            no memory a checkpoint or WAL writer thread may still use, however long that thread takes to stop
   invariant a close that leaves chunks in no chain — frees still held (CK-17), chunk frees or destroyed entities left queued, a drain that threw, a
             session whose cleanup threw holding frees (REAP-02) — marks the sweep owed where the clean marker would go
             (DurabilityWatermarks.MarkSweepOwed): the failed-open marker without the clean flag. The next open recovers, so its orphan sweep frees
@@ -2933,7 +2942,8 @@ of the LSN value).
              tolerated a torn segment, emptying it while the repair reported success. An engine disposed with no InitializeArchetypes at all
              escaped the guard: over a crashed database it had replayed nothing, and only a NullReferenceException the close swallowed kept it
              from setting the clean flag, which would have made the next open skip the WAL (#1820)
-  scope: DatabaseEngine.InitializeArchetypes, DatabaseEngine.DisposeCore, DatabaseEngine.OpenIncomplete, DatabaseEngine.TolerateTornSegmentsAtOpen,
+  scope: DatabaseEngine.InitializeArchetypes, DatabaseEngine.DisposeCore, DatabaseEngine.PersistAtClose, DatabaseEngine.ReleaseAtClose,
+         DatabaseEngine.TolerateTornSegmentsAtOpen,
          DurabilityWatermarks.BeginOpenAfterCleanClose, DurabilityWatermarks.ClearFailedOpen, DurabilityWatermarks.MarkSweepOwed,
          DatabaseEngine.MarkSweepOwed
   on_violation: silent loss of every entity of the archetypes the failed open had not reached, behind a clean flag; or, on the
@@ -2944,6 +2954,11 @@ of the LSN value).
             HealthyOpenTests.AnOpenKilledBeforeItCompletes_LeavesTheMarker_AndTheNextOpenRefusesADamagedSegment,
             HealthyOpenTests.AnOpenThatNeverInitializes_ClosesAsACrash [VerifiesRule] (over a crashed database and a cleanly closed one),
             HealthyOpenTests.ARepairOpenAfterACleanClose_RefusesADamagedClusterSegment_InsteadOfEmptyingIt [VerifiesRule],
+            HealthyOpenTests.ARuntimeRegistrationThatFails_ClosesAsACrash_AndLosesNothing [VerifiesRule],
+            HealthyOpenTests.ARepeatInitializeArchetypes_OverEntities_IsRefused_AndTheEngineGoesOn [VerifiesRule],
+            HealthyOpenTests.AnInitializeArchetypesThatThrew_CalledAgain_KeepsTheData [VerifiesRule],
+            HealthyOpenTests.ACloseThatFailsToPersist_StillReleasesTheBundle [VerifiesRule],
+            HealthyOpenTests.ACloseWaitsForASlowFinalCheckpoint [VerifiesRule],
             RevisionChunkRetentionTests.ACloseAfterACleanupLostFrees_MarksTheSweepOwed_AndTheNextOpenSweepsStrictly [VerifiesRule]
 
 ### CS-05: The chunk summary is trusted only after the close that wrote it `[fatal][silent]`

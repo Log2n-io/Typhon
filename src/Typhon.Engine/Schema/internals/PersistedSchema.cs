@@ -13,8 +13,11 @@ namespace Typhon.Engine.Internals;
 /// </remarks>
 internal sealed class PersistedSchema
 {
-    /// <summary>One component's catalog row, its field list, and how many entities its segment holds.</summary>
-    internal readonly record struct Component(ComponentR1 Row, FieldR1[] Fields, int EntityCount);
+    // A read of a database an engine has open can fall in the middle of a change to its catalog. Each attempt reads everything again.
+    private const int ReadAttempts = 3;
+
+    /// <summary>One component's catalog row, its field list, and how many entities have it (0 when the counts were not asked for).</summary>
+    internal readonly record struct Component(ComponentR1 Row, FieldR1[] Fields, long EntityCount);
 
     public string DatabaseName { get; private init; }
     public int FormatRevision { get; private init; }
@@ -25,19 +28,42 @@ internal sealed class PersistedSchema
     public Dictionary<string, Component> Components { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Reads the schema of the database at <paramref name="path"/>.</summary>
+    /// <param name="path">The bundle, the data file in it, or a path with the database's stem.</param>
+    /// <param name="countEntities">Whether to fill <see cref="Component.EntityCount"/>.</param>
     /// <exception cref="DirectoryNotFoundException">There is no bundle there.</exception>
     /// <exception cref="FileNotFoundException">The bundle has no data file.</exception>
     /// <exception cref="InvalidDataException">The schema cannot be read whole, or this build does not know its format.</exception>
-    public static PersistedSchema Read(string path)
+    public static PersistedSchema Read(string path, bool countEntities)
+    {
+        var bundle = ResolveBundle(path);
+        for (var attempt = 1; ; attempt++)
+        {
+            if (TryRead(bundle, countEntities, out var schema, out var problems))
+            {
+                return schema;
+            }
+
+            if (attempt == ReadAttempts)
+            {
+                throw new InvalidDataException(
+                    $"The schema of '{bundle}' could not be read whole. If the database crashed, open it once to recover it; if another process is writing "
+                    + $"to it, try again. {string.Join(" ", problems)}");
+            }
+        }
+    }
+
+    private static bool TryRead(string bundle, bool countEntities, out PersistedSchema schema, out IReadOnlyList<string> problems)
     {
         // heldByCaller: skips the probe for another holder. Its answer is not needed, and it opens the data file exclusively for an instant, which would fail
         // an engine opening the database at that moment.
-        using var source = new OfflineBundlePageSource(ResolveBundle(path), heldByCaller: true);
+        using var source = new OfflineBundlePageSource(bundle, heldByCaller: true);
 
         var bootstrap = BootstrapReader.Read(source);
         if (!bootstrap.IsUsable)
         {
-            throw new InvalidDataException($"'{source.BundlePath}' cannot be read: neither copy of its header page is a valid Typhon one.");
+            schema = null;
+            problems = ["Neither copy of its header page is a valid Typhon one."];
+            return false;
         }
 
         if (bootstrap.FormatRevision != PagedMMF.DatabaseFormatRevision)
@@ -47,12 +73,7 @@ internal sealed class PersistedSchema
                 + $"{PagedMMF.DatabaseFormatRevision}.");
         }
 
-        if (bootstrap.ParseDiagnostics.Count > 0)
-        {
-            throw Unreadable(source, bootstrap.ParseDiagnostics);
-        }
-
-        var schema = new PersistedSchema
+        schema = new PersistedSchema
         {
             DatabaseName = bootstrap.DatabaseName,
             FormatRevision = bootstrap.FormatRevision,
@@ -60,38 +81,70 @@ internal sealed class PersistedSchema
             UserSchemaVersion = GetInt(bootstrap, DatabaseEngine.BK_UserSchemaVersion),
         };
 
+        problems = bootstrap.ParseDiagnostics;
+        if (problems.Count > 0)
+        {
+            return false;
+        }
+
         if (schema.SystemSchemaRevision == 0)
         {
-            return schema;   // no system schema written yet, which the engine's open accepts too
+            return true;   // no system schema written yet, which the engine's open accepts too
         }
 
         DatabaseEngine.CheckSystemSchemaRevision(schema.SystemSchemaRevision);
 
-        // The catalog is read verified: a torn page would decode to a plausible, wrong schema.
-        var reader = new SchemaCatalogReader(new VerifiedPageSource(source), CollectionSegmentRoots(bootstrap));
+        // The catalog is read verified: a torn page would decode to a plausible, wrong schema. Its directories are not: they are pairs, and the walk checks
+        // both slots itself (CK-05).
+        var reader = new SchemaCatalogReader(new VerifiedPageSource(source), CollectionSegmentRoots(bootstrap), directorySource: source);
         var rows = reader.ReadPersistedComponents(bootstrap);
-        if (reader.Diagnostics.Count > 0)
+        var counts = countEntities ? reader.CountEntities(bootstrap, rows) : null;
+        problems = reader.Diagnostics;
+        if (problems.Count > 0)
         {
-            throw Unreadable(source, reader.Diagnostics);
+            return false;
         }
 
-        foreach (var (row, fields) in rows)
+        // A migration that committed while the catalog was being read leaves it part old, part new, with every page valid.
+        if (!SameSchemaVersion(bootstrap, BootstrapReader.Read(source)))
         {
-            var entityCount = row.ComponentSPI != 0 ? SchemaCatalogReader.CountAllocatedChunks(source, row.ComponentSPI) : 0;
-            schema.Components[row.Name.AsString] = new Component(row, fields, entityCount);
+            problems = ["Its schema changed while it was being read."];
+            return false;
         }
 
-        return schema;
+        foreach (var (name, component) in rows)
+        {
+            schema.Components[name] = new Component(component.Row, component.Fields, counts?.GetValueOrDefault(name) ?? 0);
+        }
+
+        return true;
+    }
+
+    private static bool SameSchemaVersion(BootstrapView before, BootstrapView after)
+    {
+        if (GetInt(before, DatabaseEngine.BK_UserSchemaVersion) != GetInt(after, DatabaseEngine.BK_UserSchemaVersion))
+        {
+            return false;
+        }
+
+        var pendingBefore = before.TryGet(DatabaseEngine.BK_SchemaCommit, out var intentBefore);
+        var pendingAfter = after.TryGet(DatabaseEngine.BK_SchemaCommit, out var intentAfter);
+        return pendingBefore == pendingAfter && (!pendingBefore || intentBefore.GetInt(0) == intentAfter.GetInt(0));
     }
 
     /// <summary>
-    /// The bundle <paramref name="path"/> names, as an open would resolve it: the stem of its last segment, whatever the extension. Otherwise the path itself,
-    /// for one naming the data file inside a bundle.
+    /// The bundle <paramref name="path"/> names: itself when it is one, whatever its extension; else, as an open would resolve it, the stem of its last
+    /// segment; else whatever <see cref="OfflineBundlePageSource.ResolveBundleDirectory"/> makes of it.
     /// </summary>
     private static string ResolveBundle(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (File.Exists(Path.Combine(full, IntegrityConstants.DataFileName)))
+        {
+            return full;
+        }
+
         var bundle = Path.ChangeExtension(full, IntegrityConstants.BundleExtension);
         return Directory.Exists(bundle) ? bundle : OfflineBundlePageSource.ResolveBundleDirectory(full);
     }
@@ -119,10 +172,6 @@ internal sealed class PersistedSchema
     }
 
     private static int GetInt(BootstrapView bootstrap, string key) => bootstrap.TryGet(key, out var value) ? value.GetInt(0) : 0;
-
-    private static InvalidDataException Unreadable(OfflineBundlePageSource source, IReadOnlyList<string> problems) =>
-        new($"The schema of '{source.BundlePath}' could not be read whole. If the database crashed, open it once to recover it; if another process is writing "
-            + $"to it, try again. {string.Join(" ", problems)}");
 
     /// <summary>
     /// Reads pages through another source, returning only those whose checksum holds. A failing page is read again: a process writing it can be caught halfway.

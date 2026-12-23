@@ -23,7 +23,7 @@ public class DatabaseSchemaReport
     /// <summary>User-defined schema version persisted for the application's own use.</summary>
     public int UserSchemaVersion { get; init; }
 
-    /// <summary>One report per persisted user component.</summary>
+    /// <summary>One report per persisted component: the application's, and the engine's own catalogs (<c>Typhon.Schema.*</c>).</summary>
     public IReadOnlyList<ComponentSchemaReport> Components { get; init; }
 }
 
@@ -45,8 +45,11 @@ public class ComponentSchemaReport
     /// <summary>Bytes of per-chunk overhead stored alongside the field data (inline entityPK and multi-index back-references).</summary>
     public int Overhead { get; init; }
 
-    /// <summary>Number of live entities carrying this component.</summary>
-    public int EntityCount { get; init; }
+    /// <summary>
+    /// Number of entities in the archetypes that have this component; 0 for the engine's own catalogs, which hold no entities. Exact after a clean close.
+    /// Otherwise that of the last checkpoint, as far as its files were written.
+    /// </summary>
+    public long EntityCount { get; init; }
 
     /// <summary>One report per non-static field.</summary>
     public IReadOnlyList<FieldSchemaReport> Fields { get; init; }
@@ -140,7 +143,7 @@ public interface ISchemaRegistrar
 [PublicAPI]
 public class EvolutionValidationResult
 {
-    /// <summary>True when every component either matches or has a viable migration path; false when any breaking change lacks one.</summary>
+    /// <summary>True when an open would accept every registered component; false when it would refuse one, for a reason <see cref="Errors"/> gives.</summary>
     public bool IsValid { get; init; }
 
     /// <summary>Per-component diff and migration results.</summary>

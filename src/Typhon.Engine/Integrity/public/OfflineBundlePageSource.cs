@@ -82,9 +82,16 @@ public sealed class OfflineBundlePageSource : IPageSource
         TrailingBytes = (int)(SizeBytes % IntegrityConstants.PageSize);
         _describe = BundlePath;
 
-        LockFilePresent = File.Exists(Path.Combine(BundlePath, IntegrityConstants.LockFileName));
-
-        WalSegments = EnumerateWal(Path.Combine(BundlePath, IntegrityConstants.WalDirectoryName));
+        try
+        {
+            LockFilePresent = File.Exists(Path.Combine(BundlePath, IntegrityConstants.LockFileName));
+            WalSegments = EnumerateWal(Path.Combine(BundlePath, IntegrityConstants.WalDirectoryName));
+        }
+        catch
+        {
+            _data.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Absolute path to the bundle directory.</summary>
@@ -204,7 +211,10 @@ public sealed class OfflineBundlePageSource : IPageSource
         for (var i = 0; i < files.Length; i++)
         {
             var fi = new FileInfo(files[i]);
-            refs.Add(new WalSegmentRef(files[i], fi.Length, fi.Name));
+            if (fi.Exists)   // an engine with the database open deletes a consumed segment at any time; Exists and Length read one snapshot
+            {
+                refs.Add(new WalSegmentRef(files[i], fi.Length, fi.Name));
+            }
         }
 
         return refs;

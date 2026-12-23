@@ -243,6 +243,7 @@ internal sealed class VsbsReader
         {
             if (!_source.TryReadPage(filePage, _page))
             {
+                _cachedPage = -1;   // the failed read may have overwritten the buffer
                 return false;
             }
 

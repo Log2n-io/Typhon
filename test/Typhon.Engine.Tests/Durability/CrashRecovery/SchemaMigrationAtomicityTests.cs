@@ -439,15 +439,85 @@ class SchemaMigrationAtomicityTests : TestBase<SchemaMigrationAtomicityTests>
             dbe.InitializeArchetypes();
         });
 
-        var before = BundleSnapshot.Take(bundle);
-        var component = DatabaseSchema.Inspect(bundle).Components.Single(c => c.Name == "Typhon.Schema.UnitTest.WalMigration");
-        Assert.That(component.Fields.Select(f => f.Name), Is.EquivalentTo(new[] { "A", "B", "C" }));
-        Assert.That(BundleSnapshot.Take(bundle), Is.EqualTo(before));
-
         using (var source = new OfflineBundlePageSource(bundle))
         {
             Assert.That(BootstrapReader.Read(source).TryGet(DatabaseEngine.BK_SchemaCommit, out _), Is.True, "premise: the migration's rows were not written");
         }
+
+        var before = BundleSnapshot.Take(bundle);
+        var report = DatabaseSchema.Inspect(bundle);
+        var component = report.Components.Single(c => c.Name == "Typhon.Schema.UnitTest.WalMigration");
+        Assert.That(component.Fields.Select(f => f.Name), Is.EquivalentTo(new[] { "A", "B", "C" }));
+        var evolution = DatabaseSchema.ValidateEvolution(bundle, r => r.RegisterComponent<WalMigrationV2>());
+        Assert.That((evolution.IsValid, evolution.Components[0].NeedsMigration), Is.EqualTo((true, false)), "the migration has committed");
+
+        // The integrity scan reads the same catalog, and does not take what the migration has yet to free for a leak.
+        var scan = ScanDeep(bundle);
+        Assert.That(scan.Findings.Where(f => f.Code == BufferChecks.HandleTable), Is.Empty);
+        Assert.That(BundleSnapshot.Take(bundle), Is.EqualTo(before));
+
+        using (var scope = ServiceProvider.CreateScope())
+        {
+            using var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
+            var row = dbe.PersistedComponents[component.Name].Comp;
+            Assert.That((component.Revision, component.StorageSize, component.Overhead), Is.EqualTo((row.SchemaRevision, row.CompSize, row.CompOverhead)),
+                "what the next open loads");
+        }
+    }
+
+    private static IntegrityReport ScanDeep(string bundle)
+    {
+        using var source = new OfflineBundlePageSource(bundle);
+        return IntegrityScanner.Scan(source, new IntegrityOptions { Depth = ScanDepth.Deep });
+    }
+
+    // Before the flip the migration is not the database's: an inspection reports the schema it replaces.
+    [Test]
+    public void InspectOfAStagedMigration_ReportsTheOldSchema()
+    {
+        SpawnV1(StorageMode.Versioned, crash: true, updateAfterCheckpoint: true);
+
+        string bundle = null;
+        Assert.Throws<InjectedFault>(() =>
+        {
+            using var scope = ServiceProvider.CreateScope();
+            using var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
+            bundle = dbe.MMF.BundleDirectory;
+            dbe.RegisterComponentFromAccessor<WalMigrationV2>();
+            dbe.SchemaCommitProbe = _ => throw new InjectedFault("stopped before the flip");
+            dbe.InitializeArchetypes();
+        });
+
+        var component = DatabaseSchema.Inspect(bundle).Components.Single(c => c.Name == "Typhon.Schema.UnitTest.WalMigration");
+        Assert.That(component.Fields.Select(f => f.Name), Is.EquivalentTo(new[] { "A", "B" }));
+    }
+
+    // The session's view of the catalog follows the migration it committed: it kept the old field list beside the new revision.
+    [Test]
+    public void AfterAMigration_TheEngineReportsTheNewFieldList()
+    {
+        SpawnV1(StorageMode.Versioned, crash: false, updateAfterCheckpoint: false);
+
+        using var scope = ServiceProvider.CreateScope();
+        using var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
+        dbe.RegisterComponentFromAccessor<WalMigrationV2>();
+        dbe.InitializeArchetypes();
+
+        Assert.That(dbe.PersistedFieldsByComponent["Typhon.Schema.UnitTest.WalMigration"].Select(f => f.Name.AsString),
+            Is.EquivalentTo(new[] { "A", "B", "C" }));
+    }
+
+    [Test]
+    public void ACorruptIntentEntry_IsRefusedAsCorrupt()
+    {
+        var entry = new byte[DatabaseEngine.SchemaIntentStride];
+        Assert.Throws<System.IO.InvalidDataException>(() => DatabaseEngine.CatalogPatch.Parse(1, entry.AsSpan(0, 8)), "another segment's chunk");
+        entry[14] = 0xFF;
+        Assert.Throws<System.IO.InvalidDataException>(() => DatabaseEngine.CatalogPatch.Parse(1, entry), "a length past the entry");
+
+        var patch = new DatabaseEngine.CatalogPatch(7, 64, 1, 60, new byte[8]);
+        Assert.Throws<System.IO.InvalidDataException>(() => patch.ApplyTo(new byte[64]), "past the chunk");
+        Assert.Throws<System.IO.InvalidDataException>(() => patch.ApplyTo(new byte[128]), "another stride");
     }
 
     // The open after a committed-but-unapplied migration writes the rows itself; stopped inside that, the open after it finishes the job.

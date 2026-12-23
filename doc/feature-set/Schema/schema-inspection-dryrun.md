@@ -15,7 +15,7 @@ Two questions come up before you ever touch a production database file: "what sc
 
 ## ⚙️ How it works (in brief)
 
-Both calls read the bundle's `data` file directly, with no `DatabaseEngine`: no lock is taken, no WAL is replayed, and nothing in the bundle is created or changed. `Inspect` reads persisted component/field/index metadata and per-component entity counts directly, with no component registration at all. `ValidateEvolution` takes a configuration callback (the same shape as your real startup registration code) but captures the registrations into a recorder instead of applying them: it computes a `SchemaDiff` per component against the persisted layout, checks whether breaking changes have a registered migration chain, and reports the outcome — all without allocating storage or migrating any entity.
+Both calls read the bundle's `data` file directly, with no `DatabaseEngine`: no lock is taken, no WAL is replayed, and nothing in the bundle is created or changed. `Inspect` reads persisted component/field/index metadata and per-component entity counts directly, with no component registration at all. `ValidateEvolution` takes a configuration callback (the same shape as your real startup registration code) but captures the registrations into a recorder instead of applying them: it computes a `SchemaDiff` per component against the persisted layout, runs the checks a real registration runs, and reports the outcome — all without allocating storage or migrating any entity.
 
 ## 💻 Usage
 
@@ -49,11 +49,12 @@ if (!result.IsValid)
 ## ⚠️ Guarantees & limits
 
 - Neither call writes to the bundle: the data file, the WAL and the clean-shutdown flag are left exactly as they were, whether the database was closed cleanly or crashed.
-- Both calls report what the data file holds. On a database that crashed, or that another process has open, that is its last checkpoint: commits still only in the WAL are not counted in `EntityCount`.
+- Both calls report what the data file holds. On a database that crashed, or that another process has open, that is its last checkpoint: commits still only in the WAL are not counted in `EntityCount`, and an archetype whose entity map that checkpoint did not finish writing counts 0. After a clean close the count is exact.
+- `EntityCount` is the number of entities in the archetypes that have the component. The engine's own catalogs (`Typhon.Schema.*`) are listed too, with 0.
 - Safe to run against a database another process has open. If that process rewrites a schema page during the read, the call can throw `InvalidDataException`; try again.
 - A missing bundle throws `DirectoryNotFoundException`, a bundle with no `data` file throws `FileNotFoundException`, and a schema that is damaged or in another format throws `InvalidDataException`. A partial report is never returned.
 - `ValidateEvolution` only evaluates the components you register in the callback — it does not flag persisted components your configuration omits.
-- `EvolutionValidationResult.IsValid` is `false` only when a component has breaking changes with no registered migration path; non-breaking (`Compatible`/`CompatibleWidening`) changes are reported as `NeedsMigration` but don't fail validation, matching what auto-migration would actually do on real registration.
+- `EvolutionValidationResult.IsValid` is `false` when registering a component for real would be refused: a breaking change with no migration path, or one whose types do not fit; a revision older than the stored one; another storage mode; a change of padding alone. Non-breaking (`Compatible`/`CompatibleWidening`) changes are reported as `NeedsMigration` but don't fail validation. Archetypes are not checked.
 - A dry run is a prediction, not a guarantee — it doesn't account for runtime conditions at real-registration time (disk space exhaustion mid-migration, a concurrently-open writer, etc.).
 
 ## 🧪 Tests

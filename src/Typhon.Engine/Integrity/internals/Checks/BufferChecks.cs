@@ -139,8 +139,7 @@ internal static class BufferChecks
         if (unenumerable != null)
         {
             ctx.Findings.NoteSkipped(HandleTable,
-                $"{unenumerable} stores buffer handles in per-entity data, which this build does not decode, so allocated "
-                + "buffers could not be accounted for (handles the manifest itself records were still resolved)");
+                $"{unenumerable}, so allocated buffers could not be accounted for (handles the manifest itself records were still resolved)");
             return;
         }
 
@@ -195,7 +194,8 @@ internal static class BufferChecks
     }
 
     /// <summary>
-    /// Names the first component whose fields would put buffer handles somewhere this scan cannot enumerate.
+    /// Why this scan cannot tell a leaked buffer from a live one, or null when it can: a migration the next open finishes, or the first component whose
+    /// fields would put buffer handles somewhere this scan cannot enumerate.
     /// </summary>
     /// <remarks>
     /// The system catalogs are excluded by name and not by heuristic: their handles are exactly the ones
@@ -203,6 +203,11 @@ internal static class BufferChecks
     /// </remarks>
     private static string FindUnenumerableReferenceSource(ScanContext ctx)
     {
+        if (ctx.Manifest.HasUnfinishedMigration)
+        {
+            return "a committed schema migration is not finished, and the buffers it replaced are allocated until the next open frees them";
+        }
+
         foreach (var component in ctx.Manifest.Components.Values)
         {
             if (component.Name == ComponentR1.SchemaName || component.Name == ArchetypeR1.SchemaName)
@@ -214,7 +219,7 @@ internal static class BufferChecks
             {
                 if (field.Type is FieldType.Collection or FieldType.String)
                 {
-                    return $"component '{component.Name}' field '{field.Name}'";
+                    return $"component '{component.Name}' field '{field.Name}' stores buffer handles in per-entity data, which this build does not decode";
                 }
             }
         }

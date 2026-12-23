@@ -188,11 +188,13 @@ internal sealed class WalRecovery : IDisposable
             walk.NoteRead(Math.Max(reader.LastValidLSN, reader.HighestFrameLsn));
             if (reader.WasTruncated)
             {
-                // Stop at truncation point. What follows it is dropped, from the next segment with a header: a spare above a torn tail is no break in anything.
+                // Stop at truncation point. What follows it is dropped, from the next segment with a header and something after it: a spare above a torn tail
+                // is no break in anything, nor is the empty segment an open left that never completed (CS-04). Counted as dropped, each such open added one,
+                // and the first to complete forked the timeline with no record lost.
                 result.Break = WalRecoveryBreak.Crc;
                 for (var next = segIndex + 1; next < segmentPaths.Count && result.FirstDroppedSegmentId == 0; next++)
                 {
-                    if (reader.OpenSegment(segmentPaths[next]))
+                    if (reader.OpenSegment(segmentPaths[next]) && (reader.TryReadNext(out _, out _) || reader.WasTruncated))
                     {
                         result.FirstDroppedSegmentId = WalSegmentManager.ParseSegmentIdFromPath(segmentPaths[next]);
                     }

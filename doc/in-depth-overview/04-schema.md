@@ -416,9 +416,9 @@ Throws `ArgumentException` if `componentType` is a reference type or an open gen
 
 > **Note on the diagram:** the embedded SVG labels the entry point `RegisterComponent<T>()`. The API surface is `RegisterComponentFromAccessor<T>` / `RegisterComponentByType`; there is no `RegisterComponent<T>` to look for.
 
-### StorageMode is fixed per `(name, revision)`
+### StorageMode is fixed for a component's life
 
-`StorageMode` comes solely from the component's `[Component]` attribute — there is no per-registration override. On reopen, re-declaring a persisted component at the **same revision** with a different `StorageMode` throws `InvalidOperationException` (`definition.Revision == persisted.Comp.SchemaRevision && declared != persisted`): reinterpreting persisted bytes under a different storage discipline would be silent corruption. Changing how a component is stored requires a new `[Component]` revision. (Full data migration across a mode change on a revision bump is not yet wired.)
+`StorageMode` comes solely from the component's `[Component]` attribute — there is no per-registration override. On reopen, re-declaring a persisted component with a different `StorageMode` throws `InvalidOperationException`, whatever its revision: reinterpreting persisted bytes under a different storage discipline would be silent corruption, and no migration moves data between modes. To store a component another way, declare it under another name or recreate the database.
 
 ---
 
@@ -465,7 +465,7 @@ Format-revision compatibility is binary: a given engine build understands exactl
 Two static utilities read the bundle's data file directly, with no engine, and write nothing to it:
 
 - **`DatabaseSchema.Inspect(path)`** — returns a `DatabaseSchemaReport` with name, format revision, system & user schema versions, and per-component `ComponentSchemaReport` (fields, indexes, entity counts).
-- **`DatabaseSchema.ValidateEvolution(path, configure)`** — dry-run. The caller registers types and migrations against an `ISchemaRegistrar`; the engine computes diffs and verifies migration paths exist, without modifying the DB. Returns `EvolutionValidationResult` with per-component diff results and errors. Use this in CI to catch missing migration functions before a release ships.
+- **`DatabaseSchema.ValidateEvolution(path, configure)`** — dry-run. The caller registers types and migrations against an `ISchemaRegistrar`; it computes diffs and runs the checks an open runs (`DatabaseEngine.ThrowIfEvolutionRefused`), without modifying the DB. Returns `EvolutionValidationResult` with per-component diff results and errors. Use this in CI to catch missing migration functions before a release ships.
 
 ---
 

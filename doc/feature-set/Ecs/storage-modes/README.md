@@ -20,9 +20,8 @@ position and a `Transient` animation cursor.
 
 ## ⚙️ How it works (in brief)
 
-`StorageMode` is set via `[Component(StorageMode = ...)]` and is fixed for a given `(component name, revision)`:
-changing how a component is stored requires bumping the `[Component]` revision — re-using the same revision with a
-different mode throws `InvalidOperationException` on reopen. `Versioned` keeps a full MVCC revision chain
+`StorageMode` is set via `[Component(StorageMode = ...)]` and is fixed once a database holds the component:
+re-declaring it with a different mode throws `InvalidOperationException` on reopen, whatever the revision. `Versioned` keeps a full MVCC revision chain
 (snapshot isolation, zero loss once the WAL is flushed); `SingleVersion` stores one in-place HEAD slot with WAL tick-fence durability
 (≤1 tick loss); `Transient` is heap-only and never persisted. All three are read and written through the same
 `EntityRef.Read<T>()` / `EntityRefMut.Set<T>()` calls — only the cost and guarantees differ, not the API. A runtime
@@ -40,7 +39,7 @@ without paying for a revision chain.
 
 ## ⚠️ Guarantees & limits
 
-- `StorageMode` is fixed for a given `(name, revision)`; changing a component's mode requires a new `[Component]` revision (there is no in-place mode migration).
+- `StorageMode` is fixed once a database holds the component: there is no migration between modes, so a new revision cannot change it either. Declare the component under another name, or recreate the database.
 - An entity can freely mix component types across all three modes (`Spawn`/`Open`/`OpenMut`/`Destroy` work
   uniformly); rollback semantics differ per mode — the Rollback column above is the short answer, each
   sub-feature has the long one.

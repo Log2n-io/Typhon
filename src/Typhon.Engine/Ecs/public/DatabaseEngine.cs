@@ -2320,7 +2320,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             return "the engine is closing.";
         }
 
-        if (OpenIncomplete)
+        if (!_openCompleted)
         {
             return "the database's open has not completed (InitializeArchetypes).";
         }
@@ -2343,19 +2343,26 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         return null;
     }
 
-    /// <summary>Set by the first <see cref="InitializeArchetypes"/> that completes: the database's open is done.</summary>
-    private bool _openCompleted;
-
     /// <summary>
-    /// Whether the database's open has not completed: <see cref="InitializeArchetypes"/> never ran, or its last run (or a component registration) threw.
-    /// <see cref="DisposeCore"/> then closes as a crash (CS-04).
+    /// Whether the database's open is done: set as the last step of <see cref="InitializeArchetypes"/>, clear before it, while it runs again (#790), and
+    /// once it or a component registration threw. While it is clear, <see cref="DisposeCore"/> closes as a crash (CS-04) and no backup is admitted.
     /// </summary>
     /// <remarks>
-    /// "Never ran" counts because crash recovery runs in <see cref="InitializeArchetypes"/>: an engine constructed over a crashed database and disposed
-    /// without it has replayed nothing, and a clean flag written by its close would make the next open skip the WAL, losing every commit past the last
-    /// checkpoint (#1820).
+    /// <para>
+    /// A failed open is disposed by its host (<c>TyphonBuilderExtensions</c>, <c>DatabaseEngine.Open</c>), and a full close from there persisted the
+    /// archetype table as far as the open had built it: an archetype whose cluster state was never built was written with no cluster segment, orphaning
+    /// every entity it held, and the clean flag then told the next open to trust that (#1147). Skipping the persistence leaves the flag cleared (CS-02
+    /// cleared it at open), so the next open recovers from the log instead. A constructor that threw is the same: its subsystems are half-built, and
+    /// persisting from them would replace the real exception with a teardown one (#615).
+    /// </para>
+    /// <para>
+    /// An open that never got to <see cref="InitializeArchetypes"/> is incomplete too, because crash recovery runs there: an engine constructed over a crashed
+    /// database and disposed without it has replayed nothing, and a clean flag written by its close would make the next open skip the WAL, losing every
+    /// commit past the last checkpoint (#1820).
+    /// </para>
+    /// Volatile: backup threads read it, and what the open published before it must be visible to them.
     /// </remarks>
-    private bool OpenIncomplete => !_openCompleted || _archetypeInitIncomplete;
+    private volatile bool _openCompleted;
 
     /// <summary>The backup-state file read at open (null when none was usable), until <see cref="AdoptBackupState"/> decides.</summary>
     private BackupStateContents _backupStateAtOpen;
@@ -2605,6 +2612,14 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                 LoadPersistedArchetypes();
                 ClaimPersistedPagesAtCrashOpen();
             }
+            else if (_catalogPatchesFromIntent != null)
+            {
+                // A committed migration's component rows are written and its archetype rows are not, with no log to make this a crash open (its wal/ was
+                // removed). Finished here all the same: left for InitializeArchetypes, the commit key outlived whatever a registration wrote to the
+                // component rows in between, and an open that died there had the next one write the migration's older images over it.
+                RegisterComponentFromAccessor<ArchetypeR1>();
+                ApplyCommittedSchemaIntentToArchetypes();
+            }
         }
 
         InitializeWalManager();
@@ -2618,24 +2633,11 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         }
         InitializeStatisticsWorker();
 
-        _constructed = true;
-
         // Machine-local discoverability index (#622, D-7). Deliberately the last statement: every path into this engine — DI, DatabaseEngine.Open, the
         // Workbench's EngineLifecycle — funnels through this constructor, so one call covers all of them, and an open that threw (the #615 system-schema gate
         // refuses one from above) never reaches here and so is never recorded as a database this machine has. Silent and best-effort by contract.
         DatabaseRegistry.TryRecordOpen(Logger, MMF.BundleDirectory, MMF.DatabaseName, DatabaseId);
     }
-
-    /// <summary>
-    /// Set on the last line of the constructor. Guards the final-persistence steps in <see cref="DisposeCore"/>: a construction that threw leaves an engine
-    /// whose subsystems are half-built, and DI still disposes it. Attempting to persist from there faults on the incomplete state and replaces the real
-    /// exception with a confusing teardown error.
-    /// </summary>
-    /// <remarks>
-    /// A failed open has nothing worth persisting by definition — no transaction ran — so skipping is also the correct behaviour, not just the safe one. This
-    /// path became reachable by design with the system-schema revision gate (#615), which refuses an incompatible database from inside the constructor.
-    /// </remarks>
-    private readonly bool _constructed;
 
     /// <summary><c>true</c> once the engine has been disposed; further operations on it are invalid.</summary>
     public bool IsDisposed { get; private set; }
@@ -2643,6 +2645,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     // Test-only seam: when set, DisposeCore throws at the very start of teardown (simulates a failing step, e.g. a full
     // disk during the final checkpoint) so tests can prove Dispose()'s finally still releases the owned provider. §11 / #147.
     internal bool ThrowInDisposeCoreForTest { get; set; }
+
+    /// <summary>Test seam: runs as the close starts to persist the engine's state, so a test can make that fail. Null in production.</summary>
+    internal Action BeforePersistEngineStateForTest { get; set; }
 
     /// <summary>
     /// Releases engine resources following the standard dispose pattern. Idempotent — a no-op once <see cref="IsDisposed"/> is set. Runs the core teardown
@@ -2772,165 +2777,233 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                 throw new InvalidOperationException("Simulated teardown-step failure (ThrowInDisposeCoreForTest).");
             }
 
-            // An environment-driven page trace is written first, while every segment is registered (its page types) and before the close's own requests.
-            WriteEnvironmentPageTrace();
-
-            // Warm spatial-query windows pin this engine's pages on every thread that queried it. Unpin them while this page cache is still alive, and
-            // before the final checkpoint and persistence steps need pages.
-            SpatialQueryAccessorCache.Release(MMF);
-
-            // Statistics worker must stop before checkpoint (it holds epoch guards during scans)
-            StatisticsWorker?.Dispose();
-            StatisticsWorker = null;
-
-            // A running backup is abandoned before anything else: its failure path merges its page set back into the live change map, releases the WAL
-            // reclaim floor and removes its copy-before-write hook, so the final cycle and the close below see an engine with no capture (BKP-07).
-            _disposeStarted = true;
-            StopBackupScheduler();
-            BackupCoordinator?.StopAndJoin();
-
-            Logger?.LogInformation("Engine disposing: CheckpointManager");
-            // An open that did not complete closes as a crash (CS-04): no final cycle either. It would flush the half-built session's pages and, with the
-            // SPI hook armed, persist its half-built archetype table — #1147 again, through the checkpoint.
-            if (OpenIncomplete && _constructed)
-            {
-                CheckpointManager?.PrepareCrashStop();
-            }
-
-            // Before the final cycle, so what the drain changes is written with everything else.
-            var freesLostAtClose = false;
-            if (!_simulateHardCrash && !SimulateUncleanShutdownForTest && _constructed && !OpenIncomplete)
-            {
-                // A drain that fails is never the close itself undone: the final checkpoint follows. What it did not free is in no chain, so the close marks
-                // the sweep owed instead of a clean shutdown (#1268): marked clean, it stayed allocated in the file for good.
-                try
-                {
-                    freesLostAtClose = !DrainCleanupsAtClose();
-                }
-                catch (Exception e)
-                {
-                    LogCloseDrainFailed(e);
-                    freesLostAtClose = true;
-                }
-
-                freesLostAtClose |= DeferredCleanupManager?.FreesLost == true;
-
-                // The clusters emptied since the last fence — the close drain above records more — reclaimed before the free quarantine ends and the final
-                // cycle runs (#582, CLUSTERWALK-03), so the close records a summary with no empty cluster listed. Left pending, the next open would scan.
-                try
-                {
-                    DrainAllPendingClusterFinalizations();
-                }
-                catch (Exception e)
-                {
-                    // Chunks left allocated and named by nothing: the close marks the sweep owed rather than a clean shutdown, as the drain above does.
-                    LogCloseDrainFailed(e);
-                    freesLostAtClose = true;
-                }
-            }
-
-            // The held frees (CK-17), freed before the final cycle so it writes them freed — on this thread, as the checkpoint thread still writes what their pages
-            // need. A close the engine treats as a crash frees nothing: only the release worker stops. A release that fails leaves the frees held, allocated
-            // and named by nothing: the close then marks the sweep owed, so the next open recovers, with strict segment loads, and its sweep frees them —
-            // marked clean, they stayed allocated in the file for good (review of CK-17).
-            var freesHeldAtClose = false;
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo failure = null;
             try
             {
-                MMF.EndFreeQuarantine(release: !_simulateHardCrash && !SimulateUncleanShutdownForTest && _constructed && !OpenIncomplete
-                                               && CommitPipelineFailure == null);
+                PersistAtClose();
+            }
+            catch (Exception e)
+            {
+                failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+            }
+
+            ReleaseAtClose(ref failure);
+            base.Dispose(true);
+            failure?.Throw();
+            return;
+        }
+
+        base.Dispose(false);
+    }
+
+    /// <summary>The half of the close that writes: stops the background work, runs the final checkpoint, persists what the next open reads.</summary>
+    private void PersistAtClose()
+    {
+        // An environment-driven page trace is written first, while every segment is registered (its page types) and before the close's own requests.
+        WriteEnvironmentPageTrace();
+
+        // Warm spatial-query windows pin this engine's pages on every thread that queried it. Unpin them while this page cache is still alive, and
+        // before the final checkpoint and persistence steps need pages.
+        SpatialQueryAccessorCache.Release(MMF);
+
+        // Statistics worker must stop before checkpoint (it holds epoch guards during scans)
+        StatisticsWorker?.Dispose();
+        StatisticsWorker = null;
+
+        // A running backup is abandoned before anything else: its failure path merges its page set back into the live change map, releases the WAL
+        // reclaim floor and removes its copy-before-write hook, so the final cycle and the close below see an engine with no capture (BKP-07).
+        _disposeStarted = true;
+        StopBackupScheduler();
+        BackupCoordinator?.StopAndJoin();
+
+        Logger?.LogInformation("Engine disposing: CheckpointManager");
+        // An open that did not complete closes as a crash (CS-04): no final cycle either. It would flush the half-built session's pages and, with the
+        // SPI hook armed, persist its half-built archetype table — #1147 again, through the checkpoint.
+        if (!_openCompleted)
+        {
+            CheckpointManager?.PrepareCrashStop();
+        }
+
+        // Before the final cycle, so what the drain changes is written with everything else.
+        var freesLostAtClose = false;
+        if (!_simulateHardCrash && !SimulateUncleanShutdownForTest && _openCompleted)
+        {
+            // A drain that fails is never the close itself undone: the final checkpoint follows. What it did not free is in no chain, so the close marks
+            // the sweep owed instead of a clean shutdown (#1268): marked clean, it stayed allocated in the file for good.
+            try
+            {
+                freesLostAtClose = !DrainCleanupsAtClose();
             }
             catch (Exception e)
             {
                 LogCloseDrainFailed(e);
-                freesHeldAtClose = true;
+                freesLostAtClose = true;
             }
 
-            // The WAL archive's final pass (WA-23): after the drains, so it archives what they appended; before the final cycle, which then sees the raised
-            // floor. A close treated as a crash makes no pass, as a crash would not.
-            StopWalArchiverAtClose(_simulateHardCrash || SimulateUncleanShutdownForTest || !_constructed || OpenIncomplete);
+            freesLostAtClose |= DeferredCleanupManager?.FreesLost == true;
 
-            // Checkpoint must dispose first: runs final cycle, writes pages + advances LSN before WAL shuts down
+            // The clusters emptied since the last fence — the close drain above records more — reclaimed before the free quarantine ends and the final
+            // cycle runs (#582, CLUSTERWALK-03), so the close records a summary with no empty cluster listed. Left pending, the next open would scan.
+            try
+            {
+                DrainAllPendingClusterFinalizations();
+            }
+            catch (Exception e)
+            {
+                // Chunks left allocated and named by nothing: the close marks the sweep owed rather than a clean shutdown, as the drain above does.
+                LogCloseDrainFailed(e);
+                freesLostAtClose = true;
+            }
+        }
+
+        // The held frees (CK-17), freed before the final cycle so it writes them freed — on this thread, as the checkpoint thread still writes what their pages
+        // need. A close the engine treats as a crash frees nothing: only the release worker stops. A release that fails leaves the frees held, allocated
+        // and named by nothing: the close then marks the sweep owed, so the next open recovers, with strict segment loads, and its sweep frees them —
+        // marked clean, they stayed allocated in the file for good (review of CK-17).
+        var freesHeldAtClose = false;
+        try
+        {
+            MMF.EndFreeQuarantine(release: !_simulateHardCrash && !SimulateUncleanShutdownForTest && _openCompleted
+                                           && CommitPipelineFailure == null);
+        }
+        catch (Exception e)
+        {
+            LogCloseDrainFailed(e);
+            freesHeldAtClose = true;
+        }
+
+        // The WAL archive's final pass (WA-23): after the drains, so it archives what they appended; before the final cycle, which then sees the raised
+        // floor. A close treated as a crash makes no pass, as a crash would not.
+        StopWalArchiverAtClose(_simulateHardCrash || SimulateUncleanShutdownForTest || !_openCompleted);
+
+        // Checkpoint must dispose first: runs final cycle, writes pages + advances LSN before WAL shuts down
+        CheckpointManager?.Dispose();
+        CheckpointManager = null;
+
+        // Dispose staging pool after checkpoint manager (checkpoint may use it during final cycle)
+        StagingBufferPool?.Dispose();
+        StagingBufferPool = null;
+
+        // Hard-crash simulation (power cut): skip EVERY final-persistence step. PersistEngineState would flush uncheckpointed dirty pages to the data file and
+        // PersistArchetypeState would persist EntityMap state — both would smuggle committed data onto disk that a real crash would have lost, masking the
+        // dependency on WAL replay. The clean-shutdown marker is likewise never written. Only what is already fsynced (prior checkpoints + WAL) survives.
+        // An open that did not complete closes as a crash as well (`_openCompleted`).
+        // A stopped commit pipeline (AP-03) closes as a crash too: memory holds a partial publish, and the next open must replay its records — persisting
+        // the pages and the clean flag would make that open trust them instead.
+        if (!_simulateHardCrash && _openCompleted && CommitPipelineFailure == null)
+        {
+            Logger?.LogInformation("Engine disposing: PersistArchetypeState");
+            // Persist EntityMap SPIs and NextEntityKey counters so reopen can load EntityMaps directly
+            PersistArchetypeState();
+
+            Logger?.LogInformation("Engine disposing: PersistEngineState");
+            // Persist final TSN counter and flush all dirty pages to disk. This ensures:
+            // 1. TSN counter survives restart (MVCC visibility)
+            // 2. All committed transaction data is on disk even without WAL/checkpoint
+            BeforePersistEngineStateForTest?.Invoke();
+            PersistEngineState();
+
+            // Clean-shutdown HEAD marker: STRICTLY AFTER PersistEngineState's data fsync (own separate fsync, never
+            // bundled), so a torn close can never leave the marker durable ahead of the cluster pages it vouches for.
+            // Skipped by SimulateUncleanShutdownForTest to reproduce a crash (which also never writes the marker).
+            if (!SimulateUncleanShutdownForTest && (freesHeldAtClose || freesLostAtClose))
+            {
+                BackupStateFile.Delete(BackupStateFile.PathIn(MMF.BundleDirectory));
+                MarkSweepOwed();
+            }
+            else if (!SimulateUncleanShutdownForTest)
+            {
+                // The chunk summary and the backup-state first, then the flag that vouches for both (CS-01, BKP-06): they describe the data file as
+                // PersistEngineState just flushed it, and the flag and their nonces flip together.
+                MarkCleanShutdown(WriteChunkSummary(), WriteBackupState());
+            }
+        }
+    }
+
+    /// <summary>
+    /// The half of the close that releases threads, memory and the bundle's files. Every step runs, whatever threw before it: a close that failed on a full
+    /// disk must still let go of the data file and <c>db.lock</c>, or nothing in this process can open the database again. The first failure is reported.
+    /// </summary>
+    private void ReleaseAtClose(ref System.Runtime.ExceptionServices.ExceptionDispatchInfo failure)
+    {
+        // The checkpointer first, when PersistAtClose failed before it stopped it: its thread writes through all that follows.
+        ReleaseStep(ref failure, () =>
+        {
+            CheckpointManager?.PrepareCrashStop();
             CheckpointManager?.Dispose();
             CheckpointManager = null;
-
-            // Dispose staging pool after checkpoint manager (checkpoint may use it during final cycle)
+        });
+        ReleaseStep(ref failure, () =>
+        {
             StagingBufferPool?.Dispose();
             StagingBufferPool = null;
-
-            // Hard-crash simulation (power cut): skip EVERY final-persistence step. PersistEngineState would flush uncheckpointed dirty pages to the data file and
-            // PersistArchetypeState would persist EntityMap state — both would smuggle committed data onto disk that a real crash would have lost, masking the
-            // dependency on WAL replay. The clean-shutdown marker is likewise never written. Only what is already fsynced (prior checkpoints + WAL) survives.
-            // `_constructed` short-circuits a failed open (see the field docs): there is nothing to persist, and trying would bury the construction exception
-            // under a teardown fault. `OpenIncomplete` does the same for an open that failed after the constructor, or never ran InitializeArchetypes: it
-            // closes as a crash, because persisting a half-built archetype table orphans data and flags it clean (#1147).
-            // A stopped commit pipeline (AP-03) closes as a crash too: memory holds a partial publish, and the next open must replay its records — persisting
-            // the pages and the clean flag would make that open trust them instead.
-            if (!_simulateHardCrash && _constructed && !OpenIncomplete && CommitPipelineFailure == null)
-            {
-                Logger?.LogInformation("Engine disposing: PersistArchetypeState");
-                // Persist EntityMap SPIs and NextEntityKey counters so reopen can load EntityMaps directly
-                PersistArchetypeState();
-
-                Logger?.LogInformation("Engine disposing: PersistEngineState");
-                // Persist final TSN counter and flush all dirty pages to disk. This ensures:
-                // 1. TSN counter survives restart (MVCC visibility)
-                // 2. All committed transaction data is on disk even without WAL/checkpoint
-                PersistEngineState();
-
-                // Clean-shutdown HEAD marker: STRICTLY AFTER PersistEngineState's data fsync (own separate fsync, never
-                // bundled), so a torn close can never leave the marker durable ahead of the cluster pages it vouches for.
-                // Skipped by SimulateUncleanShutdownForTest to reproduce a crash (which also never writes the marker).
-                if (!SimulateUncleanShutdownForTest && (freesHeldAtClose || freesLostAtClose))
-                {
-                    BackupStateFile.Delete(BackupStateFile.PathIn(MMF.BundleDirectory));
-                    MarkSweepOwed();
-                }
-                else if (!SimulateUncleanShutdownForTest)
-                {
-                    // The chunk summary and the backup-state first, then the flag that vouches for both (CS-01, BKP-06): they describe the data file as
-                    // PersistEngineState just flushed it, and the flag and their nonces flip together.
-                    MarkCleanShutdown(WriteChunkSummary(), WriteBackupState());
-                }
-            }
-
+        });
+        ReleaseStep(ref failure, () =>
+        {
             DisposeBackupScheduler();
             BackupCoordinator?.Dispose();
             BackupCoordinator = null;
-
+        });
+        ReleaseStep(ref failure, () =>
+        {
             Logger?.LogInformation("Engine disposing: WalManager");
             WalManager?.Dispose();
             WalManager = null;
+        });
+
+        // Null-checked: a constructor that threw early leaves some of them unset, and its own exception is the one to report.
+        ReleaseStep(ref failure, () =>
+        {
             Logger?.LogInformation("Engine disposing: TransactionChain + cleanup");
-            TransactionChain.Dispose();
-            CommitCards.Dispose();
-            UowRegistry?.Dispose();
-            MMF.Dispose();
+            TransactionChain?.Dispose();
+        });
+        ReleaseStep(ref failure, () => CommitCards?.Dispose());
+        ReleaseStep(ref failure, () => UowRegistry?.Dispose());
+        ReleaseStep(ref failure, () => MMF?.Dispose());
+        ReleaseStep(ref failure, ReleaseRegistryReferences);
+    }
 
-            // ─── Release the global ArchetypeRegistry's references to this engine's Types ──────────────
-            // Done last so the disposal pipeline above (PersistArchetypeState, PersistEngineState, etc.) still has access to the registry while it needs to
-            // read archetype metadata. After this call returns, the registry no longer holds Type references on behalf of THIS engine — and once the GC
-            // reclaims this engine instance, the collectible AssemblyLoadContext (Workbench) can also be reclaimed. Guarded by `_unregisteredFromRegistry` so
-            // a double-dispose doesn't double-decrement (the underlying API is idempotent anyway, but the flag is cheaper).
-            if (!_unregisteredFromRegistry)
+    private static void ReleaseStep(ref System.Runtime.ExceptionServices.ExceptionDispatchInfo failure, Action step)
+    {
+        try
+        {
+            step();
+        }
+        catch (Exception e)
+        {
+            failure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+        }
+    }
+
+    /// <summary>
+    /// Releases the global ArchetypeRegistry's references to this engine's Types.
+    /// </summary>
+    /// <remarks>
+    /// Done last so the disposal pipeline before it (PersistArchetypeState, PersistEngineState, etc.) still has access to the registry while it needs to
+    /// read archetype metadata. After this call returns, the registry no longer holds Type references on behalf of THIS engine — and once the GC
+    /// reclaims this engine instance, the collectible AssemblyLoadContext (Workbench) can also be reclaimed. Guarded by <c>_unregisteredFromRegistry</c> so
+    /// a double-dispose doesn't double-decrement (the underlying API is idempotent anyway, but the flag is cheaper).
+    /// </remarks>
+    private void ReleaseRegistryReferences()
+    {
+        if (!_unregisteredFromRegistry)
+        {
+            ArchetypeRegistry.UnregisterEngineUse(_registeredArchetypeTypes, _registeredComponentTypes);
+            _unregisteredFromRegistry = true;
+
+            // A disposed engine kept alive by a stray reference must not keep its schema's context reachable.
+            _ownArchetypes = [];
+            _archetypeContext = AssemblyLoadContext.Default;
+
+            // Paired one-for-one with the RegisterLiveEngine in InitializeArchetypes (#614 D-9). Conditional on having actually registered: an engine that
+            // was constructed and disposed without ever initializing its archetypes must not decrement a count it never incremented, or a *different*
+            // engine's presence would be cancelled out and its capture would write routing ids it should have withheld.
+            if (_registeredWithRegistry)
             {
-                ArchetypeRegistry.UnregisterEngineUse(_registeredArchetypeTypes, _registeredComponentTypes);
-                _unregisteredFromRegistry = true;
-
-                // A disposed engine kept alive by a stray reference must not keep its schema's context reachable.
-                _ownArchetypes = [];
-                _archetypeContext = AssemblyLoadContext.Default;
-
-                // Paired one-for-one with the RegisterLiveEngine in InitializeArchetypes (#614 D-9). Conditional on having actually registered: an engine that
-                // was constructed and disposed without ever initializing its archetypes must not decrement a count it never incremented, or a *different*
-                // engine's presence would be cancelled out and its capture would write routing ids it should have withheld.
-                if (_registeredWithRegistry)
-                {
-                    ArchetypeRegistry.UnregisterLiveEngine();
-                    _registeredWithRegistry = false;
-                }
+                ArchetypeRegistry.UnregisterLiveEngine();
+                _registeredWithRegistry = false;
             }
         }
-        base.Dispose(disposing);
     }
 
     private void InitializeWalManager()
@@ -4198,22 +4271,53 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             // Read FieldR1 entries from each persisted component's Fields collection
             if (fieldCollectionSPI != 0)
             {
-                var vsbs = GetComponentCollectionVSBS<FieldR1>();
                 foreach (var kvp in _persistedComponents)
                 {
-                    var comp = kvp.Value.Comp;
-                    if (comp.Fields._bufferId != 0)
+                    if (kvp.Value.Comp.Fields._bufferId != 0)
                     {
-                        var fields = new List<FieldR1>();
-                        foreach (var f in vsbs.EnumerateBuffer(comp.Fields._bufferId))
-                        {
-                            fields.Add(f);
-                        }
-                        _persistedFieldsByComponent[kvp.Key] = fields.ToArray();
+                        _persistedFieldsByComponent[kvp.Key] = ReadFieldList(kvp.Value.Comp.Fields._bufferId);
                     }
                 }
             }
         }
+    }
+
+    private FieldR1[] ReadFieldList(int bufferId)
+    {
+        var fields = new List<FieldR1>();
+        foreach (var f in GetComponentCollectionVSBS<FieldR1>().EnumerateBuffer(bufferId))
+        {
+            fields.Add(f);
+        }
+
+        return fields.ToArray();
+    }
+
+    /// <summary>The components whose catalog row this open rewrote, by name, until <see cref="RefreshRewrittenComponents"/>.</summary>
+    private List<string> _rewrittenComponents;
+
+    /// <summary>
+    /// Brings <see cref="PersistedComponents"/> and <see cref="PersistedFieldsByComponent"/> to the catalog rows registrations and a migration's commit wrote.
+    /// Only once the open is done with them: until then they describe the layout the stored data is in.
+    /// </summary>
+    private void RefreshRewrittenComponents()
+    {
+        if (_rewrittenComponents == null)
+        {
+            return;
+        }
+
+        using var guard = EpochGuard.Enter(EpochManager);
+        foreach (var name in _rewrittenComponents)
+        {
+            if (_persistedComponents.TryGetValue(name, out var cached) && SystemCrud.Read(_componentsTable, cached.ChunkId, out ComponentR1 row, EpochManager))
+            {
+                _persistedComponents[name] = (cached.ChunkId, row);
+                _persistedFieldsByComponent[name] = row.Fields._bufferId != 0 ? ReadFieldList(row.Fields._bufferId) : [];
+            }
+        }
+
+        _rewrittenComponents = null;
     }
 
     /// <summary>
@@ -4770,10 +4874,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         }
         catch
         {
-            // CS-04: an open that throws while it registers its components did not complete either. Left unmarked, its dispose ran the full close on a
-            // half-registered engine — drains, final cycle, the clean flag — as if it had opened: a crash open's recovery that timed out on back-pressure
-            // in a component table's lock-word reset then closed with a NullReferenceException in its cleanup drain.
-            _archetypeInitIncomplete = true;
+            // CS-04: a registration that fails after the open completed (a runtime schema change) leaves a half-registered engine too, until an
+            // InitializeArchetypes completes. Before the open completed, the flag is still clear.
+            _openCompleted = false;
             throw;
         }
     }
@@ -4782,7 +4885,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     internal Action<Type> ComponentRegistrationProbe { get; set; }
 
     /// <summary>Whether this engine's dispose will close it as a crash, its open not completed (CS-04; tests).</summary>
-    internal bool OpenIncompleteForTests => OpenIncomplete;
+    internal bool OpenIncompleteForTests => !_openCompleted;
 
     /// <summary>The body of <see cref="RegisterComponentFromAccessor{T}"/>.</summary>
     private bool RegisterComponentFromAccessorCore<
@@ -4826,20 +4929,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         // stored requires a new [Component] revision. See rules/ecs.md; the reopen path below rejects a same-revision mode change.
         var storageMode = definition.StorageMode;
 
-        // Transient ComponentCollection is not supported (out of scope; its buffers live in a persistent VSBS while the component is heap-volatile, which would
-        // orphan them on restart). Fail fast at registration rather than leaking silently. Versioned and SingleVersion ComponentCollection are supported.
-        if (storageMode == StorageMode.Transient)
-        {
-            foreach (var field in definition.FieldsByName.Values)
-            {
-                if (field.Type == FieldType.Collection)
-                {
-                    throw new InvalidOperationException(
-                        $"Component '{definition.Name}' is Transient but declares a ComponentCollection field '{field.Name}'. " +
-                        "ComponentCollection is only supported on Versioned and SingleVersion components.");
-                }
-            }
-        }
+        ThrowIfTransientWithCollection(definition);
 
         ComponentTable componentTable;
 
@@ -4854,7 +4944,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             else
             {
                 var chunkId = persisted.ChunkId;
-                NoteDeclaringAssembly(definition.POCOType.Assembly, persisted.Comp.AssemblyId, id => RepointComponentAssembly(persistedKey, chunkId, id));
+                NoteDeclaringAssembly(definition.POCOType.Assembly, persisted.Comp.AssemblyId, id => RepointComponentAssembly(chunkId, id));
             }
 
             // Schema validation: compare persisted vs runtime before loading data
@@ -4862,19 +4952,18 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             MigrationResult? migrationResult = null;
             HashSet<int> newIndexFieldIds = null;
 
+            MigrationChain? chain = null;
             if (persistedFields != null)
             {
-                // Guard: refuse to open a database written by a newer application version
-                var targetRevision = componentAttr?.Revision ?? 1;
-                var persistedRevision = persisted.Comp.SchemaRevision;
-                if (persistedRevision > targetRevision)
-                {
-                    throw new SchemaDowngradeException(schemaName, persistedRevision, targetRevision);
-                }
-
                 diff = SchemaValidator.ComputeDiff(schemaName, persistedFields, persisted.Comp, definition,
                     resolver.Renames ?? (IReadOnlyList<(string, string, int)>)[]);
+                chain = FindMigrationChain(_migrationRegistry, schemaName, persisted.Comp.SchemaRevision, definition.Revision);
+            }
 
+            ThrowIfEvolutionRefused(schemaName, persisted.Comp, definition, diff, chain, schemaValidation);
+
+            if (diff != null)
+            {
                 // Q4 (impl/1418 §3.6): a layout change makes the records written from here on unreplayable onto an image from before it. The timeline
                 // forks before the first byte of the change is written, so no restore replays across it.
                 if (!diff.IsIdentical)
@@ -4884,30 +4973,9 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
                 if (diff.HasBreakingChanges && schemaValidation != SchemaValidationMode.Skip)
                 {
-
-                    // Backward compat: databases created before schema migration have SchemaRevision=0.
-                    // Try the persisted value first, then fall back to searching the registry.
-                    var chain = _migrationRegistry?.GetChain(schemaName, persistedRevision, targetRevision);
-                    if (chain == null && persistedRevision == 0 && _migrationRegistry != null)
-                    {
-                        // Legacy database: SchemaRevision was auto-incremented, not attribute-based.
-                        // Scan for a viable chain by trying common starting revisions.
-                        chain = _migrationRegistry.GetChain(schemaName, 1, targetRevision);
-                    }
-
-                    if (chain == null)
-                    {
-                        throw new SchemaValidationException(diff);
-                    }
-
                     Logger?.LogInformation(
                         "Breaking schema change for '{Name}': {Summary}. Migration chain registered ({StepCount} step(s))",
                         schemaName, diff.Summary, chain.Value.StepCount);
-
-                    // The chain's functions read and write raw component bytes: types whose sizes are not the stored and the declared layout's would run off
-                    // the end of a slot, or of the replay's scratch, with no error.
-                    ThrowIfMigrationChainDoesNotFit(schemaName, chain.Value, persisted.Comp.CompSize, definition.ComponentStorageSize);
-                    ThrowIfMigrationChangesStorageMode(schemaName, (StorageMode)persisted.Comp.StorageMode, definition.StorageMode);
 
                     // A SingleVersion component's bytes live only in its archetype's cluster slots: its ComponentTable segments are empty and it has no
                     // revision segment to load, so there is nothing for the segment migration to move. The cluster pass runs the chain over every slot
@@ -4924,22 +4992,6 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                         }
                         : SchemaEvolutionEngine.MigrateWithFunction(
                             MMF, EpochManager, diff, persistedFields, persisted.Comp, definition, chain.Value, Logger, RaiseMigrationProgress, chainText);
-                }
-
-                // A stride change that no field-level diff can see. `SchemaDiff` compares names, types, offsets and sizes; the per-instance STRIDE is none of
-                // those, so a component whose padding changed — the whole of #816, where storage went from the field extent to sizeof(T) — reports Identical
-                // and skips every branch below, including the stride-migration check inside them. The cluster segment is then reopened at the new geometry and
-                // every row after the first is read at the wrong offset, silently. Refuse instead: pre-alpha, recreating the database is the accepted remedy,
-                // and it is the same trade SCHEMA-05 already makes for the engine's own system components.
-                // CompSize, not the total stride: the overhead term moves whenever the storage mode does (a SingleVersion component carries an inline entityPK
-                // that a Versioned one does not), and that is a different change with its own, more specific error further down.
-                if (diff.IsIdentical && persisted.Comp.CompSize != definition.ComponentStorageSize)
-                {
-                    throw new InvalidOperationException(
-                        $"Component '{schemaName}' is stored at {persisted.Comp.CompSize} bytes per instance but this build lays it out at "
-                      + $"{definition.ComponentStorageSize}, with no field-level change to migrate through. This is a padding-only layout change "
-                      + $"(see #816 / rule SCHEMA-06): declare [StructLayout(LayoutKind.Sequential, Pack = 4)] on the struct to restore the stored stride, "
-                      + $"or recreate the database.");
                 }
 
                 if (!diff.IsIdentical)
@@ -4968,8 +5020,6 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
                         if (SchemaEvolutionEngine.NeedsMigration(diff, oldStride, newStride))
                         {
-                            ThrowIfMigrationChangesStorageMode(schemaName, (StorageMode)persisted.Comp.StorageMode, definition.StorageMode);
-
                             // A SingleVersion component keeps its bytes ONLY in its archetype's cluster slot — its ComponentSegment is never populated, and
                             // every archetype is cluster-backed since #629. Running the ComponentTable migration would load that empty segment at the old
                             // stride and fail with a storage error that says nothing about the real problem. There is nothing for it to move, so skip it and
@@ -4999,25 +5049,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             }
 
             // Transient: data doesn't survive restart — create fresh empty table, skip schema evolution
-            var persistedModeByte = persisted.Comp.StorageMode;
-            if (persistedModeByte > (byte)StorageMode.Transient)
-            {
-                throw new InvalidOperationException(
-                    $"Invalid StorageMode byte {persistedModeByte} for component '{schemaName}'. Expected 0 (Versioned), 1 (SingleVersion), or 2 (Transient).");
-            }
-            var persistedMode = (StorageMode)persistedModeByte;
-
-            // StorageMode is fixed for a given (component name, revision). A same-revision mode change would silently reinterpret persisted data under a
-            // different storage discipline (e.g. Versioned revision chains read as SingleVersion in-place) — reject it loudly. Changing how a component is
-            // stored requires a new [Component] revision (which routes through the schema-evolution path above). See rules/ecs.md ARCH-01.
-            if (definition.Revision == persisted.Comp.SchemaRevision && definition.StorageMode != persistedMode)
-            {
-                throw new InvalidOperationException(
-                    $"Component '{schemaName}' revision {definition.Revision} is persisted as StorageMode.{persistedMode} but the code now declares "
-                    + $"StorageMode.{definition.StorageMode}. StorageMode is fixed for a given (component, revision) — increase the [Component] revision "
-                    + "to change how the component is stored.");
-            }
-
+            var persistedMode = (StorageMode)persisted.Comp.StorageMode;
             if (persistedMode == StorageMode.Transient)
             {
                 componentTable = new ComponentTable(this, definition, this, StorageMode.Transient);
@@ -5078,6 +5110,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             else if ((resolver != null && resolver.HasChanges) || newIndexFieldIds != null)
             {
                 PersistSchemaChanges(persisted.ChunkId, definition);
+                (_rewrittenComponents ??= []).Add(schemaName);
                 IncrementUserSchemaVersion();
 
                 // Record in schema history audit trail
@@ -5146,6 +5179,10 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         }
 
         _componentTableByType.TryAdd(typeof(T), componentTable);
+        if (_openCompleted)
+        {
+            RefreshRewrittenComponents();   // a runtime registration: no InitializeArchetypes need follow
+        }
 
         // Assign a stable WAL type ID derived from the component segment's persistent root page index.
         // Transient components have no persistent segments and no WAL involvement.
@@ -5246,10 +5283,17 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// Initialize ECS archetype storage. For each registered archetype, allocates a per-archetype RawValueHashMap and connects component slots to their
     /// ComponentTables. Must be called after all components are registered.
     /// </summary>
+    /// <remarks>
+    /// Called again after it returned, it opens the archetypes a component registered since then completes. It builds every archetype's storage anew, so that
+    /// is only possible while the database has never held an entity. After a call that threw, it can be called again whatever the database holds.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">It already completed on this engine, and an archetype has held entities.</exception>
     public void InitializeArchetypes()
     {
-        // Cleared only by a run that returns: one that throws leaves the engine half-built, and DisposeCore then closes it as a crash (#1147).
-        _archetypeInitIncomplete = true;
+        ThrowIfReinitializingOverEntities();
+
+        // Set again only by a run that returns: one that throws leaves the engine half-built, and DisposeCore then closes it as a crash (#1147).
+        _openCompleted = false;
 
         // A repeat call (#790) rebuilds _archetypeStates from scratch: until it completes, a checkpoint must not persist the half-built table's segment
         // pointers. The crash path re-arms before its seal and the end of the core arms it for steady state.
@@ -5267,12 +5311,10 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             _crashRecordRoots = null;
         }
 
-        _archetypeInitIncomplete = false;
+        RefreshRewrittenComponents();
 
         // #1485: the manifest takes the build this open registered only now that nothing refused it (a refused open leaves it, and the timeline, as found).
         ApplyPendingDeclaringAssemblies();
-        _openCompleted = true;
-        StartBackupScheduler();
         try
         {
             StartEnvironmentPageTrace();
@@ -5298,6 +5340,36 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
             DurabilityWatermarks.ClearFailedOpen(MMF);
             _failedOpenCleared = true;
         }
+
+        // Last: a step above that throws fails the open, which must then close as a crash. The scheduler after it, as a backup needs the open done.
+        _openCompleted = true;
+        _archetypesServed = true;
+        StartBackupScheduler();
+    }
+
+    /// <summary>Whether an <see cref="InitializeArchetypes"/> completed on this engine, whatever happened since: entities may have been written.</summary>
+    private bool _archetypesServed;
+
+    // Rebuilt from the catalog, an archetype loses whatever only this session's state holds: segments no checkpoint has recorded yet, Transient values, the
+    // key counter. It used to come back empty, and the close persisted it so.
+    private void ThrowIfReinitializingOverEntities()
+    {
+        if (!_archetypesServed)
+        {
+            return;
+        }
+
+        foreach (var meta in OwnArchetypes())
+        {
+            var state = _archetypeStates[meta.ArchetypeId];
+            if (state != null && Interlocked.Read(ref state.NextEntityKey) > 0)
+            {
+                throw new InvalidOperationException(
+                    $"InitializeArchetypes already completed on this engine, and archetype '{meta.Name}' has held entities since the database was created. "
+                    + "Running it again would rebuild its storage empty. To open archetypes of a component registered since, close the database and open it "
+                    + "with every component registered first.");
+            }
+        }
     }
 
     /// <summary>Whether this session cleared the failed-open marker its open set (once, at the first completed <see cref="InitializeArchetypes"/>).</summary>
@@ -5322,18 +5394,6 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
     /// <summary>Test read of the clean-shutdown flag this open found (the on-disk flag is cleared in the constructor, before a test could read it).</summary>
     internal bool CleanShutdownAtOpenForTest => _cleanShutdownAtOpen;
-
-    /// <summary>
-    /// Set while <see cref="InitializeArchetypes"/> runs and left set when it throws. <see cref="DisposeCore"/> then skips every final-persistence step, as
-    /// a crash would (#1147).
-    /// </summary>
-    /// <remarks>
-    /// A failed open is disposed by its host (<c>TyphonBuilderExtensions</c>, <c>DatabaseEngine.Open</c>), and a full close from there persisted the
-    /// archetype table as far as the open had built it: an archetype whose cluster state was never built was written with no cluster segment, orphaning
-    /// every entity it held, and the clean flag then told the next open to trust that. Skipping the persistence leaves the flag cleared (CS-02 cleared it
-    /// at open), so the next open recovers from the log instead.
-    /// </remarks>
-    private bool _archetypeInitIncomplete;
 
     /// <summary>
     /// Test seam (#1147): invoked by <see cref="InitializeArchetypes"/> for each archetype after its entity map is set up and before its cluster state is
@@ -5693,7 +5753,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
 
             bool isFreshAllocation;
             if (!migrating && hasPersisted && persisted.Arch.EntityMapSPI > 0
-                && MMF.TryLoadChunkBasedSegment(persisted.Arch.EntityMapSPI, stride, out var loadedSegment, TolerateTornSegmentsAtOpen))
+                && TryLoadArchetypeSegment(persisted.Arch.EntityMapSPI, stride, out var loadedSegment))
             {
                 // Reload existing EntityMap from persisted segment (O(1) reopen). An unusable meta opens as an empty map exactly when this open is about
                 // to discard and re-derive the map — a crash reopen, or a repair's forced recovery open after a clean close — by the same predicate the
@@ -5789,8 +5849,8 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
                     // and every offset inside the chunk — so loading the persisted segment at the NEW stride reinterprets bytes written under the old one, which
                     // is worse than starting empty because it looks like data. Fall through to a fresh allocation; RebuildClusterFromChains re-places the
                     // entities and RebuildVersionedHeadFromChain refills the slots (#671).
-                    var loaded = !isPureTransient && !migrating && MMF.TryLoadChunkBasedSegment(
-                        clusterPersisted.Arch.ClusterSegmentSPI, clusterLayout.ClusterStride, out loadedCluster, TolerateTornSegmentsAtOpen);
+                    var loaded = !isPureTransient && !migrating && TryLoadArchetypeSegment(
+                        clusterPersisted.Arch.ClusterSegmentSPI, clusterLayout.ClusterStride, out loadedCluster);
 
                     // TransientStore segment always created fresh on reopen (Transient data doesn't survive restart)
                     ChunkBasedSegment<TransientStore> transientClusterSegment = default;
@@ -7082,7 +7142,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// <exception cref="ArchetypeSchemaException">R11: the map cannot be loaded on an open where no torn page is possible.</exception>
     private void CapturePreMigrationEnabledBits(ArchetypeMetadata meta, PreMigrationCluster old, int entityMapSpi, int oldRecordSize, int oldStride)
     {
-        if (FailPreMigrationEntityMapLoadForTest || !TryLoadPreMigrationSegment(entityMapSpi, oldStride, out var oldSegment))
+        if (FailPreMigrationEntityMapLoadForTest || !TryLoadArchetypeSegment(entityMapSpi, oldStride, out var oldSegment))
         {
             if (TolerateTornSegmentsAtOpen)
             {
@@ -7217,7 +7277,7 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
         }
 
         (_abandonedMigrationSegments ??= []).Add((old.SegmentSpi, layout.ClusterStride));
-        if (!TryLoadPreMigrationSegment(old.SegmentSpi, layout.ClusterStride, out var segment))
+        if (!TryLoadArchetypeSegment(old.SegmentSpi, layout.ClusterStride, out var segment))
         {
             throw OldClusterUnreadable(meta.Name, old, "could not be loaded");
         }
@@ -7227,11 +7287,12 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     }
 
     /// <summary>
-    /// Loads a migrating archetype's pre-migration segment (its cluster or its EntityMap), or takes the one a previous, interrupted pass of this open
-    /// loaded: a repeat <see cref="InitializeArchetypes"/> (#790) after one that stopped mid-build finds it registered, and a second registration is
-    /// refused. Nothing of an abandoned segment is written before the release, so the registered one still holds the persisted image.
+    /// Loads an archetype's persisted cluster or EntityMap, or takes the one a previous, interrupted pass of this open loaded: a repeat
+    /// <see cref="InitializeArchetypes"/> (#790) after one that stopped mid-build finds it registered, and a second registration is refused — read as a
+    /// failed load, that gave the archetype empty segments, which the close then persisted over its data. A migration's old segment is not written before its
+    /// release, so the registered one still holds the persisted image.
     /// </summary>
-    private bool TryLoadPreMigrationSegment(int rootPageIndex, int stride, out ChunkBasedSegment<PersistentStore> segment)
+    private bool TryLoadArchetypeSegment(int rootPageIndex, int stride, out ChunkBasedSegment<PersistentStore> segment)
         => MMF.TryGetLoadedChunkBasedSegment(rootPageIndex, out segment) || MMF.TryLoadChunkBasedSegment(rootPageIndex, stride, out segment,
             TolerateTornSegmentsAtOpen);
 
@@ -9818,11 +9879,13 @@ public partial class DatabaseEngine : ResourceNode, IMetricSource, IDebugPropert
     /// forever; matched without the journal, a rename reads as a removal plus an addition. This open's own renames are already in the table: the
     /// carry-forward saves its journal row at registration.
     /// </remarks>
-    private Dictionary<string, string> BuildComponentRenameMap()
+    private Dictionary<string, string> BuildComponentRenameMap() => BuildComponentRenameMap(GetSchemaHistory());
+
+    /// <summary><see cref="BuildComponentRenameMap()"/> over journal rows already read, oldest first.</summary>
+    internal static Dictionary<string, string> BuildComponentRenameMap(IReadOnlyList<SchemaHistoryR1> history)
     {
         Dictionary<string, string> map = null;
         List<string> redirect = null;
-        var history = GetSchemaHistory();
         for (var i = 0; i < history.Count; i++)
         {
             var entry = history[i];

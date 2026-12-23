@@ -261,7 +261,7 @@ public unsafe class ComponentTable : ResourceNode, IMetricSource, IDebugProperti
                     continue;
                 }
                 var dbe = (DatabaseEngine)Parent; // ComponentTable is a child of DatabaseEngine in the resource tree
-                var state = dbe._archetypeStates[meta.ArchetypeId];
+                var state = dbe._archetypeStates?[meta.ArchetypeId];   // null until InitializeArchetypes
                 if (state?.EntityMap != null)
                 {
                     total += (int)state.EntityMap.EntryCount;

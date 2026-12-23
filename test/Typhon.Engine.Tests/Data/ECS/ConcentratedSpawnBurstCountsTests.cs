@@ -124,7 +124,10 @@ class ConcentratedSpawnBurstCountsTests : TestBase<ConcentratedSpawnBurstCountsT
     /// </summary>
     private Counts Measure(int batch, bool ascending, int preSize = 0, int advance = 0)
     {
-        var dbe = ServiceProvider.GetRequiredService<DatabaseEngine>();
+        // A database of its own: a test that measures twice compares two bursts into an empty one.
+        ServiceProvider.EnsureFileDeleted<ManagedPagedMMFOptions>();
+        using var scope = ServiceProvider.CreateScope();
+        using var dbe = scope.ServiceProvider.GetRequiredService<DatabaseEngine>();
         dbe.RegisterComponentFromAccessor<BurstMobData>();
         dbe.InitializeArchetypes();
 
@@ -183,7 +186,7 @@ class ConcentratedSpawnBurstCountsTests : TestBase<ConcentratedSpawnBurstCountsT
             tx.Commit();
         }
 
-        dbe.WriteTickFence();   // engine-numbered: a test that measures twice fences the same engine twice (TICK-01)
+        dbe.WriteTickFence();
 
         // Distinct EntityMap buckets the burst's keys resolve to — against LiveBucketCount, this is what says whether a bulk insert has runs to partition by.
         // Read AFTER the burst, because a split moves the bucket a key resolves to; this is the partitioning a bulk applier would face on the NEXT burst.

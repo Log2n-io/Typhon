@@ -191,10 +191,10 @@ internal sealed class SchemaCommandExecutor
             sb.AppendLine($"  [grey]Stride change:[/] {oldStride} → {newStride} bytes");
         }
 
-        if (comp.Comp.ComponentSPI != 0)
+        // From the archetypes, so only once they are open: the component's own segment holds revisions (Versioned) or nothing (SingleVersion), not entities.
+        if (_session.ArchetypesInitialized && _session.Engine.GetComponentTable(runtimeType) is { } table)
         {
-            var seg = _session.Engine.MMF.GetOrLoadChunkBasedSegment(comp.Comp.ComponentSPI, oldStride);
-            sb.AppendLine($"  [grey]Entity count:[/] {Math.Max(0, seg.AllocatedChunkCount - 1)}");
+            sb.AppendLine($"  [grey]Entity count:[/] {table.EstimatedEntityCount}");
         }
 
         return CommandResult.Markup(sb.ToString().TrimEnd());

@@ -122,8 +122,15 @@ public partial class DatabaseEngine
         /// <summary>Decodes one entry of a schema commit intent, as <see cref="WriteSchemaIntent"/> wrote it.</summary>
         /// <param name="chunkId">The entry's chunk in the intent segment, for the message of a corrupt one.</param>
         /// <param name="src">The entry's chunk.</param>
+        /// <exception cref="InvalidDataException">The entry is not one <see cref="WriteSchemaIntent"/> writes.</exception>
         public static CatalogPatch Parse(int chunkId, ReadOnlySpan<byte> src)
         {
+            if (src.Length != SchemaIntentStride)
+            {
+                throw new InvalidDataException(
+                    $"The schema commit intent is corrupt: its entries are {src.Length} bytes, not {SchemaIntentStride}.");
+            }
+
             var length = BinaryPrimitives.ReadUInt16LittleEndian(src[14..]);
             if (length > SchemaIntentStride - SchemaIntentHeaderSize)
             {
@@ -136,6 +143,26 @@ public partial class DatabaseEngine
                 BinaryPrimitives.ReadInt32LittleEndian(src[8..]),
                 BinaryPrimitives.ReadUInt16LittleEndian(src[12..]),
                 src.Slice(SchemaIntentHeaderSize, length).ToArray());
+        }
+
+        /// <summary>Writes the patch into <paramref name="chunk"/>, the whole chunk <see cref="ChunkId"/> of the segment it names.</summary>
+        /// <exception cref="InvalidDataException">The patch is not of a chunk of that size, or runs past its end.</exception>
+        public void ApplyTo(Span<byte> chunk)
+        {
+            if (Stride != chunk.Length)
+            {
+                throw new InvalidDataException(
+                    $"A schema commit row targets segment {SegmentRoot} at stride {Stride}, but the segment's stride is {chunk.Length}.");
+            }
+
+            if (Offset + Bytes.Length > chunk.Length)
+            {
+                throw new InvalidDataException(
+                    $"A schema commit row writes {Bytes.Length} bytes at offset {Offset} of chunk {ChunkId} of segment {SegmentRoot}, past its "
+                    + $"{Stride} bytes.");
+            }
+
+            Bytes.CopyTo(chunk[Offset..]);
         }
 
         /// <summary>The patch <see cref="SystemCrud.Update{T}"/> of <paramref name="row"/> would make.</summary>
@@ -179,6 +206,102 @@ public partial class DatabaseEngine
     }
 
     /// <summary>
+    /// Refuses, before the first byte of a change is written, every evolution of a persisted component no open can make: from a newer revision, into another
+    /// storage mode, a breaking change with no migration that fits, or a change of padding alone. One definition for the open and the dry run
+    /// (<see cref="DatabaseSchema.ValidateEvolution"/>), so they cannot disagree.
+    /// </summary>
+    /// <param name="schemaName">The component's declared name.</param>
+    /// <param name="persisted">Its catalog row.</param>
+    /// <param name="definition">What this build declares.</param>
+    /// <param name="diff">The difference between their fields, or null when the row records none.</param>
+    /// <param name="chain">The migration chain registered from the stored revision to the declared one (<see cref="FindMigrationChain"/>).</param>
+    /// <param name="validation">Whether a breaking change needs a chain.</param>
+    /// <exception cref="SchemaDowngradeException">A newer build wrote the database.</exception>
+    /// <exception cref="SchemaValidationException">A breaking change has no migration chain.</exception>
+    /// <exception cref="InvalidOperationException">Any other refusal.</exception>
+    internal static void ThrowIfEvolutionRefused(string schemaName, in ComponentR1 persisted, DBComponentDefinition definition, SchemaDiff diff,
+        MigrationChain? chain, SchemaValidationMode validation)
+    {
+        if (diff != null && persisted.SchemaRevision > definition.Revision)
+        {
+            throw new SchemaDowngradeException(schemaName, persisted.SchemaRevision, definition.Revision);
+        }
+
+        if (diff is { HasBreakingChanges: true } && validation != SchemaValidationMode.Skip)
+        {
+            if (chain == null)
+            {
+                throw new SchemaValidationException(diff);
+            }
+
+            // The chain's functions read and write raw component bytes: types whose sizes are not the stored and the declared layout's would run off
+            // the end of a slot, or of the replay's scratch, with no error.
+            ThrowIfMigrationChainDoesNotFit(schemaName, chain.Value, persisted.CompSize, definition.ComponentStorageSize);
+        }
+
+        if (persisted.StorageMode > (byte)StorageMode.Transient)
+        {
+            throw new InvalidOperationException(
+                $"Invalid StorageMode byte {persisted.StorageMode} for component '{schemaName}'. Expected 0 (Versioned), 1 (SingleVersion), or 2 (Transient).");
+        }
+
+        // A component's bytes are in its segments and revision chains (Versioned), only in its archetypes' clusters (SingleVersion), or nowhere (Transient),
+        // and its stride differs with the mode. Nothing moves them from one to another, so an open under the declared mode would read the stored data at the
+        // wrong stride or place, whether or not a field changed too, and whatever the revision (SCHEMA-01).
+        if ((StorageMode)persisted.StorageMode != definition.StorageMode)
+        {
+            throw new InvalidOperationException(
+                $"Component '{schemaName}' is stored as StorageMode.{(StorageMode)persisted.StorageMode} (revision {persisted.SchemaRevision}) and this build "
+                + $"declares StorageMode.{definition.StorageMode} (revision {definition.Revision}). A new revision cannot change the storage mode: no "
+                + "migration moves data between the two. Keep the stored mode, declare the component under another name, or recreate the database.");
+        }
+
+        // A stride change that no field-level diff can see. `SchemaDiff` compares names, types, offsets and sizes; the per-instance STRIDE is none of
+        // those, so a component whose padding changed — the whole of #816, where storage went from the field extent to sizeof(T) — reports Identical
+        // and would skip the migration. The cluster segment would then be reopened at the new geometry and every row after the first read at the wrong
+        // offset, silently. Refuse instead: pre-alpha, recreating the database is the accepted remedy, and it is the same trade SCHEMA-05 already makes
+        // for the engine's own system components.
+        if (diff is { IsIdentical: true } && persisted.CompSize != definition.ComponentStorageSize)
+        {
+            throw new InvalidOperationException(
+                $"Component '{schemaName}' is stored at {persisted.CompSize} bytes per instance but this build lays it out at "
+                + $"{definition.ComponentStorageSize}, with no field-level change to migrate through. This is a padding-only layout change "
+                + "(see #816 / rule SCHEMA-06): declare [StructLayout(LayoutKind.Sequential, Pack = 4)] on the struct to restore the stored stride, "
+                + "or recreate the database.");
+        }
+    }
+
+    /// <summary>The migration chain registered for a component from its stored revision to the declared one, or null.</summary>
+    internal static MigrationChain? FindMigrationChain(MigrationRegistry registry, string schemaName, int persistedRevision, int targetRevision)
+    {
+        // A database written before revisions came from the attribute records 0: a chain from the first revision applies to it.
+        var chain = registry?.GetChain(schemaName, persistedRevision, targetRevision);
+        return chain == null && persistedRevision == 0 ? registry?.GetChain(schemaName, 1, targetRevision) : chain;
+    }
+
+    /// <summary>
+    /// Refuses a Transient component with a collection field: its buffers live in a persistent segment while the component is heap-volatile, which would
+    /// orphan them on restart.
+    /// </summary>
+    internal static void ThrowIfTransientWithCollection(DBComponentDefinition definition)
+    {
+        if (definition.StorageMode != StorageMode.Transient)
+        {
+            return;
+        }
+
+        foreach (var field in definition.FieldsByName.Values)
+        {
+            if (field.Type == FieldType.Collection)
+            {
+                throw new InvalidOperationException(
+                    $"Component '{definition.Name}' is Transient but declares a ComponentCollection field '{field.Name}'. " +
+                    "ComponentCollection is only supported on Versioned and SingleVersion components.");
+            }
+        }
+    }
+
+    /// <summary>
     /// Refuses a user migration chain whose types do not have the sizes of the layout it converts from and to. Its functions read and write raw component
     /// bytes through those types, so a mismatch would read past the stored value or write past the slot.
     /// </summary>
@@ -200,20 +323,6 @@ public partial class DatabaseEngine
             throw new InvalidOperationException(
                 $"The migration chain of component '{schemaName}' converts a {steps[0].OldSize}-byte value into a {steps[^1].NewSize}-byte one, but the "
                 + $"component is stored at {storedSize} bytes and this build declares it at {declaredSize}: the chain's types are not the component's.");
-        }
-    }
-
-    /// <summary>
-    /// Refuses a migration that would also change the component's storage mode. No migration path moves data between the two layouts — a Versioned
-    /// component's bytes are in its segments and revision chains, a SingleVersion one's only in its archetype's cluster — so it would open one as the other.
-    /// </summary>
-    private static void ThrowIfMigrationChangesStorageMode(string schemaName, StorageMode persisted, StorageMode declared)
-    {
-        if (persisted != declared)
-        {
-            throw new InvalidOperationException(
-                $"Component '{schemaName}' is stored as StorageMode.{persisted} and this revision declares StorageMode.{declared}, together with a layout "
-                + "change. A migration cannot change the storage mode: keep the mode in this revision, or recreate the database.");
         }
     }
 
@@ -370,6 +479,7 @@ public partial class DatabaseEngine
         foreach (var staged in pending.ComponentRows)
         {
             _persistedComponents[staged.SchemaName] = (staged.ChunkId, staged.Row);
+            (_rewrittenComponents ??= []).Add(staged.SchemaName);
         }
 
         DeleteSchemaIntent(pending.Intent);
@@ -545,14 +655,13 @@ public partial class DatabaseEngine
                     continue;
                 }
 
-                if (patch.Stride != segment.Stride)
+                if (patch.ChunkId <= 0 || patch.ChunkId >= segment.ChunkCapacity)
                 {
                     throw new InvalidDataException(
-                        $"A schema commit row targets segment {patch.SegmentRoot} at stride {patch.Stride}, but the segment's stride is {segment.Stride}.");
+                        $"A schema commit row targets chunk {patch.ChunkId} of segment {patch.SegmentRoot}, which has {segment.ChunkCapacity}.");
                 }
 
-                var dst = accessor.GetChunkAsSpan(patch.ChunkId, true);
-                patch.Bytes.CopyTo(dst[patch.Offset..]);
+                patch.ApplyTo(accessor.GetChunkAsSpan(patch.ChunkId, true));
             }
 
             patches.RemoveRange(kept, patches.Count - kept);
