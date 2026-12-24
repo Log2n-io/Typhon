@@ -33,9 +33,9 @@ The idioms that trip up first attempts:
   at the call; `WhereField` on a field without `[Index]` throws at the terminal.
   `q.Explain()` runs the query and reports the access path each archetype took — check it before guessing why a query is slow.
 - **Bootstrap** with `DatabaseEngine.Open(path, …)`, or via DI with `services.AddTyphon(…)` (it self-registers a no-op logger, so `AddLogging()` is optional).
-- **Storage mode sets the ACID scope** (Versioned / SingleVersion / Transient) — chosen per component, fixed per revision.
-- **Schema changes bump a revision**: change a struct's fields or its storage mode → bump its `[Component]` revision; change an
-  archetype's component set → bump its `[Archetype]` revision. The engine migrates at open; without the bump the open is refused.
+- **Storage mode sets the ACID scope** (Versioned / SingleVersion / Transient) — chosen per component, fixed once a database holds the component (changing mode is not yet supported, even with a new revision; see [#546](https://github.com/Log2n-io/Typhon/issues/546)).
+- **Schema changes bump a revision**: change a struct's fields → bump its `[Component]` revision; change an
+  archetype's component set → bump its `[Archetype]` revision. The engine migrates at open; without the bump the open is refused. A storage-mode change requires a new component name or a recreated database.
 
 In a `TyphonRuntime` tick (systems), the idioms agents miss — none of these failures is reported, so get them right up front:
 
