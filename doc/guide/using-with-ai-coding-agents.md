@@ -49,7 +49,7 @@ API; the rest are strong recommendations.
 | 8 | Do all writes **inside a transaction** and `Commit()` | Assume `Commit()` implies durability — that depends on the unit-of-work's durability mode |
 | 9 | Pick a **storage mode per component** (`Versioned` = full ACID, `SingleVersion`, `Transient`) | Treat storage/ACID as a global switch; or list `Committed` as a fourth mode — there are exactly three `StorageMode` values; `CommitDiscipline.Commit` is a separate per-transaction axis on `SingleVersion` |
 | 10 | **Register every component** an archetype uses (`o.Register<T>()`) | Leave one out — the archetype is skipped at open and the first `Spawn` into it throws "not registered with this database" |
-| 11 | **Bump the revision** with the change: fields or storage mode → `[Component]` revision; component set → `[Archetype]` revision | Change a struct and reopen as-is — the open is refused (a storage-mode change too) |
+| 11 | **Bump the revision** with a field change: fields → `[Component]` revision; component set → `[Archetype]` revision. For a storage-mode change: declare the component under another name or recreate the database (mode changes are not yet supported — [#546](https://github.com/Log2n-io/Typhon/issues/546)) | Change a struct and reopen as-is — the open is refused (a storage-mode change too, **even with a new revision**) |
 
 ### Inside a `TyphonRuntime` tick
 

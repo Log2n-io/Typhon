@@ -8,7 +8,7 @@ description: 'A per-component, design-time choice of memory layout and ACID guar
 
 > **In one line:** a **per-component**, design-time choice of memory layout and ACID guarantees — `Versioned`, `SingleVersion`, or `Transient`.
 
-Set on the `[Component]` attribute and **fixed for a given `(component name, revision)`** — to change the mode, bump the `[Component]` revision; re-using the same revision with a different mode throws `InvalidOperationException` on reopen, and so does a revision that changes the field layout *and* the mode (no migration moves data between layouts). Because it lives on the component *type*, one archetype freely mixes all three. The mode decides whether MVCC/[isolation](xref:concept-snapshot-isolation) exists at all — and what a write costs.
+Set on the `[Component]` attribute and **fixed once a database holds the component**: changing the mode is not supported yet ([#546](https://github.com/Log2n-io/Typhon/issues/546)) — re-declaring it with any revision throws `InvalidOperationException` on reopen. No migration moves data between modes; to store a component another way, declare it under another name or recreate the database. Because the mode lives on the component *type*, one archetype freely mixes all three. The mode decides whether MVCC/[isolation](xref:concept-snapshot-isolation) exists at all — and what a write costs.
 
 | Mode | Isolation | `Rollback` reverts a write | Durability | Write cost (Zen 4) |
 |---|---|---|---|---|
