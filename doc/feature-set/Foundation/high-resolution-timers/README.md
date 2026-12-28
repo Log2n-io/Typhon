@@ -26,7 +26,7 @@ A three-phase wait (`Thread.Sleep(1)` while far from the target → `Thread.Yiel
 
 ## ⚠️ Guarantees & limits
 
-- Both timer flavors are `internal` engine plumbing — application code never constructs one directly; they're the infrastructure behind `DeadlineWatchdog`, today the only in-tree consumer (it registers on the shared timer; the dedicated timer has no production user yet).
+- Both timer flavors are `internal` engine plumbing — application code never constructs one directly; in-tree consumers include `DagScheduler` (the tick driver — extends `HighResolutionTimerServiceBase` directly), `ProfilerConsumerThread` (the profiler's consumer thread — also extends the base class directly), and `DeadlineWatchdog` (registers on the shared timer). The specific `HighResolutionTimerService` class (dedicated timer) has no production instantiation today.
 - Timing error is sub-50µs on a lightly loaded system regardless of interval length — it's dominated by the Yield→Spin handoff, not by how long the wait is.
 - Sub-millisecond intervals keep a logical core busy in the Yield+Spin phases (the Sleep phase has no room to engage); intervals ≥5ms on modern OSes let the Sleep phase absorb most of the wait, dropping CPU usage to near zero.
 - A callback that throws is caught, logged, and skipped — one bad handler never kills the timer thread.
